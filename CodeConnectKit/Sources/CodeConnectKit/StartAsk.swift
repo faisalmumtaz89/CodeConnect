@@ -51,6 +51,7 @@ public struct StartAsk: Sendable, Hashable {
         public let model: String?
         public let modelChanged: Bool
         public let effort: String?
+        public let effortChanged: Bool
         public let mode: String?
         public let modeChanged: Bool
         public let danger: Bool
@@ -68,6 +69,7 @@ public struct StartAsk: Sendable, Hashable {
             model: model.map { RunSettings.modelName(confirmed: $0, menus: menus).text },
             modelChanged: row.model != nil && row.model != own,
             effort: effort.map(EffortConfirmation.label(for:)),
+            effortChanged: false,
             mode: shownMode?.label ?? mode,
             modeChanged: row.mode != nil && row.mode != session.permissionMode?.value,
             danger: shownMode?.confirm == true)

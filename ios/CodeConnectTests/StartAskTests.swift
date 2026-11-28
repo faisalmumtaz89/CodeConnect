@@ -71,13 +71,14 @@ final class StartAskTests: XCTestCase {
     // MARK: Chips and the closed ask
 
     /// The session that asks, as ccd lists it: Claude on its default model at High, in Accept edits.
-    private func session(mode: String = "acceptEdits") throws -> SessionSummary {
+    private func session(mode: String = "acceptEdits", selected: String = "opus") throws -> SessionSummary {
         let json = """
             {"session_uid":"main","session_id":"main","cwd":"/w","lifecycle":"running","link":"attached","last_seq":3,\
             "created_at":"2026-11-28T12:00:00.000Z","updated_at":"2026-11-28T12:00:00.000Z","agent":"claude",\
             "model":{"seq":3,"value":"claude-opus-5-5"},"effort":{"seq":3,"value":"high"},\
             "permission_mode":{"seq":3,"value":"\(mode)"},\
-            "menus":{"selected_model":"opus","models":[\
+            "menus":{"selected_model":"\(selected)","models":[\
+            {"value":"default","label":"Default (recommended)","efforts":["low","medium","high"],"detail":"Use the default model (currently Opus 5.5)","resolved_model":"claude-opus-5-5"},\
             {"value":"opus","label":"Opus","efforts":["low","medium","high"],"detail":"Opus 5.5 · Best for everyday, complex tasks","resolved_model":"claude-opus-5-5"},\
             {"value":"sonnet","label":"Sonnet","efforts":["low","medium","high"],"detail":"Sonnet 5.5 · Efficient for routine tasks","resolved_model":"claude-sonnet-5-5"}],\
             "modes":[{"value":"default","label":"Ask before edits"},{"value":"acceptEdits","label":"Accept edits"},\
@@ -91,7 +92,7 @@ final class StartAskTests: XCTestCase {
         let row = try ask("card_with_commit_trail").rows[0]
         XCTAssertEqual(
             StartAsk.chips(row, session: try session()),
-            StartAsk.Chips(model: "Opus 5.5", modelChanged: false, effort: "High", mode: "Accept edits", modeChanged: false, danger: false))
+            StartAsk.Chips(model: "Opus 5.5", modelChanged: false, effort: "High", effortChanged: false, mode: "Accept edits", modeChanged: false, danger: false))
     }
 
     /// A changed model or mode is white; Bypass permissions is red, chosen or inherited.
@@ -101,7 +102,7 @@ final class StartAskTests: XCTestCase {
         row.mode = "default"
         XCTAssertEqual(
             StartAsk.chips(row, session: try session()),
-            StartAsk.Chips(model: "Sonnet 5.5", modelChanged: true, effort: "High", mode: "Ask before edits", modeChanged: true, danger: false))
+            StartAsk.Chips(model: "Sonnet 5.5", modelChanged: true, effort: "High", effortChanged: false, mode: "Ask before edits", modeChanged: true, danger: false))
         row.mode = "bypassPermissions"
         XCTAssertTrue(StartAsk.chips(row, session: try session()).danger)
         let inherited = StartAsk.chips(try ask("card_with_commit_trail").rows[0], session: try session(mode: "bypassPermissions"))
@@ -123,6 +124,48 @@ final class StartAskTests: XCTestCase {
             requestID: "r", sessionID: "s", decision: .deny, resolvedBy: .timeout, appliedVia: .hookReturn,
             resolvedAt: "2026-11-28T12:00:00.000Z", detail: nil)
         XCTAssertEqual(StartAsk.closedLine(unanswered), "Nothing started · closed unanswered")
+    }
+
+    /// On Claude's default model, as ccd lists a live session's menus, a row naming "default" is this session's: it
+    /// reads as the reply bar names the session's model, in grey.
+    func testTheDefaultModelReadsAsTheReplyBarNamesIt() throws {
+        let row = try ask("card_with_commit_trail").rows[0]
+        var named = row
+        named.model = "default"
+        for asked in [row, named] {
+            let chips = StartAsk.chips(asked, session: try session(selected: "default"))
+            XCTAssertEqual(chips.model, "Opus 5.5")
+            XCTAssertFalse(chips.modelChanged)
+        }
+    }
+
+    /// A row's own effort is white.
+    func testAChangedEffortIsWhite() throws {
+        var row = try ask("card_with_commit_trail").rows[0]
+        row.effort = "low"
+        let chips = StartAsk.chips(row, session: try session())
+        XCTAssertEqual(chips.effort, "Low")
+        XCTAssertTrue(chips.effortChanged)
+    }
+
+    /// An ask that started its sessions draws no row of its own (the started notice and block stand there, 50); one
+    /// that started nothing does.
+    func testAStartedAskDrawsNoRow() throws {
+        func asks(_ resolved: String) throws -> Int {
+            let card = try event("card_with_commit_trail")
+            var outcome = try XCTUnwrap(try wire()[resolved]?.objectValue)
+            var payload = try XCTUnwrap(outcome["payload"]?.objectValue)
+            payload["request_id"] = card.approvalCard.map { .string($0.requestID) }
+            outcome["payload"] = .object(payload)
+            outcome["seq"] = .int(20)
+            let closing = try JSONDecoder().decode(Event.self, from: Data(JSONValue.object(outcome).canonicalJSONString.utf8))
+            return TimelineBuilder.drawn(TimelineBuilder.build([card, closing])).filter {
+                if case .approval = $0.content { return true } else { return false }
+            }.count
+        }
+        XCTAssertEqual(try asks("resolved_after_start"), 0)
+        XCTAssertEqual(try asks("refused_commit_resolved"), 1)
+        XCTAssertEqual(try asks("resolved_after_keep_in_this_session"), 1)
     }
 }
 
