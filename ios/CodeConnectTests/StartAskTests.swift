@@ -71,11 +71,12 @@ final class StartAskTests: XCTestCase {
     // MARK: Chips and the closed ask
 
     /// The session that asks, as ccd lists it: Claude on its default model at High, in Accept edits.
-    private func session(mode: String = "acceptEdits", selected: String = "opus") throws -> SessionSummary {
+    private func session(mode: String = "acceptEdits", selected: String = "opus", effort: String? = "high") throws -> SessionSummary {
+        let effortJSON: String = effort.map { #""effort":{"seq":3,"value":""# + $0 + #""},"# } ?? ""
         let json = """
             {"session_uid":"main","session_id":"main","cwd":"/w","lifecycle":"running","link":"attached","last_seq":3,\
             "created_at":"2026-11-28T12:00:00.000Z","updated_at":"2026-11-28T12:00:00.000Z","agent":"claude",\
-            "model":{"seq":3,"value":"claude-opus-5-5"},"effort":{"seq":3,"value":"high"},\
+            "model":{"seq":3,"value":"claude-opus-5-5"},\(effortJSON)\
             "permission_mode":{"seq":3,"value":"\(mode)"},\
             "menus":{"selected_model":"\(selected)","models":[\
             {"value":"default","label":"Default (recommended)","efforts":["low","medium","high"],"detail":"Use the default model (currently Opus 5.5)","resolved_model":"claude-opus-5-5"},\
@@ -166,6 +167,30 @@ final class StartAskTests: XCTestCase {
         XCTAssertEqual(try asks("resolved_after_start"), 0)
         XCTAssertEqual(try asks("refused_commit_resolved"), 1)
         XCTAssertEqual(try asks("resolved_after_keep_in_this_session"), 1)
+    }
+
+    /// A row of another agent shows its own values only, never this session's, and nothing of this session's red.
+    func testARowOfAnotherAgentShowsItsOwn() throws {
+        var row = try ask("card_with_commit_trail").rows[0]
+        row.agent = .codex
+        XCTAssertEqual(
+            StartAsk.chips(row, session: try session(mode: "bypassPermissions")),
+            StartAsk.Chips(model: nil, modelChanged: true, effort: nil, effortChanged: false, mode: nil, modeChanged: false, danger: false))
+    }
+
+    /// A model the menus don't list reads as sent.
+    func testAnUnlistedModelReadsAsSent() throws {
+        var row = try ask("card_with_commit_trail").rows[0]
+        row.model = "claude-sonnet-4-6"
+        let chips = StartAsk.chips(row, session: try session())
+        XCTAssertEqual(chips.model, "claude-sonnet-4-6")
+        XCTAssertTrue(chips.modelChanged)
+    }
+
+    /// On a model that offers efforts with none chosen, the effort reads "Default", as the reply bar has it.
+    func testNoEffortChosenReadsDefault() throws {
+        let chips = StartAsk.chips(try ask("card_with_commit_trail").rows[0], session: try session(selected: "default", effort: nil))
+        XCTAssertEqual(chips.effort, "Default")
     }
 }
 
