@@ -125,11 +125,19 @@ impl PushGate {
     /// from an older watermark must not un-see what the first delivered.
     pub fn note_delivered(&self, device_id: &str, session_uid: &str, seq: u64) {
         let mut delivered = self.delivered.lock().unwrap();
-        let per_session = delivered.entry(device_id.to_string()).or_default();
-        let entry = per_session.entry(session_uid.to_string()).or_insert(0);
-        if seq > *entry {
-            *entry = seq;
+        if let Some(per_session) = delivered.get_mut(device_id) {
+            if let Some(entry) = per_session.get_mut(session_uid) {
+                if seq > *entry {
+                    *entry = seq;
+                }
+                return;
+            }
+            per_session.insert(session_uid.to_string(), seq);
+            return;
         }
+        let mut per_session = HashMap::new();
+        per_session.insert(session_uid.to_string(), seq);
+        delivered.insert(device_id.to_string(), per_session);
     }
 
     /// The run demonstrably moved — a turn started. Any quiet-state push still

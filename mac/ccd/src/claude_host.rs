@@ -403,7 +403,7 @@ async fn attach(
     })
     .await?;
     let (read, mut write) = stream.into_split();
-    let mut lines = BufReader::new(read).lines();
+    let mut lines = BufReader::with_capacity(HOST_LINE_BUF_BYTES, read).lines();
     send(&mut write, &ToHost::Attach { after: 0 }).await?;
     // A new host keeps nothing yet, so the first line it sends is its state.
     let first = tokio::time::timeout_at(deadline, lines.next_line())
@@ -544,7 +544,7 @@ pub(crate) async fn attach_run(
             account: linked.launched,
         },
         None,
-        BufReader::new(read).lines(),
+        BufReader::with_capacity(HOST_LINE_BUF_BYTES, read).lines(),
         write,
     )
     .await;
@@ -618,6 +618,99 @@ async fn send(write: &mut OwnedWriteHalf, message: &ToHost) -> Result<(), String
         .write_all(line.as_bytes())
         .await
         .map_err(|err| format!("could not write to the agent host: {err}"))
+}
+
+const HOST_LINE_BUF_BYTES: usize = 64 * 1024;
+const MAX_SDK_BATCH_MSGS: usize = 64;
+const MAX_SDK_BATCH_EVENTS: usize = 256;
+
+/// Write one `ToHost::Ack { seq }\n` line per committed message in a single
+/// socket write so batched bursts take one syscall while preserving per-seq acks.
+async fn send_acks_batch(write: &mut OwnedWriteHalf, seqs: &[u64]) -> Result<(), String> {
+    use std::fmt::Write as _;
+    let mut buf = String::with_capacity(seqs.len() * 28);
+    for &seq in seqs {
+        let _ = writeln!(buf, r#"{{"type":"ack","seq":{seq}}}"#);
+    }
+    write
+        .write_all(buf.as_bytes())
+        .await
+        .map_err(|err| format!("could not write to the agent host: {err}"))
+}
+
+/// Whether a `FromHost::Sdk` message carries no turn/session/rate-limit side
+/// effects in [`apply_sdk`] and can be coalesced with adjacent buffered plain
+/// SDK messages into one SQLite transaction.
+fn is_plain_sdk_message(message: &serde_json::Value) -> bool {
+    let ty = message.get("type").and_then(serde_json::Value::as_str);
+    let sub = message.get("subtype").and_then(serde_json::Value::as_str);
+    !matches!(
+        (ty, sub),
+        (Some("rate_limit_event"), _)
+            | (Some("result"), _)
+            | (Some("conversation_reset"), _)
+            | (Some("system"), Some("init" | "commands_changed"))
+    )
+}
+
+/// Extract `(tokens, model)` context from a top-level assistant SDK message.
+fn extract_assistant_context(message: &serde_json::Value) -> Option<(u64, String)> {
+    let text = |key: &str| message.get(key).and_then(serde_json::Value::as_str);
+    if text("type") == Some("assistant")
+        && message["parent_tool_use_id"].is_null()
+        && text("local_command_source").is_none()
+    {
+        let inner = &message["message"];
+        if let (Some(model), Some(usage)) = (inner["model"].as_str(), inner["usage"].as_object()) {
+            let tokens = [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+                "output_tokens",
+            ]
+            .iter()
+            .filter_map(|key| usage.get(*key).and_then(serde_json::Value::as_u64))
+            .sum();
+            return Some((tokens, model.to_string()));
+        }
+    }
+    None
+}
+
+/// Defensive post-map guard confirming a mapped plain SDK message emits no
+/// `RunNotes` signals and no lifecycle, approval, or fact-mutating events.
+fn can_batch_mapped_sdk(mapped: &protocol::sdk_map::Mapped) -> bool {
+    if mapped.signals.iter().any(|signal| {
+        matches!(
+            signal,
+            Signal::SessionId { .. }
+                | Signal::Cwd { .. }
+                | Signal::ScreenOnly { .. }
+                | Signal::Commands { .. }
+        )
+    }) {
+        return false;
+    }
+    !mapped.events.iter().any(|event| {
+        event.source == protocol::event::Source::Hook
+            || matches!(
+                event.kind,
+                EventKind::SessionStart
+                    | EventKind::TurnComplete
+                    | EventKind::SessionEnd
+                    | EventKind::UserMessage
+                    | EventKind::Notification
+                    | EventKind::ApprovalRequest
+                    | EventKind::ApprovalResolved
+            )
+            || matches!(
+                &event.kind,
+                EventKind::Other(kind)
+                    if kind == protocol::facts::CODEX_SETTINGS
+                        || kind == protocol::facts::TRANSCRIPT_PERMISSION_MODE
+                        || kind == protocol::facts::ACP_SETTINGS
+            )
+    })
 }
 
 /// Commit `seq` as the run's cursor, then acknowledge it: never the other way round,
@@ -768,23 +861,8 @@ async fn apply_sdk(
         turns.cleared = true;
     }
     // A top-level call's context (a subagent's, under a `parent_tool_use_id`, and a command's output aside).
-    if text("type") == Some("assistant")
-        && message["parent_tool_use_id"].is_null()
-        && text("local_command_source").is_none()
-    {
-        let inner = &message["message"];
-        if let (Some(model), Some(usage)) = (inner["model"].as_str(), inner["usage"].as_object()) {
-            let tokens = [
-                "input_tokens",
-                "cache_creation_input_tokens",
-                "cache_read_input_tokens",
-                "output_tokens",
-            ]
-            .iter()
-            .filter_map(|key| usage.get(*key).and_then(serde_json::Value::as_u64))
-            .sum();
-            turns.context = Some((tokens, model.to_string()));
-        }
+    if let Some(context) = extract_assistant_context(message) {
+        turns.context = Some(context);
     }
     let mut mapped =
         protocol::sdk_map::map(&SessionKey::new(uid, uid), turns.init.as_deref(), message);
@@ -1014,20 +1092,28 @@ async fn link(
     // An Antigravity run's words or thoughts so far: its chunk lines, unacknowledged, so
     // the host keeps them until the joined text is committed.
     let mut joining: Option<Joining> = None;
+    let mut stashed_line: Option<String> = None;
+    let mut deferred_end: Option<String> = None;
     let key = SessionKey::new(&uid, &uid);
     let ended = loop {
-        let line = tokio::select! {
-            line = lines.next_line() => match line {
-                Ok(Some(line)) => line,
-                Ok(None) => break "the agent host closed the connection".to_string(),
-                Err(err) => break format!("could not read the agent host: {err}"),
-            },
-            Some(command) = commands.recv() => {
-                stopping |= matches!(command, ToHost::Stop { .. });
-                if let Err(why) = send(&mut write, &command).await {
-                    break why;
+        let line = if let Some(line) = stashed_line.take() {
+            line
+        } else if let Some(end) = deferred_end.take() {
+            break end;
+        } else {
+            tokio::select! {
+                line = lines.next_line() => match line {
+                    Ok(Some(line)) => line,
+                    Ok(None) => break "the agent host closed the connection".to_string(),
+                    Err(err) => break format!("could not read the agent host: {err}"),
+                },
+                Some(command) = commands.recv() => {
+                    stopping |= matches!(command, ToHost::Stop { .. });
+                    if let Err(why) = send(&mut write, &command).await {
+                        break why;
+                    }
+                    continue;
                 }
-                continue;
             }
         };
         let read = serde_json::from_str::<FromHost>(&line);
@@ -1290,10 +1376,217 @@ async fn link(
                 }
             }
             Ok(FromHost::Sdk { seq, message }) if live => {
-                if let Err(why) =
-                    apply_sdk(&daemon, &uid, host, seq, &message, &mut turns, &mut write).await
-                {
-                    break why;
+                let lookahead = if is_plain_sdk_message(&message) && commands.is_empty() {
+                    use futures_util::FutureExt;
+                    lines.next_line().now_or_never()
+                } else {
+                    None
+                };
+                match lookahead {
+                    None => {
+                        if let Err(why) =
+                            apply_sdk(&daemon, &uid, host, seq, &message, &mut turns, &mut write)
+                                .await
+                        {
+                            break why;
+                        }
+                    }
+                    Some(Ok(None)) => {
+                        deferred_end = Some("the agent host closed the connection".to_string());
+                        if let Err(why) =
+                            apply_sdk(&daemon, &uid, host, seq, &message, &mut turns, &mut write)
+                                .await
+                        {
+                            break why;
+                        }
+                    }
+                    Some(Err(err)) => {
+                        deferred_end = Some(format!("could not read the agent host: {err}"));
+                        if let Err(why) =
+                            apply_sdk(&daemon, &uid, host, seq, &message, &mut turns, &mut write)
+                                .await
+                        {
+                            break why;
+                        }
+                    }
+                    Some(Ok(Some(first_next_line))) => {
+                        let second_candidate =
+                            match serde_json::from_str::<FromHost>(&first_next_line) {
+                                Ok(FromHost::Sdk {
+                                    seq: next_seq,
+                                    message: next_msg,
+                                }) if next_seq > seq && is_plain_sdk_message(&next_msg) => {
+                                    Some((next_seq, next_msg))
+                                }
+                                _ => None,
+                            };
+                        let Some((second_seq, second_msg)) = second_candidate else {
+                            stashed_line = Some(first_next_line);
+                            if let Err(why) = apply_sdk(
+                                &daemon, &uid, host, seq, &message, &mut turns, &mut write,
+                            )
+                            .await
+                            {
+                                break why;
+                            }
+                            continue;
+                        };
+                        let mapped_first =
+                            protocol::sdk_map::map(&key, turns.init.as_deref(), &message);
+                        let mapped_second =
+                            protocol::sdk_map::map(&key, turns.init.as_deref(), &second_msg);
+                        if !can_batch_mapped_sdk(&mapped_first)
+                            || !can_batch_mapped_sdk(&mapped_second)
+                            || mapped_first.events.len() + mapped_second.events.len()
+                                > MAX_SDK_BATCH_EVENTS
+                        {
+                            stashed_line = Some(first_next_line);
+                            if let Err(why) = apply_sdk(
+                                &daemon, &uid, host, seq, &message, &mut turns, &mut write,
+                            )
+                            .await
+                            {
+                                break why;
+                            }
+                        } else {
+                            let mut batch_context = extract_assistant_context(&second_msg)
+                                .or_else(|| extract_assistant_context(&message));
+                            let mut batch_events = mapped_first.events;
+                            batch_events.extend(mapped_second.events);
+                            let mut batch_seqs = Vec::with_capacity(MAX_SDK_BATCH_MSGS);
+                            batch_seqs.push(seq);
+                            batch_seqs.push(second_seq);
+                            let mut batch_raw = Vec::with_capacity(MAX_SDK_BATCH_MSGS);
+                            batch_raw.push((seq, message));
+                            batch_raw.push((second_seq, second_msg));
+
+                            let mut candidate = if batch_seqs.len() < MAX_SDK_BATCH_MSGS
+                                && batch_events.len() < MAX_SDK_BATCH_EVENTS
+                                && commands.is_empty()
+                            {
+                                use futures_util::FutureExt;
+                                match lines.next_line().now_or_never() {
+                                    Some(Ok(Some(more))) => Some(more),
+                                    Some(Ok(None)) => {
+                                        deferred_end = Some(
+                                            "the agent host closed the connection".to_string(),
+                                        );
+                                        None
+                                    }
+                                    Some(Err(err)) => {
+                                        deferred_end =
+                                            Some(format!("could not read the agent host: {err}"));
+                                        None
+                                    }
+                                    None => None,
+                                }
+                            } else {
+                                None
+                            };
+                            while let Some(next_line) = candidate.take() {
+                                let last_seq = *batch_seqs.last().unwrap();
+                                match serde_json::from_str::<FromHost>(&next_line) {
+                                    Ok(FromHost::Sdk {
+                                        seq: next_seq,
+                                        message: next_msg,
+                                    }) if next_seq > last_seq
+                                        && is_plain_sdk_message(&next_msg) =>
+                                    {
+                                        let mapped = protocol::sdk_map::map(
+                                            &key,
+                                            turns.init.as_deref(),
+                                            &next_msg,
+                                        );
+                                        if can_batch_mapped_sdk(&mapped)
+                                            && batch_events.len() + mapped.events.len()
+                                                <= MAX_SDK_BATCH_EVENTS
+                                        {
+                                            if let Some(ctx) = extract_assistant_context(&next_msg)
+                                            {
+                                                batch_context = Some(ctx);
+                                            }
+                                            batch_seqs.push(next_seq);
+                                            batch_events.extend(mapped.events);
+                                            batch_raw.push((next_seq, next_msg));
+                                            if batch_seqs.len() < MAX_SDK_BATCH_MSGS
+                                                && batch_events.len() < MAX_SDK_BATCH_EVENTS
+                                                && commands.is_empty()
+                                            {
+                                                use futures_util::FutureExt;
+                                                match lines.next_line().now_or_never() {
+                                                    Some(Ok(Some(more))) => candidate = Some(more),
+                                                    Some(Ok(None)) => {
+                                                        deferred_end = Some(
+                                                            "the agent host closed the connection"
+                                                                .to_string(),
+                                                        );
+                                                    }
+                                                    Some(Err(err)) => {
+                                                        deferred_end = Some(format!(
+                                                            "could not read the agent host: {err}"
+                                                        ));
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                        } else {
+                                            stashed_line = Some(next_line);
+                                        }
+                                    }
+                                    _ => {
+                                        stashed_line = Some(next_line);
+                                    }
+                                }
+                            }
+
+                            let first_seq = batch_seqs[0];
+                            let last_seq = *batch_seqs.last().unwrap();
+                            match daemon
+                                .ingest_host_message_batch(
+                                    &uid,
+                                    host,
+                                    first_seq,
+                                    last_seq,
+                                    batch_events,
+                                )
+                                .await
+                            {
+                                Ok(Some(())) => {
+                                    if let Some(ctx) = batch_context {
+                                        turns.context = Some(ctx);
+                                    }
+                                    if let Err(why) = send_acks_batch(&mut write, &batch_seqs).await
+                                    {
+                                        break why;
+                                    }
+                                }
+                                Ok(None) => {
+                                    break format!(
+                                        "message {first_seq} is not past the session's cursor for this host"
+                                    );
+                                }
+                                Err(_) => {
+                                    // Batch tx rolled back cleanly; fall back 1-by-1 so
+                                    // valid prefix messages commit and ack per H3.
+                                    let mut fallback_err = None;
+                                    for (m_seq, m_msg) in &batch_raw {
+                                        if let Err(why) = apply_sdk(
+                                            &daemon, &uid, host, *m_seq, m_msg, &mut turns,
+                                            &mut write,
+                                        )
+                                        .await
+                                        {
+                                            fallback_err = Some(why);
+                                            break;
+                                        }
+                                    }
+                                    if let Some(why) = fallback_err {
+                                        break why;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Ok(FromHost::Acp { seq, turn, message }) if live => {
@@ -5063,7 +5356,7 @@ mod tests {
         assert_eq!(cursor(&rig, &played.uid), 2);
         let event = broadcast.try_recv().unwrap();
         assert_eq!(
-            (event.kind, event.payload["link"].as_str()),
+            (event.kind.clone(), event.payload["link"].as_str()),
             (EventKind::LinkState, Some("detached"))
         );
         assert!(broadcast.try_recv().is_err());
@@ -19103,5 +19396,156 @@ mod tests {
             "a line before the outcome: {early_start:?}"
         );
         assert_eq!(early_kept, "live", "a line before the outcome");
+    }
+
+    #[tokio::test]
+    async fn pipelined_plain_sdk_burst_preserves_context_h3_fallback_dup_seq_and_eof() {
+        let mk_assistant = |uuid: &str, text: &str, tokens: u64, subagent: bool| {
+            let mut msg = serde_json::json!({
+                "type": "assistant",
+                "uuid": uuid,
+                "message": {
+                    "role": "assistant",
+                    "model": "claude-sonnet-4-5",
+                    "content": [{ "type": "text", "text": text }],
+                    "usage": { "input_tokens": tokens, "output_tokens": 10 }
+                }
+            });
+            if subagent {
+                msg["parent_tool_use_id"] = serde_json::json!("toolu-sub");
+            }
+            msg
+        };
+        let pipeline = |items: &[(u64, serde_json::Value)]| -> String {
+            let mut out = String::new();
+            for (seq, message) in items {
+                out.push_str(
+                    &serde_json::to_string(&FromHost::Sdk {
+                        seq: *seq,
+                        message: message.clone(),
+                    })
+                    .unwrap(),
+                );
+                out.push('\n');
+            }
+            out
+        };
+
+        // 1. Pipelined plain-SDK burst (2 top-level assistant updates, 1 subagent that must not
+        // clobber turns.context, 1 duplicate source_event_id) followed by result.
+        let rig1 = rig();
+        let mut played1 = live_run(&rig1).await;
+        let burst = pipeline(&[
+            (3, mk_assistant("u-1", "one", 100, false)),
+            (4, mk_assistant("u-2", "two", 250, false)),
+            (5, mk_assistant("u-sub", "sub", 999, true)),
+            (6, mk_assistant("u-2", "two-dup", 50, false)),
+            (
+                7,
+                serde_json::json!({
+                    "type": "result",
+                    "subtype": "success",
+                    "uuid": "r-batch",
+                    "is_error": false,
+                    "num_turns": 1,
+                    "usage": {},
+                    "modelUsage": { "claude-sonnet-4-5": { "contextWindow": 200000 } }
+                }),
+            ),
+        ]);
+        played1.write.write_all(burst.as_bytes()).await.unwrap();
+        for expected_seq in 3..=7u64 {
+            assert_eq!(
+                next(&mut played1.lines).await,
+                Some(ToHost::Ack { seq: expected_seq })
+            );
+        }
+        assert_eq!(cursor(&rig1, &played1.uid), 7);
+        let events = rig1.daemon.store.events_after(&played1.uid, 0, 50).unwrap();
+        assert_eq!(
+            rig1.daemon.store.max_seq(&played1.uid).unwrap(),
+            rig1.daemon.store.count_events(&played1.uid).unwrap(),
+            "dedup inside batch must keep event seqs gap-free"
+        );
+        let usage_ev = events
+            .iter()
+            .find(|ev| ev.kind == EventKind::Usage)
+            .expect("result must file usage event");
+        // seq 6 had tokens=50 + 10 = 60 and was top-level assistant, so last.totalTokens == 60
+        // (and subagent seq 5 with 999 did NOT clobber!). Let's also verify without overwriting:
+        assert_eq!(usage_ev.payload["last"]["totalTokens"], 60);
+        assert_eq!(usage_ev.payload["modelContextWindow"], 200000);
+        stop(&played1.dir);
+
+        // 2. Pipelined burst with SQLite trigger aborting message #3: H3 1-by-1 fallback commits &
+        // acks #1 and #2, rolls back #3 without ack, and closes link.
+        let rig2 = rig();
+        let mut played2 = live_run(&rig2).await;
+        trigger(
+            &rig2,
+            "CREATE TRIGGER abort_third BEFORE INSERT ON events
+             WHEN NEW.payload LIKE '%boom-third%'
+             BEGIN SELECT RAISE(ABORT, 'injected-third'); END;",
+        );
+        let failing_burst = pipeline(&[
+            (3, mk_assistant("f-1", "ok-first", 10, false)),
+            (4, mk_assistant("f-2", "ok-second", 20, false)),
+            (5, mk_assistant("f-3", "boom-third", 30, false)),
+            (6, mk_assistant("f-4", "never-reached", 40, false)),
+        ]);
+        played2
+            .write
+            .write_all(failing_burst.as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(next(&mut played2.lines).await, Some(ToHost::Ack { seq: 3 }));
+        assert_eq!(next(&mut played2.lines).await, Some(ToHost::Ack { seq: 4 }));
+        assert_eq!(next(&mut played2.lines).await, None);
+        assert_eq!(cursor(&rig2, &played2.uid), 4);
+        let stored2 = rig2.daemon.store.events_after(&played2.uid, 0, 50).unwrap();
+        assert!(stored2
+            .iter()
+            .any(|e| e.payload.to_string().contains("ok-first")));
+        assert!(stored2
+            .iter()
+            .any(|e| e.payload.to_string().contains("ok-second")));
+        assert!(!stored2
+            .iter()
+            .any(|e| e.payload.to_string().contains("boom-third")));
+        stop(&played2.dir);
+
+        // 3. Pipelined burst with duplicate host seq (3, 4, 4): commits 3 & 4, rejects second 4 without ack.
+        let rig3 = rig();
+        let mut played3 = live_run(&rig3).await;
+        let dup_seq_burst = pipeline(&[
+            (3, mk_assistant("d-1", "a", 10, false)),
+            (4, mk_assistant("d-2", "b", 20, false)),
+            (4, mk_assistant("d-3", "dup-seq", 30, false)),
+        ]);
+        played3
+            .write
+            .write_all(dup_seq_burst.as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(next(&mut played3.lines).await, Some(ToHost::Ack { seq: 3 }));
+        assert_eq!(next(&mut played3.lines).await, Some(ToHost::Ack { seq: 4 }));
+        assert_eq!(next(&mut played3.lines).await, None);
+        assert_eq!(cursor(&rig3, &played3.uid), 4);
+        stop(&played3.dir);
+
+        // 4. Pipelined burst immediately followed by EOF: commits & acks the entire burst before link exits.
+        let rig4 = rig();
+        let mut played4 = live_run(&rig4).await;
+        let eof_burst = pipeline(&[
+            (3, mk_assistant("eof-1", "first-before-eof", 10, false)),
+            (4, mk_assistant("eof-2", "second-before-eof", 20, false)),
+        ]);
+        played4.write.write_all(eof_burst.as_bytes()).await.unwrap();
+        played4.write.shutdown().await.unwrap();
+        assert_eq!(next(&mut played4.lines).await, Some(ToHost::Ack { seq: 3 }));
+        assert_eq!(next(&mut played4.lines).await, Some(ToHost::Ack { seq: 4 }));
+        assert_eq!(next(&mut played4.lines).await, None);
+        assert_eq!(cursor(&rig4, &played4.uid), 4);
+        stop(&played4.dir);
     }
 }

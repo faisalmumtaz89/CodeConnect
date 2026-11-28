@@ -537,10 +537,42 @@ pub enum Authorized<T> {
 
 /// One history page read alongside the session-existence check in a single
 /// read snapshot ([`Store::history_page`]).
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub enum HistoryPage {
     Removed,
     Events(Vec<Event>),
+}
+
+/// One pre-encoded WebSocket `ServerMessage::Event` frame and its sequence number,
+/// built directly from a SQLite row without constructing a `serde_json::Value` DOM.
+#[derive(Debug, Clone)]
+pub struct WireEvent {
+    pub seq: u64,
+    pub frame: String,
+}
+
+/// Zero-DOM twin of [`HistoryPage`] ([`Store::history_page_wire`]).
+#[derive(Debug, Clone)]
+pub enum HistoryWirePage {
+    Removed,
+    Events(Vec<WireEvent>),
+}
+
+/// A [`PendingEvent`] paired with its already-serialized payload JSON string so
+/// SQLite writes and WebSocket broadcasts never re-serialize `payload`.
+#[derive(Debug)]
+pub struct PreparedEvent {
+    pub pending: PendingEvent,
+    pub payload_json: String,
+}
+
+/// A newly persisted [`Event`] paired with the serialized payload JSON that was
+/// written to SQLite.
+#[derive(Debug)]
+pub struct FiledEvent {
+    pub event: Event,
+    pub payload_json: String,
 }
 
 /// One row of the fleet listing's bulk database snapshot
@@ -1549,12 +1581,22 @@ impl Store {
     }
 
     /// Append one fact. Returns `None` when it was a duplicate.
+    #[cfg(test)]
     pub fn append_event(&self, pending: &PendingEvent) -> Result<Option<Event>> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let event = append_in_tx(&tx, pending)?;
         tx.commit()?;
         Ok(event)
+    }
+
+    /// Single-serialization twin of [`Store::append_event`].
+    pub fn append_event_prepared(&self, prepared: PreparedEvent) -> Result<Option<FiledEvent>> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let filed = append_prepared_in_tx(&tx, prepared)?;
+        tx.commit()?;
+        Ok(filed)
     }
 
     /// Append many facts in one transaction. Duplicates are skipped silently.
@@ -1888,6 +1930,9 @@ impl Store {
         after_seq: u64,
         limit: u32,
     ) -> Result<Vec<Event>> {
+        let Ok(after) = i64::try_from(after_seq) else {
+            return Ok(Vec::new());
+        };
         let conn = self.read();
         let mut stmt = conn.prepare_cached(
             "SELECT seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id
@@ -1896,11 +1941,39 @@ impl Store {
               ORDER BY seq ASC
               LIMIT ?3",
         )?;
-        let rows = stmt.query_map(
-            params![session_uid, after_seq as i64, limit as i64],
-            |row| event_from_row(session_uid, row),
+        let rows = stmt.query_map(params![session_uid, after, limit as i64], |row| {
+            event_from_row(session_uid, row)
+        })?;
+        let mut events = Vec::with_capacity((limit as usize).min(1024));
+        for row in rows {
+            events.push(row?);
+        }
+        Ok(events)
+    }
+
+    /// Zero-DOM twin of [`Store::events_after`] returning pre-encoded WebSocket
+    /// `ServerMessage::Event` wire frames directly from SQLite rows.
+    pub fn events_after_wire(
+        &self,
+        session_uid: &str,
+        after_seq: u64,
+        limit: u32,
+    ) -> Result<Vec<WireEvent>> {
+        let Ok(after) = i64::try_from(after_seq) else {
+            return Ok(Vec::new());
+        };
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id
+               FROM events
+              WHERE session_uid = ?1 AND seq > ?2
+              ORDER BY seq ASC
+              LIMIT ?3",
         )?;
-        let mut events = Vec::new();
+        let rows = stmt.query_map(params![session_uid, after, limit as i64], |row| {
+            wire_event_from_row(session_uid, row)
+        })?;
+        let mut events = Vec::with_capacity((limit as usize).min(1024));
         for row in rows {
             events.push(row?);
         }
@@ -1920,9 +1993,17 @@ impl Store {
         events_before_in(&conn, session_uid, before_seq, limit)
     }
 
+    /// Whether `session_uid` currently exists in `all_sessions`, without
+    /// hydrating a full [`SessionRow`].
+    pub fn session_exists(&self, session_uid: &str) -> Result<bool> {
+        let conn = self.read();
+        session_exists_in(&conn, session_uid)
+    }
+
     /// Confirm `session_uid` still exists and read one earlier history page in
     /// the same read snapshot, so the initial page load takes one reader
     /// checkout rather than two.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn history_page(
         &self,
         session_uid: &str,
@@ -1931,11 +2012,28 @@ impl Store {
     ) -> Result<HistoryPage> {
         let mut conn = self.read();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
-        if get_session_in(&tx, session_uid)?.is_none() {
+        if !session_exists_in(&tx, session_uid)? {
             return Ok(HistoryPage::Removed);
         }
         let events = events_before_in(&tx, session_uid, before_seq, limit)?;
         Ok(HistoryPage::Events(events))
+    }
+
+    /// Zero-DOM twin of [`Store::history_page`] returning pre-encoded WebSocket
+    /// `ServerMessage::Event` wire frames directly from SQLite rows.
+    pub fn history_page_wire(
+        &self,
+        session_uid: &str,
+        before_seq: u64,
+        limit: u32,
+    ) -> Result<HistoryWirePage> {
+        let mut conn = self.read();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        if !session_exists_in(&tx, session_uid)? {
+            return Ok(HistoryWirePage::Removed);
+        }
+        let events = events_before_wire_in(&tx, session_uid, before_seq, limit)?;
+        Ok(HistoryWirePage::Events(events))
     }
 
     /// A run's facts, rebuilt as the live path keeps them: every event that can decide one, oldest
@@ -2889,6 +2987,7 @@ impl Store {
     /// `events`, then what it tells the run's row (`notes`). `None`, with nothing
     /// written, when the cursor does not move, and then the caller must not acknowledge
     /// `seq` (H3); otherwise the events newly stored, which a replay leaves empty.
+    #[cfg(test)]
     pub fn append_host_message(
         &self,
         session_uid: &str,
@@ -2954,6 +3053,227 @@ impl Store {
                     protocol::time::now_rfc3339()
                 ],
             )?;
+        }
+        tx.commit()?;
+        Ok(Some(filed))
+    }
+
+    /// Single-serialization twin of [`Store::append_host_message`], reusing
+    /// pre-serialized payload JSON and moving `PendingEvent` fields into the
+    /// filed events without cloning.
+    pub fn append_host_message_prepared(
+        &self,
+        session_uid: &str,
+        host: &ProcessIdentity,
+        seq: u64,
+        events: Vec<PreparedEvent>,
+        notes: &RunNotes,
+    ) -> Result<Option<Vec<FiledEvent>>> {
+        let seq = i64::try_from(seq).context("a host sequence number past i64")?;
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let moved = tx
+            .prepare_cached(
+                "UPDATE run_hosts SET cursor = ?5
+                  WHERE session_uid = ?1 AND host_pid = ?2
+                    AND host_start_sec = ?3 AND host_start_usec = ?4 AND cursor < ?5",
+            )?
+            .execute(params![
+                session_uid,
+                host.pid,
+                host.birth.start_sec,
+                host.birth.start_usec,
+                seq
+            ])?;
+        if moved != 1 {
+            return Ok(None);
+        }
+        let mut filed = Vec::with_capacity(events.len());
+        for prepared in events {
+            if let Some(event) = append_prepared_in_tx(&tx, prepared)? {
+                filed.push(event);
+            }
+        }
+        // A hosted run, Claude's or Antigravity's, has its row in `sessions`.
+        let (table, _) = session_tables_for(&AgentKind::Claude);
+        if let Some(id) = &notes.session_id {
+            tx.execute(
+                &format!(
+                    "UPDATE {table} SET claude_session_id = ?2
+                      WHERE session_uid = ?1 AND claude_session_id IS NOT ?2"
+                ),
+                params![session_uid, id],
+            )?;
+        }
+        if let Some(cwd) = &notes.cwd {
+            tx.execute(
+                &format!("UPDATE {table} SET cwd = ?2 WHERE session_uid = ?1 AND cwd != ?2"),
+                params![session_uid, cwd],
+            )?;
+        }
+        if let Some(names) = &notes.screen_only {
+            tx.execute(
+                "UPDATE run_hosts SET screen_only = ?2 WHERE session_uid = ?1",
+                params![session_uid, serde_json::to_string(names)?],
+            )?;
+        }
+        if let Some(commands) = &notes.commands {
+            tx.execute(
+                "UPDATE run_hosts SET commands = ?2, commands_at = ?3 WHERE session_uid = ?1",
+                params![
+                    session_uid,
+                    serde_json::to_string(commands)?,
+                    protocol::time::now_rfc3339()
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(Some(filed))
+    }
+
+    /// File a contiguous strictly-increasing burst of plain SDK messages
+    /// (`first_seq..=last_seq`) from `host` in one `BEGIN IMMEDIATE` transaction.
+    ///
+    /// Enforces `cursor < first_seq` before advancing `cursor = last_seq`,
+    /// checks `all_sessions` and `MAX(seq)` once for the run, and hoists
+    /// prepared dedup/insert statements across all events in the burst.
+    /// Returns `Ok(None)` without writing when `cursor >= first_seq` or `host`
+    /// no longer owns the run.
+    pub fn append_host_message_batch(
+        &self,
+        session_uid: &str,
+        host: &ProcessIdentity,
+        first_seq: u64,
+        last_seq: u64,
+        events: Vec<PreparedEvent>,
+    ) -> Result<Option<Vec<FiledEvent>>> {
+        anyhow::ensure!(
+            !session_uid.is_empty(),
+            "refusing to append a host batch with no session_uid"
+        );
+        anyhow::ensure!(
+            first_seq <= last_seq,
+            "host batch sequences out of order ({first_seq} > {last_seq})"
+        );
+        for prepared in &events {
+            anyhow::ensure!(
+                prepared.pending.session_uid == session_uid,
+                "host batch event session_uid mismatch ({} != {session_uid})",
+                prepared.pending.session_uid
+            );
+        }
+        let first_seq = i64::try_from(first_seq).context("a host sequence number past i64")?;
+        let last_seq = i64::try_from(last_seq).context("a host sequence number past i64")?;
+
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let moved = tx
+            .prepare_cached(
+                "UPDATE run_hosts SET cursor = ?6
+                  WHERE session_uid = ?1 AND host_pid = ?2
+                    AND host_start_sec = ?3 AND host_start_usec = ?4 AND cursor < ?5",
+            )?
+            .execute(params![
+                session_uid,
+                host.pid,
+                host.birth.start_sec,
+                host.birth.start_usec,
+                first_seq,
+                last_seq
+            ])?;
+        if moved != 1 {
+            return Ok(None);
+        }
+
+        if events.is_empty() {
+            tx.commit()?;
+            return Ok(Some(Vec::new()));
+        }
+
+        let known: bool = tx
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM all_sessions WHERE session_uid = ?1)")?
+            .query_row(params![session_uid], |row| row.get(0))?;
+        if !known {
+            tx.commit()?;
+            return Ok(Some(Vec::new()));
+        }
+
+        let mut next_seq: i64 = tx
+            .prepare_cached("SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_uid = ?1")?
+            .query_row(params![session_uid], |row| row.get(0))?;
+
+        let mut filed = Vec::with_capacity(events.len());
+        {
+            let mut dedup_stmt = tx.prepare_cached(
+                "SELECT seq FROM events
+                  WHERE session_uid = ?1 AND source = ?2 AND source_event_id = ?3",
+            )?;
+            let mut insert_stmt = tx.prepare_cached(
+                "INSERT INTO events(session_uid, session_id, seq, ts, kind, payload, source,
+                                    source_event_id, turn_id, item_id)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?;
+
+            for PreparedEvent {
+                pending,
+                payload_json,
+            } in events
+            {
+                if let Some(source_event_id) = &pending.source_event_id {
+                    let existing: Option<i64> = dedup_stmt
+                        .query_row(
+                            params![session_uid, pending.source.as_str(), source_event_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if existing.is_some() {
+                        continue;
+                    }
+                }
+                insert_stmt.execute(params![
+                    pending.session_uid,
+                    pending.session_id,
+                    next_seq,
+                    pending.ts,
+                    pending.kind.as_str(),
+                    payload_json,
+                    pending.source.as_str(),
+                    pending.source_event_id,
+                    pending.turn_id,
+                    pending.item_id,
+                ])?;
+                if let Some(title) = run_title(&pending) {
+                    tx.prepare_cached(
+                        "INSERT OR IGNORE INTO run_titles(session_uid, title) VALUES(?1, ?2)",
+                    )?
+                    .execute(params![pending.session_uid, title])?;
+                }
+                if pending.kind == EventKind::Notification
+                    && pending.payload["notification_type"] == protocol::event::notice::ARCHIVED
+                {
+                    tx.prepare_cached(
+                        "INSERT OR IGNORE INTO archived_runs(session_uid) VALUES(?1)",
+                    )?
+                    .execute(params![pending.session_uid])?;
+                }
+                let seq = next_seq as u64;
+                next_seq += 1;
+                filed.push(FiledEvent {
+                    event: Event {
+                        seq,
+                        session_uid: pending.session_uid,
+                        session_id: pending.session_id,
+                        ts: pending.ts,
+                        kind: pending.kind,
+                        payload: pending.payload,
+                        source: pending.source,
+                        source_event_id: pending.source_event_id,
+                        turn_id: pending.turn_id,
+                        item_id: pending.item_id,
+                    },
+                    payload_json,
+                });
+            }
         }
         tx.commit()?;
         Ok(Some(filed))
@@ -6921,7 +7241,41 @@ fn events_before_in(
     let rows = stmt.query_map(params![session_uid, before, limit as i64], |row| {
         event_from_row(session_uid, row)
     })?;
-    let mut events = Vec::new();
+    let mut events = Vec::with_capacity((limit as usize).min(1024));
+    for row in rows {
+        events.push(row?);
+    }
+    events.reverse();
+    Ok(events)
+}
+
+fn session_exists_in(conn: &Connection, session_uid: &str) -> Result<bool> {
+    let exists: bool = conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM all_sessions WHERE session_uid = ?1)")?
+        .query_row(params![session_uid], |row| row.get(0))?;
+    Ok(exists)
+}
+
+fn events_before_wire_in(
+    conn: &Connection,
+    session_uid: &str,
+    before_seq: u64,
+    limit: u32,
+) -> Result<Vec<WireEvent>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id
+           FROM events
+          WHERE session_uid = ?1 AND seq < ?2
+          ORDER BY seq DESC
+          LIMIT ?3",
+    )?;
+    // Clamped, because SQLite integers are signed and a mark past `i64::MAX`
+    // is still past the tail rather than below the head.
+    let before = i64::try_from(before_seq).unwrap_or(i64::MAX);
+    let rows = stmt.query_map(params![session_uid, before, limit as i64], |row| {
+        wire_event_from_row(session_uid, row)
+    })?;
+    let mut events = Vec::with_capacity((limit as usize).min(1024));
     for row in rows {
         events.push(row?);
     }
@@ -8964,6 +9318,96 @@ fn append_in_tx(tx: &rusqlite::Transaction<'_>, pending: &PendingEvent) -> Resul
     }))
 }
 
+fn append_prepared_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    prepared: PreparedEvent,
+) -> Result<Option<FiledEvent>> {
+    let PreparedEvent {
+        pending,
+        payload_json,
+    } = prepared;
+    anyhow::ensure!(
+        !pending.session_uid.is_empty(),
+        "refusing to append an event with no session_uid ({} {:?})",
+        pending.session_id,
+        pending.kind.as_str()
+    );
+    let known: bool = tx
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM all_sessions WHERE session_uid = ?1)")?
+        .query_row(params![pending.session_uid], |row| row.get(0))?;
+    if !known {
+        return Ok(None);
+    }
+
+    if let Some(source_event_id) = &pending.source_event_id {
+        let existing: Option<i64> = tx
+            .prepare_cached(
+                "SELECT seq FROM events
+                  WHERE session_uid = ?1 AND source = ?2 AND source_event_id = ?3",
+            )?
+            .query_row(
+                params![
+                    pending.session_uid,
+                    pending.source.as_str(),
+                    source_event_id
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            return Ok(None);
+        }
+    }
+
+    let next: i64 = tx
+        .prepare_cached("SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_uid = ?1")?
+        .query_row(params![pending.session_uid], |row| row.get(0))?;
+
+    tx.prepare_cached(
+        "INSERT INTO events(session_uid, session_id, seq, ts, kind, payload, source,
+                            source_event_id, turn_id, item_id)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    )?
+    .execute(params![
+        pending.session_uid,
+        pending.session_id,
+        next,
+        pending.ts,
+        pending.kind.as_str(),
+        payload_json,
+        pending.source.as_str(),
+        pending.source_event_id,
+        pending.turn_id,
+        pending.item_id,
+    ])?;
+    if let Some(title) = run_title(&pending) {
+        tx.prepare_cached("INSERT OR IGNORE INTO run_titles(session_uid, title) VALUES(?1, ?2)")?
+            .execute(params![pending.session_uid, title])?;
+    }
+    if pending.kind == EventKind::Notification
+        && pending.payload["notification_type"] == protocol::event::notice::ARCHIVED
+    {
+        tx.prepare_cached("INSERT OR IGNORE INTO archived_runs(session_uid) VALUES(?1)")?
+            .execute(params![pending.session_uid])?;
+    }
+
+    Ok(Some(FiledEvent {
+        event: Event {
+            seq: next as u64,
+            session_uid: pending.session_uid,
+            session_id: pending.session_id,
+            ts: pending.ts,
+            kind: pending.kind,
+            payload: pending.payload,
+            source: pending.source,
+            source_event_id: pending.source_event_id,
+            turn_id: pending.turn_id,
+            item_id: pending.item_id,
+        },
+        payload_json,
+    }))
+}
+
 /// The task id [`file_unknown_tasks`] files: no task claude names.
 pub(crate) const UNKNOWN_TASK: &str = "unknown";
 
@@ -9192,6 +9636,305 @@ fn event_from_row(session_uid: &str, row: &rusqlite::Row<'_>) -> rusqlite::Resul
         turn_id: row.get(7)?,
         item_id: row.get(8)?,
     })
+}
+
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            0x08 => "\\b",
+            0x0c => "\\f",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0x00..=0x1f => {
+                out.push_str(&s[start..i]);
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let seq = [
+                    b'\\',
+                    b'u',
+                    b'0',
+                    b'0',
+                    HEX[(b >> 4) as usize],
+                    HEX[(b & 0x0f) as usize],
+                ];
+                out.push_str(std::str::from_utf8(&seq).unwrap());
+                start = i + 1;
+                continue;
+            }
+            _ => continue,
+        };
+        out.push_str(&s[start..i]);
+        out.push_str(esc);
+        start = i + 1;
+    }
+    out.push_str(&s[start..]);
+    out.push('"');
+}
+
+fn push_u64(out: &mut String, mut n: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
+}
+
+/// Fast-path pre-screen so `serde::de::IgnoredAny` matches `serde_json::Value`
+/// decoding on edge cases that `IgnoredAny` does not reject (lone UTF-16
+/// surrogates, nesting at or past `serde_json`'s 128-frame recursion limit, and
+/// numbers or exponents that can overflow `f64`), as well as leading/trailing
+/// whitespace.
+fn payload_fast_safe(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.is_empty()
+        || bytes[0].is_ascii_whitespace()
+        || bytes[bytes.len() - 1].is_ascii_whitespace()
+    {
+        return false;
+    }
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut depth: u16 = 0;
+    let mut num_digits: usize = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                if b == b'u' && i + 4 < bytes.len() {
+                    let h0 = bytes[i + 1];
+                    let h1 = bytes[i + 2];
+                    if matches!(h0, b'd' | b'D')
+                        && matches!(h1, b'8' | b'9' | b'a'..=b'f' | b'A'..=b'F')
+                    {
+                        return false;
+                    }
+                }
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else {
+            if b.is_ascii_digit() {
+                // Any JSON number with <= 200 integer digits and a <= 2-digit
+                // exponent is < 10^299 < f64::MAX (~1.797e308), so `IgnoredAny`
+                // cannot miss `NumberOutOfRange`.
+                num_digits += 1;
+                if num_digits > 200 {
+                    return false;
+                }
+                i += 1;
+                continue;
+            }
+            num_digits = 0;
+            match b {
+                b'"' => in_str = true,
+                b'{' | b'[' => {
+                    depth += 1;
+                    // `serde_json` decrements `remaining_depth` (128) before
+                    // testing `== 0`, so exact depth 128 already fails `Value`.
+                    if depth >= 128 {
+                        return false;
+                    }
+                }
+                b'}' | b']' => depth = depth.saturating_sub(1),
+                b'e' | b'E' => {
+                    let mut j = i + 1;
+                    if j < bytes.len() && matches!(bytes[j], b'+' | b'-') {
+                        j += 1;
+                    }
+                    let mut digits = 0usize;
+                    while j < bytes.len() && bytes[j].is_ascii_digit() {
+                        digits += 1;
+                        j += 1;
+                    }
+                    if digits >= 3 {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+fn validate_payload_json(raw: &str) -> std::borrow::Cow<'_, str> {
+    if payload_fast_safe(raw) && serde_json::from_str::<serde::de::IgnoredAny>(raw).is_ok() {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(val) => {
+            std::borrow::Cow::Owned(serde_json::to_string(&val).unwrap_or_else(|_| "null".into()))
+        }
+        Err(_) => std::borrow::Cow::Borrowed("null"),
+    }
+}
+
+/// Encode one `ServerMessage::Event` frame directly from pre-validated JSON payload
+/// text without constructing a `serde_json::Value` DOM, applying the exact same
+/// `max_frame_bytes` placeholder and `message_too_large` fallback as `ws_server::send`.
+///
+/// Returns `(wire_json, Some(original_frame_bytes))` when truncated, or
+/// `(wire_json, None)` when it fit within `max_frame_bytes`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_event_wire_frame(
+    seq: u64,
+    session_uid: &str,
+    session_id: &str,
+    ts: &str,
+    kind: &str,
+    payload_json: &str,
+    source: &str,
+    source_event_id: Option<&str>,
+    turn_id: Option<&str>,
+    item_id: Option<&str>,
+    max_frame_bytes: usize,
+) -> (String, Option<usize>) {
+    const TRUNC_HEAD: &str = r#"{"_codeconnect_truncated":true,"_original_bytes":"#;
+    const TRUNC_TAIL: &str = r#","reason":"this event was larger than one WebSocket frame; its payload was dropped so the connection could continue"}"#;
+    const TOO_LARGE_ERR: &str = r#"{"type":"error","code":"message_too_large","message":"a reply exceeded the frame limit and was not sent"}"#;
+
+    let write_prefix = |out: &mut String| {
+        out.push_str(r#"{"type":"event","event":{"seq":"#);
+        push_u64(out, seq);
+        out.push_str(r#","session_uid":"#);
+        push_json_str(out, session_uid);
+        out.push_str(r#","session_id":"#);
+        push_json_str(out, session_id);
+        out.push_str(r#","ts":"#);
+        push_json_str(out, ts);
+        out.push_str(r#","kind":"#);
+        push_json_str(out, kind);
+        out.push_str(r#","payload":"#);
+    };
+    let write_suffix = |out: &mut String| {
+        out.push_str(r#","source":""#);
+        out.push_str(source);
+        out.push('"');
+        if let Some(id) = source_event_id {
+            out.push_str(r#","source_event_id":"#);
+            push_json_str(out, id);
+        }
+        if let Some(id) = turn_id {
+            out.push_str(r#","turn_id":"#);
+            push_json_str(out, id);
+        }
+        if let Some(id) = item_id {
+            out.push_str(r#","item_id":"#);
+            push_json_str(out, id);
+        }
+        out.push_str("}}");
+    };
+
+    let opt_len = source_event_id.map_or(0, |s| s.len() + 20)
+        + turn_id.map_or(0, |s| s.len() + 12)
+        + item_id.map_or(0, |s| s.len() + 12);
+    let est_len = 140
+        + session_uid.len()
+        + session_id.len()
+        + ts.len()
+        + kind.len()
+        + source.len()
+        + opt_len
+        + payload_json.len();
+
+    // Fast path: clearly fits in one frame — allocate once, zero prefix/suffix buffers.
+    if est_len.saturating_add(128) <= max_frame_bytes {
+        let mut out = String::with_capacity(est_len);
+        write_prefix(&mut out);
+        out.push_str(payload_json);
+        write_suffix(&mut out);
+        if out.len() <= max_frame_bytes {
+            return (out, None);
+        }
+    }
+
+    // Boundary / oversized path: compute exact original frame byte length without
+    // allocating a >1 MiB String for huge payloads.
+    let mut prefix =
+        String::with_capacity(110 + session_uid.len() + session_id.len() + ts.len() + kind.len());
+    write_prefix(&mut prefix);
+    let mut suffix = String::with_capacity(32 + source.len() + opt_len);
+    write_suffix(&mut suffix);
+    let original_bytes = prefix.len() + payload_json.len() + suffix.len();
+    if original_bytes <= max_frame_bytes {
+        let mut out = String::with_capacity(original_bytes);
+        out.push_str(&prefix);
+        out.push_str(payload_json);
+        out.push_str(&suffix);
+        return (out, None);
+    }
+
+    let mut placeholder = String::with_capacity(
+        prefix.len() + TRUNC_HEAD.len() + 20 + TRUNC_TAIL.len() + suffix.len(),
+    );
+    placeholder.push_str(&prefix);
+    placeholder.push_str(TRUNC_HEAD);
+    push_u64(&mut placeholder, original_bytes as u64);
+    placeholder.push_str(TRUNC_TAIL);
+    placeholder.push_str(&suffix);
+    if placeholder.len() > max_frame_bytes {
+        return (TOO_LARGE_ERR.to_string(), Some(original_bytes));
+    }
+    (placeholder, Some(original_bytes))
+}
+
+fn opt_row_str<'a>(row: &'a rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<Option<&'a str>> {
+    match row.get_ref(idx)? {
+        rusqlite::types::ValueRef::Null => Ok(None),
+        other => other.as_str().map(Some).map_err(Into::into),
+    }
+}
+
+/// Zero-DOM wire projection of one `events` row selected as
+/// `seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id`.
+fn wire_event_from_row(session_uid: &str, row: &rusqlite::Row<'_>) -> rusqlite::Result<WireEvent> {
+    let seq = row.get::<_, i64>(0)? as u64;
+    let session_id = row.get_ref(1)?.as_str()?;
+    let ts = row.get_ref(2)?.as_str()?;
+    let kind = row.get_ref(3)?.as_str()?;
+    let payload_raw = row.get_ref(4)?.as_str()?;
+    let source = parse_source(row.get_ref(5)?.as_str()?).as_str();
+    let source_event_id = opt_row_str(row, 6)?;
+    let turn_id = opt_row_str(row, 7)?;
+    let item_id = opt_row_str(row, 8)?;
+    let payload_json = validate_payload_json(payload_raw);
+    let (frame, oversized) = encode_event_wire_frame(
+        seq,
+        session_uid,
+        session_id,
+        ts,
+        kind,
+        &payload_json,
+        source,
+        source_event_id,
+        turn_id,
+        item_id,
+        protocol::ws::MAX_CLIENT_MESSAGE_BYTES,
+    );
+    if let Some(bytes) = oversized {
+        crate::log_warn!(
+            "ws: an outbound message of {bytes} bytes exceeds the {}-byte frame limit; \
+             sending a placeholder instead of failing the connection",
+            protocol::ws::MAX_CLIENT_MESSAGE_BYTES
+        );
+    }
+    Ok(WireEvent { seq, frame })
 }
 
 /// Minimal event projection for [`protocol::facts::SessionFacts::observe`], which
@@ -16955,5 +17698,291 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(ver, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn wire_replay_and_history_match_dom_encoding_and_handle_edge_cases() {
+        let db = TempDb::unique("wire-replay-parity");
+        let store = Store::open(db.path()).unwrap();
+        let uid = "01K1WIREPARITY000000000001";
+        let row = SessionRow {
+            session_uid: uid.into(),
+            session_id: "named\"session\\id\n1".into(),
+            cwd: "/tmp/wire".into(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Live,
+            created_at: "2026-11-28T00:00:00.000Z".into(),
+            updated_at: "2026-11-28T00:00:00.000Z".into(),
+            agent: AgentKind::Claude,
+            codex_thread_id: None,
+        };
+        store
+            .begin_run(&row, "req-wire-1", Some("{}"), None)
+            .unwrap();
+
+        // Insert diverse edge-case rows directly so we cover malformed JSON,
+        // lone UTF-16 surrogates, huge exponents, deep nesting, whitespace,
+        // unrecognized source, Some("") vs None optional fields, and control chars.
+        type WireCase<'a> = (
+            i64,
+            &'a str,
+            &'a str,
+            &'a str,
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+        );
+        let deep_nested = format!("{}{}", "[".repeat(140), "]".repeat(140));
+        let exact_128 = format!("{}{}", "[".repeat(128), "]".repeat(128));
+        let exact_127 = format!("{}{}", "[".repeat(127), "]".repeat(127));
+        let huge_int = format!(r#"{{"big":{}}}"#, "9".repeat(309));
+        let huge_neg_int = format!(r#"{{"big":-{}}}"#, "9".repeat(309));
+        let huge_int_exp = format!(r#"{{"big":{}e99}}"#, "9".repeat(210));
+        let cases: Vec<WireCase<'_>> = vec![
+            (
+                1,
+                "agent_message",
+                r#"{"text":"hello \u001b[31mworld\u001b[0m"}"#,
+                "sdk",
+                Some("ev-1"),
+                Some("t-1"),
+                Some("i-1"),
+            ),
+            (
+                2,
+                "custom\"kind\\with\n\x01\tctrl",
+                r#"{"a":1,"b":[true,null,"ok"]}"#,
+                "future_source_from_v99",
+                Some(""),
+                None,
+                Some(""),
+            ),
+            (3, "agent_message", "", "daemon", None, None, None),
+            (4, "agent_message", "{not json", "sdk", None, None, None),
+            (5, "agent_message", "{} trailing", "sdk", None, None, None),
+            (
+                6,
+                "agent_message",
+                r#"{"bad":"\uD800"}"#,
+                "sdk",
+                None,
+                None,
+                None,
+            ),
+            (
+                7,
+                "agent_message",
+                r#"{"big":1e9999}"#,
+                "sdk",
+                None,
+                None,
+                None,
+            ),
+            (8, "agent_message", &deep_nested, "sdk", None, None, None),
+            (
+                9,
+                "agent_message",
+                "  {\"spaced\": 1}  ",
+                "hook",
+                None,
+                Some("turn-9"),
+                None,
+            ),
+            (10, "agent_message", &exact_128, "sdk", None, None, None),
+            (11, "agent_message", &exact_127, "sdk", None, None, None),
+            (12, "agent_message", &huge_int, "sdk", None, None, None),
+            (13, "agent_message", &huge_neg_int, "sdk", None, None, None),
+            (14, "agent_message", &huge_int_exp, "sdk", None, None, None),
+        ];
+        {
+            let conn = store.write();
+            for (seq, kind, payload, source, seid, tid, iid) in &cases {
+                conn.execute(
+                    "INSERT INTO events(session_uid, session_id, seq, ts, kind, payload, source, source_event_id, turn_id, item_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        uid,
+                        row.session_id,
+                        seq,
+                        "2026-11-28T00:00:00.000Z",
+                        kind,
+                        payload,
+                        source,
+                        seid,
+                        tid,
+                        iid
+                    ],
+                )
+                .unwrap();
+            }
+        }
+
+        let dom_after = store.events_after(uid, 0, 50).unwrap();
+        let wire_after = store.events_after_wire(uid, 0, 50).unwrap();
+        assert_eq!(dom_after.len(), cases.len());
+        assert_eq!(wire_after.len(), cases.len());
+        for (dom, wire) in dom_after.iter().zip(&wire_after) {
+            assert_eq!(dom.seq, wire.seq);
+            let expected =
+                serde_json::to_string(&protocol::ws::ServerMessage::Event { event: dom.clone() })
+                    .unwrap();
+            assert_eq!(wire.frame, expected, "wire mismatch at seq {}", dom.seq);
+        }
+
+        // Verify history_page_wire with u64::MAX clamping and exact parity.
+        let HistoryWirePage::Events(hist_wire) =
+            store.history_page_wire(uid, u64::MAX, 50).unwrap()
+        else {
+            panic!("expected history wire events");
+        };
+        assert_eq!(hist_wire.len(), wire_after.len());
+        for (a, b) in wire_after.iter().zip(&hist_wire) {
+            assert_eq!(a.seq, b.seq);
+            assert_eq!(a.frame, b.frame);
+        }
+        assert!(store
+            .events_after_wire(uid, u64::MAX, 50)
+            .unwrap()
+            .is_empty());
+
+        // Oversized payload > MAX_CLIENT_MESSAGE_BYTES must emit exact placeholder
+        // with _original_bytes equal to full frame byte length.
+        let big_payload = format!(
+            r#"{{"text":"{}"}}"#,
+            "x".repeat(protocol::ws::MAX_CLIENT_MESSAGE_BYTES + 2048)
+        );
+        let (trunc_frame, oversized) = encode_event_wire_frame(
+            42,
+            uid,
+            "s-big",
+            "2026-11-28T00:00:00.000Z",
+            "tool_result",
+            &big_payload,
+            "sdk",
+            Some("ev-big"),
+            None,
+            Some("item-big"),
+            protocol::ws::MAX_CLIENT_MESSAGE_BYTES,
+        );
+        let orig_bytes = oversized.expect("must report oversized byte length");
+        assert!(orig_bytes > protocol::ws::MAX_CLIENT_MESSAGE_BYTES);
+        assert!(trunc_frame.len() <= protocol::ws::MAX_CLIENT_MESSAGE_BYTES);
+        let parsed: serde_json::Value = serde_json::from_str(&trunc_frame).unwrap();
+        assert_eq!(parsed["type"], "event");
+        assert_eq!(parsed["event"]["seq"], 42);
+        assert_eq!(parsed["event"]["payload"]["_codeconnect_truncated"], true);
+        assert_eq!(parsed["event"]["payload"]["_original_bytes"], orig_bytes);
+
+        // Oversized identity field exceeding max_frame_bytes must fall back to message_too_large.
+        let huge_id = "z".repeat(protocol::ws::MAX_CLIENT_MESSAGE_BYTES + 100);
+        let (err_frame, err_oversized) = encode_event_wire_frame(
+            43,
+            uid,
+            &huge_id,
+            "2026-11-28T00:00:00.000Z",
+            "agent_message",
+            "{}",
+            "sdk",
+            None,
+            None,
+            None,
+            protocol::ws::MAX_CLIENT_MESSAGE_BYTES,
+        );
+        assert!(err_oversized.is_some());
+        let err_json: serde_json::Value = serde_json::from_str(&err_frame).unwrap();
+        assert_eq!(err_json["type"], "error");
+        assert_eq!(err_json["code"], "message_too_large");
+    }
+
+    #[test]
+    fn append_host_message_batch_cursor_dedup_and_orphan_invariants() {
+        let db = TempDb::unique("host-batch-invariants");
+        let store = Store::open(db.path()).unwrap();
+        let uid = "01K1HOSTBATCH0000000000001";
+        let host = protocol::proc_identity::ProcessIdentity {
+            pid: 4242,
+            birth: protocol::proc_identity::BirthIdentity {
+                start_sec: 1700000000,
+                start_usec: 123,
+            },
+        };
+        let row = SessionRow {
+            session_uid: uid.into(),
+            session_id: uid.into(),
+            cwd: "/tmp/batch".into(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Live,
+            created_at: "2026-11-28T00:00:00.000Z".into(),
+            updated_at: "2026-11-28T00:00:00.000Z".into(),
+            agent: AgentKind::Claude,
+            codex_thread_id: None,
+        };
+        store.begin_run(&row, "req-b1", Some("{}"), None).unwrap();
+        store.record_host(uid, &host, None).unwrap();
+
+        let mk_ev = |id: &str, text: &str| {
+            let payload = serde_json::json!({ "text": text });
+            let payload_json = payload.to_string();
+            PreparedEvent {
+                pending: PendingEvent {
+                    session_uid: uid.into(),
+                    session_id: uid.into(),
+                    ts: "2026-11-28T00:00:00.000Z".into(),
+                    kind: EventKind::AgentMessage,
+                    payload,
+                    source: Source::Sdk,
+                    source_event_id: Some(id.into()),
+                    turn_id: Some("t1".into()),
+                    item_id: None,
+                },
+                payload_json,
+            }
+        };
+
+        // 1. Batch with intra-batch duplicate source_event_id skips dup without burning a seq.
+        let filed = store
+            .append_host_message_batch(
+                uid,
+                &host,
+                1,
+                3,
+                vec![mk_ev("e1", "a"), mk_ev("e1", "dup"), mk_ev("e2", "b")],
+            )
+            .unwrap()
+            .expect("cursor moves 0 -> 3");
+        assert_eq!(filed.len(), 2);
+        assert_eq!(filed[0].event.seq, 1);
+        assert_eq!(filed[1].event.seq, 2);
+        assert_eq!(store.max_seq(uid).unwrap(), 2);
+        assert_eq!(store.count_events(uid).unwrap(), 2);
+
+        // 2. cursor < first_seq MUST be enforced even when cursor < last_seq (cursor == 3, first == 3, last == 5).
+        let rejected = store
+            .append_host_message_batch(uid, &host, 3, 5, vec![mk_ev("e3", "c")])
+            .unwrap();
+        assert!(rejected.is_none(), "cursor == first_seq must be rejected");
+        assert_eq!(store.max_seq(uid).unwrap(), 2);
+
+        // 3. Invalid order or mismatched session_uid returns Err without mutating cursor.
+        assert!(store
+            .append_host_message_batch(uid, &host, 6, 4, vec![])
+            .is_err());
+        let mut bad_ev = mk_ev("e4", "d");
+        bad_ev.pending.session_uid = "01K1OTHER00000000000000000".into();
+        assert!(store
+            .append_host_message_batch(uid, &host, 4, 5, vec![bad_ev])
+            .is_err());
+
+        // 4. Deleted session (run_hosts row still present, session row gone) advances cursor and files 0 events.
+        store
+            .write()
+            .execute("DELETE FROM sessions WHERE session_uid = ?1", params![uid])
+            .unwrap();
+        let after_del = store
+            .append_host_message_batch(uid, &host, 4, 5, vec![mk_ev("e5", "after-del")])
+            .unwrap();
+        assert_eq!(after_del.map(|v| v.len()), Some(0));
     }
 }

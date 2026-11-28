@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use protocol::event::{Event, EventKind, Source};
 use protocol::peer::PeerRequest;
 use protocol::secret::Redacted;
@@ -448,528 +448,247 @@ where
 
     let auth_deadline = tokio::time::sleep(HANDSHAKE_TIMEOUT);
     tokio::pin!(auth_deadline);
+    let mut client_burst: u8 = 0;
+    let mut live_frames: Vec<String> = Vec::new();
+    let mut live_pending_wms: Vec<(Arc<crate::state::BroadcastEvent>, u64)> = Vec::new();
 
     loop {
-        tokio::select! {
-            incoming = source.next() => {
-                let Some(message) = incoming else { return Ok(()) };
-                let message = message.context("websocket read failed")?;
-                let text = match message {
-                    Message::Text(text) => text,
-                    Message::Binary(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                    Message::Close(_) => return Ok(()),
-                    // tungstenite answers Ping frames itself.
-                    Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
-                };
+        // When a replay or history page is active, read an already-buffered
+        // client frame (ping, approval answer, stop) before queuing another
+        // bulk batch ahead of its reply. Bounded by `client_burst < 4` so a
+        // flooding peer still yields to unbiased `select!` and cannot starve
+        // backlog, history, live delivery, or revocation.
+        let backlog_can_step = backlog.can_step();
+        let backlog_fetching = backlog.fetch_in_flight();
+        let history_can_step = history.can_step();
+        let history_fetching = history.fetch_in_flight();
+        let incoming = if (backlog_can_step || history_can_step) && client_burst < 4 {
+            source.next().now_or_never()
+        } else {
+            None
+        };
+        let incoming = match incoming {
+            Some(ready) => ready,
+            None => tokio::select! {
+                incoming = source.next() => incoming,
 
-                let parsed: ClientMessage = match serde_json::from_str(&text) {
-                    Ok(parsed) => parsed,
-                    Err(err) => {
-                        // Not a phone message: before a phone's hello it may be
-                        // another computer's daemon asking one thing, answered once.
-                        if !authed {
-                            if let Ok(request) = serde_json::from_str::<PeerRequest>(&text) {
-                                let reply = daemon.serve_peer(peer, request).await;
-                                sink.send(Message::Text(serde_json::to_string(&reply)?)).await?;
-                                let _ = sink.close().await;
-                                return Ok(());
-                            }
-                        }
-                        send(&mut sink, &ServerMessage::Error {
-                            code: "bad_request".into(),
-                            message: format!("undecodable message: {err}"),
-                        }).await?;
-                        continue;
-                    }
-                };
+                // One step of a backlog replay, when one is ready to advance:
+                // either flush the next bounded burst of pre-encoded frames or
+                // kick off the next non-blocking store read.
+                //
+                // The future is *ready*, not pending, and that is a decision. A
+                // `yield_now` here would be pending on its first poll and so give
+                // every other arm strict priority, which starves the replay whenever
+                // another arm is ready almost continuously. Both `biased` orders are
+                // wrong for the same pair of reasons. `select!` picks uniformly at
+                // random among the branches that are ready, so an always-ready branch
+                // gets served about every other pass against any one competitor.
+                //
+                // Page reads run on the blocking pool via `in_flight` and resolve
+                // on the dedicated arm below, so the loop stays responsive to pings,
+                // approvals, live events, and revocations while SQLite reads a page.
+                // If a live gap arrives for the session while a read is in flight,
+                // `Backlog::note_live_gap` prevents an empty result from ending the
+                // replay before a fresh post-drop read completes.
+                _ = std::future::ready(()), if backlog_can_step => {
+                    client_burst = 0;
+                    backlog
+                        .step_batch_async_fetch(
+                            &daemon,
+                            &mut sink,
+                            &mut watermarks,
+                            device_id.as_deref(),
+                            REPLAY_FLUSH_BATCH,
+                            REPLAY_FLUSH_MAX_BYTES,
+                            REPLAY_PAGE,
+                        )
+                        .await?;
+                    // Hand the runtime back before the next pass. Most steps park on
+                    // a socket write or a store read and yield of their own accord,
+                    // but one that skips an event a live delivery already carried
+                    // parks on nothing — and a run of those would hold a
+                    // current-thread executor away from every other task on it,
+                    // which is the very starvation this arm exists to prevent.
+                    tokio::task::yield_now().await;
+                    continue;
+                }
 
-                if !authed {
-                    match &parsed {
-                        ClientMessage::Hello {
-                            protocol_version,
-                            token: given,
-                            pairing_code,
-                            client_name,
-                            device_name,
-                            ..
-                        } => {
-                            // Checked *before* the credential, and refused
-                            // rather than warned about. The major version is
-                            // the "can we talk at all" question: a client on a
-                            // different major has, by the definition of the
-                            // number, a different idea of what these messages
-                            // mean — and the previous behaviour was to log a
-                            // warning and then grant full access to the event
-                            // log and the approval path anyway. Doing it first
-                            // also means an incompatible peer never reaches the
-                            // token comparison, so it cannot be used to probe
-                            // credentials.
-                            if *protocol_version != protocol::PROTOCOL_VERSION {
-                                crate::log_warn!(
-                                    "ws: refusing a client speaking protocol {protocol_version}; \
-                                     we speak {}",
-                                    protocol::PROTOCOL_VERSION
-                                );
-                                send(&mut sink, &ServerMessage::Error {
-                                    code: "protocol_mismatch".into(),
-                                    message: protocol::PROTOCOL_MISMATCH.into(),
-                                }).await?;
-                                return Ok(());
-                            }
-                            // Read once for both: whether Tailscale vouches for
-                            // this address, and the `peers` frame a paired device
-                            // is sent after its ack.
-                            let tailnet = daemon.read_tailnet().await;
-                            let vouched = match &tailnet {
-                                Some(tailnet) => tailnet.sender(peer).map(|node| node.id.clone()),
-                                None => Err(protocol::tailnet::Refusal::Unknown),
-                            };
-                            let outcome = daemon
-                                .authenticate(
-                                    &token,
-                                    given.as_deref(),
-                                    pairing_code.as_deref(),
-                                    // The name a new device is listed under: what it calls itself, else
-                                    // the app's name, as before minor 44.
-                                    device_name.as_deref().or(client_name.as_deref()),
-                                    vouched.as_deref().map_err(|refusal| *refusal),
-                                )
-                                .await;
-                            let ack = match outcome {
-                                AuthOutcome::Revoked => {
-                                    crate::log_info!(
-                                        "ws: a revoked device's token tried to connect"
-                                    );
-                                    // Only a holder of that pairing's token reaches this. It
-                                    // is told "revoked", not "unauthorized", so it waits and
-                                    // reconnects when the computer allows it again instead of
-                                    // being sent to pair with a new code. A stranger, lacking
-                                    // the token, still learns nothing.
-                                    send(&mut sink, &ServerMessage::Error {
-                                        code: "revoked".into(),
-                                        message: "this device has been revoked".into(),
-                                    }).await?;
-                                    return Ok(());
-                                }
-                                AuthOutcome::Rejected(reason) => {
-                                    crate::log_warn!("ws: rejected a client ({reason})");
-                                    // One opaque message for every failure: a
-                                    // peer that cannot authenticate learns
-                                    // nothing about *which* credential was wrong.
-                                    send(&mut sink, &ServerMessage::Error {
-                                        code: "unauthorized".into(),
-                                        message: "invalid credentials".into(),
-                                    }).await?;
-                                    return Ok(());
-                                }
-                                outcome => outcome,
-                            };
-                            // A paired device that now names itself differently is listed under its
-                            // new name; one that names nothing keeps the name it has.
-                            if let (AuthOutcome::Device(device), Some(name)) =
-                                (&ack, device_name.as_deref())
-                            {
-                                if let Err(err) = daemon
-                                    .db
-                                    .rename_device(device.device_id.clone(), name.to_string())
-                                    .await
-                                {
-                                    crate::log_error!(
-                                        "could not rename device {}: {err:#}",
-                                        device.device_id
-                                    );
-                                }
-                            }
-                            authed = true;
-                            viewer_node = vouched.as_ref().ok().cloned().or_else(|| match &ack {
-                                AuthOutcome::Device(device) => device.tailnet_node.clone(),
-                                _ => None,
-                            });
-                            device_id = match &ack {
-                                AuthOutcome::Device(device) => Some(device.device_id.clone()),
-                                AuthOutcome::Paired { device_id, .. } => Some(device_id.clone()),
-                                _ => None,
-                            };
-                            answered_on = AnsweredOn::from_client_name(client_name.as_deref());
-                            // A device is listed as the kind its app says it is; a hello naming no app keeps the mark.
-                            if let (Some(device), Some(_)) = (&device_id, &client_name) {
-                                if let Err(err) =
-                                    daemon.db.set_device_kind(device.clone(), answered_on).await
-                                {
-                                    crate::log_error!("could not mark device {device}'s kind: {err:#}");
-                                }
-                            }
-                            crate::log_info!(
-                                "ws: client {:?} connected over {} as {}",
-                                client_name.as_deref().unwrap_or("unnamed"),
-                                if tls_active { "wss" } else { "ws" },
-                                describe(&ack),
-                            );
-                            match hello_ack(&daemon, ack, tls_active, private_transport).await {
-                                Ok(ack) => send(&mut sink, &ack).await?,
-                                // The ack could not be built truthfully — the
-                                // one read it makes failed, and a `None` in its
-                                // place would tell the phone something false
-                                // about its own registration. Close honestly
-                                // rather than hand it that; the phone reconnects
-                                // and a transient fault is gone by the retry.
-                                Err(err) => {
-                                    crate::log_error!("ws: could not build hello_ack: {err:#}");
-                                    send(
-                                        &mut sink,
-                                        &ServerMessage::Error {
-                                            code: "handshake_failed".into(),
-                                            message: "the daemon could not read the state this \
-                                                      handshake must report; reconnect to retry"
-                                                .into(),
-                                        },
-                                    )
-                                    .await?;
-                                    return Ok(());
-                                }
-                            }
-                            if device_id.is_some() {
-                                let frame = peers_frame(&daemon, tailnet.as_ref(), peer, viewer_node.as_deref());
-                                peers_sent = Some(serde_json::to_string(&frame)?);
-                                send(&mut sink, &frame).await?;
-                            }
-                            // The ack carried what a re-read would, so the first
-                            // re-read is a whole period after it.
-                            peers_refresh.reset();
-                        }
-                        _ => {
-                            send(&mut sink, &ServerMessage::Error {
-                                code: "unauthorized".into(),
-                                message: "hello must come first".into(),
-                            }).await?;
+                fetched = backlog.recv_page(), if backlog_fetching => {
+                    client_burst = 0;
+                    backlog.finish_page(fetched, &watermarks)?;
+                    continue;
+                }
+
+                // One bounded batch of an earlier page: kick off a non-blocking
+                // store read, flush a coalesced burst of events, or send `HistoryEnd`.
+                // Ready rather than pending for the replay arm's reason, so a page
+                // competes for each pass with live delivery and the replay instead
+                // of holding them off for its whole length.
+                _ = std::future::ready(()), if history_can_step => {
+                    client_burst = 0;
+                    history
+                        .step_batch_async_fetch(
+                            &daemon,
+                            &mut sink,
+                            HISTORY_FLUSH_BATCH,
+                            HISTORY_FLUSH_MAX_BYTES,
+                        )
+                        .await?;
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+
+                fetched = history.recv_fetch(), if history_fetching => {
+                    client_burst = 0;
+                    history.finish_fetch(fetched);
+                    continue;
+                }
+
+                broadcast = events.recv() => {
+                    client_burst = 0;
+                    if !authed {
+                        if matches!(broadcast, Err(broadcast::error::RecvError::Closed)) {
                             return Ok(());
                         }
-                    }
-                    continue;
-                }
-
-                // Checked before *every* message, not only the mutating ones:
-                // a revoked device must not be able to keep reading the event
-                // log either. `Sessions`, `Subscribe` and `History` fold the
-                // same live `devices` check into their single SQLite read
-                // snapshot inside `handle_message`, so they pay one blocking
-                // hop instead of two without weakening fail-closed revocation.
-                let folds_revocation = matches!(
-                    parsed,
-                    ClientMessage::Sessions
-                        | ClientMessage::Subscribe { .. }
-                        | ClientMessage::History { .. }
-                );
-                if !folds_revocation && revoked(&daemon, device_id.as_deref()).await {
-                    close_revoked(&mut sink, device_id.as_deref()).await?;
-                    return Ok(());
-                }
-
-                // Off the loop: the sample waits half a second for the CPU, and
-                // nothing else on this connection may wait behind it.
-                if matches!(parsed, ClientMessage::GetMachineStats) {
-                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-                    let replies = replies_tx.clone();
-                    tokio::spawn(async move {
-                        let stats = crate::machine::stats(home.as_deref()).await;
-                        let _ = replies.send(ServerMessage::MachineStats {
-                            cpu: stats.cpu,
-                            memory_used: stats.memory_used,
-                            memory_total: stats.memory_total,
-                            disk_used: stats.disk_used,
-                            disk_total: stats.disk_total,
-                            captured_at: protocol::time::now_rfc3339(),
-                        });
-                    });
-                    continue;
-                }
-
-                // A run's shell: a paired device, and only over a transport nothing on the path can read, since what
-                // it carries is a shell's keystrokes and output.
-                if let Some(attachment_id) = terminal_frame(&parsed) {
-                    let Some(device) = device_id.as_deref().filter(|_| private_transport) else {
-                        send(&mut sink, &terminal_closed(attachment_id, protocol::ws::terminal_closed::NOT_AUTHORISED)).await?;
-                        continue;
-                    };
-                    if let Some(reason) = handle_terminal(
-                        &daemon,
-                        device,
-                        parsed,
-                        &mut terminal,
-                        &mut terminal_opening,
-                        &terminal_open_done,
-                    ) {
-                        send(&mut sink, &reason).await?;
-                    }
-                    continue;
-                }
-
-                // Off the loop, for a paired device: git in a large repository takes
-                // seconds, and an approval on this connection must not wait behind it.
-                if let ClientMessage::GetRunGit { session_id } = parsed {
-                    if device_id.is_none() {
-                        send(&mut sink, &ServerMessage::Error {
-                            code: "not_authorised".into(),
-                            message: "only a paired device may read a session's repository".into(),
-                        }).await?;
                         continue;
                     }
-                    let daemon = daemon.clone();
-                    let replies = replies_tx.clone();
-                    tokio::spawn(async move {
-                        // Whatever git, or the registry, could not say is the answer's note,
-                        // so the reply always names the run it answers.
-                        let (git, note) = match daemon.run_git(&session_id).await {
-                            Ok(Ok(git)) => (Some(git), None),
-                            Ok(Err(note)) => (None, Some(note)),
-                            Err(err) => (None, Some(format!("{err}"))),
-                        };
-                        let _ = replies.send(ServerMessage::RunGit { session_id, git, note });
-                    });
-                    continue;
-                }
+                    live_frames.clear();
+                    live_pending_wms.clear();
+                    let mut sent_bytes = 0usize;
+                    let mut drained = 0usize;
+                    let mut deferred_gap: Option<(Arc<crate::state::BroadcastEvent>, u64)> = None;
+                    let mut deferred_lagged: Option<u64> = None;
+                    let mut deferred_closed = false;
 
-                // A run's conflicts with its base: off the loop and for a paired device, as its
-                // repository is; the base's fetch may take seconds.
-                if matches!(parsed, ClientMessage::GetConflicts { .. } | ClientMessage::GetConflict { .. }) {
-                    if device_id.is_none() {
-                        send(&mut sink, &ServerMessage::Error {
-                            code: "not_authorised".into(),
-                            message: "only a paired device may read a session's conflicts".into(),
-                        }).await?;
-                        continue;
-                    }
-                    let daemon = daemon.clone();
-                    let replies = replies_tx.clone();
-                    tokio::spawn(async move {
-                        let reply = match parsed {
-                            ClientMessage::GetConflicts { session_id } => {
-                                conflicts_reply(&daemon, session_id).await
-                            }
-                            ClientMessage::GetConflict { session_id, path, head_oid, base_oid } => {
-                                conflict_reply(&daemon, session_id, path, &head_oid, &base_oid).await
-                            }
-                            _ => return,
-                        };
-                        let _ = replies.send(reply);
-                    });
-                    continue;
-                }
-
-                // Off the loop: a run's diff waits its turn at the folder's git gate, behind a
-                // commit whose hooks may take minutes.
-                if let ClientMessage::GetDiff { session_id, from_base } = parsed {
-                    let daemon = daemon.clone();
-                    let replies = replies_tx.clone();
-                    tokio::spawn(async move {
-                        let _ = replies.send(diff_reply(&daemon, session_id, from_base).await);
-                    });
-                    continue;
-                }
-
-                // An action on a run's repository: off the loop and for a paired device, as
-                // the read is; a commit's hooks may take minutes.
-                if let ClientMessage::GitAction { request_id, session_uid, action } = parsed {
-                    if device_id.is_none() {
-                        send(&mut sink, &ServerMessage::Error {
-                            code: "not_authorised".into(),
-                            message: "only a paired device may act on a session's repository".into(),
-                        }).await?;
-                        continue;
-                    }
-                    let daemon = daemon.clone();
-                    let replies = replies_tx.clone();
-                    tokio::spawn(async move {
-                        let result = daemon.git_action(&session_uid, &request_id, &action).await;
-                        let _ = replies.send(ServerMessage::GitActionResult {
-                            request_id,
-                            session_uid,
-                            result,
-                        });
-                    });
-                    continue;
-                }
-
-                // Starting, the folder and project frames that choose where, and the
-                // folders' answers to "trust this folder?": any paired device, on any
-                // transport the listener admits, with the authority that saying and
-                // answering already carry there.
-                if matches!(
-                    parsed,
-                    ClientMessage::ListProjects
-                        | ClientMessage::GetProjectGit { .. }
-                        | ClientMessage::ListFolder { .. }
-                        | ClientMessage::CreateFolder { .. }
-                        | ClientMessage::StartSession { .. }
-                        | ClientMessage::ListFolderTrust { .. }
-                        | ClientMessage::SetFolderTrust { .. }
-                        | ClientMessage::ForgetFolderTrust { .. }
-                        | ClientMessage::ListAccounts { .. }
-                        | ClientMessage::AddAccount { .. }
-                        | ClientMessage::ActivateAccount { .. }
-                        | ClientMessage::SignInAccount { .. }
-                        | ClientMessage::SignInAgent { .. }
-                        | ClientMessage::SignOutAgent { .. }
-                        | ClientMessage::RemoveAccount { .. }
-                ) {
-                    if device_id.is_none() {
-                        send(&mut sink, &ServerMessage::Error {
-                            code: "not_authorised".into(),
-                            message: "only a paired device may start sessions".into(),
-                        }).await?;
-                        continue;
-                    }
-                    if accounts_pushed.is_none() && matches!(
-                        parsed,
-                        ClientMessage::ListAccounts { .. }
-                            | ClientMessage::AddAccount { .. }
-                            | ClientMessage::ActivateAccount { .. }
-                            | ClientMessage::SignInAccount { .. }
-                            | ClientMessage::SignInAgent { .. }
-                            | ClientMessage::SignOutAgent { .. }
-                            | ClientMessage::RemoveAccount { .. }
-                    ) {
-                        accounts_pushed = Some(daemon.accounts_tx.subscribe());
-                    }
-                    let daemon = daemon.clone();
-                    let replies = replies_tx.clone();
-                    let connection = connection.id;
-                    tokio::spawn(async move {
-                        match parsed {
-                            ClientMessage::ListProjects => {
-                                crate::start_session::list_projects(&daemon, &replies).await
-                            }
-                            parsed => {
-                                let _ = replies
-                                    .send(crate::start_session::answer(&daemon, connection, parsed).await);
-                            }
-                        }
-                    });
-                    continue;
-                }
-
-                if matches!(
-                    handle_message(
-                        &daemon,
-                        &mut sink,
-                        &mut watermarks,
-                        &mut backlog,
-                        &mut history,
-                        device_id.as_deref(),
-                        answered_on,
-                        connection.id,
-                        parsed,
-                    )
-                    .await?,
-                    MessageFlow::CloseRevoked
-                ) {
-                    return Ok(());
-                }
-            }
-
-            // One step of a backlog replay, when one is in progress: the next
-            // event, or the next page from the store.
-            //
-            // The future is *ready*, not pending, and that is a decision. A
-            // `yield_now` here would be pending on its first poll and so give
-            // every other arm strict priority, which starves the replay whenever
-            // another arm is ready almost continuously. Both `biased` orders are
-            // wrong for the same pair of reasons. `select!` picks uniformly at
-            // random among the branches that are ready, so an always-ready branch
-            // gets served about every other pass against any one competitor.
-            //
-            // Every await is in the body, never in the future above, so a step
-            // that has begun always finishes. That is what keeps the store read
-            // strictly ordered against everything the loop has already
-            // processed, which is the whole of the argument that a live event
-            // dropped in favour of a replay cannot be lost (see `Backlog`).
-            _ = std::future::ready(()), if backlog.in_progress() => {
-                backlog.step(&daemon, &mut sink, &mut watermarks, device_id.as_deref()).await?;
-                // Hand the runtime back before the next pass. Most steps park on
-                // a socket write or a store read and yield of their own accord,
-                // but one that skips an event a live delivery already carried
-                // parks on nothing — and a run of those would hold a
-                // current-thread executor away from every other task on it,
-                // which is the very starvation this arm exists to prevent.
-                tokio::task::yield_now().await;
-            }
-
-            // One step of an earlier page: a store read, one event, or the end.
-            // Ready rather than pending for the replay arm's reason, so a page
-            // competes for each pass with live delivery and the replay instead
-            // of holding them off for its whole length.
-            _ = std::future::ready(()), if history.in_progress() => {
-                history.step(&daemon, &mut sink).await?;
-                tokio::task::yield_now().await;
-            }
-
-            broadcast = events.recv() => {
-                match broadcast {
-                    Ok(event) => {
-                        if !authed { continue; }
-                        let Some(watermark) = watermarks.get(&event.session_uid).copied() else {
-                            continue;
-                        };
-                        match live_delivery(event.seq, watermark) {
-                            Live::Deliver => {
-                                let session_uid = event.session_uid.clone();
-                                let seq = event.seq;
-                                send(&mut sink, &ServerMessage::Event { event }).await?;
-                                if let Some(device) = device_id.as_deref() {
-                                    daemon.push_gate.note_delivered(device, &session_uid, seq);
+                    let mut current = Some(broadcast);
+                    while let Some(item) = current.take() {
+                        drained += 1;
+                        match item {
+                            Ok(event) => {
+                                let effective_wm = live_pending_wms
+                                    .iter()
+                                    .find(|(ev, _)| ev.session_uid == event.session_uid)
+                                    .map(|(_, seq)| *seq)
+                                    .or_else(|| watermarks.get(&event.session_uid).copied());
+                                if let Some(watermark) = effective_wm {
+                                    match live_delivery(event.seq, watermark) {
+                                        Live::Deliver => {
+                                            sent_bytes = sent_bytes.saturating_add(event.wire.len());
+                                            live_frames.push(event.wire.clone());
+                                            if let Some((_, seq)) = live_pending_wms
+                                                .iter_mut()
+                                                .find(|(ev, _)| ev.session_uid == event.session_uid)
+                                            {
+                                                *seq = event.seq;
+                                            } else {
+                                                let seq = event.seq;
+                                                live_pending_wms.push((event, seq));
+                                            }
+                                        }
+                                        Live::AlreadySent => {}
+                                        // Announced only when no replay for that session is
+                                        // already pending, and the event itself is not sent
+                                        // either way: the store already has it (`Daemon::ingest`
+                                        // appends inside the publish gate and only then
+                                        // broadcasts) and the replay reads it from there.
+                                        //
+                                        // `gap_marker`'s own doc says what it means — the
+                                        // *daemon* published out of order, as opposed to a slow
+                                        // client — and while that session's backlog is still
+                                        // being paged out, a seq above the successor carries no
+                                        // information about publish order at all: it is the
+                                        // replay not having reached it yet. Emitting the marker
+                                        // there would assert something unknown, and would
+                                        // announce one hole twice when the marker behind it was
+                                        // a real gap.
+                                        //
+                                        // The cost is honest and worth stating: an ordinary
+                                        // `subscribe` also leaves a replay pending with no
+                                        // marker behind it, so this can suppress a *first*
+                                        // diagnostic and not only a duplicate. What it cannot do
+                                        // is hide the bug the marker exists to catch, because
+                                        // that shows up in the steady state — which is every
+                                        // moment no replay is pending.
+                                        Live::Gap => {
+                                            deferred_gap = Some((event, watermark));
+                                            break;
+                                        }
+                                    }
                                 }
-                                watermarks.insert(session_uid, seq);
-                            }
-                            Live::AlreadySent => {}
-                            // Announced only when no replay for that session is
-                            // already pending, and the event itself is not sent
-                            // either way: the store already has it (`Daemon::ingest`
-                            // appends inside the publish gate and only then
-                            // broadcasts) and the replay reads it from there.
-                            //
-                            // `gap_marker`'s own doc says what it means — the
-                            // *daemon* published out of order, as opposed to a slow
-                            // client — and while that session's backlog is still
-                            // being paged out, a seq above the successor carries no
-                            // information about publish order at all: it is the
-                            // replay not having reached it yet. Emitting the marker
-                            // there would assert something unknown, and would
-                            // announce one hole twice when the marker behind it was
-                            // a real gap.
-                            //
-                            // The cost is honest and worth stating: an ordinary
-                            // `subscribe` also leaves a replay pending with no
-                            // marker behind it, so this can suppress a *first*
-                            // diagnostic and not only a duplicate. What it cannot do
-                            // is hide the bug the marker exists to catch, because
-                            // that shows up in the steady state — which is every
-                            // moment no replay is pending.
-                            Live::Gap => {
-                                if !backlog.replaying(&event.session_uid) {
-                                    crate::log_warn!(
-                                        "ws: {} jumped from seq {watermark} to {}; resyncing from the log",
-                                        event.session_uid, event.seq
-                                    );
-                                    send(&mut sink, &ServerMessage::Event {
-                                        event: gap_marker(&event, watermark),
-                                    }).await?;
-                                    backlog.begin(event.session_uid.clone());
+                                if drained < LIVE_FLUSH_BATCH && sent_bytes < LIVE_FLUSH_MAX_BYTES {
+                                    match events.try_recv() {
+                                        Ok(next) => current = Some(Ok(next)),
+                                        Err(broadcast::error::TryRecvError::Lagged(n)) => {
+                                            current = Some(Err(broadcast::error::RecvError::Lagged(n)));
+                                        }
+                                        Err(broadcast::error::TryRecvError::Closed) => {
+                                            current = Some(Err(broadcast::error::RecvError::Closed));
+                                        }
+                                        Err(broadcast::error::TryRecvError::Empty) => {}
+                                    }
                                 }
+                            }
+                            // The marker is unconditional here, unlike the gap's: falling
+                            // off the broadcast ring is a fact about *this connection*
+                            // that happened, whatever else is in flight, so there is
+                            // nothing to infer and nothing to be wrong about.
+                            //
+                            // The loop stays inline while the paging it asks for does
+                            // not, and what bounds it is that it is one indexed
+                            // `get_session` and one marker frame per *subscribed*
+                            // session — a handful, on a connection that follows the
+                            // sessions a phone is looking at. The paging behind it is the
+                            // unbounded part, and that is exactly what is handed off.
+                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                deferred_lagged = Some(skipped);
+                                break;
+                            }
+                            Err(broadcast::error::RecvError::Closed) => {
+                                deferred_closed = true;
+                                break;
                             }
                         }
                     }
-                    // The marker is unconditional here, unlike the gap's: falling
-                    // off the broadcast ring is a fact about *this connection*
-                    // that happened, whatever else is in flight, so there is
-                    // nothing to infer and nothing to be wrong about.
-                    //
-                    // The loop stays inline while the paging it asks for does
-                    // not, and what bounds it is that it is one indexed
-                    // `get_session` and one marker frame per *subscribed*
-                    // session — a handful, on a connection that follows the
-                    // sessions a phone is looking at. The paging behind it is the
-                    // unbounded part, and that is exactly what is handed off.
-                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+
+                    if !live_frames.is_empty() {
+                        feed_and_flush_bounded(&mut sink, live_frames.drain(..)).await?;
+                        for (ev, seq) in live_pending_wms.drain(..) {
+                            if let Some(device) = device_id.as_deref() {
+                                daemon.push_gate.note_delivered(device, &ev.session_uid, seq);
+                            }
+                            if let Some(wm) = watermarks.get_mut(&ev.session_uid) {
+                                *wm = seq;
+                            } else {
+                                watermarks.insert(ev.session_uid.clone(), seq);
+                            }
+                        }
+                    }
+
+                    if let Some((event, watermark)) = deferred_gap {
+                        if !backlog.replaying(&event.session_uid) {
+                            crate::log_warn!(
+                                "ws: {} jumped from seq {watermark} to {}; resyncing from the log",
+                                event.session_uid,
+                                event.seq
+                            );
+                            send(
+                                &mut sink,
+                                &ServerMessage::Event {
+                                    event: gap_marker_fields(
+                                        &event.session_uid,
+                                        &event.session_id,
+                                        event.seq,
+                                        watermark,
+                                    ),
+                                },
+                            )
+                            .await?;
+                            backlog.begin(event.session_uid.clone());
+                        } else {
+                            backlog.note_live_gap(&event.session_uid);
+                        }
+                    }
+                    if let Some(skipped) = deferred_lagged {
                         crate::log_warn!("ws: client lagged {skipped} events; resyncing from the log");
                         let sessions: Vec<String> = watermarks.keys().cloned().collect();
                         for session_uid in sessions {
@@ -981,162 +700,664 @@ where
                                 .flatten()
                                 .map(|row| row.session_id)
                                 .unwrap_or_default();
-                            send(&mut sink, &ServerMessage::Event {
-                                event: resync_marker(&session_uid, &name, skipped),
-                            }).await?;
+                            send(
+                                &mut sink,
+                                &ServerMessage::Event {
+                                    event: resync_marker(&session_uid, &name, skipped),
+                                },
+                            )
+                            .await?;
                             backlog.begin(session_uid);
                         }
                     }
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
-                }
-            }
-
-            // The push half of revocation. Without it, `codeconnect revoke` reached an
-            // idle phone only at the next keepalive — up to 30 seconds during
-            // which a device the operator had just cut off was still receiving
-            // the live event log.
-            withdrawn = revocations.recv() => {
-                match withdrawn {
-                    Ok(revoked_id) => {
-                        if device_id.as_deref() == Some(revoked_id.as_str()) {
-                            crate::log_info!("ws: closing {revoked_id}'s connection; it was just revoked");
-                            // A best-effort courtesy, so the phone can say why it
-                            // was disconnected.
-                            let _ = send(&mut sink, &ServerMessage::Error {
-                                code: "revoked".into(),
-                                message: "this device has been revoked".into(),
-                            }).await;
-                            return Ok(());
-                        }
-                    }
-                    // Lagged off a 64-slot ring means many revocations landed
-                    // at once; re-checking the store is exact and costs one
-                    // indexed lookup.
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        if authed && revoked(&daemon, device_id.as_deref()).await {
-                            return Ok(());
-                        }
-                    }
-                    // Unreachable while this task holds the `Arc<Daemon>` that
-                    // owns the sender. Returning rather than ignoring is what
-                    // keeps it unreachable *safely*: an ignored `Closed` would
-                    // be ready on every poll and spin this select loop hot.
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
-                }
-            }
-
-            pushed = async {
-                match accounts_pushed.as_mut() {
-                    Some(listing) => listing.recv().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                match pushed {
-                    Ok(listing) => send(&mut sink, &listing).await?,
-                    // Those missed are older than the ones still queued, which follow.
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
-                }
-            }
-
-            Some(reply) = replies.recv() => send(&mut sink, &reply).await?,
-
-            Some((attachment_id, opened)) = terminal_opened.recv() => {
-                if terminal_opening.as_deref() != Some(attachment_id.as_str()) {
-                    continue;
-                }
-                terminal_opening = None;
-                match opened {
-                    Ok(opened) => {
-                        send(&mut sink, &ServerMessage::TerminalOpened {
-                            attachment_id,
-                            input_credit: protocol::ws::TERMINAL_INPUT_CREDIT,
-                            max_chunk_bytes: protocol::ws::MAX_TERMINAL_CHUNK_BYTES,
-                            max_outstanding_credit: protocol::ws::TERMINAL_MAX_OUTSTANDING_CREDIT,
-                            folder: opened.folder,
-                            replay_end: opened.replay_end,
-                        }).await?;
-                        terminal = Some(opened.attachment);
-                    }
-                    Err(reason) => send(&mut sink, &terminal_closed(&attachment_id, reason)).await?,
-                }
-            }
-
-            // One step of the shell this connection views: one bounded chunk, a credit, or its close.
-            () = async {
-                match terminal.as_mut() {
-                    Some(attachment) => attachment.ready().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                let Some(attachment) = terminal.as_mut() else { continue };
-                match attachment.next() {
-                    Some(crate::terminal::Step::Output { data, reset, offset }) => {
-                        use base64::Engine as _;
-                        send(&mut sink, &ServerMessage::TerminalOutput {
-                            attachment_id: attachment.id.clone(),
-                            data: base64::engine::general_purpose::STANDARD.encode(data),
-                            reset,
-                            offset,
-                        }).await?;
-                    }
-                    Some(crate::terminal::Step::InputCredit(bytes)) => {
-                        send(&mut sink, &ServerMessage::TerminalCredit {
-                            attachment_id: attachment.id.clone(),
-                            bytes,
-                        }).await?;
-                    }
-                    Some(crate::terminal::Step::Closed(reason)) => {
-                        let closed = terminal_closed(&attachment.id, reason);
-                        terminal = None;
-                        send(&mut sink, &closed).await?;
-                    }
-                    None => {}
-                }
-            }
-
-            _ = peers_refresh.tick(), if device_id.is_some() => {
-                let daemon = Arc::clone(&daemon);
-                let peers_reader = peers_reader.clone();
-                let viewer_node = viewer_node.clone();
-                tokio::spawn(async move {
-                    let tailnet = daemon.read_tailnet().await;
-                    let _ = peers_reader.send(peers_frame(&daemon, tailnet.as_ref(), peer, viewer_node.as_deref()));
-                });
-            }
-
-            Some(frame) = peers_read.recv() => {
-                let json = serde_json::to_string(&frame)?;
-                if peers_sent.as_deref() != Some(json.as_str()) {
-                    send(&mut sink, &frame).await?;
-                    peers_sent = Some(json);
-                }
-            }
-
-            _ = keepalive.tick() => {
-                if authed {
-                    // An idle connection sends nothing, so the per-message check
-                    // above would never fire on it. Revocation has to reach a
-                    // phone that is merely listening, not only one that is
-                    // asking for something.
-                    if revoked(&daemon, device_id.as_deref()).await {
-                        crate::log_warn!(
-                            "ws: closing an idle connection for revoked device {:?}",
-                            device_id.as_deref().unwrap_or("?")
-                        );
+                    if deferred_closed {
                         return Ok(());
                     }
-                    // Bounded like every other write: a peer that cannot even
-                    // accept a ping in the deadline is gone, and saying so
-                    // closes the connection instead of blocking here forever.
-                    write_bounded(&mut sink, Message::Ping(Vec::new())).await.context("keepalive failed")?;
+                    continue;
+                }
+
+                // The push half of revocation. Without it, `codeconnect revoke` reached an
+                // idle phone only at the next keepalive — up to 30 seconds during
+                // which a device the operator had just cut off was still receiving
+                // the live event log.
+                withdrawn = revocations.recv() => {
+                    client_burst = 0;
+                    match withdrawn {
+                        Ok(revoked_id) => {
+                            if device_id.as_deref() == Some(revoked_id.as_str()) {
+                                crate::log_info!("ws: closing {revoked_id}'s connection; it was just revoked");
+                                // A best-effort courtesy, so the phone can say why it
+                                // was disconnected.
+                                let _ = send(&mut sink, &ServerMessage::Error {
+                                    code: "revoked".into(),
+                                    message: "this device has been revoked".into(),
+                                }).await;
+                                return Ok(());
+                            }
+                        }
+                        // Lagged off a 64-slot ring means many revocations landed
+                        // at once; re-checking the store is exact and costs one
+                        // indexed lookup.
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            if authed && revoked(&daemon, device_id.as_deref()).await {
+                                return Ok(());
+                            }
+                        }
+                        // Unreachable while this task holds the `Arc<Daemon>` that
+                        // owns the sender. Returning rather than ignoring is what
+                        // keeps it unreachable *safely*: an ignored `Closed` would
+                        // be ready on every poll and spin this select loop hot.
+                        Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                    }
+                    continue;
+                }
+
+                pushed = async {
+                    match accounts_pushed.as_mut() {
+                        Some(listing) => listing.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    client_burst = 0;
+                    match pushed {
+                        Ok(listing) => send(&mut sink, &listing).await?,
+                        // Those missed are older than the ones still queued, which follow.
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                    }
+                    continue;
+                }
+
+                Some(reply) = replies.recv() => {
+                    client_burst = 0;
+                    send(&mut sink, &reply).await?;
+                    continue;
+                }
+
+                Some((attachment_id, opened)) = terminal_opened.recv() => {
+                    client_burst = 0;
+                    if terminal_opening.as_deref() != Some(attachment_id.as_str()) {
+                        continue;
+                    }
+                    terminal_opening = None;
+                    match opened {
+                        Ok(opened) => {
+                            send(&mut sink, &ServerMessage::TerminalOpened {
+                                attachment_id,
+                                input_credit: protocol::ws::TERMINAL_INPUT_CREDIT,
+                                max_chunk_bytes: protocol::ws::MAX_TERMINAL_CHUNK_BYTES,
+                                max_outstanding_credit: protocol::ws::TERMINAL_MAX_OUTSTANDING_CREDIT,
+                                folder: opened.folder,
+                                replay_end: opened.replay_end,
+                            }).await?;
+                            terminal = Some(opened.attachment);
+                        }
+                        Err(reason) => send(&mut sink, &terminal_closed(&attachment_id, reason)).await?,
+                    }
+                    continue;
+                }
+
+                // One step of the shell this connection views: one bounded chunk, a credit, or its close.
+                () = async {
+                    match terminal.as_mut() {
+                        Some(attachment) => attachment.ready().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    client_burst = 0;
+                    let Some(attachment) = terminal.as_mut() else { continue };
+                    match attachment.next() {
+                        Some(crate::terminal::Step::Output { data, reset, offset }) => {
+                            use base64::Engine as _;
+                            send(&mut sink, &ServerMessage::TerminalOutput {
+                                attachment_id: attachment.id.clone(),
+                                data: base64::engine::general_purpose::STANDARD.encode(data),
+                                reset,
+                                offset,
+                            }).await?;
+                        }
+                        Some(crate::terminal::Step::InputCredit(bytes)) => {
+                            send(&mut sink, &ServerMessage::TerminalCredit {
+                                attachment_id: attachment.id.clone(),
+                                bytes,
+                            }).await?;
+                        }
+                        Some(crate::terminal::Step::Closed(reason)) => {
+                            let closed = terminal_closed(&attachment.id, reason);
+                            terminal = None;
+                            send(&mut sink, &closed).await?;
+                        }
+                        None => {}
+                    }
+                    continue;
+                }
+
+                _ = peers_refresh.tick(), if device_id.is_some() => {
+                    client_burst = 0;
+                    let daemon = Arc::clone(&daemon);
+                    let peers_reader = peers_reader.clone();
+                    let viewer_node = viewer_node.clone();
+                    tokio::spawn(async move {
+                        let tailnet = daemon.read_tailnet().await;
+                        let _ = peers_reader.send(peers_frame(&daemon, tailnet.as_ref(), peer, viewer_node.as_deref()));
+                    });
+                    continue;
+                }
+
+                Some(frame) = peers_read.recv() => {
+                    client_burst = 0;
+                    let json = serde_json::to_string(&frame)?;
+                    if peers_sent.as_deref() != Some(json.as_str()) {
+                        send(&mut sink, &frame).await?;
+                        peers_sent = Some(json);
+                    }
+                    continue;
+                }
+
+                _ = keepalive.tick() => {
+                    client_burst = 0;
+                    if authed {
+                        // An idle connection sends nothing, so the per-message check
+                        // above would never fire on it. Revocation has to reach a
+                        // phone that is merely listening, not only one that is
+                        // asking for something.
+                        if revoked(&daemon, device_id.as_deref()).await {
+                            crate::log_warn!(
+                                "ws: closing an idle connection for revoked device {:?}",
+                                device_id.as_deref().unwrap_or("?")
+                            );
+                            return Ok(());
+                        }
+                        // Bounded like every other write: a peer that cannot even
+                        // accept a ping in the deadline is gone, and saying so
+                        // closes the connection instead of blocking here forever.
+                        write_bounded(&mut sink, Message::Ping(Vec::new())).await.context("keepalive failed")?;
+                    }
+                    continue;
+                }
+
+                () = &mut auth_deadline, if !authed => {
+                    crate::log_warn!("ws: client never authenticated; closing");
+                    return Ok(());
+                }
+            },
+        };
+        client_burst = client_burst.saturating_add(1);
+        let Some(message) = incoming else {
+            return Ok(());
+        };
+        let message = message.context("websocket read failed")?;
+        let text = match message {
+            Message::Text(text) => text,
+            Message::Binary(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Message::Close(_) => return Ok(()),
+            // tungstenite answers Ping frames itself.
+            Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
+        };
+
+        let parsed: ClientMessage = match serde_json::from_str(&text) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                // Not a phone message: before a phone's hello it may be
+                // another computer's daemon asking one thing, answered once.
+                if !authed {
+                    if let Ok(request) = serde_json::from_str::<PeerRequest>(&text) {
+                        let reply = daemon.serve_peer(peer, request).await;
+                        sink.send(Message::Text(serde_json::to_string(&reply)?))
+                            .await?;
+                        let _ = sink.close().await;
+                        return Ok(());
+                    }
+                }
+                send(
+                    &mut sink,
+                    &ServerMessage::Error {
+                        code: "bad_request".into(),
+                        message: format!("undecodable message: {err}"),
+                    },
+                )
+                .await?;
+                continue;
+            }
+        };
+
+        if !authed {
+            match &parsed {
+                ClientMessage::Hello {
+                    protocol_version,
+                    token: given,
+                    pairing_code,
+                    client_name,
+                    device_name,
+                    ..
+                } => {
+                    // Checked *before* the credential, and refused
+                    // rather than warned about. The major version is
+                    // the "can we talk at all" question: a client on a
+                    // different major has, by the definition of the
+                    // number, a different idea of what these messages
+                    // mean — and the previous behaviour was to log a
+                    // warning and then grant full access to the event
+                    // log and the approval path anyway. Doing it first
+                    // also means an incompatible peer never reaches the
+                    // token comparison, so it cannot be used to probe
+                    // credentials.
+                    if *protocol_version != protocol::PROTOCOL_VERSION {
+                        crate::log_warn!(
+                            "ws: refusing a client speaking protocol {protocol_version}; \
+                                     we speak {}",
+                            protocol::PROTOCOL_VERSION
+                        );
+                        send(
+                            &mut sink,
+                            &ServerMessage::Error {
+                                code: "protocol_mismatch".into(),
+                                message: protocol::PROTOCOL_MISMATCH.into(),
+                            },
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                    // Read once for both: whether Tailscale vouches for
+                    // this address, and the `peers` frame a paired device
+                    // is sent after its ack.
+                    let tailnet = daemon.read_tailnet().await;
+                    let vouched = match &tailnet {
+                        Some(tailnet) => tailnet.sender(peer).map(|node| node.id.clone()),
+                        None => Err(protocol::tailnet::Refusal::Unknown),
+                    };
+                    let outcome = daemon
+                        .authenticate(
+                            &token,
+                            given.as_deref(),
+                            pairing_code.as_deref(),
+                            // The name a new device is listed under: what it calls itself, else
+                            // the app's name, as before minor 44.
+                            device_name.as_deref().or(client_name.as_deref()),
+                            vouched.as_deref().map_err(|refusal| *refusal),
+                        )
+                        .await;
+                    let ack = match outcome {
+                        AuthOutcome::Revoked => {
+                            crate::log_info!("ws: a revoked device's token tried to connect");
+                            // Only a holder of that pairing's token reaches this. It
+                            // is told "revoked", not "unauthorized", so it waits and
+                            // reconnects when the computer allows it again instead of
+                            // being sent to pair with a new code. A stranger, lacking
+                            // the token, still learns nothing.
+                            send(
+                                &mut sink,
+                                &ServerMessage::Error {
+                                    code: "revoked".into(),
+                                    message: "this device has been revoked".into(),
+                                },
+                            )
+                            .await?;
+                            return Ok(());
+                        }
+                        AuthOutcome::Rejected(reason) => {
+                            crate::log_warn!("ws: rejected a client ({reason})");
+                            // One opaque message for every failure: a
+                            // peer that cannot authenticate learns
+                            // nothing about *which* credential was wrong.
+                            send(
+                                &mut sink,
+                                &ServerMessage::Error {
+                                    code: "unauthorized".into(),
+                                    message: "invalid credentials".into(),
+                                },
+                            )
+                            .await?;
+                            return Ok(());
+                        }
+                        outcome => outcome,
+                    };
+                    // A paired device that now names itself differently is listed under its
+                    // new name; one that names nothing keeps the name it has.
+                    if let (AuthOutcome::Device(device), Some(name)) =
+                        (&ack, device_name.as_deref())
+                    {
+                        if let Err(err) = daemon
+                            .db
+                            .rename_device(device.device_id.clone(), name.to_string())
+                            .await
+                        {
+                            crate::log_error!(
+                                "could not rename device {}: {err:#}",
+                                device.device_id
+                            );
+                        }
+                    }
+                    authed = true;
+                    viewer_node = vouched.as_ref().ok().cloned().or_else(|| match &ack {
+                        AuthOutcome::Device(device) => device.tailnet_node.clone(),
+                        _ => None,
+                    });
+                    device_id = match &ack {
+                        AuthOutcome::Device(device) => Some(device.device_id.clone()),
+                        AuthOutcome::Paired { device_id, .. } => Some(device_id.clone()),
+                        _ => None,
+                    };
+                    answered_on = AnsweredOn::from_client_name(client_name.as_deref());
+                    // A device is listed as the kind its app says it is; a hello naming no app keeps the mark.
+                    if let (Some(device), Some(_)) = (&device_id, &client_name) {
+                        if let Err(err) =
+                            daemon.db.set_device_kind(device.clone(), answered_on).await
+                        {
+                            crate::log_error!("could not mark device {device}'s kind: {err:#}");
+                        }
+                    }
+                    crate::log_info!(
+                        "ws: client {:?} connected over {} as {}",
+                        client_name.as_deref().unwrap_or("unnamed"),
+                        if tls_active { "wss" } else { "ws" },
+                        describe(&ack),
+                    );
+                    match hello_ack(&daemon, ack, tls_active, private_transport).await {
+                        Ok(ack) => send(&mut sink, &ack).await?,
+                        // The ack could not be built truthfully — the
+                        // one read it makes failed, and a `None` in its
+                        // place would tell the phone something false
+                        // about its own registration. Close honestly
+                        // rather than hand it that; the phone reconnects
+                        // and a transient fault is gone by the retry.
+                        Err(err) => {
+                            crate::log_error!("ws: could not build hello_ack: {err:#}");
+                            send(
+                                &mut sink,
+                                &ServerMessage::Error {
+                                    code: "handshake_failed".into(),
+                                    message: "the daemon could not read the state this \
+                                                      handshake must report; reconnect to retry"
+                                        .into(),
+                                },
+                            )
+                            .await?;
+                            return Ok(());
+                        }
+                    }
+                    if device_id.is_some() {
+                        let frame =
+                            peers_frame(&daemon, tailnet.as_ref(), peer, viewer_node.as_deref());
+                        peers_sent = Some(serde_json::to_string(&frame)?);
+                        send(&mut sink, &frame).await?;
+                    }
+                    // The ack carried what a re-read would, so the first
+                    // re-read is a whole period after it.
+                    peers_refresh.reset();
+                }
+                _ => {
+                    send(
+                        &mut sink,
+                        &ServerMessage::Error {
+                            code: "unauthorized".into(),
+                            message: "hello must come first".into(),
+                        },
+                    )
+                    .await?;
+                    return Ok(());
                 }
             }
+            continue;
+        }
 
-            () = &mut auth_deadline, if !authed => {
-                crate::log_warn!("ws: client never authenticated; closing");
-                return Ok(());
+        // Checked before *every* message, not only the mutating ones:
+        // a revoked device must not be able to keep reading the event
+        // log either. `Sessions`, `Subscribe` and `History` fold the
+        // same live `devices` check into their single SQLite read
+        // snapshot inside `handle_message`, so they pay one blocking
+        // hop instead of two without weakening fail-closed revocation.
+        let folds_revocation = matches!(
+            parsed,
+            ClientMessage::Sessions
+                | ClientMessage::Subscribe { .. }
+                | ClientMessage::History { .. }
+        );
+        if !folds_revocation && revoked(&daemon, device_id.as_deref()).await {
+            close_revoked(&mut sink, device_id.as_deref()).await?;
+            return Ok(());
+        }
+
+        // Off the loop: the sample waits half a second for the CPU, and
+        // nothing else on this connection may wait behind it.
+        if matches!(parsed, ClientMessage::GetMachineStats) {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            let replies = replies_tx.clone();
+            tokio::spawn(async move {
+                let stats = crate::machine::stats(home.as_deref()).await;
+                let _ = replies.send(ServerMessage::MachineStats {
+                    cpu: stats.cpu,
+                    memory_used: stats.memory_used,
+                    memory_total: stats.memory_total,
+                    disk_used: stats.disk_used,
+                    disk_total: stats.disk_total,
+                    captured_at: protocol::time::now_rfc3339(),
+                });
+            });
+            continue;
+        }
+
+        // A run's shell: a paired device, and only over a transport nothing on the path can read, since what
+        // it carries is a shell's keystrokes and output.
+        if let Some(attachment_id) = terminal_frame(&parsed) {
+            let Some(device) = device_id.as_deref().filter(|_| private_transport) else {
+                send(
+                    &mut sink,
+                    &terminal_closed(attachment_id, protocol::ws::terminal_closed::NOT_AUTHORISED),
+                )
+                .await?;
+                continue;
+            };
+            if let Some(reason) = handle_terminal(
+                &daemon,
+                device,
+                parsed,
+                &mut terminal,
+                &mut terminal_opening,
+                &terminal_open_done,
+            ) {
+                send(&mut sink, &reason).await?;
             }
+            continue;
+        }
+
+        // Off the loop, for a paired device: git in a large repository takes
+        // seconds, and an approval on this connection must not wait behind it.
+        if let ClientMessage::GetRunGit { session_id } = parsed {
+            if device_id.is_none() {
+                send(
+                    &mut sink,
+                    &ServerMessage::Error {
+                        code: "not_authorised".into(),
+                        message: "only a paired device may read a session's repository".into(),
+                    },
+                )
+                .await?;
+                continue;
+            }
+            let daemon = daemon.clone();
+            let replies = replies_tx.clone();
+            tokio::spawn(async move {
+                // Whatever git, or the registry, could not say is the answer's note,
+                // so the reply always names the run it answers.
+                let (git, note) = match daemon.run_git(&session_id).await {
+                    Ok(Ok(git)) => (Some(git), None),
+                    Ok(Err(note)) => (None, Some(note)),
+                    Err(err) => (None, Some(format!("{err}"))),
+                };
+                let _ = replies.send(ServerMessage::RunGit {
+                    session_id,
+                    git,
+                    note,
+                });
+            });
+            continue;
+        }
+
+        // A run's conflicts with its base: off the loop and for a paired device, as its
+        // repository is; the base's fetch may take seconds.
+        if matches!(
+            parsed,
+            ClientMessage::GetConflicts { .. } | ClientMessage::GetConflict { .. }
+        ) {
+            if device_id.is_none() {
+                send(
+                    &mut sink,
+                    &ServerMessage::Error {
+                        code: "not_authorised".into(),
+                        message: "only a paired device may read a session's conflicts".into(),
+                    },
+                )
+                .await?;
+                continue;
+            }
+            let daemon = daemon.clone();
+            let replies = replies_tx.clone();
+            tokio::spawn(async move {
+                let reply = match parsed {
+                    ClientMessage::GetConflicts { session_id } => {
+                        conflicts_reply(&daemon, session_id).await
+                    }
+                    ClientMessage::GetConflict {
+                        session_id,
+                        path,
+                        head_oid,
+                        base_oid,
+                    } => conflict_reply(&daemon, session_id, path, &head_oid, &base_oid).await,
+                    _ => return,
+                };
+                let _ = replies.send(reply);
+            });
+            continue;
+        }
+
+        // Off the loop: a run's diff waits its turn at the folder's git gate, behind a
+        // commit whose hooks may take minutes.
+        if let ClientMessage::GetDiff {
+            session_id,
+            from_base,
+        } = parsed
+        {
+            let daemon = daemon.clone();
+            let replies = replies_tx.clone();
+            tokio::spawn(async move {
+                let _ = replies.send(diff_reply(&daemon, session_id, from_base).await);
+            });
+            continue;
+        }
+
+        // An action on a run's repository: off the loop and for a paired device, as
+        // the read is; a commit's hooks may take minutes.
+        if let ClientMessage::GitAction {
+            request_id,
+            session_uid,
+            action,
+        } = parsed
+        {
+            if device_id.is_none() {
+                send(
+                    &mut sink,
+                    &ServerMessage::Error {
+                        code: "not_authorised".into(),
+                        message: "only a paired device may act on a session's repository".into(),
+                    },
+                )
+                .await?;
+                continue;
+            }
+            let daemon = daemon.clone();
+            let replies = replies_tx.clone();
+            tokio::spawn(async move {
+                let result = daemon.git_action(&session_uid, &request_id, &action).await;
+                let _ = replies.send(ServerMessage::GitActionResult {
+                    request_id,
+                    session_uid,
+                    result,
+                });
+            });
+            continue;
+        }
+
+        // Starting, the folder and project frames that choose where, and the
+        // folders' answers to "trust this folder?": any paired device, on any
+        // transport the listener admits, with the authority that saying and
+        // answering already carry there.
+        if matches!(
+            parsed,
+            ClientMessage::ListProjects
+                | ClientMessage::GetProjectGit { .. }
+                | ClientMessage::ListFolder { .. }
+                | ClientMessage::CreateFolder { .. }
+                | ClientMessage::StartSession { .. }
+                | ClientMessage::ListFolderTrust { .. }
+                | ClientMessage::SetFolderTrust { .. }
+                | ClientMessage::ForgetFolderTrust { .. }
+                | ClientMessage::ListAccounts { .. }
+                | ClientMessage::AddAccount { .. }
+                | ClientMessage::ActivateAccount { .. }
+                | ClientMessage::SignInAccount { .. }
+                | ClientMessage::SignInAgent { .. }
+                | ClientMessage::SignOutAgent { .. }
+                | ClientMessage::RemoveAccount { .. }
+        ) {
+            if device_id.is_none() {
+                send(
+                    &mut sink,
+                    &ServerMessage::Error {
+                        code: "not_authorised".into(),
+                        message: "only a paired device may start sessions".into(),
+                    },
+                )
+                .await?;
+                continue;
+            }
+            if accounts_pushed.is_none()
+                && matches!(
+                    parsed,
+                    ClientMessage::ListAccounts { .. }
+                        | ClientMessage::AddAccount { .. }
+                        | ClientMessage::ActivateAccount { .. }
+                        | ClientMessage::SignInAccount { .. }
+                        | ClientMessage::SignInAgent { .. }
+                        | ClientMessage::SignOutAgent { .. }
+                        | ClientMessage::RemoveAccount { .. }
+                )
+            {
+                accounts_pushed = Some(daemon.accounts_tx.subscribe());
+            }
+            let daemon = daemon.clone();
+            let replies = replies_tx.clone();
+            let connection = connection.id;
+            tokio::spawn(async move {
+                match parsed {
+                    ClientMessage::ListProjects => {
+                        crate::start_session::list_projects(&daemon, &replies).await
+                    }
+                    parsed => {
+                        let _ = replies
+                            .send(crate::start_session::answer(&daemon, connection, parsed).await);
+                    }
+                }
+            });
+            continue;
+        }
+
+        if matches!(
+            handle_message(
+                &daemon,
+                &mut sink,
+                &mut watermarks,
+                &mut backlog,
+                &mut history,
+                device_id.as_deref(),
+                answered_on,
+                connection.id,
+                parsed,
+            )
+            .await?,
+            MessageFlow::CloseRevoked
+        ) {
+            return Ok(());
         }
     }
 }
@@ -1573,8 +1794,10 @@ where
             // the id is also removed verbatim in case it was already a uid.
             if let Ok(row) = daemon.resolve(&session_id).await {
                 watermarks.remove(&row.session_uid);
+                backlog.drop_session(&row.session_uid);
             }
             watermarks.remove(&session_id);
+            backlog.drop_session(&session_id);
         }
         ClientMessage::Answer {
             request_id,
@@ -2020,19 +2243,44 @@ fn describe(outcome: &AuthOutcome) -> String {
 ///   replay then skips it from its page because the watermark has moved past it.
 /// - An event dropped in favour of a replay cannot be lost. `Daemon::ingest`
 ///   appends to the store and only then broadcasts, both inside the session's
-///   publish gate. A replay ends only on a page read that came back empty, and
-///   every page read is issued from the arm *body* — that is, strictly after
-///   every broadcast the loop has already handled. So the read that ends a replay
-///   is issued after any event that replay dropped, and sees it.
-/// - **This is why the page read must not be the arm's future.** As the future it
-///   would be cancellable: a broadcast could be handled, and its event dropped,
-///   while a read issued *before* the drop was still in flight — and if that read
-///   came back empty the replay would end having never looked again.
+///   publish gate. A replay ends only on a page read that came back empty
+///   without a concurrent live gap having arrived while that read was in
+///   flight (`InFlightBacklogRead::stale_if_empty`). If the live arm drops a
+///   gap event while a store read is in flight, `Backlog::note_live_gap` marks
+///   that read stale-if-empty so an empty pre-commit snapshot triggers a fresh
+///   read issued strictly after the drop, which is guaranteed to see the event.
 ///
 /// What changes for the client is that the connection now reads the next client
 /// message while a replay is pending, where it used to finish the backlog first.
 /// Event frames keep their order against each other; a reply to a message sent
 /// behind a `subscribe` can now arrive between two replayed events.
+// Bounded to 3 frames / 8 KiB per flush: coalesces small frames to cut syscall
+// overhead while keeping large tool outputs on their own boundary so interactive
+// client frames (ping, approval answers, stop) stay responsive during replay.
+const REPLAY_FLUSH_BATCH: usize = 3;
+const REPLAY_FLUSH_MAX_BYTES: usize = 8 * 1024;
+// 6 frames per flush keeps 500-event history pages above Tokio's 61-tick I/O
+// polling interval (84 steps) so concurrent live events still interleave cleanly.
+const HISTORY_FLUSH_BATCH: usize = 6;
+const HISTORY_FLUSH_MAX_BYTES: usize = 32 * 1024;
+const LIVE_FLUSH_BATCH: usize = 64;
+const LIVE_FLUSH_MAX_BYTES: usize = 64 * 1024;
+
+struct InFlightBacklogRead {
+    session_uid: String,
+    /// Set if the live broadcast arm dropped a gap event for `session_uid`
+    /// while this read was in flight. An empty result cannot terminate the
+    /// replay until a fresh read issued after the drop also returns empty.
+    stale_if_empty: bool,
+    handle: tokio::task::JoinHandle<Result<Vec<crate::store::WireEvent>>>,
+}
+
+impl Drop for InFlightBacklogRead {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
 #[derive(Default)]
 struct Backlog {
     /// Sessions still to be paged out, the one being paged now at the front.
@@ -2040,29 +2288,49 @@ struct Backlog {
     /// watermark, so the one already asked for carries everything a second
     /// would have.
     sessions: std::collections::VecDeque<String>,
-    /// Events read from the store for the front session and not yet sent.
-    page: std::collections::VecDeque<Event>,
+    /// Pre-encoded event frames read from the store for the front session and
+    /// not yet sent.
+    page: std::collections::VecDeque<crate::store::WireEvent>,
+    /// Background blocking-pool page read for the front session, when `page`
+    /// is empty and the connection loop is awaiting the next store page.
+    in_flight: Option<InFlightBacklogRead>,
+    /// Reusable frame batch buffer to avoid per-step heap allocations.
+    scratch: Vec<String>,
 }
 
 impl Backlog {
     /// Ask for `session_uid` to be paged out.
     ///
     /// Re-asking for the session already at the front **discards the buffered
-    /// page**, because that page was read from the watermark this connection had
-    /// at the time and the caller has just moved it. A client that subscribed
-    /// from seq 900 and then re-subscribed from seq 100 would otherwise be
-    /// handed a page holding only events above 900 — every one of which passes
-    /// the watermark test — and 101..900 would be skipped in silence. Dropping
-    /// the page costs one store read and cannot skip anything, because the next
-    /// read is issued from the watermark now in force.
+    /// page** (and any in-flight read), because that page was read from the
+    /// watermark this connection had at the time and the caller has just moved
+    /// it. A client that subscribed from seq 900 and then re-subscribed from
+    /// seq 100 would otherwise be handed a page holding only events above 900 —
+    /// every one of which passes the watermark test — and 101..900 would be
+    /// skipped in silence. Dropping the page costs one store read and cannot
+    /// skip anything, because the next read is issued from the watermark now
+    /// in force.
     ///
     /// A session queued behind the front has no page of its own yet, so there is
     /// nothing there to be stale.
     fn begin(&mut self, session_uid: String) {
         if self.sessions.front() == Some(&session_uid) {
             self.page.clear();
+            self.in_flight = None;
         } else if !self.replaying(&session_uid) {
             self.sessions.push_back(session_uid);
+        }
+    }
+
+    /// Record that the live broadcast arm dropped a `Live::Gap` event for
+    /// `session_uid` while a replay was already active. If a store read for
+    /// `session_uid` is currently in flight, mark it stale-if-empty so an empty
+    /// pre-commit snapshot cannot end the replay early.
+    fn note_live_gap(&mut self, session_uid: &str) {
+        if let Some(read) = self.in_flight.as_mut() {
+            if read.session_uid == session_uid {
+                read.stale_if_empty = true;
+            }
         }
     }
 
@@ -2071,10 +2339,64 @@ impl Backlog {
         self.sessions.iter().any(|queued| queued == session_uid)
     }
 
-    /// Whether there is any paging left to do — the condition on the arm that
-    /// does it, so a connection with no backlog polls nothing extra.
+    /// Whether there is any paging left to do.
+    #[cfg(test)]
     fn in_progress(&self) -> bool {
         !self.sessions.is_empty()
+    }
+
+    /// Whether the ready backlog arm can make immediate progress (either flush
+    /// buffered frames or spawn a store read). False while a store read is
+    /// already in flight so `select!` waits on `recv_page()` instead of spinning.
+    fn can_step(&self) -> bool {
+        !self.sessions.is_empty() && self.in_flight.is_none()
+    }
+
+    fn fetch_in_flight(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    /// Cancel-safe poll of the in-flight page read.
+    async fn recv_page(
+        &mut self,
+    ) -> std::result::Result<Result<Vec<crate::store::WireEvent>>, tokio::task::JoinError> {
+        match self.in_flight.as_mut() {
+            Some(read) => (&mut read.handle).await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Apply the completed in-flight store read to `self.page` / `self.sessions`.
+    fn finish_page(
+        &mut self,
+        result: std::result::Result<Result<Vec<crate::store::WireEvent>>, tokio::task::JoinError>,
+        watermarks: &HashMap<String, u64>,
+    ) -> Result<()> {
+        let Some(read) = self.in_flight.take() else {
+            return Ok(());
+        };
+        let page = match result {
+            Ok(page_res) => page_res?,
+            Err(join_err) => {
+                return Err(anyhow::Error::from(join_err).context("a database operation panicked"));
+            }
+        };
+        if self.sessions.front() != Some(&read.session_uid) {
+            return Ok(());
+        }
+        if !watermarks.contains_key(&read.session_uid) {
+            self.page.clear();
+            self.sessions.pop_front();
+            return Ok(());
+        }
+        if page.is_empty() {
+            if !read.stale_if_empty {
+                self.sessions.pop_front();
+            }
+        } else {
+            self.page = page.into();
+        }
+        Ok(())
     }
 
     /// Abandon this session's replay, for a caller that has just taken the
@@ -2091,68 +2413,141 @@ impl Backlog {
             .is_some_and(|front| front == session_uid)
         {
             self.page.clear();
+            self.in_flight = None;
         }
         self.sessions.retain(|queued| queued != session_uid);
     }
 
-    /// Do exactly one unit of work: send one event, or read one page, or finish
-    /// one session. Never more, because everything else this connection owes is
-    /// waiting on the pass that follows.
-    async fn step<S>(
+    /// Flush up to `max_frames` (capped at `max_bytes`, always at least one
+    /// frame) from `self.page` using `self.scratch`, advancing `watermarks` and
+    /// `PushGate` only after the socket flush succeeds. Returns `Ok(true)` if
+    /// buffered frames were handled (or the session was already dropped), or
+    /// `Ok(false)` when `self.page` is empty and a fresh store read is needed.
+    #[allow(clippy::too_many_arguments)]
+    async fn flush_buffered_batch<S>(
         &mut self,
         daemon: &Arc<Daemon>,
         sink: &mut S,
         watermarks: &mut HashMap<String, u64>,
-        // The authenticated device, when there is one, so each successful send
-        // can be recorded against it — the push gate's seen-filter is only as
-        // true as this bookkeeping.
         device_id: Option<&str>,
-    ) -> Result<()>
+        max_frames: usize,
+        max_bytes: usize,
+    ) -> Result<Option<(String, u64)>>
     where
         S: SinkExt<Message> + Unpin,
         <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
     {
-        let Some(session_uid) = self.sessions.front().cloned() else {
-            return Ok(());
+        let Some(front_uid) = self.sessions.front().map(String::as_str) else {
+            return Ok(None);
         };
-        let Some(watermark) = watermarks.get(&session_uid).copied() else {
+        let Some(watermark) = watermarks.get(front_uid).copied() else {
             // No watermark is no subscription: `delete_session` removes it, and
             // replaying to a subscription that no longer exists is what the old
             // inline `unwrap_or(0)` did here — which restarted that session from
             // seq 0 and sent the phone the whole log it had just unsubscribed
             // from.
             self.page.clear();
+            self.in_flight = None;
             self.sessions.pop_front();
-            return Ok(());
+            return Ok(None);
         };
-        if let Some(event) = self.page.pop_front() {
-            // `seq > watermark`, exactly as the inline replay behaved, and
-            // deliberately not the `seq == watermark + 1` the live path uses. A
-            // hole in the *store* would leave such a page's head permanently
-            // unsendable: the watermark would never move, the same page would be
-            // re-read for ever, and the connection would livelock. A store gap is
-            // passed through instead, visible to the client in the seq it
-            // carries, exactly as before.
-            if event.seq > watermark {
-                let seq = event.seq;
-                send(sink, &ServerMessage::Event { event }).await?;
-                watermarks.insert(session_uid.clone(), seq);
-                // After the successful send, never before: "written to the
+        if !self.page.is_empty() {
+            let limit = max_frames.max(1);
+            self.scratch.clear();
+            let mut sent_bytes = 0usize;
+            let mut max_seq = watermark;
+            let mut popped = 0usize;
+            while popped < limit {
+                if !self.scratch.is_empty()
+                    && self
+                        .page
+                        .front()
+                        .is_some_and(|next| sent_bytes.saturating_add(next.frame.len()) > max_bytes)
+                {
+                    break;
+                }
+                let Some(wire) = self.page.pop_front() else {
+                    break;
+                };
+                popped += 1;
+                // `seq > watermark`, exactly as the inline replay behaved, and
+                // deliberately not the `seq == watermark + 1` the live path uses. A
+                // hole in the *store* would leave such a page's head permanently
+                // unsendable: the watermark would never move, the same page would be
+                // re-read for ever, and the connection would livelock. A store gap is
+                // passed through instead, visible to the client in the seq it
+                // carries, exactly as before.
+                if wire.seq > watermark {
+                    max_seq = max_seq.max(wire.seq);
+                    sent_bytes = sent_bytes.saturating_add(wire.frame.len());
+                    self.scratch.push(wire.frame);
+                }
+            }
+            if !self.scratch.is_empty() {
+                feed_and_flush_bounded(sink, self.scratch.drain(..)).await?;
+                let uid = self.sessions.front().map(String::as_str).unwrap_or("");
+                if let Some(wm) = watermarks.get_mut(uid) {
+                    *wm = max_seq;
+                } else {
+                    watermarks.insert(uid.to_string(), max_seq);
+                }
+                // After the successful flush, never before: "written to the
                 // socket" is the only delivery this side can attest.
                 if let Some(device) = device_id {
-                    daemon.push_gate.note_delivered(device, &session_uid, seq);
+                    daemon.push_gate.note_delivered(device, uid, max_seq);
                 }
             }
             // Anything at or below the watermark the live arm has already sent,
             // which is the whole of why a live event during a replay is not a
             // duplicate.
-            return Ok(());
+            return Ok(None);
         }
-        // The page is spent. Read the next one from the watermark now in force,
-        // so events the live arm delivered meanwhile are not re-read.
+        Ok(self.sessions.front().cloned().map(|uid| (uid, watermark)))
+    }
+
+    /// Do exactly one unit of work: send one event, or read one page, or finish
+    /// one session. Kept for unit tests asserting strict 1-frame stepping.
+    #[cfg(test)]
+    async fn step<S>(
+        &mut self,
+        daemon: &Arc<Daemon>,
+        sink: &mut S,
+        watermarks: &mut HashMap<String, u64>,
+        device_id: Option<&str>,
+    ) -> Result<()>
+    where
+        S: SinkExt<Message> + Unpin,
+        <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
+    {
+        self.step_batch(daemon, sink, watermarks, device_id, 1, usize::MAX)
+            .await
+    }
+
+    /// Synchronous-fetch variant kept for unit tests that drive `Backlog`
+    /// outside `handle_client`'s `select!` loop.
+    #[cfg(test)]
+    async fn step_batch<S>(
+        &mut self,
+        daemon: &Arc<Daemon>,
+        sink: &mut S,
+        watermarks: &mut HashMap<String, u64>,
+        device_id: Option<&str>,
+        max_frames: usize,
+        max_bytes: usize,
+    ) -> Result<()>
+    where
+        S: SinkExt<Message> + Unpin,
+        <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
+    {
+        let Some((session_uid, watermark)) = self
+            .flush_buffered_batch(daemon, sink, watermarks, device_id, max_frames, max_bytes)
+            .await?
+        else {
+            return Ok(());
+        };
         let page = daemon
             .db
-            .events_after(session_uid.clone(), watermark, REPLAY_PAGE)
+            .events_after_wire(session_uid, watermark, REPLAY_PAGE)
             .await?;
         if page.is_empty() {
             self.sessions.pop_front();
@@ -2161,10 +2556,84 @@ impl Backlog {
         }
         Ok(())
     }
+
+    /// Non-blocking-fetch variant used by `handle_client`: flushes a bounded
+    /// batch from `self.page` or spawns the next store page read onto the
+    /// blocking pool and returns immediately so `select!` stays responsive.
+    #[allow(clippy::too_many_arguments)]
+    async fn step_batch_async_fetch<S>(
+        &mut self,
+        daemon: &Arc<Daemon>,
+        sink: &mut S,
+        watermarks: &mut HashMap<String, u64>,
+        device_id: Option<&str>,
+        max_frames: usize,
+        max_bytes: usize,
+        page_limit: u32,
+    ) -> Result<()>
+    where
+        S: SinkExt<Message> + Unpin,
+        <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
+    {
+        let Some((session_uid, watermark)) = self
+            .flush_buffered_batch(daemon, sink, watermarks, device_id, max_frames, max_bytes)
+            .await?
+        else {
+            return Ok(());
+        };
+        // The page is spent. Spawn the next read from the watermark now in force,
+        // so events the live arm delivered meanwhile are not re-read.
+        if self.in_flight.is_none() {
+            let handle =
+                daemon
+                    .db
+                    .spawn_events_after_wire(session_uid.clone(), watermark, page_limit);
+            self.in_flight = Some(InFlightBacklogRead {
+                session_uid,
+                stale_if_empty: false,
+                handle,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Why a page ended early because its run is gone.
 const SESSION_REMOVED: &str = "the session was removed while this page was being sent";
+
+enum InFlightHistoryRead {
+    Page {
+        session_uid: String,
+        handle: tokio::task::JoinHandle<Result<crate::store::HistoryWirePage>>,
+    },
+    Exists {
+        session_uid: String,
+        handle: tokio::task::JoinHandle<Result<bool>>,
+    },
+}
+
+impl InFlightHistoryRead {
+    fn session_uid(&self) -> &str {
+        match self {
+            InFlightHistoryRead::Page { session_uid, .. }
+            | InFlightHistoryRead::Exists { session_uid, .. } => session_uid,
+        }
+    }
+}
+
+impl Drop for InFlightHistoryRead {
+    fn drop(&mut self) {
+        match self {
+            InFlightHistoryRead::Page { handle, .. } => handle.abort(),
+            InFlightHistoryRead::Exists { handle, .. } => handle.abort(),
+        }
+    }
+}
+
+enum HistoryFetchDone {
+    Page(std::result::Result<Result<crate::store::HistoryWirePage>, tokio::task::JoinError>),
+    Exists(std::result::Result<Result<bool>, tokio::task::JoinError>),
+}
 
 /// The earlier pages a connection owes, served one unit of work per pass.
 ///
@@ -2183,6 +2652,11 @@ const SESSION_REMOVED: &str = "the session was removed while this page was being
 struct History {
     /// Requests in arrival order, the one being served at the front.
     requests: VecDeque<HistoryRequest>,
+    /// Background blocking-pool page/existence read for the front request so
+    /// SQLite reads never block the connection's `select!` loop.
+    in_flight: Option<InFlightHistoryRead>,
+    /// Reusable frame batch buffer to avoid per-step heap allocations.
+    scratch: Vec<String>,
 }
 
 /// One `history` request and how far it has got.
@@ -2195,8 +2669,10 @@ struct HistoryRequest {
     /// Already capped at [`protocol::ws::MAX_HISTORY_PAGE`].
     limit: u32,
     request_id: String,
-    /// The page read from the store, oldest first; `None` until it is read.
-    page: Option<VecDeque<Event>>,
+    /// The pre-encoded page read from the store, oldest first; `None` until it is read.
+    page: Option<VecDeque<crate::store::WireEvent>>,
+    /// Whether the end-of-page `session_exists` check has already completed.
+    exists_checked: bool,
     /// The lowest seq sent so far.
     first_seq: u64,
     /// Why the page ends early. Set when the run is unknown, when the store read
@@ -2223,6 +2699,7 @@ impl HistoryRequest {
             limit,
             request_id,
             page: None,
+            exists_checked: false,
             first_seq: before_seq,
             error,
         }
@@ -2234,13 +2711,94 @@ impl History {
         self.requests.push_back(request);
     }
 
+    #[cfg(test)]
     fn in_progress(&self) -> bool {
         !self.requests.is_empty()
+    }
+
+    /// Whether the ready history arm can make immediate progress (flush
+    /// buffered frames, spawn a store read, or send `HistoryEnd`).
+    fn can_step(&self) -> bool {
+        !self.requests.is_empty() && self.in_flight.is_none()
+    }
+
+    fn fetch_in_flight(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    /// Cancel-safe poll of the in-flight history store read.
+    async fn recv_fetch(&mut self) -> HistoryFetchDone {
+        match self.in_flight.as_mut() {
+            Some(InFlightHistoryRead::Page { handle, .. }) => {
+                HistoryFetchDone::Page((&mut *handle).await)
+            }
+            Some(InFlightHistoryRead::Exists { handle, .. }) => {
+                HistoryFetchDone::Exists((&mut *handle).await)
+            }
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Apply the completed in-flight store read to the front history request.
+    fn finish_fetch(&mut self, done: HistoryFetchDone) {
+        let Some(read) = self.in_flight.take() else {
+            return;
+        };
+        let Some(request) = self.requests.front_mut() else {
+            return;
+        };
+        if request.session_uid != read.session_uid() || request.error.is_some() {
+            return;
+        }
+        match done {
+            HistoryFetchDone::Page(res) => match res {
+                Ok(Ok(crate::store::HistoryWirePage::Events(page))) => {
+                    request.page = Some(page.into());
+                }
+                Ok(Ok(crate::store::HistoryWirePage::Removed)) => {
+                    request.error = Some(SESSION_REMOVED.into());
+                }
+                Ok(Err(err)) => {
+                    crate::log_error!(
+                        "could not read a history page of {}: {err:#}",
+                        request.session_uid
+                    );
+                    request.error = Some(format!("could not read the log: {err}"));
+                }
+                Err(join_err) => {
+                    crate::log_error!(
+                        "could not read a history page of {}: blocking task failed: {join_err}",
+                        request.session_uid
+                    );
+                    request.error = Some(format!(
+                        "could not read the log: a database operation panicked: {join_err}"
+                    ));
+                }
+            },
+            HistoryFetchDone::Exists(res) => {
+                request.exists_checked = true;
+                request.error = match res {
+                    Ok(Ok(true)) => None,
+                    Ok(Ok(false)) => Some(SESSION_REMOVED.into()),
+                    Ok(Err(err)) => Some(format!("could not read the session: {err}")),
+                    Err(join_err) => Some(format!(
+                        "could not read the session: a database operation panicked: {join_err}"
+                    )),
+                };
+            }
+        }
     }
 
     /// End every page of this run still owed, for a caller that has just removed
     /// it. Each still gets its end, carrying the reason, on its next step.
     fn drop_session(&mut self, session_uid: &str) {
+        if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|read| read.session_uid() == session_uid)
+        {
+            self.in_flight = None;
+        }
         for request in &mut self.requests {
             if request.session_uid == session_uid && request.error.is_none() {
                 request.page = None;
@@ -2249,58 +2807,58 @@ impl History {
         }
     }
 
-    /// Do exactly one unit of work: read one page, send one event, or send one
-    /// end.
-    async fn step<S>(&mut self, daemon: &Arc<Daemon>, sink: &mut S) -> Result<()>
+    /// Flush up to `max_frames` (capped at `max_bytes`, always at least one
+    /// frame) from the front request's buffered page using `self.scratch`.
+    /// Returns `Ok(true)` if frames were flushed and the step is complete.
+    async fn flush_buffered_batch<S>(
+        &mut self,
+        sink: &mut S,
+        max_frames: usize,
+        max_bytes: usize,
+    ) -> Result<bool>
     where
         S: SinkExt<Message> + Unpin,
         <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
     {
         let Some(request) = self.requests.front_mut() else {
-            return Ok(());
+            return Ok(true);
         };
         if request.error.is_none() {
-            if let Some(event) = request.page.as_mut().and_then(VecDeque::pop_front) {
-                request.first_seq = request.first_seq.min(event.seq);
-                return send(sink, &ServerMessage::Event { event }).await;
-            }
-            // Asked before the page is read and again before its end is sent: a
-            // run removed elsewhere — by another connection, or at the Mac — ends
-            // its page with the reason, rather than as an empty or short page that
-            // reads as the head of the log.
-            if request.page.is_none() {
-                match daemon
-                    .db
-                    .history_page(
-                        request.session_uid.clone(),
-                        request.before_seq,
-                        request.limit,
-                    )
-                    .await
-                {
-                    Ok(crate::store::HistoryPage::Events(page)) => {
-                        request.page = Some(page.into());
-                        return Ok(());
+            if let Some(page) = request.page.as_mut() {
+                if !page.is_empty() {
+                    let limit = max_frames.max(1);
+                    self.scratch.clear();
+                    let mut sent_bytes = 0usize;
+                    let mut min_seq = request.first_seq;
+                    while self.scratch.len() < limit {
+                        if !self.scratch.is_empty()
+                            && page.front().is_some_and(|next| {
+                                sent_bytes.saturating_add(next.frame.len()) > max_bytes
+                            })
+                        {
+                            break;
+                        }
+                        let Some(wire) = page.pop_front() else {
+                            break;
+                        };
+                        min_seq = min_seq.min(wire.seq);
+                        sent_bytes = sent_bytes.saturating_add(wire.frame.len());
+                        self.scratch.push(wire.frame);
                     }
-                    Ok(crate::store::HistoryPage::Removed) => {
-                        request.error = Some(SESSION_REMOVED.into());
-                    }
-                    Err(err) => {
-                        crate::log_error!(
-                            "could not read a history page of {}: {err:#}",
-                            request.session_uid
-                        );
-                        request.error = Some(format!("could not read the log: {err}"));
-                    }
+                    feed_and_flush_bounded(sink, self.scratch.drain(..)).await?;
+                    request.first_seq = min_seq;
+                    return Ok(true);
                 }
-            } else {
-                request.error = match daemon.db.get_session(request.session_uid.clone()).await {
-                    Ok(Some(_)) => None,
-                    Ok(None) => Some(SESSION_REMOVED.into()),
-                    Err(err) => Some(format!("could not read the session: {err}")),
-                };
             }
         }
+        Ok(false)
+    }
+
+    async fn send_front_end<S>(&mut self, sink: &mut S) -> Result<()>
+    where
+        S: SinkExt<Message> + Unpin,
+        <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
+    {
         let Some(request) = self.requests.pop_front() else {
             return Ok(());
         };
@@ -2315,6 +2873,140 @@ impl History {
             },
         )
         .await
+    }
+
+    /// Do exactly one unit of work: read one page, send one event, or send one
+    /// end. Kept for unit tests asserting strict 1-frame stepping.
+    #[cfg(test)]
+    async fn step<S>(&mut self, daemon: &Arc<Daemon>, sink: &mut S) -> Result<()>
+    where
+        S: SinkExt<Message> + Unpin,
+        <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
+    {
+        self.step_batch(daemon, sink, 1, usize::MAX).await
+    }
+
+    /// Synchronous-fetch variant kept for unit tests driving `History` outside
+    /// `handle_client`'s `select!` loop.
+    #[cfg(test)]
+    async fn step_batch<S>(
+        &mut self,
+        daemon: &Arc<Daemon>,
+        sink: &mut S,
+        max_frames: usize,
+        max_bytes: usize,
+    ) -> Result<()>
+    where
+        S: SinkExt<Message> + Unpin,
+        <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
+    {
+        if self
+            .flush_buffered_batch(sink, max_frames, max_bytes)
+            .await?
+        {
+            return Ok(());
+        }
+        let Some(request) = self.requests.front_mut() else {
+            return Ok(());
+        };
+        if request.error.is_none() {
+            // Asked before the page is read and again before its end is sent: a
+            // run removed elsewhere — by another connection, or at the Mac — ends
+            // its page with the reason, rather than as an empty or short page that
+            // reads as the head of the log.
+            if request.page.is_none() {
+                match daemon
+                    .db
+                    .history_page_wire(
+                        request.session_uid.clone(),
+                        request.before_seq,
+                        request.limit,
+                    )
+                    .await
+                {
+                    Ok(crate::store::HistoryWirePage::Events(page)) => {
+                        request.page = Some(page.into());
+                        return Ok(());
+                    }
+                    Ok(crate::store::HistoryWirePage::Removed) => {
+                        request.error = Some(SESSION_REMOVED.into());
+                    }
+                    Err(err) => {
+                        crate::log_error!(
+                            "could not read a history page of {}: {err:#}",
+                            request.session_uid
+                        );
+                        request.error = Some(format!("could not read the log: {err}"));
+                    }
+                }
+            } else if !request.exists_checked {
+                request.exists_checked = true;
+                request.error = match daemon.db.session_exists(request.session_uid.clone()).await {
+                    Ok(true) => None,
+                    Ok(false) => Some(SESSION_REMOVED.into()),
+                    Err(err) => Some(format!("could not read the session: {err}")),
+                };
+            }
+        }
+        self.send_front_end(sink).await
+    }
+
+    /// Non-blocking-fetch variant used by `handle_client`: flushes a bounded
+    /// batch from the buffered page, spawns the page/existence store read onto
+    /// the blocking pool, or sends the terminating `HistoryEnd`.
+    async fn step_batch_async_fetch<S>(
+        &mut self,
+        daemon: &Arc<Daemon>,
+        sink: &mut S,
+        max_frames: usize,
+        max_bytes: usize,
+    ) -> Result<()>
+    where
+        S: SinkExt<Message> + Unpin,
+        <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
+    {
+        if self
+            .flush_buffered_batch(sink, max_frames, max_bytes)
+            .await?
+        {
+            return Ok(());
+        }
+        let Some(request) = self.requests.front() else {
+            return Ok(());
+        };
+        if request.error.is_none() {
+            // Asked before the page is read and again before its end is sent: a
+            // run removed elsewhere — by another connection, or at the Mac — ends
+            // its page with the reason, rather than as an empty or short page that
+            // reads as the head of the log.
+            if request.page.is_none() {
+                if self.in_flight.is_none() {
+                    let uid = request.session_uid.clone();
+                    let handle = daemon.db.spawn_history_page_wire(
+                        uid.clone(),
+                        request.before_seq,
+                        request.limit,
+                    );
+                    self.in_flight = Some(InFlightHistoryRead::Page {
+                        session_uid: uid,
+                        handle,
+                    });
+                }
+                return Ok(());
+            }
+            if !request.exists_checked {
+                if self.in_flight.is_none() {
+                    let uid = request.session_uid.clone();
+                    let handle = daemon.db.spawn_session_exists(uid.clone());
+                    self.in_flight = Some(InFlightHistoryRead::Exists {
+                        session_uid: uid,
+                        handle,
+                    });
+                }
+                return Ok(());
+            }
+        }
+        self.send_front_end(sink).await
     }
 }
 
@@ -2335,14 +3027,19 @@ fn resync_marker(session_uid: &str, session_id: &str, skipped: u64) -> Event {
 /// behind the ring is a client that could not keep up, while a gap here is the
 /// *daemon* publishing out of order. Collapsing them would hide a server bug
 /// inside a client-shaped message.
+#[cfg(test)]
 fn gap_marker(event: &Event, watermark: u64) -> Event {
+    gap_marker_fields(&event.session_uid, &event.session_id, event.seq, watermark)
+}
+
+fn gap_marker_fields(session_uid: &str, session_id: &str, seq: u64, watermark: u64) -> Event {
     marker(
-        &event.session_uid,
-        &event.session_id,
+        session_uid,
+        session_id,
         serde_json::json!({
-            "skipped": event.seq.saturating_sub(watermark + 1),
+            "skipped": seq.saturating_sub(watermark + 1),
             "expected_seq": watermark + 1,
-            "received_seq": event.seq,
+            "received_seq": seq,
             "reason": "an event arrived out of order; the log is being replayed from the last \
                        sequence this connection actually received",
         }),
@@ -2809,6 +3506,27 @@ where
         .await
         .context("websocket write stalled past the deadline; peer not reading")?
         .context("websocket write failed")
+}
+
+/// Feed a bounded batch of already-encoded text frames into `sink` and flush
+/// them together under one [`WRITE_DEADLINE`] so tungstenite coalesces the
+/// batch into a single socket write while still timing out if `feed()` hits
+/// backpressure on a stalled peer.
+async fn feed_and_flush_bounded<S, I>(sink: &mut S, frames: I) -> Result<()>
+where
+    S: SinkExt<Message> + Unpin,
+    <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
+    I: IntoIterator<Item = String>,
+{
+    tokio::time::timeout(write_deadline(), async {
+        for text in frames {
+            sink.feed(Message::Text(text)).await?;
+        }
+        sink.flush().await
+    })
+    .await
+    .context("websocket write stalled past the deadline; peer not reading")?
+    .context("websocket write failed")
 }
 
 /// The stand-in for a message too large to send.
@@ -5328,7 +6046,11 @@ mod tests {
             // then lands with thousands still to go.
             if !published {
                 published = true;
-                server.daemon.events_tx.send(out_of_order.clone()).unwrap();
+                server
+                    .daemon
+                    .events_tx
+                    .send(crate::state::BroadcastEvent::from_event(&out_of_order))
+                    .unwrap();
             }
             if seq as usize == PENDING_REPLAY_EVENTS {
                 break;
@@ -5354,7 +6076,7 @@ mod tests {
             server
                 .daemon
                 .events_tx
-                .send(out_of_order.clone())
+                .send(crate::state::BroadcastEvent::from_event(&out_of_order))
                 .expect("the connection is still reading the broadcast");
             while let Some(message) =
                 next_json_within(&mut socket, Duration::from_millis(200)).await
@@ -5536,7 +6258,9 @@ mod tests {
                         server
                             .daemon
                             .events_tx
-                            .send(live_event(&uid, 1001))
+                            .send(crate::state::BroadcastEvent::from_event(&live_event(
+                                &uid, 1001,
+                            )))
                             .unwrap();
                     }
                     page.push(seq);
@@ -5599,7 +6323,13 @@ mod tests {
         // A page below it, and then the next live seq is still the successor.
         let (seqs, _) = history_page(&mut socket, &uid, 301, 500, "below").await;
         assert_eq!(seqs, (1..=300).collect::<Vec<u64>>());
-        server.daemon.events_tx.send(live_event(&uid, 601)).unwrap();
+        server
+            .daemon
+            .events_tx
+            .send(crate::state::BroadcastEvent::from_event(&live_event(
+                &uid, 601,
+            )))
+            .unwrap();
         let message = next_json(&mut socket).await.unwrap();
         assert_eq!(
             message["event"]["seq"], 601,
@@ -8483,5 +9213,534 @@ mod tests {
             assert!(!backlog.in_progress());
             assert!(!history.in_progress());
         }
+    }
+
+    #[tokio::test]
+    async fn batched_replay_and_history_preserve_post_flush_watermarks_push_gate_and_deadline() {
+        use std::io;
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        #[derive(Default)]
+        struct FailOnFlushSink {
+            fed: usize,
+            flushes: usize,
+            fail_flush: bool,
+        }
+
+        impl futures_util::Sink<Message> for FailOnFlushSink {
+            type Error = io::Error;
+
+            fn poll_ready(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::result::Result<(), Self::Error>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn start_send(
+                mut self: Pin<&mut Self>,
+                _item: Message,
+            ) -> std::result::Result<(), Self::Error> {
+                self.fed += 1;
+                Ok(())
+            }
+
+            fn poll_flush(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::result::Result<(), Self::Error>> {
+                self.flushes += 1;
+                if self.fail_flush {
+                    Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "simulated flush failure",
+                    )))
+                } else {
+                    Poll::Ready(Ok(()))
+                }
+            }
+
+            fn poll_close(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::result::Result<(), Self::Error>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        struct StuckOnFeedSink {
+            allow_feeds: usize,
+        }
+
+        impl futures_util::Sink<Message> for StuckOnFeedSink {
+            type Error = io::Error;
+
+            fn poll_ready(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::result::Result<(), Self::Error>> {
+                if self.allow_feeds == 0 {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(Ok(()))
+                }
+            }
+
+            fn start_send(
+                mut self: Pin<&mut Self>,
+                _item: Message,
+            ) -> std::result::Result<(), Self::Error> {
+                self.allow_feeds -= 1;
+                Ok(())
+            }
+
+            fn poll_flush(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::result::Result<(), Self::Error>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_close(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::result::Result<(), Self::Error>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let (daemon, device) = daemon_with_a_device();
+        let uid = seed_backlog(&daemon, 20);
+
+        // 1. Flush failure on Backlog::step_batch must NOT advance watermark or PushGate.
+        let mut watermarks = HashMap::from([(uid.clone(), 0u64)]);
+        let mut backlog = Backlog::default();
+        backlog.begin(uid.clone());
+        let mut sink = FailOnFlushSink {
+            fail_flush: true,
+            ..Default::default()
+        };
+        // Step 1 reads the page.
+        backlog
+            .step_batch(
+                &daemon,
+                &mut sink,
+                &mut watermarks,
+                Some(&device),
+                16,
+                usize::MAX,
+            )
+            .await
+            .unwrap();
+        assert_eq!(sink.fed, 0);
+        // Step 2 feeds 16 frames and fails on flush.
+        let err = backlog
+            .step_batch(
+                &daemon,
+                &mut sink,
+                &mut watermarks,
+                Some(&device),
+                16,
+                usize::MAX,
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("simulated flush failure"));
+        assert_eq!(sink.fed, 16);
+        assert_eq!(sink.flushes, 1);
+        assert_eq!(
+            watermarks[&uid], 0,
+            "watermark must not advance when flush fails"
+        );
+        let ticket = daemon.push_gate.admit_turn_end(&uid);
+        let excluded = daemon
+            .push_gate
+            .exclusions_if_valid(&uid, ticket, false, 1)
+            .unwrap();
+        assert!(
+            excluded.is_empty(),
+            "PushGate must not record delivery when flush fails"
+        );
+
+        // 2. Successful Backlog::step_batch flushes 16 frames in 1 flush and updates watermark & PushGate.
+        let mut ok_sink = FailOnFlushSink::default();
+        let mut ok_backlog = Backlog::default();
+        ok_backlog.begin(uid.clone());
+        ok_backlog
+            .step_batch(
+                &daemon,
+                &mut ok_sink,
+                &mut watermarks,
+                Some(&device),
+                16,
+                usize::MAX,
+            )
+            .await
+            .unwrap();
+        ok_backlog
+            .step_batch(
+                &daemon,
+                &mut ok_sink,
+                &mut watermarks,
+                Some(&device),
+                16,
+                usize::MAX,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_sink.fed, 16);
+        assert_eq!(ok_sink.flushes, 1);
+        assert_eq!(watermarks[&uid], 16);
+        let excluded = daemon
+            .push_gate
+            .exclusions_if_valid(&uid, ticket, false, 16)
+            .unwrap();
+        assert_eq!(excluded, vec![device.clone()]);
+
+        // 3. Flush failure on History::step_batch must NOT advance first_seq or touch watermarks/PushGate.
+        let mut history = History::default();
+        history.ask(HistoryRequest::new(
+            uid.clone(),
+            Ok(uid.clone()),
+            21,
+            20,
+            "h-batch".into(),
+        ));
+        let mut h_sink = FailOnFlushSink {
+            fail_flush: true,
+            ..Default::default()
+        };
+        history
+            .step_batch(&daemon, &mut h_sink, 16, usize::MAX)
+            .await
+            .unwrap();
+        let h_err = history
+            .step_batch(&daemon, &mut h_sink, 16, usize::MAX)
+            .await
+            .unwrap_err();
+        assert!(format!("{h_err:#}").contains("simulated flush failure"));
+        assert_eq!(h_sink.fed, 16);
+        assert_eq!(h_sink.flushes, 1);
+        assert_eq!(
+            history.requests.front().unwrap().first_seq,
+            21,
+            "first_seq must not advance when flush fails"
+        );
+        assert_eq!(watermarks[&uid], 16);
+
+        // 4. WRITE_DEADLINE triggers during feed() backpressure on a stalled peer.
+        let mut stuck = StuckOnFeedSink { allow_feeds: 2 };
+        let frames = vec!["a".into(), "b".into(), "c".into()];
+        let err = feed_and_flush_bounded(&mut stuck, frames)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("peer not reading"),
+            "stalled feed() must time out under WRITE_DEADLINE: {err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn async_backlog_fetch_preserves_live_gap_resubscribe_and_drop_invariants() {
+        let (daemon, _device) = daemon_with_a_device();
+        let uid = seed_backlog(&daemon, 5);
+        let mut sink = CollectSink::default();
+
+        // 1. Live::Gap arriving while an empty store read is in flight must NOT
+        //    terminate the replay early; a subsequent read sees the newly appended event.
+        let mut watermarks = HashMap::from([(uid.clone(), 5u64)]);
+        let mut backlog = Backlog::default();
+        backlog.begin(uid.clone());
+        backlog
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                &mut watermarks,
+                None,
+                REPLAY_FLUSH_BATCH,
+                REPLAY_FLUSH_MAX_BYTES,
+                REPLAY_PAGE,
+            )
+            .await
+            .unwrap();
+        assert!(backlog.fetch_in_flight());
+        assert!(!backlog.can_step());
+
+        // Simulate a live gap arriving while that empty read is in flight.
+        backlog.note_live_gap(&uid);
+        // Append seq 6 to the store (e.g. committed after the first read's snapshot).
+        daemon
+            .store
+            .append_event(&protocol::event::PendingEvent {
+                session_uid: uid.clone(),
+                session_id: "cc-backlog".into(),
+                ts: protocol::time::now_rfc3339(),
+                kind: EventKind::AgentMessage,
+                payload: serde_json::json!({ "text": "post-snapshot" }),
+                source: Source::Daemon,
+                source_event_id: None,
+                turn_id: None,
+                item_id: None,
+            })
+            .unwrap();
+        // Force the in-flight read to resolve as empty (representing a pre-commit snapshot).
+        let _ = backlog.recv_page().await;
+        backlog
+            .finish_page(Ok(Ok(Vec::new())), &watermarks)
+            .unwrap();
+        assert!(
+            backlog.in_progress(),
+            "stale_if_empty must keep the session queued for a post-drop re-read"
+        );
+        assert!(backlog.can_step());
+
+        // Next cycle fetches seq 6 and flushes it.
+        backlog
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                &mut watermarks,
+                None,
+                REPLAY_FLUSH_BATCH,
+                REPLAY_FLUSH_MAX_BYTES,
+                REPLAY_PAGE,
+            )
+            .await
+            .unwrap();
+        let fetched = backlog.recv_page().await;
+        backlog.finish_page(fetched, &watermarks).unwrap();
+        backlog
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                &mut watermarks,
+                None,
+                REPLAY_FLUSH_BATCH,
+                REPLAY_FLUSH_MAX_BYTES,
+                REPLAY_PAGE,
+            )
+            .await
+            .unwrap();
+        assert_eq!(replayed_seqs(&sink), vec![6]);
+        assert_eq!(watermarks[&uid], 6);
+
+        // Clean empty read with no live gap ends the replay.
+        backlog
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                &mut watermarks,
+                None,
+                REPLAY_FLUSH_BATCH,
+                REPLAY_FLUSH_MAX_BYTES,
+                REPLAY_PAGE,
+            )
+            .await
+            .unwrap();
+        let fetched = backlog.recv_page().await;
+        backlog.finish_page(fetched, &watermarks).unwrap();
+        assert!(!backlog.in_progress());
+
+        // 2. Re-subscribing (`begin`) at a lower watermark while a fetch is in flight
+        //    discards the in-flight read and fetches from the new watermark.
+        sink.0.clear();
+        watermarks.insert(uid.clone(), 4);
+        backlog.begin(uid.clone());
+        backlog
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                &mut watermarks,
+                None,
+                REPLAY_FLUSH_BATCH,
+                REPLAY_FLUSH_MAX_BYTES,
+                REPLAY_PAGE,
+            )
+            .await
+            .unwrap();
+        assert!(backlog.fetch_in_flight());
+        watermarks.insert(uid.clone(), 1);
+        backlog.begin(uid.clone());
+        assert!(
+            !backlog.fetch_in_flight(),
+            "begin() on front session must drop any stale in-flight read"
+        );
+        backlog
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                &mut watermarks,
+                None,
+                REPLAY_FLUSH_BATCH,
+                REPLAY_FLUSH_MAX_BYTES,
+                REPLAY_PAGE,
+            )
+            .await
+            .unwrap();
+        let fetched = backlog.recv_page().await;
+        backlog.finish_page(fetched, &watermarks).unwrap();
+        while !backlog.page.is_empty() {
+            backlog
+                .step_batch_async_fetch(
+                    &daemon,
+                    &mut sink,
+                    &mut watermarks,
+                    None,
+                    REPLAY_FLUSH_BATCH,
+                    REPLAY_FLUSH_MAX_BYTES,
+                    REPLAY_PAGE,
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(replayed_seqs(&sink), vec![2, 3, 4, 5, 6]);
+
+        // 3. drop_session while a fetch is in flight clears both page and in_flight.
+        backlog
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                &mut watermarks,
+                None,
+                REPLAY_FLUSH_BATCH,
+                REPLAY_FLUSH_MAX_BYTES,
+                REPLAY_PAGE,
+            )
+            .await
+            .unwrap();
+        assert!(backlog.fetch_in_flight());
+        backlog.drop_session(&uid);
+        assert!(!backlog.fetch_in_flight());
+        assert!(!backlog.in_progress());
+    }
+
+    #[tokio::test]
+    async fn async_history_fetch_handles_page_exists_removed_and_drop_session() {
+        let (daemon, _device) = daemon_with_a_device();
+        let uid = seed_backlog(&daemon, 8);
+        let mut sink = CollectSink::default();
+
+        // 1. Happy path: spawn Page -> resolve -> flush batches -> spawn Exists -> resolve -> HistoryEnd.
+        let mut history = History::default();
+        history.ask(HistoryRequest::new(
+            "cc-backlog".into(),
+            Ok(uid.clone()),
+            9,
+            5,
+            "req-ok".into(),
+        ));
+        history
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                HISTORY_FLUSH_BATCH,
+                HISTORY_FLUSH_MAX_BYTES,
+            )
+            .await
+            .unwrap();
+        assert!(history.fetch_in_flight());
+        assert!(!history.can_step());
+
+        let done = history.recv_fetch().await;
+        history.finish_fetch(done);
+        assert!(!history.fetch_in_flight());
+        assert!(history.can_step());
+
+        // Flush events (5 events fit in one HISTORY_FLUSH_BATCH = 6).
+        history
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                HISTORY_FLUSH_BATCH,
+                HISTORY_FLUSH_MAX_BYTES,
+            )
+            .await
+            .unwrap();
+        assert_eq!(replayed_seqs(&sink), vec![4, 5, 6, 7, 8]);
+
+        // Next step spawns end-of-page session_exists check.
+        history
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                HISTORY_FLUSH_BATCH,
+                HISTORY_FLUSH_MAX_BYTES,
+            )
+            .await
+            .unwrap();
+        assert!(history.fetch_in_flight());
+        let done = history.recv_fetch().await;
+        history.finish_fetch(done);
+
+        // Next step emits HistoryEnd with error=None, first_seq=4.
+        history
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                HISTORY_FLUSH_BATCH,
+                HISTORY_FLUSH_MAX_BYTES,
+            )
+            .await
+            .unwrap();
+        assert!(!history.in_progress());
+        let end = sink.last();
+        assert!(
+            matches!(
+                end,
+                ServerMessage::HistoryEnd {
+                    request_id,
+                    first_seq: 4,
+                    error: None,
+                    ..
+                } if request_id == "req-ok"
+            ),
+            "unexpected HistoryEnd: {end:?}"
+        );
+
+        // 2. drop_session while a Page fetch is in flight aborts in_flight and emits SESSION_REMOVED.
+        sink.0.clear();
+        history.ask(HistoryRequest::new(
+            "cc-backlog".into(),
+            Ok(uid.clone()),
+            9,
+            5,
+            "req-drop".into(),
+        ));
+        history
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                HISTORY_FLUSH_BATCH,
+                HISTORY_FLUSH_MAX_BYTES,
+            )
+            .await
+            .unwrap();
+        assert!(history.fetch_in_flight());
+        history.drop_session(&uid);
+        assert!(!history.fetch_in_flight());
+        assert!(history.can_step());
+        history
+            .step_batch_async_fetch(
+                &daemon,
+                &mut sink,
+                HISTORY_FLUSH_BATCH,
+                HISTORY_FLUSH_MAX_BYTES,
+            )
+            .await
+            .unwrap();
+        assert!(!history.in_progress());
+        let end = sink.last();
+        assert!(
+            matches!(
+                end,
+                ServerMessage::HistoryEnd {
+                    request_id,
+                    error: Some(msg),
+                    ..
+                } if request_id == "req-drop" && msg == SESSION_REMOVED
+            ),
+            "expected SESSION_REMOVED HistoryEnd: {end:?}"
+        );
     }
 }

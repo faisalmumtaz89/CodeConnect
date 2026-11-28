@@ -106,6 +106,7 @@ macro_rules! db_ops {
 
 db_ops! {
     /// Append one fact. `None` means it was a duplicate.
+    #[cfg(test)]
     fn append_event(pending: PendingEvent) -> Option<Event>;
     #[cfg(test)]
     fn max_seq(session_uid: String) -> u64;
@@ -180,6 +181,7 @@ impl Db {
             .await
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn events_after(
         &self,
         session_uid: String,
@@ -190,14 +192,105 @@ impl Db {
             .await
     }
 
-    pub async fn history_page(
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub async fn events_after_wire(
+        &self,
+        session_uid: String,
+        after_seq: u64,
+        limit: u32,
+    ) -> Result<Vec<crate::store::WireEvent>> {
+        self.run(move |store| store.events_after_wire(&session_uid, after_seq, limit))
+            .await
+    }
+
+    /// Spawn a replay page read on the blocking pool and return its handle so
+    /// the WebSocket connection loop stays responsive to pings, approvals, live
+    /// events, and revocations while SQLite reads the next page.
+    pub fn spawn_events_after_wire(
+        &self,
+        session_uid: String,
+        after_seq: u64,
+        limit: u32,
+    ) -> tokio::task::JoinHandle<Result<Vec<crate::store::WireEvent>>> {
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || store.events_after_wire(&session_uid, after_seq, limit))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub async fn history_page_wire(
         &self,
         session_uid: String,
         before_seq: u64,
         limit: u32,
-    ) -> Result<crate::store::HistoryPage> {
-        self.run(move |store| store.history_page(&session_uid, before_seq, limit))
+    ) -> Result<crate::store::HistoryWirePage> {
+        self.run(move |store| store.history_page_wire(&session_uid, before_seq, limit))
             .await
+    }
+
+    /// Spawn a backward history page read on the blocking pool so the WebSocket
+    /// connection loop stays responsive while SQLite loads the page.
+    pub fn spawn_history_page_wire(
+        &self,
+        session_uid: String,
+        before_seq: u64,
+        limit: u32,
+    ) -> tokio::task::JoinHandle<Result<crate::store::HistoryWirePage>> {
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || {
+            store.history_page_wire(&session_uid, before_seq, limit)
+        })
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub async fn session_exists(&self, session_uid: String) -> Result<bool> {
+        self.run(move |store| store.session_exists(&session_uid))
+            .await
+    }
+
+    /// Spawn a session existence check on the blocking pool for `History`
+    /// end-of-page verification without blocking the connection loop.
+    pub fn spawn_session_exists(
+        &self,
+        session_uid: String,
+    ) -> tokio::task::JoinHandle<Result<bool>> {
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || store.session_exists(&session_uid))
+    }
+
+    pub async fn append_event_prepared(
+        &self,
+        prepared: crate::store::PreparedEvent,
+    ) -> Result<Option<crate::store::FiledEvent>> {
+        self.run(move |store| store.append_event_prepared(prepared))
+            .await
+    }
+
+    pub async fn append_host_message_prepared(
+        &self,
+        session_uid: String,
+        host: protocol::proc_identity::ProcessIdentity,
+        seq: u64,
+        events: Vec<crate::store::PreparedEvent>,
+        notes: crate::store::RunNotes,
+    ) -> Result<Option<Vec<crate::store::FiledEvent>>> {
+        self.run(move |store| {
+            store.append_host_message_prepared(&session_uid, &host, seq, events, &notes)
+        })
+        .await
+    }
+
+    pub async fn append_host_message_batch(
+        &self,
+        session_uid: String,
+        host: protocol::proc_identity::ProcessIdentity,
+        first_seq: u64,
+        last_seq: u64,
+        events: Vec<crate::store::PreparedEvent>,
+    ) -> Result<Option<Vec<crate::store::FiledEvent>>> {
+        self.run(move |store| {
+            store.append_host_message_batch(&session_uid, &host, first_seq, last_seq, events)
+        })
+        .await
     }
 
     pub async fn filed_events(
@@ -466,6 +559,7 @@ impl Db {
         .await
     }
 
+    #[cfg(test)]
     pub async fn append_host_message(
         &self,
         session_uid: String,

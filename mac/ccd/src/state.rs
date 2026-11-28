@@ -99,6 +99,67 @@ pub struct Endpoint {
 /// Background watch channel carrying the resolved `(exe_path, exe_sha)` once computed.
 pub type ExeIdentityRx = tokio::sync::watch::Receiver<Option<Option<(String, String)>>>;
 
+/// One broadcast event shared across all WebSocket subscribers via `Arc`,
+/// carrying its pre-encoded `ServerMessage::Event` wire frame so `M`
+/// subscribers never deep-clone `serde_json::Value` or re-serialize JSON.
+#[derive(Debug)]
+pub struct BroadcastEvent {
+    pub session_uid: String,
+    pub session_id: String,
+    pub seq: u64,
+    pub wire: String,
+    #[cfg(test)]
+    pub event: Event,
+}
+
+impl BroadcastEvent {
+    pub(crate) fn from_filed(event: &Event, payload_json: &str) -> Arc<Self> {
+        let (wire, oversized) = crate::store::encode_event_wire_frame(
+            event.seq,
+            &event.session_uid,
+            &event.session_id,
+            &event.ts,
+            event.kind.as_str(),
+            payload_json,
+            event.source.as_str(),
+            event.source_event_id.as_deref(),
+            event.turn_id.as_deref(),
+            event.item_id.as_deref(),
+            protocol::ws::MAX_CLIENT_MESSAGE_BYTES,
+        );
+        if let Some(bytes) = oversized {
+            crate::log_warn!(
+                "ws: an outbound message of {bytes} bytes exceeds the {}-byte frame limit; \
+                 sending a placeholder instead of failing the connection",
+                protocol::ws::MAX_CLIENT_MESSAGE_BYTES
+            );
+        }
+        Arc::new(Self {
+            session_uid: event.session_uid.clone(),
+            session_id: event.session_id.clone(),
+            seq: event.seq,
+            wire,
+            #[cfg(test)]
+            event: event.clone(),
+        })
+    }
+
+    pub(crate) fn from_event(event: &Event) -> Arc<Self> {
+        let payload_json =
+            serde_json::to_string(&event.payload).unwrap_or_else(|_| "null".to_string());
+        Self::from_filed(event, &payload_json)
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Deref for BroadcastEvent {
+    type Target = Event;
+
+    fn deref(&self) -> &Event {
+        &self.event
+    }
+}
+
 pub struct Daemon {
     pub config: Config,
     /// The synchronous store.
@@ -110,7 +171,7 @@ pub struct Daemon {
     pub store: Arc<Store>,
     /// The async handle to the same store. See [`crate::db`].
     pub db: Db,
-    pub events_tx: broadcast::Sender<Event>,
+    pub events_tx: broadcast::Sender<Arc<BroadcastEvent>>,
     /// Device ids whose access has just been withdrawn.
     ///
     /// Revocation used to reach an open socket only when that socket next did
@@ -802,7 +863,7 @@ impl Daemon {
                 Ok(filed) => {
                     for (uid, _request_id, event) in filed {
                         if let Some(event) = event {
-                            let _ = self.events_tx.send(event.clone());
+                            self.broadcast_event(&event);
                             self.published(&uid, std::slice::from_ref(&event)).await;
                         }
                     }
@@ -961,7 +1022,12 @@ impl Daemon {
             .publish_gates
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+        if let Some(gate) = gates.get(session_uid) {
+            return Arc::clone(gate);
+        }
+        if gates.len() >= 32 {
+            gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+        }
         Arc::clone(gates.entry(session_uid.to_string()).or_default())
     }
 
@@ -1136,23 +1202,50 @@ impl Daemon {
         Arc::clone(gates.entry(session_uid.to_string()).or_default())
     }
 
+    /// Fan out a persisted event to WebSocket subscribers using a single
+    /// pre-encoded wire frame shared across all subscribers via `Arc`.
+    fn broadcast_event(&self, event: &Event) {
+        if self.events_tx.receiver_count() == 0 {
+            return;
+        }
+        let _ = self.events_tx.send(BroadcastEvent::from_event(event));
+    }
+
+    /// Fan out a newly filed event, reusing its already-serialized payload JSON
+    /// so broadcast never walks the `serde_json::Value` DOM a second time.
+    fn broadcast_filed(&self, filed: &crate::store::FiledEvent) {
+        if self.events_tx.receiver_count() == 0 {
+            return;
+        }
+        let _ = self.events_tx.send(BroadcastEvent::from_filed(
+            &filed.event,
+            &filed.payload_json,
+        ));
+    }
+
     /// Persist a fact and fan it out. Returns `None` if it was a duplicate.
     pub async fn ingest(&self, pending: PendingEvent) -> Result<Option<Event>> {
         let mut pending = pending;
-        self.truncate_payload(&mut pending);
+        let payload_json = self.truncate_payload(&mut pending);
         let session_uid = pending.session_uid.clone();
 
         let gate = self.publish_gate(&session_uid).await;
         let event = {
             let _ordered = gate.lock().await;
-            let event = self.db.append_event(pending.clone()).await?;
-            if let Some(event) = &event {
+            let filed = self
+                .db
+                .append_event_prepared(crate::store::PreparedEvent {
+                    pending,
+                    payload_json,
+                })
+                .await?;
+            if let Some(filed) = &filed {
                 // Published inside the gate, so no later seq can overtake this
                 // one on the way to a socket. A send error only means nobody is
                 // subscribed; the log already has it.
-                let _ = self.events_tx.send(event.clone());
+                self.broadcast_filed(filed);
             }
-            event
+            filed.map(|f| f.event)
         };
 
         if let Some(event) = &event {
@@ -1174,10 +1267,16 @@ impl Daemon {
         pendings: Vec<PendingEvent>,
         notes: crate::store::RunNotes,
     ) -> Result<Option<Vec<Event>>> {
-        let mut pendings = pendings;
-        for pending in &mut pendings {
-            self.truncate_payload(pending);
-        }
+        let prepared: Vec<crate::store::PreparedEvent> = pendings
+            .into_iter()
+            .map(|mut pending| {
+                let payload_json = self.truncate_payload(&mut pending);
+                crate::store::PreparedEvent {
+                    pending,
+                    payload_json,
+                }
+            })
+            .collect();
         // Claude names its folder on every init; only a folder other than the run's is a move.
         let moved = match &notes.cwd {
             Some(cwd) => self
@@ -1191,17 +1290,17 @@ impl Daemon {
         let events = {
             // Held across the commit and the broadcast, as in `ingest`.
             let _ordered = gate.lock().await;
-            let Some(events) = self
+            let Some(filed) = self
                 .db
-                .append_host_message(session_uid.to_string(), host, seq, pendings, notes)
+                .append_host_message_prepared(session_uid.to_string(), host, seq, prepared, notes)
                 .await?
             else {
                 return Ok(None);
             };
-            for event in &events {
-                let _ = self.events_tx.send(event.clone());
+            for item in &filed {
+                self.broadcast_filed(item);
             }
-            events
+            filed.into_iter().map(|item| item.event).collect::<Vec<_>>()
         };
         self.published(session_uid, &events).await;
         if moved {
@@ -1210,15 +1309,95 @@ impl Daemon {
         Ok(Some(events))
     }
 
+    /// Persist a strictly-increasing burst of plain SDK host messages
+    /// (`first_seq..=last_seq`) in one SQLite transaction, then fan out and run
+    /// post-publish hooks under the same `publish_gate` ordering guarantee as
+    /// [`Daemon::ingest_host_message`].
+    pub async fn ingest_host_message_batch(
+        &self,
+        session_uid: &str,
+        host: protocol::proc_identity::ProcessIdentity,
+        first_seq: u64,
+        last_seq: u64,
+        pendings: Vec<PendingEvent>,
+    ) -> Result<Option<()>> {
+        let prepared: Vec<crate::store::PreparedEvent> = pendings
+            .into_iter()
+            .map(|mut pending| {
+                let payload_json = self.truncate_payload(&mut pending);
+                crate::store::PreparedEvent {
+                    pending,
+                    payload_json,
+                }
+            })
+            .collect();
+        let gate = self.publish_gate(session_uid).await;
+        let filed = {
+            let _ordered = gate.lock().await;
+            let Some(filed) = self
+                .db
+                .append_host_message_batch(
+                    session_uid.to_string(),
+                    host,
+                    first_seq,
+                    last_seq,
+                    prepared,
+                )
+                .await?
+            else {
+                return Ok(None);
+            };
+            for item in &filed {
+                self.broadcast_filed(item);
+            }
+            filed
+        };
+        self.published_filed(session_uid, &filed).await;
+        Ok(Some(()))
+    }
+
     /// What follows filing a run's events, once they are broadcast: its facts, the
     /// calls their results end, and its tree after a turn.
     async fn published(&self, session_uid: &str, events: &[Event]) {
-        if events.is_empty() {
+        self.published_iter(session_uid, events.len(), events.iter())
+            .await;
+    }
+
+    async fn published_filed(&self, session_uid: &str, filed: &[crate::store::FiledEvent]) {
+        self.published_iter(
+            session_uid,
+            filed.len(),
+            filed.iter().map(|item| &item.event),
+        )
+        .await;
+    }
+
+    async fn published_iter<'a, I>(&self, session_uid: &str, len: usize, events: I)
+    where
+        I: Iterator<Item = &'a Event> + Clone,
+    {
+        if len == 0 {
             return;
         }
-        if events.iter().any(may_mutate_inner) {
+        let needs_facts = events.clone().any(may_mutate_facts);
+        let has_tool_result = events
+            .clone()
+            .any(|event| event.kind == EventKind::ToolResult && event.item_id.is_some());
+        let needs_write = if needs_facts {
+            true
+        } else if has_tool_result {
+            self.inner
+                .read()
+                .await
+                .pending
+                .keys()
+                .any(|(uid, _)| uid == session_uid)
+        } else {
+            false
+        };
+        if needs_write {
             let mut inner = self.inner.write().await;
-            for event in events {
+            for event in events.clone() {
                 if may_mutate_facts(event) {
                     inner
                         .session_facts
@@ -1230,7 +1409,7 @@ impl Daemon {
             }
         }
         if events
-            .iter()
+            .clone()
             .any(|event| event.kind == EventKind::TurnComplete)
         {
             self.refresh_tree(session_uid);
@@ -1240,6 +1419,9 @@ impl Daemon {
     /// Cap a single payload so one enormous tool response cannot bloat the log
     /// or blow past a WebSocket frame limit. The fact survives; only the bulk is
     /// dropped, and the truncation is recorded rather than hidden.
+    ///
+    /// Returns the serialized JSON text of the final (possibly truncated) payload
+    /// so persistence and broadcast never serialize `pending.payload` a second time.
     ///
     /// The cut lands on a character boundary. `String::truncate` **panics** on
     /// any other byte, and a tool response is exactly the kind of payload that
@@ -1264,21 +1446,22 @@ impl Daemon {
     /// result is still replaced: the phone says its output was too large, where
     /// a result cut to its blocks' names would read as a tool that printed
     /// nothing.
-    fn truncate_payload(&self, pending: &mut PendingEvent) {
+    fn truncate_payload(&self, pending: &mut PendingEvent) -> String {
         let encoded = pending.payload.to_string();
         // Measured before the cut, not after: the whole point of recording it is
         // to say how much was dropped, and the truncated length says nothing.
         let original_bytes = encoded.len();
         if original_bytes <= self.config.max_payload_bytes {
-            return;
+            return encoded;
         }
         if pending.kind == EventKind::UserMessage {
             if let Some(mut prompt) = Self::without_attachments(&pending.payload) {
                 prompt["_codeconnect_truncated"] = serde_json::json!(true);
                 prompt["_original_bytes"] = serde_json::json!(original_bytes);
-                if prompt.to_string().len() <= self.config.max_payload_bytes {
+                let prompt_encoded = prompt.to_string();
+                if prompt_encoded.len() <= self.config.max_payload_bytes {
                     pending.payload = prompt;
-                    return;
+                    return prompt_encoded;
                 }
             }
         }
@@ -1296,7 +1479,10 @@ impl Daemon {
         while !encoded.is_char_boundary(end) {
             end -= 1;
         }
-        pending.payload = replacement(&encoded[..end]);
+        let replaced = replacement(&encoded[..end]);
+        let replaced_encoded = replaced.to_string();
+        pending.payload = replaced;
+        replaced_encoded
     }
 
     /// A user line with its content blocks other than text cut to their `type`,
@@ -1786,7 +1972,7 @@ impl Daemon {
                 event: Some(event), ..
             }) = &raised
             {
-                let _ = self.events_tx.send(event.clone());
+                self.broadcast_event(event);
             }
             let (registered, raise) = (take_back.armed, take_back.raise);
             if matches!(&raised, Ok(raise) if raise.is_open()) {
@@ -1983,7 +2169,7 @@ impl Daemon {
                 )
                 .await;
             if let Ok(Some(event)) = &retired {
-                let _ = self.events_tx.send(event.clone());
+                self.broadcast_event(event);
             }
             retired
         };
@@ -3725,7 +3911,7 @@ impl Daemon {
                 return Ok(false);
             };
             for event in &events {
-                let _ = self.events_tx.send(event.clone());
+                self.broadcast_event(event);
             }
             events
         };
@@ -4684,7 +4870,7 @@ impl Daemon {
                 return Ok(false);
             };
             for event in &events {
-                let _ = self.events_tx.send(event.clone());
+                self.broadcast_event(event);
             }
             events
         };
@@ -4719,7 +4905,7 @@ impl Daemon {
                 )
                 .await?;
             for event in &events {
-                let _ = self.events_tx.send(event.clone());
+                self.broadcast_event(event);
             }
             events
         };
@@ -4762,7 +4948,7 @@ impl Daemon {
                 return Ok(false);
             };
             for event in &events {
-                let _ = self.events_tx.send(event.clone());
+                self.broadcast_event(event);
             }
             events
         };
@@ -4822,7 +5008,7 @@ impl Daemon {
                 return Ok(None);
             };
             for event in &events {
-                let _ = self.events_tx.send(event.clone());
+                self.broadcast_event(event);
             }
             events
         };
@@ -5194,7 +5380,7 @@ impl Daemon {
                 return Ok(false);
             };
             for event in &events {
-                let _ = self.events_tx.send(event.clone());
+                self.broadcast_event(event);
             }
             events
         };
@@ -7116,16 +7302,10 @@ fn may_mutate_facts(event: &Event) -> bool {
         )
 }
 
-/// Whether `event` can mutate `Daemon::inner` during [`Daemon::published`]
-/// (either `session_facts` or an open card's `tool_ran` flag).
-fn may_mutate_inner(event: &Event) -> bool {
-    may_mutate_facts(event) || (event.kind == EventKind::ToolResult && event.item_id.is_some())
-}
-
 /// Mark the approval a tool result belongs to, if any: the result's item id *is*
 /// the approval's request id, so this is an exact join rather than a heuristic.
 fn note_tool_result(inner: &mut Inner, event: &Event) {
-    if event.kind != EventKind::ToolResult {
+    if inner.pending.is_empty() || event.kind != EventKind::ToolResult {
         return;
     }
     let Some(item_id) = &event.item_id else {
