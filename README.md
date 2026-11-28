@@ -1,7 +1,7 @@
 <div align="center">
   <img src=".github/assets/wordmark.svg" width="520" alt="CODECONNECT">
 
-**Control your agents from anywhere.**
+**Every agent. Every machine. One surface..**
 
 [Website](https://codeconnect.sh) · [Download for Mac](https://codeconnect.sh/mac) · [iPhone app](https://apps.apple.com/app/codeconnect-remote/id6797021894) · [Support](https://codeconnect.sh/support)
 
