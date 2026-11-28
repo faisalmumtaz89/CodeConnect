@@ -307,6 +307,12 @@ public enum StartAskWords {
         guard let report, ![.running, .stopping, .blocked].contains(row.status) else { return doing(row) }
         return left(report)
     }
+    /// A started session's opening: who started it and when the ask was approved.
+    public static func startedBy(_ title: String?, at: Date) -> String { "" }
+    /// Above a started session's brief.
+    public static func briefFrom(_ title: String) -> String { "" }
+    /// A started session's header, before where it runs.
+    public static func startedByHeader(_ title: String) -> String { "" }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
     /// Beside Start until the last session has been on screen.

@@ -102,6 +102,13 @@ public struct NoticeItem: Sendable, Hashable {
     public var started: [String] = []
     /// The latest report from each of them on this timeline, by uid: what their block rows say once reported.
     public var reports: [String: Report] = [:]
+    /// Who started this session, and when the ask was approved (`started_by`): its opening's first row (52).
+    public var startedBy: StartedBy?
+
+    public struct StartedBy: Sendable, Hashable {
+        public let mainUID: String
+        public let at: Date
+    }
     /// A started session's report on its main (`report`): drawn as who, how it ended and when, over its words.
     public var report: Report?
 
@@ -157,6 +164,8 @@ public struct TimelineItem: Sendable, Hashable, Identifiable {
     /// is false. The row model carries it rather than the enum, so nothing that
     /// pattern-matches `Content` changes.
     public let notSent: Bool
+    /// A started session's first message, its brief, as its main sent it: the main's uid (52). Nil on every other row.
+    public var briefFrom: String?
 
     public init(id: String, seq: UInt64, date: Date, content: Content, notSent: Bool = false) {
         self.id = id
