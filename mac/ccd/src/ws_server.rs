@@ -1372,8 +1372,10 @@ where
             request_id,
         } => {
             let result = daemon.stop_run(&session_id).await;
-            // The person's End of a session ends the sessions it started with it.
-            daemon.stop_started(&session_id).await;
+            // The person's End of a session ends the sessions it started with it, unless its own End was refused.
+            if !matches!(result, protocol::ws::StopRunResult::Refused { .. }) {
+                daemon.stop_started(&session_id).await;
+            }
             send(
                 sink,
                 &ServerMessage::StopRunResult {

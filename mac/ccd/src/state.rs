@@ -6116,9 +6116,6 @@ impl Daemon {
                 Err(why) => return unavailable(why),
             }
         }
-        // The sessions this run started go with it when its branch has their work, each by its own Archive, which keeps
-        // one that is working or has changes; the app's card names the ones that stay.
-        Box::pin(self.archive_started(request_id, row)).await;
         if matches!(
             row.lifecycle,
             Lifecycle::Starting | Lifecycle::Live | Lifecycle::Stopping
@@ -6171,6 +6168,9 @@ impl Daemon {
                 }
             }
         }
+        // Every check of its own holds: the sessions it started go with it when its branch has their work, each by its
+        // own Archive, which keeps one that is working or has changes; the app's card names the ones that stay.
+        Box::pin(self.archive_started(request_id, row)).await;
         if let Err(line) = crate::git::remove_worktree(&main, git_bin, &top).await {
             return ActionOutcome::Refused(code::GIT_FAILED, Some(format!("ended; {line}")));
         }
@@ -10782,6 +10782,31 @@ mod tests {
         (main_uid, child, main)
     }
 
+    /// **A report reaches the starter's timeline even when its agent can no longer read mail** (Release 3, 53): the
+    /// starter ended first, as its End ends the sessions it started, so the mail is refused, and the `report` notice
+    /// still says how the started session ended.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_to_an_ended_starter_still_reaches_its_timeline() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        daemon
+            .store
+            .advance_lifecycle(main_uid, Lifecycle::Live, Lifecycle::Exited)
+            .unwrap();
+        crate::starts::report(&daemon, child, crate::starts::Ending::Ended, None).await;
+        let notices = daemon
+            .store
+            .events_after(main_uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.payload["notification_type"] == protocol::event::notice::REPORT)
+            .count();
+        assert_eq!(notices, 1);
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
     /// **A report of a turn stopped at a usage limit says when the limit resets** (Release 3, 51): "at its 5-hour limit,
     /// resets <h:mm AM/PM>" from its account's 5-hour window; and a turn that wrote nothing reports no older reply.
     #[cfg(unix)]
@@ -11441,6 +11466,29 @@ mod tests {
             &repo,
             &["update-ref", "refs/remotes/origin/main", "cc/settings"],
         );
+        // A claude still running in its worktree holds it: refused at its last check, it still archives none of them.
+        let reason = format!("claude session settings (pid {})", std::process::id());
+        git_in(
+            &repo,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                &reason,
+                &settings.to_string_lossy(),
+            ],
+        );
+        assert!(matches!(
+            daemon
+                .git_action(main_uid, "g-0b", &archive("cc/settings", &head))
+                .await,
+            protocol::ws::GitActionResult::Refused { ref code, .. } if code == protocol::ws::git_refusal::LOCKED
+        ));
+        assert!(
+            merged_at.exists(),
+            "a refusal at its last check archives none"
+        );
+        git_in(&repo, &["worktree", "unlock", &settings.to_string_lossy()]);
         assert_eq!(
             daemon
                 .git_action(main_uid, "g-1", &archive("cc/settings", &head))

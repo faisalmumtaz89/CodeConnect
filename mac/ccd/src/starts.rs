@@ -592,7 +592,6 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
             started.main_uid,
             status.reason
         );
-        return;
     }
     notice(
         daemon,
