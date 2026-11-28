@@ -10402,7 +10402,10 @@ mod tests {
         start_card(&daemon, uid).await;
         crate::starts::close(&daemon, uid, crate::starts::TURN_ENDED).await;
         assert_eq!(
-            call.await.unwrap(),
+            tokio::time::timeout(Duration::from_secs(10), call)
+                .await
+                .expect("the turn's end answers the call")
+                .unwrap(),
             (crate::starts::TURN_ENDED.to_string(), true)
         );
         assert!(summary_of(&daemon, uid).await.blocked_on.is_empty());
