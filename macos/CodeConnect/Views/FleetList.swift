@@ -793,7 +793,8 @@ struct FleetList: View {
             return StartedSessionWords.endAsk(row.title, agent: agent, main: main.title)
         }
         let open = fleet.filter {
-            $0.summary.startedBy?.sessionUID == row.summary.sessionUID && $0.status != .ended && !$0.summary.archived
+            $0.summary.startedBy?.sessionUID == row.summary.sessionUID && $0.summary.lifecycle != .exited
+                && !$0.summary.archived
         }
         return StartedSessionWords.endMainAsk(row.title, agent: agent, open: open.map(\.title))
     }

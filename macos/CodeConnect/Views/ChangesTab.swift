@@ -607,6 +607,8 @@ private struct ArchiveRow: View {
     let line: StateLine
     /// The run whose archiving is being asked about, with its started sessions' plan when it has some.
     @State private var asking: (row: FleetRow, started: StartedArchive?)?
+    /// Its started sessions are being read before the card.
+    @State private var reading = false
     /// A confirmation or a sheet covers the window.
     @FocusedValue(\.windowCovered) private var covered
     @Environment(Machines.self) private var machines
@@ -617,7 +619,7 @@ private struct ArchiveRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 line
                 ActionButton(title: "Archive Session", key: nil, prominent: false, id: "changes.archive", action: ask)
-                    .disabled(!quiet || state == .working || covered == true)
+                    .disabled(!quiet || state == .working || covered == true || reading)
                     .padding(.trailing, 20)
             }
             if case .refused(let why, .archive) = state {
@@ -652,11 +654,13 @@ private struct ArchiveRow: View {
             asking = (row, nil)
             return
         }
+        reading = true
         Task {
             var gits: [String: RunGit] = [:]
             for child in started {
                 if let git = await model.readRunGit(key: child.id) { gits[child.id] = git }
             }
+            reading = false
             asking = (row, StartedArchive(started, gits: gits))
         }
     }
