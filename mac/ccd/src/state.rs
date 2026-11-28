@@ -10807,6 +10807,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
+    /// **A report the mail refuses for a running starter keeps what is owed** (Release 3): past the hourly limit
+    /// between the two, no notice says it was reported, and its turn has not finished as far as reports go.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_refused_to_a_running_starter_keeps_what_is_owed() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        for n in 0..30 {
+            daemon
+                .send_agent_message(
+                    child,
+                    &format!("{main_uid}@this.computer"),
+                    &format!("note {n}"),
+                    None,
+                )
+                .await;
+        }
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        let notices = daemon
+            .store
+            .events_after(main_uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.payload["notification_type"] == protocol::event::notice::REPORT)
+            .count();
+        assert_eq!(notices, 0);
+        assert!(
+            !daemon
+                .store
+                .started_session(child)
+                .unwrap()
+                .unwrap()
+                .finished
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
     /// **A report of a turn stopped at a usage limit says when the limit resets** (Release 3, 51): "at its 5-hour limit,
     /// resets <h:mm AM/PM>" from its account's 5-hour window; and a turn that wrote nothing reports no older reply.
     #[cfg(unix)]

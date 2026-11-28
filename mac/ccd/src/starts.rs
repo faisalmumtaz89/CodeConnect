@@ -592,6 +592,15 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
             started.main_uid,
             status.reason
         );
+        // An ended starter reads no mail, and its timeline still says how this run ended; any other refusal keeps
+        // what is owed, for the next turn's report.
+        let ended = matches!(
+            daemon.db.get_session(started.main_uid.clone()).await,
+            Ok(Some(main)) if matches!(main.lifecycle, protocol::event::Lifecycle::Exited | protocol::event::Lifecycle::Failed)
+        );
+        if !ended {
+            return;
+        }
     }
     notice(
         daemon,
