@@ -4,8 +4,10 @@ import SwiftUI
 /// A session's ask to start sessions (Release 3, 49), in the reply box's place: what Start does first, the sessions as
 /// they will sit in the list, faint under this session on its guide line, each with its title, model, mode and brief,
 /// the title and brief editable; then the box, where typed words answer instead, Keep in This Session, Start and Stop.
-/// The edits are the run's (`RunDrafts.starts`), so they outlive this view. In the conversation, an ask that started
-/// nothing is its title, greyed, with why where the trail was; one that started its sessions draws nothing (50).
+/// The edits are the run's (`RunDrafts.starts`), so they outlive this view. Start, which says yes, waits until the last
+/// session has been on screen, as Allow waits for its command. With words typed, Keep becomes Send Instead, which sends
+/// them, and Start keeps no key. In the conversation, an ask that started nothing is its title, greyed, with why where
+/// the trail was; one that started its sessions draws no row (`TimelineBuilder.drawn`).
 struct StartAskBlock: View {
     let approval: ApprovalItem
     /// The ask as ccd raised it.
@@ -14,6 +16,7 @@ struct StartAskBlock: View {
     @Environment(Machines.self) private var machines
     @Environment(\.pendingSlot) private var slot
     @State private var sending = false
+    @State private var gate = DecisionCard.ReadGate()
     @FocusState private var wordsFocused: Bool
     /// A row's title or brief being edited: Esc leaves it before it closes the run.
     @FocusState private var editing: String?
@@ -31,6 +34,12 @@ struct StartAskBlock: View {
             outcome: outcome, codex: nil, attempt: model.lastAttempt(for: approval), isBacked: live != nil)
     }
     private var blocked: String? { model.answerBlockedReason(for: approval, inFlight: inFlight) }
+    /// Start says yes: it also waits for every session to have been on screen.
+    private var startBlocked: String? { blocked ?? gate.blockedReason }
+    /// Waiting and not yet resolved: the ask holds the box, answerable or not, so what became of an answer shows here.
+    private var open: Bool { live != nil && outcome == nil }
+    /// The row fields take edits only while an answer can still carry them.
+    private var editable: Bool { answerable && !inFlight && !held }
     private var held: Bool { slot?.held == true }
     private var keyed: Bool { slot != nil && answerable && !held && slot?.keysElsewhere != true }
 
@@ -48,7 +57,7 @@ struct StartAskBlock: View {
 
     var body: some View {
         Group {
-            if let slot, answerable {
+            if let slot, open {
                 VStack(spacing: 0) {
                     ScrollView {
                         asked
@@ -63,7 +72,7 @@ struct StartAskBlock: View {
                         if held {
                             HStack(spacing: 8) {
                                 Spacer(minLength: 0)
-                                answers
+                                if answerable { answers }
                             }
                             .padding(.horizontal, 28).padding(.bottom, 14)
                         } else {
@@ -106,11 +115,34 @@ struct StartAskBlock: View {
                     row(index, last: index == ask.rows.count - 1)
                 }
             }
+            // The last session's bottom edge: on screen once, and every session has been.
+            Color.clear.frame(height: 1)
+                .onScrollVisibilityChange(threshold: 1) { if $0 { gate.hasSeenCommand = true } }
+            if let banner { banner.accessibilityIdentifier("\(id).banner") }
+            if let note = model.outcomeNote(for: key, lastSend: nil) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if let symbol = note.tone.symbol {
+                        Image(systemName: symbol).foregroundStyle(note.tone.color).accessibilityHidden(true)
+                    }
+                    Text(note.text).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(Theme.ui(12))
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("\(id).outcome")
+            }
         }
         .focusedValue(\.composerHoldsEscape, editing != nil ? true : nil)
     }
 
     private var thisSession: FleetRow? { machines.fleet.first { $0.id == key } }
+
+    /// What became of an answer sent and not yet resolved: Kit's words, as a decision card shows them.
+    private var banner: BannerLine? {
+        guard case .attempt(let attempt) = DecisionCard.resolvedBanner(
+            attempt: model.lastAttempt(for: approval), persisted: outcome, isBacked: live != nil)
+        else { return nil }
+        return BannerLine(DecisionCard.resultBanner(for: attempt, agent: session?.agent ?? .claude))
+    }
 
     /// One session to start: faint until started, on this session's guide line; its title, model and mode, and under
     /// them its brief, whole, exactly as it will be sent.
@@ -125,6 +157,7 @@ struct StartAskBlock: View {
                     .font(Theme.ui(12.5, .medium))
                     .foregroundStyle(Theme.text)
                     .onSubmit {}
+                    .disabled(!editable)
                     .focused($editing, equals: "\(index).title")
                     .onExitCommand { editing = nil }
                     .accessibilityLabel(StartAskWords.title)
@@ -146,7 +179,7 @@ struct StartAskBlock: View {
                 .font(Theme.ui(12))
                 .lineSpacing(3)
                 .foregroundStyle(Theme.text3)
-                .onSubmit {}
+                .disabled(!editable)
                 .focused($editing, equals: "\(index).brief")
                 .onExitCommand { editing = nil }
                 .padding(.leading, 23)
@@ -210,12 +243,12 @@ struct StartAskBlock: View {
             .accessibilityLabel(StartAskWords.sayInstead)
             .accessibilityIdentifier("\(id).words")
         } leading: {
-            if let blocked {
-                Text(blocked).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).yields(0)
+            if let reason = startBlocked, answerable {
+                Text(reason).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).yields(0)
                     .accessibilityIdentifier("\(id).blocked")
             }
         } trailing: {
-            answers
+            if answerable { answers }
             // Stop, last: it ends the turn without answering.
             StopTurnButton(model: model, key: key)
         }
@@ -224,23 +257,33 @@ struct StartAskBlock: View {
         .padding(.bottom, 20)
     }
 
+    /// Keep in This Session (⌘D), or with words typed Send Instead (↩); Start (⌘↩ while no words are typed).
     @ViewBuilder private var answers: some View {
-        ActionButton(title: StartAskWords.keep, key: keyed ? "⌘D" : nil, prominent: false, id: "\(id).keep") {
-            send(.deny)
+        if typed.isEmpty {
+            ActionButton(title: StartAskWords.keep, key: keyed ? "⌘D" : nil, prominent: false, id: "\(id).keep") {
+                send(.deny)
+            }
+            .disabled(blocked != nil)
+            .answerKey("d", .command, when: keyed)
+        } else {
+            ActionButton(title: StartAskWords.sendInstead, key: keyed ? "↩" : nil, prominent: false, id: "\(id).sendInstead") {
+                send(.text(typed))
+            }
+            .disabled(blocked != nil)
         }
-        .disabled(blocked != nil)
-        .answerKey("d", .command, when: keyed)
         ActionButton(
-            title: StartAskWords.start(ask.rows.count), key: keyed ? "⌘↩" : nil, prominent: true, id: "\(id).start"
+            title: StartAskWords.start(ask.rows.count), key: keyed && typed.isEmpty ? "⌘↩" : nil, prominent: true,
+            id: "\(id).start"
         ) {
             send(.start(ask.rows))
         }
-        .disabled(blocked != nil)
-        .answerKey(.return, .command, when: keyed)
+        .disabled(startBlocked != nil)
+        .answerKey(.return, .command, when: keyed && typed.isEmpty)
     }
 
     private func send(_ decision: AnswerDecision) {
         guard answerable, !inFlight else { return }
+        if case .start = decision, startBlocked != nil { return }
         sending = true
         Task {
             _ = await model.answer(item: approval, decision: decision)

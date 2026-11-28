@@ -22,6 +22,8 @@ struct SessionPane: View {
     /// The window's Add sheet, and its setup checklist: either covers the window, and then a request's answers take no
     /// keys, as the window's own Esc stands down for the Add sheet.
     @FocusedValue(\.adding) private var adding
+    /// A confirmation or sheet over the window: a request's keys wait for it.
+    @FocusedValue(\.windowCovered) private var covered
     @Environment(Setup.self) private var setup
     @Environment(\.agentsShown) private var agentsShown
 
@@ -79,7 +81,8 @@ struct SessionPane: View {
         PendingRequests(
             model: model, key: row.id, maxHeight: max(0, size.height / 2 - replyHeight - limitHeight),
             held: composerHolds == true && changesFieldFocused != true && !boxTaken,
-            keysElsewhere: adding.map { $0.wrappedValue != nil } ?? false || setup.shown || changesFieldFocused == true)
+            keysElsewhere: adding.map { $0.wrappedValue != nil } ?? false || setup.shown || changesFieldFocused == true
+                || covered == true)
         // Standing aside, the reply box stays mounted: its words, its last outcome and a send on its way are
         // kept. It takes no room, no click, no keyboard (Tab can't reach it) and no reading. Not clipped: its
         // command list opens above it.

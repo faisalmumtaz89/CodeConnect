@@ -60,16 +60,21 @@ public struct StartAsk: Sendable, Hashable {
     public static func chips(_ row: Row, session: SessionSummary) -> Chips {
         let menus = session.menus
         let own = menus?.selectedModel ?? session.model?.value
-        let model = row.model ?? own
+        let modelChanged = row.model != nil && row.model != own
+        let model = modelChanged ? row.model : own
+        // The entry as RunSettings finds a model: by its value, else (never "default") by the model it resolves to.
         let entry = menus?.models.first { $0.value == model }
+            ?? menus?.models.first { $0.value != "default" && $0.resolvedModel == model }
         let effort = entry.flatMap { RunSettings.effortInForce(on: $0, fact: row.effort ?? session.effort?.value) }
         let mode = row.mode ?? session.permissionMode?.value
         let shownMode = menus?.modes.first { $0.value == mode }
+        // An unchanged model reads as the reply bar names the session's.
+        let named = modelChanged ? row.model : session.model?.value ?? own
         return Chips(
-            model: model.map { RunSettings.modelName(confirmed: $0, menus: menus).text },
-            modelChanged: row.model != nil && row.model != own,
+            model: named.map { RunSettings.modelName(confirmed: $0, menus: menus, label: modelChanged ? nil : session.modelLabel).text },
+            modelChanged: modelChanged,
             effort: effort.map(EffortConfirmation.label(for:)),
-            effortChanged: false,
+            effortChanged: row.effort != nil && row.effort != session.effort?.value,
             mode: shownMode?.label ?? mode,
             modeChanged: row.mode != nil && row.mode != session.permissionMode?.value,
             danger: shownMode?.confirm == true)

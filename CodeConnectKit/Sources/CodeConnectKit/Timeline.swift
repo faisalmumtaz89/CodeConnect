@@ -194,7 +194,7 @@ public enum TimelineBuilder {
     }
 
     /// **The rows the session screen draws: every item, less a "Turn complete"
-    /// that something on screen already ends.**
+    /// that something on screen already ends, and an ask to start sessions that started them.**
     ///
     /// A turn that ends on Claude's words needs no second line saying so, nor
     /// one that ends on "Interrupted", which says where the turn ended. A
@@ -205,6 +205,12 @@ public enum TimelineBuilder {
     /// status reads it.
     public static func drawn(_ items: [TimelineItem]) -> [TimelineItem] {
         items.enumerated().compactMap { index, item in
+            // An ask that started its sessions draws nothing: the started notice and its block stand there (50).
+            if case .approval(let ask) = item.content, ask.card.toolName == StartAsk.toolName, let outcome = ask.outcome,
+                case .start = outcome.decision, outcome.detail == nil
+            {
+                return nil
+            }
             guard case .notice(let notice) = item.content, notice.kind == .turnComplete, notice.severity != .failure
             else { return item }
             if notice.endsCommand { return nil }
