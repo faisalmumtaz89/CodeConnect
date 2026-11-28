@@ -7,7 +7,8 @@ import SwiftUI
 /// The edits are the run's (`RunDrafts.starts`), so they outlive this view. Start, which says yes, waits until the last
 /// session has been on screen, as Allow waits for its command. With words typed, Keep becomes Send Instead, which sends
 /// them, and Start keeps no key. In the conversation, an ask that started nothing is its title, greyed, with why where
-/// the trail was; one that started its sessions draws no row (`TimelineBuilder.drawn`).
+/// the trail was; one that started its sessions draws no row (`TimelineBuilder.drawn`). A row's model opens the Start
+/// pane's model menu (31) with its Effort, its mode this session's mode menu (23), each writing the row alone (49b).
 struct StartAskBlock: View {
     let approval: ApprovalItem
     /// The ask as ccd raised it.
@@ -22,6 +23,17 @@ struct StartAskBlock: View {
     @FocusState private var editing: String?
     @State private var askedHeight: CGFloat = 0
     @State private var answersHeight: CGFloat = 0
+    /// A row's menu, open.
+    @State private var menu: Chip?
+    /// Each row's chips that open a menu, and the block, in the window: a menu is drawn over the block, outside the
+    /// scroll view that holds the rows and would clip it.
+    @State private var chipFrames: [Chip: CGRect] = [:]
+    @State private var frame: CGRect = .zero
+
+    /// A row's chip that opens a menu: its model's or its mode's.
+    private enum Chip: Hashable {
+        case model(Int), mode(Int)
+    }
 
     private var key: String { approval.sessionKey }
     private var id: String { "startAsk.\(approval.card.requestID)" }
@@ -41,6 +53,9 @@ struct StartAskBlock: View {
     /// The row fields take edits only while an answer can still carry them.
     private var editable: Bool { answerable && !inFlight && !held }
     private var held: Bool { slot?.held == true }
+    /// The Start pane's models on this session's computer, asked for as the ask appears.
+    private var context: StartContext { StartContext(model: model) }
+    private var checking: Bool { context.startAgents.contains { context.models($0) == .checking } }
     private var keyed: Bool { slot != nil && answerable && !held && slot?.keysElsewhere != true }
 
     /// The ask as edited.
@@ -85,6 +100,15 @@ struct StartAskBlock: View {
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { answersHeight = $0 }
                 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+                .overlay(alignment: .topLeading) {
+                    if let menu, let chip = chipFrames[menu], let session { rowMenu(menu, session: session, chip: chip) }
+                }
+                .closesPanel(
+                    Binding(get: { menu != nil }, set: { if !$0 { menu = nil } }),
+                    control: menu.flatMap { chipFrames[$0] } ?? .zero, within: frame)
+                // Asked again once the computer can say: an ask shown before its link is up asks it then.
+                .task(id: model.connection.capabilities?.startsSessions == true) { context.load() }
             } else if let line = outcome.flatMap(StartAsk.closedLine) {
                 closed(line)
             }
@@ -140,7 +164,10 @@ struct StartAskBlock: View {
     /// them its brief, whole, exactly as it will be sent.
     private func row(_ index: Int, last: Bool) -> some View {
         let row = ask.rows[index]
-        let chips = session.map { StartAsk.chips(row, session: $0) }
+        let chips = session.map {
+            StartAsk.chips(row, session: $0, offered: context.modelChoices, raised: raised.rows[index])
+        }
+        let modes = row.agent == session?.agent ? session?.menus?.modes ?? [] : []
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
                 StateIcon(status: .idle).opacity(0.6)
@@ -157,11 +184,14 @@ struct StartAskBlock: View {
                 if let chips {
                     chip(
                         agent: row.agent, chips.model, after: chips.effort, changed: chips.modelChanged,
-                        afterChanged: chips.effortChanged, danger: false, id: "\(id).row.\(index).model")
+                        afterChanged: chips.effortChanged, danger: false, opens: .model(index),
+                        disabled: checking || context.modelChoices.isEmpty, id: "\(id).row.\(index).model")
                     if let mode = chips.mode {
+                        // Another agent's row starts in its plain mode: changed in that session's own reply box.
                         chip(
                             agent: nil, mode, after: nil, changed: chips.modeChanged, afterChanged: false,
-                            danger: chips.danger, id: "\(id).row.\(index).mode")
+                            danger: chips.danger, opens: modes.isEmpty ? nil : .mode(index), disabled: false,
+                            id: "\(id).row.\(index).mode")
                     }
                 }
             }
@@ -196,25 +226,148 @@ struct StartAskBlock: View {
     }
 
     /// A row's model (with its effort) or mode: grey while it is this session's, white once changed, red for a mode
-    /// that asks for confirmation.
-    private func chip(
-        agent: AgentKind?, _ text: String?, after: String?, changed: Bool, afterChanged: Bool, danger: Bool, id: String
+    /// that asks for confirmation, which Start confirms. One that `opens` a menu is its button.
+    @ViewBuilder private func chip(
+        agent: AgentKind?, _ text: String?, after: String?, changed: Bool, afterChanged: Bool, danger: Bool,
+        opens: Chip?, disabled: Bool, id: String
     ) -> some View {
-        HStack(spacing: 5) {
+        let label = HStack(spacing: 5) {
             if let agent { AgentMark(agent: agent) }
             if let text { Text(text).font(Theme.ui(12, .medium)) }
             if let after {
                 Text(text == nil ? after : "· \(after)").font(Theme.ui(12))
                     .foregroundStyle(afterChanged ? Theme.text : Theme.text3)
             }
+            if opens != nil { Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)) }
         }
         .foregroundStyle(danger ? Theme.red : changed ? Theme.text : Theme.text2)
         .lineLimit(1)
         .fixedSize()
         .padding(.horizontal, 6)
         .frame(height: 24)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(id)
+        if let opens {
+            let words = [text, after].compactMap { $0 }.joined(separator: " · ")
+            Button {
+                menu = menu == opens ? nil : opens
+            } label: {
+                label
+            }
+            .buttonStyle(.hover(radius: 6, id: id))
+            .disabled(!editable || disabled)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { chipFrames[opens] = $0 }
+            .accessibilityLabel(words)
+            .accessibilityIdentifier(id)
+            .accessibilityValue(menu == opens ? "open" : "closed")
+        } else {
+            label
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(id)
+        }
+    }
+
+    // MARK: A row's menus
+
+    /// `which`'s menu, above its chip with its leading edge on the chip's, clear of it by the panels' one gap, inside
+    /// the block's sides: its bottom on the foot of a clear frame from the block's top to there. As tall as its entries,
+    /// up to what fits above the chip in the window; longer, it scrolls.
+    private func rowMenu(_ which: Chip, session: SessionSummary, chip: CGRect) -> some View {
+        let widest: CGFloat =
+            switch which {
+            case .model: 280
+            case .mode: 240
+            }
+        let placed = PanelPlace.place(
+            widest: widest, leading: chip.minX - frame.minX, box: CGRect(origin: .zero, size: frame.size))
+        let room = min(360, chip.minY - Theme.panelGap - PanelPlace.margin)
+        return Color.clear
+            .frame(width: frame.width, height: max(0, chip.minY - frame.minY - Theme.panelGap))
+            .overlay(alignment: .bottomLeading) {
+                Group {
+                    switch which {
+                    case .model(let index): modelMenu(index, session: session, room: room)
+                    case .mode(let index): modeMenu(index, session: session)
+                    }
+                }
+                // Another row's menu is another panel: its rows, and the keys' light, are its own.
+                .id(which)
+                .frame(width: placed.width - 2 * MenuMetrics.inset)
+                .fixedSize(horizontal: false, vertical: true)
+                .menuCard()
+                // The card takes every click inside it: one on a header or a gap does nothing, rather than reaching
+                // the conversation under it.
+                .contentShape(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius))
+                .onTapGesture {}
+                .openPanel()
+                .offset(x: placed.x)
+            }
+    }
+
+    /// The Start pane's models, this session's labelled so, the row's checked; then its model's efforts, as the reply
+    /// bar offers them.
+    private func modelMenu(_ index: Int, session: SessionSummary, room: CGFloat) -> some View {
+        let row = ask.rows[index]
+        let asRaised = raised.rows[index]
+        let sections = StartModelSections(
+            context: context, chosen: { StartAsk.chosen($0, row: row, raised: asRaised, session: session) },
+            detail: { StartAsk.sessions($0, session: session) ? StartAskWords.thisSessionsModel : $0.detail },
+            id: { "\(id).row.\(index).model.\($0.agent.rawValue).\($0.model ?? "default")" }
+        ) { choice in
+            ask.rows[index] = StartAsk.choose(choice, row: ask.rows[index], raised: asRaised, session: session)
+            menu = nil
+        }
+        return PanelScroll {
+            VStack(alignment: .leading, spacing: 0) {
+                sections
+                if let efforts = StartAsk.efforts(row, raised: asRaised, session: session) {
+                    MenuDivider().padding(.vertical, 5)
+                    MenuHeader(text: "Effort")
+                    SegmentedTrack(
+                        options: efforts.efforts, chosen: efforts.inForce, fill: Theme.window.opacity(0.6),
+                        firstPanelRow: sections.rows.count, id: { "\(id).row.\(index).effort.\($0.value)" },
+                        choose: { effort in
+                            ask.rows[index].effort = effort.value
+                            menu = nil
+                        }
+                    ) { effort, chosen in
+                        Text(effort.label).font(Theme.ui(11.5)).lineLimit(1)
+                            .foregroundStyle(chosen ? Theme.text : Theme.text2)
+                            .frame(maxWidth: .infinity, minHeight: 24)
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Effort")
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 3)
+                }
+            }
+        }
+        .frame(maxHeight: room)
+    }
+
+    /// This session's modes, the row's checked; one that asks for confirmation red, as the reply bar draws it, and
+    /// chosen at once: Start is its confirmation.
+    private func modeMenu(_ index: Int, session: SessionSummary) -> some View {
+        let shown = ask.rows[index].mode ?? session.permissionMode?.value
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array((session.menus?.modes ?? []).enumerated()), id: \.element.value) { offset, mode in
+                let marked = mode.value == shown
+                let rowID = "\(id).row.\(index).mode.\(mode.value)"
+                let act = {
+                    if !marked { ask.rows[index].mode = mode.value }
+                    menu = nil
+                }
+                Button(action: act) {
+                    MenuRow(chosen: marked) {
+                        Text(mode.label).font(Theme.ui(12.5)).foregroundStyle(mode.confirm ? Theme.red : Theme.text)
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(.panelRow)
+                .panelRow(offset, id: rowID, choosable: !marked, choose: act)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(rowID)
+                .accessibilityAddTraits(marked ? .isSelected : [])
+            }
+        }
     }
 
     /// What became of an answer, and of the run's last stop or message: in the box, where the answers are read.
@@ -302,6 +455,8 @@ struct StartAskBlock: View {
     private func send(_ decision: AnswerDecision) {
         guard answerable, !inFlight else { return }
         if case .start = decision, startBlocked != nil { return }
+        // An answer goes with the rows as they are: no row's menu stays open over it.
+        menu = nil
         sending = true
         Task {
             _ = await model.answer(item: approval, decision: decision)

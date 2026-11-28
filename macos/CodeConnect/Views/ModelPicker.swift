@@ -54,8 +54,38 @@ struct ModelButton: View {
         return context.title(pick)
     }
 
+    /// As tall as its entries, up to what fits above the composer; longer, it scrolls.
+    private var menu: some View {
+        PanelScroll {
+            StartModelSections(
+                context: context, chosen: { $0 == pick },
+                id: { "start.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")" }
+            ) { choice in
+                choose(choice)
+                open = false
+            }
+        }
+        // The card's own inset each side within its width, as every panel's.
+        .frame(width: placed.width - 2 * MenuMetrics.inset)
+        // Its top 8 pt inside the pane (before the button is measured, its tallest).
+        .frame(maxHeight: chip.minY > 0 ? min(360, chip.minY - Theme.panelGap - PanelPlace.margin) : 360)
+        .fixedSize(horizontal: false, vertical: true)
+        .menuCard()
+    }
+}
+
+/// The Start pane's model menu (31), every panel that offers it: a section an agent, each that offers its models or
+/// hasn't answered yet, its models one row each, the panel's rows from 0 in the menu's order (`rows`). `chosen` is the
+/// checked row; `detail` what stands beside a row's label, the model's own description unless the caller says.
+struct StartModelSections: View {
+    let context: StartContext
+    let chosen: (StartModelChoice) -> Bool
+    var detail: (StartModelChoice) -> String? = { $0.detail }
+    let id: (StartModelChoice) -> String
+    let choose: (StartModelChoice) -> Void
+
     /// The rows a choice can be, in the menu's order: each agent's that has its models.
-    private var rows: [StartModelChoice] {
+    var rows: [StartModelChoice] {
         context.startAgents.flatMap { agent -> [StartModelChoice] in
             guard case .choices = context.models(agent) else { return [] }
             return context.modelChoices.filter { $0.agent == agent }
@@ -72,36 +102,23 @@ struct ModelButton: View {
         }
     }
 
-    /// As tall as its entries, up to what fits above the composer; longer, it scrolls.
-    private var menu: some View {
+    var body: some View {
         let order = rows
-        return PanelScroll {
-            VStack(alignment: .leading, spacing: 0) {
-                // An agent that can't start here is left out (screen 31); the form says why under the folder where it
-                // concerns the person (`AgentNotice`).
-                ForEach(Array(shownAgents.enumerated()), id: \.element) { index, agent in
-                    if index > 0 { divider }
-                    header(agent.displayName)
-                    if context.models(agent) == .checking {
-                        note(StartContext.checkingTitle)
-                    } else {
-                        ForEach(context.modelChoices.filter { $0.agent == agent }, id: \.self) { choice in
-                            row(choice, index: order.firstIndex(of: choice) ?? 0)
-                        }
+        VStack(alignment: .leading, spacing: 0) {
+            // An agent that can't start here is left out (screen 31); the form says why under the folder where it
+            // concerns the person (`AgentNotice`).
+            ForEach(Array(shownAgents.enumerated()), id: \.element) { index, agent in
+                if index > 0 { MenuDivider().padding(.vertical, 5) }
+                MenuHeader(text: agent.displayName)
+                if context.models(agent) == .checking {
+                    note(StartContext.checkingTitle)
+                } else {
+                    ForEach(context.modelChoices.filter { $0.agent == agent }, id: \.self) { choice in
+                        row(choice, index: order.firstIndex(of: choice) ?? 0)
                     }
                 }
             }
         }
-        // The card's own inset each side within its width, as every panel's.
-        .frame(width: placed.width - 2 * MenuMetrics.inset)
-        // Its top 8 pt inside the pane (before the button is measured, its tallest).
-        .frame(maxHeight: chip.minY > 0 ? min(360, chip.minY - Theme.panelGap - PanelPlace.margin) : 360)
-        .fixedSize(horizontal: false, vertical: true)
-        .menuCard()
-    }
-
-    private func header(_ text: String) -> some View {
-        MenuHeader(text: text)
     }
 
     private func note(_ text: String) -> some View {
@@ -111,28 +128,22 @@ struct ModelButton: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var divider: some View {
-        MenuDivider().padding(.vertical, 5)
-    }
-
     /// The model's name, and its description beside it: the menu's row `index`.
     private func row(_ choice: StartModelChoice, index: Int) -> some View {
-        let id = "start.model.\(choice.agent.rawValue).\(choice.isDefault ? "default" : choice.model ?? "default")"
-        let select = {
-            choose(choice)
-            open = false
-        }
+        let rowID = id(choice)
+        let marked = chosen(choice)
+        let select = { choose(choice) }
         return Button(action: select) {
-            MenuRow(chosen: choice == pick) {
+            MenuRow(chosen: marked) {
                 Text(choice.label).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1).fixedSize()
-                if let detail = choice.detail {
+                if let detail = detail(choice) {
                     ModelDetail(text: detail)
                 }
             }
         }
         .buttonStyle(.panelRow)
-        .panelRow(index, id: id, choose: select)
-        .accessibilityIdentifier(id)
-        .accessibilityAddTraits(choice == pick ? .isSelected : [])
+        .panelRow(index, id: rowID, choose: select)
+        .accessibilityIdentifier(rowID)
+        .accessibilityAddTraits(marked ? .isSelected : [])
     }
 }

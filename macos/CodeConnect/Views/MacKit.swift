@@ -260,6 +260,13 @@ extension View {
     /// every key is the field's.
     func closesPanel(_ open: Binding<Bool>) -> some View { modifier(ClosesPanel(open: open, measuresControl: true)) }
 
+    /// A panel drawn by a view around its control rather than by the control, where something between them would clip
+    /// it (a scroll view): `control` is the control's frame in the window (`.global`), which a click on toggles the panel
+    /// as the control does, and `bounds` where the panel is placed. Otherwise as `closesPanel(_:)`.
+    func closesPanel(_ open: Binding<Bool>, control: CGRect, within bounds: CGRect) -> some View {
+        modifier(ControlRect(rect: control, window: bounds)).modifier(ClosesPanel(open: open, measuresControl: false))
+    }
+
     /// The panel a `closesPanel` control opens: a click on it keeps it open.
     func openPanel() -> some View { modifier(OpenPanel()) }
 
