@@ -269,6 +269,16 @@ public enum CardWords {
     public static let approvesThoseToo = "Approving this approves those too. Review them at the computer."
 }
 
+/// The ask to start sessions (Release 3, 49), as the Mac words it.
+public enum StartAskWords {
+    public static func heading(_ count: Int) -> String { "" }
+    public static func start(_ count: Int) -> String { "" }
+    public static let keep = ""
+    public static let sayInstead = ""
+    public static func trail(_ trail: StartAsk.Trail) -> String { "" }
+    public static func nothingStarted(_ reason: String) -> String { "" }
+}
+
 /// A question card's answers, as both apps word them.
 public enum QuestionWords {
     public static let other = "Other"

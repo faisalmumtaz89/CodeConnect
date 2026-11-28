@@ -4031,7 +4031,7 @@ public final class AppModel {
     static func decisionMismatch(
         decision: AnswerDecision, agent: AgentKind, resolvesCodexCards: Bool = true,
         isQuestion: Bool = false, answersQuestions: Bool = false,
-        answersApprovalsByHook: Bool = false
+        answersApprovalsByHook: Bool = false, isStartAsk: Bool = false
     ) -> String? {
         switch (agent, decision) {
         case (.claude, .answers), (.claude, .decline):
