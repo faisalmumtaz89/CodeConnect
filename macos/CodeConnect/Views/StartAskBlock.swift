@@ -35,7 +35,7 @@ struct StartAskBlock: View {
     }
     private var blocked: String? { model.answerBlockedReason(for: approval, inFlight: inFlight) }
     /// Start says yes: it also waits for every session to have been on screen.
-    private var startBlocked: String? { blocked ?? gate.blockedReason }
+    private var startBlocked: String? { blocked ?? (gate.isOpen ? nil : StartAskWords.scrollThrough) }
     /// Waiting and not yet resolved: the ask holds the box, answerable or not, so what became of an answer shows here.
     private var open: Bool { live != nil && outcome == nil }
     /// The row fields take edits only while an answer can still carry them.

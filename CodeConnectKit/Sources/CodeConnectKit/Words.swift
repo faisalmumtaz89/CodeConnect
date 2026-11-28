@@ -280,6 +280,8 @@ public enum StartAskWords {
     public static let title = "Title"
     public static let brief = "Brief"
     public static let sayInstead = "Or say what to do instead…"
+    /// Beside Start until the last session has been on screen.
+    public static let scrollThrough = "Scroll through the sessions before starting."
     /// Keep in This Session's place once words are typed: it sends them.
     public static let sendInstead = "Send Instead"
     /// What Start does first.
