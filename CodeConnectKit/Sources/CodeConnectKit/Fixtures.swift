@@ -122,6 +122,9 @@ enum Fixtures {
         /// session `beta` is still on its brief's turn, so a main's End card lists open started sessions and a main's
         /// Archive card names one working.
         case started
+        /// **The same session asking to start them** (Release 3, 49): `started`'s recording up to the main's own
+        /// `sessions_start` card, which waits, before any session is started.
+        case startAsk
 
         init?(_ raw: String?) {
             guard let raw, let value = Variant(rawValue: raw) else { return nil }
@@ -133,7 +136,7 @@ enum Fixtures {
             case .deck, .ended, .ended45, .longOutput: return deckCards
             case .stacked, .wideTool, .mcpApproval: return deckCards + [stackedCard]
             case .spoofedCommand: return [spoofedCard]
-            case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started: return []
+            case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started, .startAsk: return []
             case .single: return deckCards.filter { $0.sessionID == "fx-1" }
             case .sessionGrant: return [sessionGrantCard]
             }
@@ -150,7 +153,7 @@ enum Fixtures {
             case .ended: return 8
             case .ended45: return 45
             case .deck, .stacked, .longOutput, .wideTool, .mcpApproval, .spoofedCommand, .empty,
-                .single, .timeline, .timelineLongName, .hostedSettings, .sessionGrant, .antigravity, .started:
+                .single, .timeline, .timelineLongName, .hostedSettings, .sessionGrant, .antigravity, .started, .startAsk:
                 return 0
             }
         }
@@ -166,7 +169,7 @@ enum Fixtures {
             case .stacked, .longOutput, .wideTool, .mcpApproval: return 5
             case .empty: return 0
             case .hostedSettings: return 5
-            case .antigravity: return 1
+            case .antigravity, .startAsk: return 1
             case .started: return 3
             case .timeline, .timelineLongName: return 7
             }
@@ -274,6 +277,7 @@ enum Fixtures {
     static func frames(now: Date = Fixtures.now, variant: Variant = .deck) -> [ServerMessage] {
         if variant == .antigravity { return recordedFrames(antigravityRunJSON, now: now) }
         if variant == .started { return recordedFrames(startedRunsJSON, now: now) }
+        if variant == .startAsk { return recordedFrames(startedRunsJSON, now: now, askOpen: true) }
         let cards = variant.cards
         let held = variant.heldCard.map { [$0] } ?? []
         var messages: [ServerMessage] = []
@@ -483,14 +487,26 @@ enum Fixtures {
     /// A recorded fixture (`antigravity`, `started`): an ack of a computer that hosts agent-host runs (`claude_interrupt`,
     /// the agent host's Stop), then the recorded runs' summaries and their events, every time stamped `now` and every
     /// folder under `/Users/dev`.
-    private static func recordedFrames(_ json: String, now: Date) -> [ServerMessage] {
+    /// `askOpen` keeps only the run whose `sessions_start` card was answered, and its events up to that card, which then
+    /// waits: its summary's `last_seq` is the card's and the card is what it is blocked on.
+    private static func recordedFrames(_ json: String, now: Date, askOpen: Bool = false) -> [ServerMessage] {
         let ack = helloAckJSON.replacingOccurrences(
             of: #""browse_folders":true}"#, with: #""browse_folders":true,"claude_interrupt":true,"stop_run":true}"#)
         let recorded = json.replacingOccurrences(of: "@STAMP@", with: rfc3339(now))
             .replacingOccurrences(of: "@HOME@", with: "/Users/dev")
         guard let run = try? JSONDecoder().decode(JSONValue.self, from: Data(recorded.utf8)),
-            let sessions = run["sessions"], let events = run["events"]?.arrayValue
+            var sessions = run["sessions"], var events = run["events"]?.arrayValue
         else { return [] }
+        if askOpen {
+            guard let ask = events.first(where: { $0["payload"]?["card"]?["tool_name"]?.stringValue == StartAsk.toolName }),
+                let uid = ask["session_uid"], let seq = ask["seq"], let request = ask["payload"]?["card"]?["request_id"],
+                var main = sessions.arrayValue?.first(where: { $0["session_uid"] == uid })?.objectValue
+            else { return [] }
+            main["last_seq"] = seq
+            main["blocked_on"] = .array([request])
+            sessions = .array([.object(main)])
+            events = events.filter { $0["session_uid"] == uid && ($0["seq"]?.intValue ?? .max) <= (seq.intValue ?? 0) }
+        }
         let frames: [JSONValue] =
             [.object(["type": .string("sessions"), "sessions": sessions])]
             + events.map { .object(["type": .string("event"), "event": $0]) }
