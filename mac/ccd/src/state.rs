@@ -11000,6 +11000,23 @@ mod tests {
         assert_eq!(reports(&daemon)[1]["outcome"], "you stopped it");
         crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
         assert_eq!(reports(&daemon).len(), 2, "and owes nothing more");
+        // It reads its starter's message, then its process ends on its own: a turn of it having finished, that is no
+        // failure, owed or not.
+        crate::starts::owe_report(&daemon, child).await;
+        daemon
+            .ingest(said(
+                EventKind::SessionEnd,
+                json!({"exit_code": 1, "reason": crate::claude_host::PROCESS_ENDED}),
+                "end-0",
+            ))
+            .await
+            .unwrap();
+        crate::starts::report_end(&daemon, child).await;
+        assert_eq!(
+            reports(&daemon).len(),
+            2,
+            "an end after a finished turn is not a failure"
+        );
 
         daemon
             .ingest(said(
