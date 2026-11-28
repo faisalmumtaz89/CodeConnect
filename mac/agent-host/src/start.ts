@@ -14,6 +14,12 @@ export interface Facts {
   permission_mode?: string;
 }
 
+/** CodeConnect's tool that starts another session; ccd asks the person before it starts one. */
+export const SESSION_START_TOOL = 'mcp__codeconnect__sessions_start';
+
+/** How long claude lets a session start wait for the person's answer to ccd's ask: a day. */
+const SESSION_START_WAIT_MS = 86_400_000;
+
 /**
  * The options of the run's one query(), but the spawn hook, which main.ts adds. claude is the one ccd's probe
  * checked, exactly as given. No `env`: claude inherits the host's environment as the SDK passes it, and nothing here
@@ -38,15 +44,20 @@ export function queryOptions(options: StartOptions) {
     ...(options.additional_directories === undefined ? {} : { additionalDirectories: options.additional_directories }),
     // Without it the initialize request carries an empty system prompt.
     systemPrompt: { type: 'preset', preset: 'claude_code' } as const,
-    mcpServers: { codeconnect: { type: 'stdio', command: options.mail.command, args: options.mail.args } as const },
+    // A start of another session waits in its call until the person answers ccd's ask, which can take hours; claude's
+    // own limit for the call would cut it.
+    mcpServers: {
+      codeconnect: { type: 'stdio', command: options.mail.command, args: options.mail.args, timeout: SESSION_START_WAIT_MS } as const,
+    },
     // Without replay-user-messages a typed message gets no echo. A worktree is one claude makes and starts in; the
     // run's real cwd is then the one its init names.
     extraArgs: { 'replay-user-messages': null, ...(options.worktree === undefined ? {} : { worktree: options.worktree }) },
-    // In a trusted folder CodeConnect's two reading tools run without a card, as Codex runs tools marked as only
-    // reading; sending a message keeps its card, and a folder not trusted keeps every card.
+    // Starting a session runs without a card in every folder: ccd asks the person about it itself, as its one ask. In
+    // a trusted folder CodeConnect's two reading tools run without a card too, as Codex runs tools marked as only
+    // reading; sending a message keeps its card, and a folder not trusted keeps every other card.
     ...(options.trust === 'not_trusted'
-      ? { settingSources: ['user'], strictMcpConfig: true }
-      : { allowedTools: ['mcp__codeconnect__msg_sessions', 'mcp__codeconnect__msg_read'] }),
+      ? { settingSources: ['user'], strictMcpConfig: true, allowedTools: [SESSION_START_TOOL] }
+      : { allowedTools: ['mcp__codeconnect__msg_sessions', 'mcp__codeconnect__msg_read', SESSION_START_TOOL] }),
   };
 }
 

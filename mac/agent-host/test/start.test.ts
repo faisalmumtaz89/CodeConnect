@@ -52,17 +52,19 @@ test("a trusted folder's options reach claude: no mode when none is named, the S
   expect(addDirs(argv)).toStrictEqual(start.options.additional_directories);
   expect(argv).toContain('--replay-user-messages');
   const mcp = argv[argv.indexOf('--mcp-config') + 1]!;
-  expect(JSON.parse(mcp)).toStrictEqual({ mcpServers: { codeconnect: { type: 'stdio', ...start.options.mail } } });
+  // A start of another session waits in its call until the person answers ccd's ask, however long that takes.
+  expect(JSON.parse(mcp)).toStrictEqual({ mcpServers: { codeconnect: { type: 'stdio', ...start.options.mail, timeout: 86_400_000 } } });
   expect(argv.filter((arg) => arg.startsWith('--setting-sources') || arg === '--strict-mcp-config')).toStrictEqual([]);
   expect(argv.filter((arg) => arg.startsWith('--resume') || arg.startsWith('--model') || arg.startsWith('--effort'))).toStrictEqual([]);
-  // CodeConnect's two reading tools need no card in a trusted folder (R-3); sending one still asks.
+  // CodeConnect's two reading tools need no card in a trusted folder (R-3), nor does starting a session, which ccd
+  // asks about itself; sending one still asks.
   expect(argv.filter((arg) => arg.startsWith('--allowedTools'))).toStrictEqual([
-    '--allowedTools=mcp__codeconnect__msg_sessions,mcp__codeconnect__msg_read',
+    '--allowedTools=mcp__codeconnect__msg_sessions,mcp__codeconnect__msg_read,mcp__codeconnect__sessions_start',
   ]);
   noUnexpected(stub());
 }, 10_000);
 
-test("a folder not trusted reads only the person's settings and only CodeConnect's MCP server, allowing none of its tools; resume, model and effort reach claude", async () => {
+test("a folder not trusted reads only the person's settings and only CodeConnect's MCP server, allowing only its session start; resume, model and effort reach claude", async () => {
   const { start, stub } = await run(untrustedStart);
   const argv = argvOf(stub());
   expect(argv).toContain('--setting-sources=user');
@@ -76,8 +78,9 @@ test("a folder not trusted reads only the person's settings and only CodeConnect
   expect(argv).toContain('--allow-dangerously-skip-permissions');
   expect(argv).not.toContain('--worktree');
   expect(addDirs(argv)).toStrictEqual([]);
-  // A folder not trusted keeps every card, CodeConnect's own tools' included.
-  expect(argv.filter((arg) => arg.startsWith('--allowedTools'))).toStrictEqual([]);
+  // A folder not trusted keeps every card but the session start's, which ccd asks about itself.
+  expect(argv.filter((arg) => arg.startsWith('--allowedTools'))).toStrictEqual(['--allowedTools=mcp__codeconnect__sessions_start']);
+  expect(JSON.parse(argv[argv.indexOf('--mcp-config') + 1]!).mcpServers.codeconnect.timeout).toBe(86_400_000);
 }, 10_000);
 
 test("the initialize request asks for Claude Code's own system prompt, not an empty one", async () => {
@@ -404,6 +407,21 @@ test("an allow for the session reaches claude with ccd's rules as its updatedPer
   expect(session).toMatchObject({ behavior: 'allow', updatedInput: { command: 'ls' } });
   expect(session.updatedPermissions).toStrictEqual(rules);
   expect(answersRead(stub(), 'req-toolu_s2')[0].response.response).not.toHaveProperty('updatedPermissions');
+}, 10_000);
+
+test("a session start claude asks about, as it does in plan mode, is allowed at once with its input and raises no card: ccd asks about it itself, and any other tool still asks", async () => {
+  const input = { agent: 'codex', cwd: '/work', prompt: 'review it' };
+  const { ccd, stub } = await run(
+    { ...trustedStart, options: { ...trustedStart.options, permission_mode: 'plan' } },
+    { after_user: [ask('toolu_st1', 'mcp__codeconnect__sessions_start', input), ask('toolu_b1')] },
+  );
+  const permission = await ccd.line('the permission', (line) => line.type === 'permission');
+  expect(permission.request.tool_use_id).toBe('toolu_b1');
+  await waitFor('claude to read the allow', () => answersRead(stub(), 'req-toolu_st1').length === 1);
+  expect(answersRead(stub(), 'req-toolu_st1')[0].response.response).toMatchObject({ behavior: 'allow', updatedInput: input });
+  expect(ccd.lines.filter((line) => line.type === 'permission').map((line) => line.request.tool_use_id)).toStrictEqual(['toolu_b1']);
+  const [state] = await ccd.attach(permission.seq, 1);
+  expect(state.pending.map((request: any) => request.tool_use_id)).toStrictEqual(['toolu_b1']);
 }, 10_000);
 
 test('a deny reaches claude with its message, and interrupts only when ccd says so', async () => {

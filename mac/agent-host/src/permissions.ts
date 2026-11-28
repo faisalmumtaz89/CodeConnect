@@ -4,10 +4,12 @@
 // end) is `withdrawn`; an answer to a request no longer open, or one the run ended before it could be written, is
 // `refused`. A question (AskUserQuestion) is one of them: ccd's answer to it carries the answers as its input. An
 // "Allow for this session" answer carries claude's own rules for the request, ccd having made the session their
-// destination.
+// destination. A session start is allowed at once and never reaches ccd as a request: ccd asks the person about it
+// itself, and claude still asks in plan mode though the tool is allowed.
 import type { CanUseTool, PermissionResult, PermissionUpdate } from '@anthropic-ai/claude-agent-sdk';
 import type { Unsequenced } from './link.ts';
 import type { Json, PermissionRequest, ToHost } from './protocol.ts';
+import { SESSION_START_TOOL } from './start.ts';
 
 type Answer = Extract<ToHost, { type: 'answer' }>;
 
@@ -18,6 +20,7 @@ export function createPermissions(send: (body: Unsequenced) => void) {
   const writing = new Map<string, string>();
 
   const canUseTool: CanUseTool = (toolName, input, options) => {
+    if (toolName === SESSION_START_TOOL) return Promise.resolve({ behavior: 'allow', updatedInput: input });
     const { signal, toolUseID, requestId, ...rest } = options;
     const request: PermissionRequest = {
       tool_use_id: toolUseID,
