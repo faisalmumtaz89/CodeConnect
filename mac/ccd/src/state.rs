@@ -185,6 +185,8 @@ pub struct Daemon {
     base_fetches: Mutex<HashMap<BaseKey, Arc<Mutex<Option<BaseFetch>>>>>,
     /// The `sessions_start` asks open now ([`crate::starts`]), each held while its call waits.
     pub(crate) start_asks: Mutex<HashMap<ApprovalId, crate::starts::StartAsk>>,
+    /// One report at a time per started run, and a read that owes one after it ([`crate::starts::report`]).
+    pub(crate) report_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// The runs' GitHub reads, bounded per branch ([`crate::github::Reads`]).
     github: crate::github::Reads,
     /// One gate per run, held by a person's message to a run with a switch of account from reading the run through
@@ -558,6 +560,7 @@ impl Daemon {
             git_gates: Arc::new(Mutex::new(HashMap::new())),
             base_fetches: Mutex::new(HashMap::new()),
             start_asks: Mutex::new(HashMap::new()),
+            report_gates: Mutex::new(HashMap::new()),
             github: crate::github::Reads::default(),
             move_gates: Mutex::new(HashMap::new()),
             registration_gates: Mutex::new(HashMap::new()),
@@ -7408,7 +7411,10 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// The git gate of the run folder `cwd` in `gates` ([`Daemon::git_gate`]).
-async fn git_gate_in(gates: &Mutex<HashMap<String, Arc<Mutex<()>>>>, cwd: &str) -> Arc<Mutex<()>> {
+pub(crate) async fn git_gate_in(
+    gates: &Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    cwd: &str,
+) -> Arc<Mutex<()>> {
     let mut gates = gates.lock().await;
     gates.retain(|_, gate| Arc::strong_count(gate) > 1);
     Arc::clone(gates.entry(cwd.to_string()).or_default())
@@ -10822,7 +10828,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        crate::starts::report(&daemon, child, crate::starts::Ending::Finished).await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
         let read = daemon
             .store
             .offer_mail(main_uid, "o-1", protocol::time::now_unix_ms())
@@ -10869,7 +10875,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        crate::starts::report(&daemon, child, crate::starts::Ending::Finished).await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
         // A day and more later it is still there: a report never expires.
         let later = protocol::time::now_unix_ms() + 3 * 24 * 60 * 60 * 1000;
         let read = daemon.store.offer_mail(main_uid, "o-1", later).unwrap();
@@ -10928,7 +10934,7 @@ mod tests {
             Some(main_uid),
             "the starter, by its title or name"
         );
-        crate::starts::report(&daemon, child, crate::starts::Ending::Finished).await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
         assert_eq!(
             reports(&daemon).len(),
             1,
@@ -10956,7 +10962,25 @@ mod tests {
         ] {
             daemon.ingest(said(kind, payload, id)).await.unwrap();
         }
-        crate::starts::report(&daemon, child, crate::starts::Ending::Stopped).await;
+        let stopped_end = daemon.store.max_seq(child).unwrap();
+        // The next turn is already done by the time the stopped one's report reads: it quotes its own turn.
+        for (kind, payload, id) in [
+            (
+                EventKind::AgentMessage,
+                json!({"message": {"content": [{"type": "text", "text": "The next turn."}]}}),
+                "a-4",
+            ),
+            (EventKind::TurnComplete, json!({}), "t-3"),
+        ] {
+            daemon.ingest(said(kind, payload, id)).await.unwrap();
+        }
+        crate::starts::report(
+            &daemon,
+            child,
+            crate::starts::Ending::Stopped,
+            Some(stopped_end),
+        )
+        .await;
         let stopped = daemon
             .store
             .offer_mail(main_uid, "o-3", protocol::time::now_unix_ms())
@@ -10974,7 +10998,7 @@ mod tests {
             "a turn that read its starter's message reports"
         );
         assert_eq!(reports(&daemon)[1]["outcome"], "you stopped it");
-        crate::starts::report(&daemon, child, crate::starts::Ending::Finished).await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
         assert_eq!(reports(&daemon).len(), 2, "and owes nothing more");
 
         daemon
@@ -11003,7 +11027,7 @@ mod tests {
         let _env = crate::ProcessEnvRead::take();
         let daemon = daemon_on(shared_store(), Config::default());
         let (main_uid, child, main) = reporting_runs(&daemon).await;
-        crate::starts::report(&daemon, child, crate::starts::Ending::Finished).await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
         let notice = daemon
             .store
             .events_after(main_uid, 0, 1000)

@@ -504,9 +504,9 @@ pub(crate) enum Ending {
 
 /// [`report`], off the path that filed the turn's end: a run's host or app-server is not held while git is read and
 /// the mail is sent.
-pub(crate) fn report_later(daemon: &Arc<Daemon>, uid: &str, ending: Ending) {
+pub(crate) fn report_later(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end: u64) {
     let (daemon, uid) = (Arc::clone(daemon), uid.to_string());
-    tokio::spawn(async move { report(&daemon, &uid, ending).await });
+    tokio::spawn(async move { report(&daemon, &uid, ending, Some(end)).await });
 }
 
 /// [`report_end`], off the path that filed the run's end.
@@ -523,7 +523,10 @@ const REPORT_BYTES: usize = protocol::ipc::MAIL_TEXT_BYTES;
 /// wakes it as any message does, and as a `report` notice on that session. Turns report until one finishes; after
 /// that only its end does, and a turn that read a message from that session. A turn that ends because the person ends
 /// the run files nothing: its end does.
-pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending) {
+pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end: Option<u64>) {
+    // One at a time per run, so a turn's report and its run's end, or two turns, never both decide on the same flags.
+    let gate = crate::state::git_gate_in(&daemon.report_gates, uid).await;
+    let _one_at_a_time = gate.lock().await;
     let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await else {
         return;
     };
@@ -533,7 +536,10 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending) {
     let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
         return;
     };
-    if ending != Ending::Ended && row.lifecycle == protocol::event::Lifecycle::Stopping {
+    // A turn ended by the person's End files nothing (its end does); a stopped turn of a run no longer live is that.
+    if ending != Ending::Ended && row.lifecycle == protocol::event::Lifecycle::Stopping
+        || ending == Ending::Stopped && row.lifecycle != protocol::event::Lifecycle::Live
+    {
         return;
     }
     let limit = daemon
@@ -573,7 +579,7 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending) {
     if uncommitted {
         header.push_str("; uncommitted changes stay in its worktree");
     }
-    let text = report_text(&header, &last_reply(daemon, uid).await);
+    let text = report_text(&header, &last_reply(daemon, uid, end).await);
     let to = format!("{}@this.computer", started.main_uid);
     let status = daemon.send_agent_message(uid, &to, &text, None).await;
     if matches!(status.state, protocol::ipc::MailState::Refused) {
@@ -628,12 +634,12 @@ pub(crate) async fn report_end(daemon: &Arc<Daemon>, uid: &str) {
         return;
     }
     if end.payload[protocol::event::ENDED_BY] == protocol::event::ENDED_BY_PERSON {
-        report(daemon, uid, Ending::Ended).await;
+        report(daemon, uid, Ending::Ended, None).await;
         return;
     }
     if let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await {
         if !started.finished {
-            report(daemon, uid, Ending::Failed).await;
+            report(daemon, uid, Ending::Failed, None).await;
         }
     }
 }
@@ -644,6 +650,9 @@ pub(crate) async fn owe_report(daemon: &Daemon, uid: &str) {
     if !protocol::ipc::mail_acts(&protocol::root_dir()) {
         return;
     }
+    // After a report under way, so that report does not clear what this read owes.
+    let gate = crate::state::git_gate_in(&daemon.report_gates, uid).await;
+    let _after_it = gate.lock().await;
     if let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await {
         if let Err(err) = daemon
             .db
@@ -666,7 +675,8 @@ async fn resets_at(
     use protocol::event::LimitKind;
     let minutes = match which {
         LimitKind::FiveHour => 300,
-        LimitKind::Weekly | LimitKind::WeeklyOpus | LimitKind::WeeklySonnet => 10080,
+        // The account's weekly window is the general one: Opus's and Sonnet's own are not read.
+        LimitKind::Weekly => 10080,
         _ => return None,
     };
     let account = daemon
@@ -685,7 +695,10 @@ async fn resets_at(
         .account_facts
         .windows(&key)
         .into_iter()
-        .find(|window| window.window_minutes == minutes && window.resets_at > 0)
+        .find(|window| {
+            window.window_minutes == minutes
+                && window.resets_at > protocol::time::now_unix_ms() / 1000
+        })
         .map(|window| window.resets_at)
 }
 
@@ -749,13 +762,17 @@ fn report_text(header: &str, reply: &str) -> String {
 /// The last reply of the run `uid`'s latest turn: its newest agent message with words (a Codex plan included) since the
 /// turn before it ended; empty when it gave none. A user message inside the turn (claude's own interrupt line) does
 /// not end it.
-async fn last_reply(daemon: &Daemon, uid: &str) -> String {
-    let Ok(newest) = daemon.db.max_seq(uid.to_string()).await else {
-        return String::new();
+async fn last_reply(daemon: &Daemon, uid: &str, end: Option<u64>) -> String {
+    let through = match end {
+        Some(end) => end,
+        None => match daemon.db.max_seq(uid.to_string()).await {
+            Ok(newest) => newest,
+            Err(_) => return String::new(),
+        },
     };
     let events = daemon
         .store
-        .events_before(uid, newest + 1, 500)
+        .events_before(uid, through + 1, 500)
         .unwrap_or_default();
     let mut newest_first = events
         .iter()

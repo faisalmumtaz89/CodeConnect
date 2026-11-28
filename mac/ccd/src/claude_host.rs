@@ -870,7 +870,12 @@ async fn apply_sdk(
         } else {
             crate::starts::Ending::Finished
         };
-        crate::starts::report_later(daemon, uid, ending);
+        if let Some(end) = events
+            .iter()
+            .find(|event| event.kind == EventKind::TurnComplete)
+        {
+            crate::starts::report_later(daemon, uid, ending, end.seq);
+        }
     }
     send(write, &ToHost::Ack { seq }).await
 }
@@ -1566,7 +1571,7 @@ async fn apply_acp(
         } else {
             crate::starts::Ending::Finished
         };
-        crate::starts::report_later(daemon, uid, ending);
+        crate::starts::report_later(daemon, uid, ending, end.seq);
     }
     send(write, &ToHost::Ack { seq }).await
 }
