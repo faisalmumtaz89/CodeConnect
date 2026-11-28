@@ -1,0 +1,275 @@
+import Foundation
+import XCTest
+@testable import CodeConnectKit
+
+@MainActor
+final class MacAppearanceTests: XCTestCase {
+    private func freshDefaults() -> (UserDefaults, String) {
+        let suite = "sh.codeconnect.tests.appearance.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return (defaults, suite)
+    }
+
+    // MARK: - Default Dark Exact Legacy Parity
+
+    func testDefaultDarkMatchesLegacyHexValuesBitForBit() {
+        let store = AppearanceStore(defaults: nil, systemIsDark: false) // Even on macOS Light Mode!
+        XCTAssertEqual(store.preferences.mode, .dark)
+        XCTAssertEqual(store.activeTheme.id, AppTheme.defaultID)
+        XCTAssertTrue(store.activePalette.isDark)
+        XCTAssertTrue(store.activePalette.isLegacyDefaultDark)
+
+        let p = store.activePalette
+        XCTAssertEqual(p.windowColor.hex, 0x111113)
+        XCTAssertEqual(p.sidebarColor.hex, 0x0C0C0E)
+        XCTAssertEqual(p.paneColor.hex, 0x151517)
+        XCTAssertEqual(p.raisedColor.hex, 0x1C1C1F)
+        XCTAssertEqual(p.sheetColor.hex, 0x19191C)
+        XCTAssertEqual(p.codeColor.hex, 0x0E0E10)
+        XCTAssertEqual(p.terminalColor.hex, 0x0B0B0D)
+        XCTAssertEqual(p.textColor.hex, 0xD8D8DC)
+        XCTAssertEqual(p.text2Color.hex, 0x9C9CA3)
+        XCTAssertEqual(p.text3Color.hex, 0x83838A)
+        XCTAssertEqual(p.terminalTextColor.hex, 0xB4B4BA)
+        XCTAssertEqual(p.linkColor.hex, 0xEDEDED)
+        XCTAssertEqual(p.greenColor.hex, 0x4CB782)
+        XCTAssertEqual(p.redColor.hex, 0xE5636A)
+        XCTAssertEqual(p.amberColor.hex, 0xE9A23B)
+        XCTAssertEqual(p.diffAddBgColor.hex, 0x141D1A)
+        XCTAssertEqual(p.diffRemoveBgColor.hex, 0x211618)
+        XCTAssertEqual(p.numericStops.map(\.hex), [0x3A3A3F, 0x6E6E75, 0x9C9CA3, 0xD8D8DC])
+    }
+
+    // MARK: - Curated Palette WCAG AA Contrast Matrix (All 12 Built-in Palettes + Increased Contrast)
+
+    func testAllBuiltInPalettesClearWCAGAAEverywhere() {
+        XCTAssertEqual(AppTheme.builtIn.count, 6)
+        for theme in AppTheme.builtIn {
+            XCTAssertTrue(theme.supportsBoth, "\(theme.name) must ship both Light and Dark palettes")
+            for polarity in ThemePolarity.allCases {
+                let p = theme.resolvedPalette(preferring: polarity, increasedContrast: false)
+                let surfaces: [(String, ThemeColor)] = [
+                    ("window", p.windowColor), ("sidebar", p.sidebarColor),
+                    ("pane", p.paneColor), ("raised", p.raisedColor),
+                    ("sheet", p.sheetColor), ("code", p.codeColor),
+                    ("diffAddBg", p.diffAddBgColor), ("diffRemoveBg", p.diffRemoveBgColor),
+                ]
+                for (name, bg) in surfaces {
+                    XCTAssertGreaterThanOrEqual(
+                        p.textColor.contrastRatio(against: bg), 11.0,
+                        "\(theme.name) \(polarity) text on \(name)")
+                    XCTAssertGreaterThanOrEqual(
+                        p.text2Color.contrastRatio(against: bg), 6.0,
+                        "\(theme.name) \(polarity) text2 on \(name)")
+                    XCTAssertGreaterThanOrEqual(
+                        p.text3Color.contrastRatio(against: bg), 4.50,
+                        "\(theme.name) \(polarity) text3 on \(name)")
+                }
+                XCTAssertGreaterThanOrEqual(
+                    p.onAccentColor.contrastRatio(against: p.accentColor), 7.0,
+                    "\(theme.name) \(polarity) onAccent on accent")
+                XCTAssertGreaterThanOrEqual(
+                    p.terminalTextColor.contrastRatio(against: p.terminalColor), 9.0,
+                    "\(theme.name) \(polarity) terminalText on terminal")
+                XCTAssertGreaterThanOrEqual(
+                    p.greenColor.contrastRatio(against: p.diffAddBgColor), 4.50,
+                    "\(theme.name) \(polarity) green on diffAddBg")
+                XCTAssertGreaterThanOrEqual(
+                    p.redColor.contrastRatio(against: p.diffRemoveBgColor), 4.50,
+                    "\(theme.name) \(polarity) red on diffRemoveBg")
+                XCTAssertGreaterThanOrEqual(
+                    p.amberColor.contrastRatio(against: p.windowColor), 4.50,
+                    "\(theme.name) \(polarity) amber on window")
+                XCTAssertGreaterThanOrEqual(
+                    p.linkColor.contrastRatio(against: p.windowColor), 4.50,
+                    "\(theme.name) \(polarity) link on window")
+
+                // Light ANSI 16 palette must clear AA on terminal ground.
+                XCTAssertEqual(p.ansi16.count, 16)
+                if !p.isDark {
+                    for (idx, ansi) in p.ansi16.enumerated() {
+                        XCTAssertGreaterThanOrEqual(
+                            ansi.contrastRatio(against: p.terminalColor), 4.50,
+                            "\(theme.name) light ANSI[\(idx)] on terminal")
+                    }
+                }
+
+                // Increased contrast must lift text3 to AAA (>= 7.0) on window.
+                let hc = theme.resolvedPalette(preferring: polarity, increasedContrast: true)
+                XCTAssertGreaterThanOrEqual(
+                    hc.text3Color.contrastRatio(against: hc.windowColor), 7.0,
+                    "\(theme.name) \(polarity) increasedContrast text3 on window")
+            }
+        }
+    }
+
+    // MARK: - Contrast Fix Math & Hex Parsing
+
+    func testHexParsingAndContrastFixConvergenceOnMidGrey() {
+        XCTAssertEqual(ThemeColor(hexString: "#111113")?.hex, 0x111113)
+        XCTAssertEqual(ThemeColor(hexString: "abc")?.hex, 0xAABBCC)
+        XCTAssertNil(ThemeColor(hexString: ""))
+        XCTAssertNil(ThemeColor(hexString: "#GGG000"))
+        XCTAssertNil(ThemeColor(hexString: "#11223344"))
+        XCTAssertNil(ThemeColor(hexString: "#12345"))
+
+        // Mid-grey trap: white on #808080 is only 3.95:1 (< 4.5). guaranteeContrast must converge >= 4.5!
+        let midGrey = ThemeColor(0x808080)
+        let (fgDark, bgDark) = ThemeColor.guaranteeContrast(
+            foreground: midGrey, background: midGrey, minRatio: 4.6, preferDarkSurface: true)
+        XCTAssertGreaterThanOrEqual(fgDark.contrastRatio(against: bgDark), 4.5)
+
+        let (fgLight, bgLight) = ThemeColor.guaranteeContrast(
+            foreground: midGrey, background: midGrey, minRatio: 4.6, preferDarkSurface: false)
+        XCTAssertGreaterThanOrEqual(fgLight.contrastRatio(against: bgLight), 4.5)
+    }
+
+    // MARK: - Mode, System Switching, and Single-Polarity Custom Themes
+
+    func testSystemModeFollowsOSAndDualSlotsWorkCleanly() {
+        let (defaults, suite) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppearanceStore(defaults: defaults, systemIsDark: true)
+        store.setMode(.system)
+        store.selectTheme(id: "nordic")
+        XCTAssertEqual(store.activePalette.windowColor.hex, ThemePalette.nordicDark.window.hex)
+        XCTAssertNil(store.preferredColorScheme)
+
+        store.systemIsDark = false
+        XCTAssertEqual(store.activePalette.windowColor.hex, ThemePalette.nordicLight.window.hex)
+        XCTAssertNil(store.preferredColorScheme)
+
+        // Separate light and dark themes
+        store.setSeparateLightDark(true)
+        store.selectTheme(id: "paper", forSlot: .light)
+        XCTAssertEqual(store.activePalette.windowColor.hex, ThemePalette.paperLight.window.hex)
+        store.systemIsDark = true
+        XCTAssertEqual(store.activePalette.windowColor.hex, ThemePalette.nordicDark.window.hex)
+    }
+
+    func testSelectingOppositePolarityCustomThemeNeverProducesDeadClick() {
+        let (defaults, suite) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppearanceStore(defaults: defaults, systemIsDark: false)
+        store.setMode(.dark)
+        let lightCustom = AppTheme(id: "custom-light", name: "Warm Daylight", light: .paperLight, dark: nil)
+        let saved = store.saveCustomTheme(lightCustom, select: true)
+        XCTAssertNotNil(saved)
+        XCTAssertEqual(store.preferences.mode, .light)
+        XCTAssertEqual(store.activePalette.polarity, .light)
+        XCTAssertEqual(store.activeTheme.id, "custom-light")
+    }
+
+    // MARK: - Persistence, Delete Active Fallback, Lossy Corruption Recovery & Isolation
+
+    func testPersistenceRoundTripAndDeleteActiveFallback() {
+        let (defaults, suite) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store1 = AppearanceStore(defaults: defaults, systemIsDark: true)
+        let custom = AppTheme(id: "custom-1", name: "My Midnight", light: nil, dark: .midnightDark)
+        store1.saveCustomTheme(custom, select: true)
+        store1.updateTypography {
+            $0.readingSize = 15.0
+            $0.codeFont = .sfMono
+            $0.codeSize = 14.0
+            $0.terminalSize = 13.0
+        }
+        store1.setIncreaseContrast(true)
+
+        // Reload in fresh store instance (simulates app restart)
+        let store2 = AppearanceStore(defaults: defaults, systemIsDark: true)
+        XCTAssertEqual(store2.activeTheme.id, "custom-1")
+        XCTAssertEqual(store2.activeTypography.readingSize, 15.0)
+        XCTAssertEqual(store2.activeTypography.codeFont, .sfMono)
+        XCTAssertEqual(store2.activeTypography.codeSize, 14.0)
+        XCTAssertEqual(store2.activeTypography.terminalSize, 13.0)
+        XCTAssertTrue(store2.preferences.increaseContrast)
+
+        // Delete active custom theme -> cleanly falls back to Default
+        store2.deleteCustomTheme(id: "custom-1")
+        XCTAssertEqual(store2.activeTheme.id, AppTheme.defaultID)
+        XCTAssertTrue(store2.preferences.customThemes.isEmpty)
+
+        // Persisted after deletion
+        let store3 = AppearanceStore(defaults: defaults, systemIsDark: true)
+        XCTAssertEqual(store3.activeTheme.id, AppTheme.defaultID)
+    }
+
+    func testCorruptJSONFallsBackGracefullyAndLossyArrayPreservesValidCustomThemes() {
+        let (defaults, suite) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Totally truncated JSON
+        defaults.set(Data("{not valid".utf8), forKey: AppearanceStore.storageKey)
+        let recovered = AppearanceStore(defaults: defaults, systemIsDark: true)
+        XCTAssertEqual(recovered.preferences, .default)
+
+        // 2. Partial corruption: one bad custom theme + one valid + built-in ID collision + out-of-range sizes
+        let json = """
+        {
+          "schemaVersion": 1,
+          "mode": "light",
+          "darkThemeID": "deleted-uuid",
+          "lightThemeID": "valid-custom",
+          "typography": { "readingSize": 999, "codeSize": -5, "terminalSize": 25, "codeFont": "sf-mono" },
+          "customThemes": [
+            { "id": "default", "name": "Spoofed BuiltIn", "dark": { "window": "#000000" } },
+            { "id": "corrupt-hex", "name": "Bad", "dark": { "window": "#ZZZZZZ" } },
+            { "id": "empty-palettes", "name": "Empty" },
+            { "id": "valid-custom", "name": "  Good\\nTheme  ", "light": { "window": "#F7F4EE", "sidebar": "#EFEAE1", "text": "#231F1B", "accent": "#823C19", "code": "#EFEAE0", "amber": "#8C5306", "green": "#1E6B40", "red": "#AE2D27" } }
+          ]
+        }
+        """
+        defaults.set(Data(json.utf8), forKey: AppearanceStore.storageKey)
+        let store = AppearanceStore(defaults: defaults, systemIsDark: false)
+        XCTAssertEqual(store.preferences.customThemes.count, 1)
+        XCTAssertEqual(store.preferences.customThemes[0].id, "valid-custom")
+        XCTAssertEqual(store.preferences.customThemes[0].name, "Good Theme")
+        XCTAssertEqual(store.activeTheme.id, "valid-custom")
+        XCTAssertEqual(store.activeTypography.readingSize, TypographyPreferences.readingSizeRange.upperBound)
+        XCTAssertEqual(store.activeTypography.codeSize, TypographyPreferences.codeSizeRange.lowerBound)
+        XCTAssertEqual(store.activeTypography.terminalSize, TypographyPreferences.terminalSizeRange.upperBound)
+
+        // Switching to dark with dangling darkThemeID falls back cleanly to Default Dark
+        store.setMode(.dark)
+        XCTAssertEqual(store.activeTheme.id, AppTheme.defaultID)
+    }
+
+    func testColorOnlySwitchNeverIncrementsMetricsVersion() {
+        let store = AppearanceStore(defaults: nil, systemIsDark: true)
+        let initialVersion = store.metricsVersion
+
+        store.selectTheme(id: "nordic")
+        store.setMode(.light)
+        store.setIncreaseContrast(true)
+        XCTAssertEqual(store.metricsVersion, initialVersion)
+
+        store.updateTypography { $0.codeSize = 14 }
+        XCTAssertEqual(store.metricsVersion, initialVersion + 1)
+
+        // No-op typography update does not bump metricsVersion
+        store.updateTypography { $0.codeSize = 14 }
+        XCTAssertEqual(store.metricsVersion, initialVersion + 1)
+    }
+
+    func testThrowawayIsolationDoesNotMutateUserDefaults() {
+        let (defaults, suite) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let userStore = AppearanceStore(defaults: defaults, systemIsDark: true)
+        userStore.selectTheme(id: "moss")
+        userStore.setMode(.light)
+
+        let throwaway = AppearanceStore(defaults: nil, systemIsDark: true)
+        throwaway.configure(defaults: nil, override: .default)
+        throwaway.selectTheme(id: "paper")
+
+        let reloaded = AppearanceStore(defaults: defaults, systemIsDark: true)
+        XCTAssertEqual(reloaded.preferences.mode, .light)
+        XCTAssertEqual(reloaded.preferences.lightThemeID, "moss")
+    }
+}
