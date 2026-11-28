@@ -38,7 +38,7 @@ use protocol::ws::AnswerOutcome;
 
 use crate::store::{
     AnswerClaim, CodexPendingApprovalRow, DeviceLookup, DeviceRow, LedgerWrite, PairingConsume,
-    PendingApprovalRow, PrunedSession, SessionRow, Store, TextClaim, TokenAuth,
+    PrunedSession, SessionRow, Store, TextClaim, TokenAuth,
 };
 
 #[derive(Clone)]
@@ -129,7 +129,6 @@ db_ops! {
     fn set_folder_trust(path: String, trust: protocol::host::Trust) -> ();
     fn forget_folder_trust(path: String) -> bool;
     fn folder_trusts() -> Vec<protocol::ws::FolderAnswer>;
-    fn list_pending_approvals() -> Vec<PendingApprovalRow>;
     /// File one Codex approval card **and** the `ApprovalRequest` it stands
     /// behind, in one commit. Idempotent on the item, so a re-delivered request
     /// rebinds the card it already raised instead of minting a second.
@@ -163,6 +162,9 @@ db_ops! {
     fn release_mail_wake(session_uid: String) -> ();
     fn mail_runs() -> Vec<(SessionRow, u32)>;
     fn orphan_event_count() -> u64;
+    fn all_session_facts() -> crate::store::AllSessionFacts;
+    fn list_pending_approvals_for_recovery() -> Vec<crate::store::RecoveryPendingApproval>;
+    fn hosted_runs_recovery_snapshot() -> crate::store::HostedRunsRecoverySnapshot;
 }
 
 // The operations whose signatures do not fit the macro's one shape: more than
@@ -170,6 +172,14 @@ db_ops! {
 // value. Written out rather than bent into the macro, because a macro contorted
 // to fit every case is harder to read than the six functions it saves.
 impl Db {
+    pub async fn close_ended_host_cards_batch(
+        &self,
+        closures: Vec<(String, String, PendingEvent)>,
+    ) -> Result<Vec<(String, String, Option<Event>)>> {
+        self.run(move |store| store.close_ended_host_cards_batch(&closures))
+            .await
+    }
+
     pub async fn events_after(
         &self,
         session_uid: String,

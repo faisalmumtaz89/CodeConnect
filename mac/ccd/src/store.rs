@@ -581,6 +581,36 @@ pub type FiledEventQuery = (String, String, Source, String);
 /// [`Store::filed_events`].
 pub type FiledEvents = std::collections::HashMap<(String, String), (u64, Option<String>)>;
 
+/// Bulk session-facts recovery snapshot from [`Store::all_session_facts`].
+pub struct AllSessionFacts {
+    pub live_sessions: Vec<String>,
+    pub facts: std::collections::HashMap<String, protocol::facts::SessionFacts>,
+    pub errors: Vec<(String, anyhow::Error)>,
+}
+
+/// Pending approval card joined with its session, host, and answer-claim metadata
+/// for startup recovery ([`Store::list_pending_approvals_for_recovery`]).
+#[derive(Debug, Clone)]
+pub struct RecoveryPendingApproval {
+    pub row: PendingApprovalRow,
+    pub cwd: Option<String>,
+    pub lifecycle: Option<Lifecycle>,
+    pub agent: Option<AgentKind>,
+    pub hosted: bool,
+    pub has_answer_claim: bool,
+}
+
+/// Single-snapshot state for [`crate::state::Daemon::recover_hosted_runs`].
+#[derive(Debug, Clone)]
+pub struct HostedRunsRecoverySnapshot {
+    pub needs_fail_unhosted: bool,
+    pub needs_recover_moves: bool,
+    pub needs_fail_codex_starts: bool,
+    pub claude_hosts: Vec<WatchedHost>,
+    pub codex_hosts: Vec<WatchedHost>,
+    pub codex_live: Vec<(LiveCodexRun, Option<i64>)>,
+}
+
 /// A run ccd started, of either agent, as its start request finds it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostedRun {
@@ -1639,24 +1669,23 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT seq, json_extract(payload, '$.oid'), json_extract(payload, '$.files')
                FROM events
-              WHERE session_uid = ?1 AND kind = ?2
-                AND json_extract(payload, '$.notification_type') = ?3
+              WHERE session_uid = ?1 AND kind = 'notification'
+                AND json_extract(payload, '$.notification_type') = ?2
                 AND seq > COALESCE((
                     SELECT MAX(told_through) FROM commit_notes
                      WHERE session_uid = ?1
                        AND request_id NOT IN (
                            SELECT json_extract(payload, '$.request_id') FROM events
-                            WHERE session_uid = ?1 AND kind = ?2
-                              AND json_extract(payload, '$.notification_type') = ?5
+                            WHERE session_uid = ?1 AND kind = 'notification'
+                              AND json_extract(payload, '$.notification_type') = ?4
                               AND json_extract(payload, '$.request_id') IS NOT NULL)
                 ), 0)
-              ORDER BY seq DESC LIMIT ?4",
+              ORDER BY seq DESC LIMIT ?3",
         )?;
         let mut commits = stmt
             .query_map(
                 params![
                     session_uid,
-                    EventKind::Notification.as_str(),
                     protocol::event::notice::COMMITTED,
                     MAX_COMMIT_LINES as i64,
                     protocol::event::notice::SEND_NOT_SENT
@@ -1917,28 +1946,231 @@ impl Store {
     /// would hold, by the same rule.
     pub fn session_facts(&self, session_uid: &str) -> Result<protocol::facts::SessionFacts> {
         let conn = self.read();
-        let mut stmt = conn.prepare_cached(
-            "SELECT seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id
-               FROM events
-              WHERE session_uid = ?1 AND (kind IN (?2, ?3, ?4, ?5, ?6, ?7, ?9) OR source = ?8)
-              ORDER BY seq ASC",
-        )?;
-        let mut rows = stmt.query(params![
-            session_uid,
-            EventKind::SessionStart.as_str(),
-            EventKind::UserMessage.as_str(),
-            protocol::facts::CODEX_SETTINGS,
-            protocol::facts::TRANSCRIPT_PERMISSION_MODE,
-            EventKind::Notification.as_str(),
-            EventKind::SessionEnd.as_str(),
-            Source::Hook.as_str(),
-            protocol::facts::ACP_SETTINGS,
-        ])?;
+        let mut stmt = conn.prepare_cached(SESSION_FACTS_SQL)?;
+        let mut rows = stmt.query(params![session_uid])?;
         let mut facts = protocol::facts::SessionFacts::default();
         while let Some(row) = rows.next()? {
-            facts.observe(&event_from_row(session_uid, row)?);
+            facts.observe(&facts_event_from_row(row, 0)?);
         }
         Ok(facts)
+    }
+
+    /// Rebuild every known run's summary facts in one `BEGIN DEFERRED` WAL snapshot,
+    /// streaming the disjoint `events_facts` and `events_session_end` partial indexes
+    /// and 2-way merging each run's rows in strictly ascending `seq` order.
+    ///
+    /// A decode failure on one run's row is isolated to that run and returned in
+    /// `AllSessionFacts::errors` so healthy runs still recover their facts.
+    pub fn all_session_facts(&self) -> Result<AllSessionFacts> {
+        let mut conn = self.read();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        let mut live_sessions = Vec::new();
+        let mut facts: std::collections::HashMap<String, protocol::facts::SessionFacts> =
+            std::collections::HashMap::new();
+        {
+            let mut stmt = tx.prepare_cached(
+                "SELECT session_uid, lifecycle
+                   FROM all_sessions
+                  ORDER BY created_at ASC, session_uid ASC",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let uid: String = row.get(0)?;
+                let lifecycle = parse_lifecycle(row.get_ref(1)?.as_str()?);
+                if lifecycle == Lifecycle::Live {
+                    live_sessions.push(uid.clone());
+                }
+                facts.insert(uid, protocol::facts::SessionFacts::default());
+            }
+        }
+        let mut failed: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut errors: Vec<(String, anyhow::Error)> = Vec::new();
+        // Stored in `seq DESC` per run (matching `events_session_end(session_uid, seq DESC)`)
+        // so `.pop()` yields ascending `seq` in O(1) during the 2-way merge below.
+        let mut ends: std::collections::HashMap<String, Vec<Event>> =
+            std::collections::HashMap::new();
+        {
+            let mut stmt = tx.prepare_cached(
+                "SELECT session_uid, seq, payload, source
+                   FROM events
+                  WHERE kind = 'session_end' AND source <> 'hook'
+                  ORDER BY session_uid ASC, seq DESC",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let uid = row.get_ref(0)?.as_str()?;
+                if failed.contains(uid) || !facts.contains_key(uid) {
+                    continue;
+                }
+                match session_end_event_from_row(row, 1) {
+                    Ok(ev) => {
+                        if let Some(stack) = ends.get_mut(uid) {
+                            stack.push(ev);
+                        } else {
+                            ends.insert(uid.to_owned(), vec![ev]);
+                        }
+                    }
+                    Err(err) => {
+                        let owned = uid.to_owned();
+                        failed.insert(owned.clone());
+                        facts.remove(uid);
+                        ends.remove(uid);
+                        errors.push((owned, err.into()));
+                    }
+                }
+            }
+        }
+        {
+            let mut stmt = tx.prepare_cached(ALL_SESSION_FACTS_SQL)?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let uid = row.get_ref(0)?.as_str()?;
+                if failed.contains(uid) {
+                    continue;
+                }
+                let Some(session_facts) = facts.get_mut(uid) else {
+                    continue;
+                };
+                match facts_event_from_row(row, 1) {
+                    Ok(ev) => {
+                        if let Some(end_stack) = ends.get_mut(uid) {
+                            while end_stack.last().is_some_and(|end| end.seq < ev.seq) {
+                                if let Some(end) = end_stack.pop() {
+                                    session_facts.observe(&end);
+                                }
+                            }
+                        }
+                        session_facts.observe(&ev);
+                    }
+                    Err(err) => {
+                        let owned = uid.to_owned();
+                        failed.insert(owned.clone());
+                        facts.remove(uid);
+                        ends.remove(uid);
+                        errors.push((owned, err.into()));
+                    }
+                }
+            }
+        }
+        for (uid, mut end_stack) in ends {
+            if let Some(session_facts) = facts.get_mut(&uid) {
+                while let Some(end) = end_stack.pop() {
+                    session_facts.observe(&end);
+                }
+            }
+        }
+        Ok(AllSessionFacts {
+            live_sessions,
+            facts,
+            errors,
+        })
+    }
+
+    /// `(session_uid, session_id, max_seq, event_count)` for every run in `all_sessions`.
+    ///
+    /// Visits runs in ascending `session_uid` order (matching the `events(session_uid, seq)`
+    /// primary key) using separate `MAX(seq)` (rightmost B-tree seek) and `COUNT(*)` (covering
+    /// index scan) statements inside a `BEGIN DEFERRED` WAL snapshot. When at least 8 runs
+    /// exist and multiple WAL readers are pooled, work-steals across the existing reader pool
+    /// so cold-disk page faults overlap without opening additional connections.
+    pub fn log_integrity_counts(&self) -> Result<Vec<(String, String, u64, u64)>> {
+        let sessions: Vec<(String, String)> = {
+            let mut conn = self.read();
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let mut stmt = tx.prepare_cached(
+                "SELECT session_uid, session_id
+                   FROM all_sessions
+                  ORDER BY session_uid ASC",
+            )?;
+            let sessions = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if sessions.len() < 8 || self.readers.len() <= 1 {
+                let mut max_stmt = tx.prepare_cached(
+                    "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_uid = ?1",
+                )?;
+                let mut count_stmt =
+                    tx.prepare_cached("SELECT COUNT(*) FROM events WHERE session_uid = ?1")?;
+                let mut out = Vec::with_capacity(sessions.len());
+                for (uid, sid) in sessions {
+                    let max: i64 = max_stmt.query_row(params![&uid], |row| row.get(0))?;
+                    let count: i64 = count_stmt.query_row(params![&uid], |row| row.get(0))?;
+                    out.push((uid, sid, max as u64, count as u64));
+                }
+                return Ok(out);
+            }
+            sessions
+        };
+
+        let workers = self.readers.len().min(sessions.len());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let sessions_ref = sessions.as_slice();
+        let next_ref = &next;
+
+        let scan_worker = |conn: &mut Connection| -> Result<Vec<(usize, u64, u64)>> {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let mut max_stmt = tx.prepare_cached(
+                "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_uid = ?1",
+            )?;
+            let mut count_stmt =
+                tx.prepare_cached("SELECT COUNT(*) FROM events WHERE session_uid = ?1")?;
+            let mut out = Vec::new();
+            loop {
+                let idx = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if idx >= sessions_ref.len() {
+                    break;
+                }
+                let uid = &sessions_ref[idx].0;
+                let max: i64 = max_stmt.query_row(params![uid], |row| row.get(0))?;
+                let count: i64 = count_stmt.query_row(params![uid], |row| row.get(0))?;
+                out.push((idx, max as u64, count as u64));
+            }
+            Ok(out)
+        };
+
+        let mut parts: Vec<Result<Vec<(usize, u64, u64)>>> = Vec::with_capacity(workers);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers - 1);
+            for reader in &self.readers[1..workers] {
+                if let Ok(handle) = std::thread::Builder::new()
+                    .name("ccd-integrity".into())
+                    .spawn_scoped(scope, move || {
+                        let mut conn = reader
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        scan_worker(&mut conn)
+                    })
+                {
+                    handles.push(handle);
+                }
+            }
+            let first = {
+                let mut conn = self.readers[0]
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                scan_worker(&mut conn)
+            };
+            parts.push(first);
+            for handle in handles {
+                parts.push(
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("integrity reader panicked"))),
+                );
+            }
+        });
+
+        let mut counts = vec![(0u64, 0u64); sessions.len()];
+        for part in parts {
+            for (idx, max, count) in part? {
+                counts[idx] = (max, count);
+            }
+        }
+        Ok(sessions
+            .into_iter()
+            .zip(counts)
+            .map(|((uid, sid), (max, count))| (uid, sid, max, count))
+            .collect())
     }
 
     pub fn get_session(&self, session_uid: &str) -> Result<Option<SessionRow>> {
@@ -2668,18 +2900,19 @@ impl Store {
         let seq = i64::try_from(seq).context("a host sequence number past i64")?;
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let moved = tx.execute(
-            "UPDATE run_hosts SET cursor = ?5
-              WHERE session_uid = ?1 AND host_pid = ?2
-                AND host_start_sec = ?3 AND host_start_usec = ?4 AND cursor < ?5",
-            params![
+        let moved = tx
+            .prepare_cached(
+                "UPDATE run_hosts SET cursor = ?5
+                  WHERE session_uid = ?1 AND host_pid = ?2
+                    AND host_start_sec = ?3 AND host_start_usec = ?4 AND cursor < ?5",
+            )?
+            .execute(params![
                 session_uid,
                 host.pid,
                 host.birth.start_sec,
                 host.birth.start_usec,
                 seq
-            ],
-        )?;
+            ])?;
         if moved != 1 {
             return Ok(None);
         }
@@ -2733,8 +2966,8 @@ impl Store {
         newest_decided(
             &conn,
             session_uid,
-            "kind = ?2",
-            &[protocol::facts::CODEX_SETTINGS],
+            "kind = 'codex_settings'",
+            &[],
             |event| Some(event.payload.clone()),
         )
     }
@@ -2845,20 +3078,17 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT kind, source, payload FROM events
               WHERE session_uid = ?1
-                AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND kind = ?2), 0)
+                AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND kind = 'session_end'), 0)
               ORDER BY seq",
         )?;
         let events = stmt
-            .query_map(
-                params![session_uid, EventKind::SessionEnd.as_str()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                },
-            )?
+            .query_map(params![session_uid], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let kind_at = |i: usize| events[i].0.as_str();
         let Some(ended) = (0..events.len())
@@ -3130,6 +3360,20 @@ impl Store {
     /// The number of runs failed or put back.
     pub fn fail_unhosted_starts(&self) -> Result<usize> {
         let (table, _) = session_tables_for(&AgentKind::Claude);
+        let any: bool = self.read().query_row(
+            &format!(
+                "SELECT EXISTS(
+                     SELECT 1 FROM {table}
+                      WHERE lifecycle = ?1 AND session_uid IN
+                            (SELECT session_uid FROM run_hosts WHERE host_pid IS NULL)
+                 )"
+            ),
+            params![lifecycle_str(Lifecycle::Starting)],
+            |row| row.get(0),
+        )?;
+        if !any {
+            return Ok(0);
+        }
         Ok(self.write().execute(
             &format!(
                 "UPDATE {table} SET updated_at = ?2,
@@ -3155,6 +3399,25 @@ impl Store {
     /// any run of its own, once [`Store::fail_unhosted_starts`] has put a relaunch that never got a host back to
     /// `exited`.
     pub fn recover_moves(&self) -> Result<()> {
+        let any: bool = self.read().query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM text_mutations
+                  WHERE status = 'applying' AND session_uid IN
+                        (SELECT h.session_uid FROM run_hosts AS h JOIN all_sessions AS s USING(session_uid)
+                          WHERE (h.switching = ?1 AND s.lifecycle IN (?3, ?4))
+                             OR (h.switching = ?2 AND s.lifecycle = ?4))
+             )",
+            params![
+                Store::SWITCH_MOVED,
+                Store::SWITCH_FAILED,
+                lifecycle_str(Lifecycle::Live),
+                lifecycle_str(Lifecycle::Exited)
+            ],
+            |row| row.get(0),
+        )?;
+        if !any {
+            return Ok(());
+        }
         self.write().execute(
             "DELETE FROM text_mutations WHERE status = 'applying' AND session_uid IN
                     (SELECT h.session_uid FROM run_hosts AS h JOIN all_sessions AS s USING(session_uid)
@@ -3177,6 +3440,19 @@ impl Store {
     /// its own.
     pub fn fail_codex_starts(&self) -> Result<(usize, Vec<WatchedHost>)> {
         let (table, _) = session_tables_for(&AgentKind::Codex);
+        let any: bool = self.read().query_row(
+            &format!(
+                "SELECT EXISTS(
+                     SELECT 1 FROM {table}
+                      WHERE lifecycle = ?1 AND session_uid IN (SELECT session_uid FROM run_hosts)
+                 )"
+            ),
+            params![lifecycle_str(Lifecycle::Starting)],
+            |row| row.get(0),
+        )?;
+        if !any {
+            return Ok((0, Vec::new()));
+        }
         let mut conn = self.write();
         let tx = conn.transaction()?;
         let hosts = tx
@@ -3226,6 +3502,93 @@ impl Store {
             .query_map(params![lifecycle_str(Lifecycle::Live)], live_codex_run_from)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// Single-snapshot read of every check and host list needed by startup
+    /// hosted-run recovery (`Daemon::recover_hosted_runs`), avoiding 6 sequential
+    /// blocking round-trips and 3 no-op write transactions on clean restarts.
+    pub fn hosted_runs_recovery_snapshot(&self) -> Result<HostedRunsRecoverySnapshot> {
+        let mut conn = self.read();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        let (claude_table, _) = session_tables_for(&AgentKind::Claude);
+        let (codex_table, _) = session_tables_for(&AgentKind::Codex);
+        let needs_fail_unhosted: bool = tx.query_row(
+            &format!(
+                "SELECT EXISTS(
+                     SELECT 1 FROM {claude_table}
+                      WHERE lifecycle = ?1 AND session_uid IN
+                            (SELECT session_uid FROM run_hosts WHERE host_pid IS NULL)
+                 )"
+            ),
+            params![lifecycle_str(Lifecycle::Starting)],
+            |row| row.get(0),
+        )?;
+        let needs_recover_moves: bool = tx.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM text_mutations
+                  WHERE status = 'applying' AND session_uid IN
+                        (SELECT h.session_uid FROM run_hosts AS h JOIN all_sessions AS s USING(session_uid)
+                          WHERE (h.switching = ?1 AND s.lifecycle IN (?3, ?4))
+                             OR (h.switching = ?2 AND s.lifecycle = ?4))
+             )",
+            params![
+                Store::SWITCH_MOVED,
+                Store::SWITCH_FAILED,
+                lifecycle_str(Lifecycle::Live),
+                lifecycle_str(Lifecycle::Exited)
+            ],
+            |row| row.get(0),
+        )?;
+        let needs_fail_codex_starts: bool = tx.query_row(
+            &format!(
+                "SELECT EXISTS(
+                     SELECT 1 FROM {codex_table}
+                      WHERE lifecycle = ?1 AND session_uid IN (SELECT session_uid FROM run_hosts)
+                 )"
+            ),
+            params![lifecycle_str(Lifecycle::Starting)],
+            |row| row.get(0),
+        )?;
+        let claude_hosts = tx
+            .prepare(&format!(
+                "SELECT h.session_uid, s.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
+                        h.boot_sec, h.boot_usec
+                   FROM run_hosts AS h JOIN {claude_table} AS s USING(session_uid)
+                  WHERE h.host_pid IS NOT NULL"
+            ))?
+            .query_map([], watched_host_from)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let codex_hosts = tx
+            .prepare(&format!(
+                "SELECT h.session_uid, s.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
+                        h.boot_sec, h.boot_usec
+                   FROM run_hosts AS h JOIN {codex_table} AS s USING(session_uid)
+                  WHERE h.host_pid IS NOT NULL"
+            ))?
+            .query_map([], watched_host_from)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let codex_live = tx
+            .prepare(&format!(
+                "SELECT h.session_uid, s.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
+                        h.boot_sec, h.boot_usec, s.cwd, s.codex_thread_id, h.start, h.switching
+                   FROM run_hosts AS h JOIN {codex_table} AS s USING(session_uid)
+                  WHERE s.lifecycle = ?1 AND h.host_pid IS NOT NULL
+                    AND s.codex_thread_id IS NOT NULL"
+            ))?
+            .query_map(params![lifecycle_str(Lifecycle::Live)], |row| {
+                let run = live_codex_run_from(row)?;
+                let switching: Option<i64> = row.get(10)?;
+                Ok((run, switching))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(HostedRunsRecoverySnapshot {
+            needs_fail_unhosted,
+            needs_recover_moves,
+            needs_fail_codex_starts,
+            claude_hosts,
+            codex_hosts,
+            codex_live,
+        })
     }
 
     /// Whether the hosted run `session_uid`, of either agent, is one the person's next message
@@ -3458,13 +3821,9 @@ impl Store {
         let turn = conn
             .query_row(
                 "SELECT turn_id FROM events
-                  WHERE session_uid = ?1 AND source = ?2 AND kind = ?3
+                  WHERE session_uid = ?1 AND source = ?2 AND kind = 'session_start'
                   ORDER BY seq DESC LIMIT 1",
-                params![
-                    session_uid,
-                    protocol::event::Source::Sdk.as_str(),
-                    protocol::event::EventKind::SessionStart.as_str()
-                ],
+                params![session_uid, protocol::event::Source::Sdk.as_str()],
                 |row| row.get::<_, Option<String>>(0),
             )
             .optional()?
@@ -4139,8 +4498,19 @@ impl Store {
     pub fn orphan_event_count(&self) -> Result<u64> {
         let conn = self.read();
         let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM events
-              WHERE session_uid NOT IN (SELECT session_uid FROM all_sessions)",
+            "WITH RECURSIVE uids(u) AS (
+                 SELECT MIN(session_uid) FROM events
+                 UNION ALL
+                 SELECT (SELECT MIN(session_uid) FROM events WHERE session_uid > u)
+                   FROM uids WHERE u IS NOT NULL
+             )
+             SELECT COALESCE(
+                 SUM((SELECT COUNT(*) FROM events AS e WHERE e.session_uid = uids.u)),
+                 0
+             )
+               FROM uids
+              WHERE uids.u IS NOT NULL
+                AND uids.u NOT IN (SELECT session_uid FROM all_sessions)",
             [],
             |row| row.get(0),
         )?;
@@ -4224,9 +4594,9 @@ impl Store {
             &format!(
                 "UPDATE {table} SET codex_thread_id = ?2
                   WHERE session_uid = ?1
-                    AND NOT EXISTS (SELECT 1 FROM events WHERE session_uid = ?1 AND kind = ?3)"
+                    AND NOT EXISTS (SELECT 1 FROM events WHERE session_uid = ?1 AND kind = 'user_message')"
             ),
-            params![session_uid, thread_id, EventKind::UserMessage.as_str()],
+            params![session_uid, thread_id],
         )?;
         Ok(recorded == 1)
     }
@@ -5073,7 +5443,7 @@ impl Store {
     /// holds a handful of open cards at most, and one statement is one thing to
     /// keep true.
     ///
-    /// Unlike [`Store::list_pending_approvals`] this does **not** exclude rows
+    /// Unlike [`Store::list_pending_approvals_for_recovery`] this does **not** exclude rows
     /// with a matching `answers` entry: nothing writes a Codex row into that
     /// shared table, so the predicate would be a filter that can never fire
     /// standing in front of the sweep that retires these cards.
@@ -5115,6 +5485,7 @@ impl Store {
     /// Rows whose approval has since been answered are excluded in SQL: the
     /// ledger is the terminal record, and a card that outlived its own answer
     /// is not something the recovery path should have to reason about.
+    #[cfg(test)]
     pub fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalRow>> {
         let conn = self.read();
         let mut stmt = conn.prepare(
@@ -5142,6 +5513,96 @@ impl Store {
         for row in rows {
             out.push(row?);
         }
+        Ok(out)
+    }
+
+    /// Pending approval cards with the session, host, and claim metadata needed by
+    /// startup recovery, read in one `BEGIN DEFERRED` snapshot without scanning `events`.
+    pub fn list_pending_approvals_for_recovery(&self) -> Result<Vec<RecoveryPendingApproval>> {
+        let mut conn = self.read();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        let mut stmt = tx.prepare(
+            "SELECT p.session_uid,
+                    p.session_id,
+                    p.request_id,
+                    p.card,
+                    COALESCE(s1.cwd, s2.cwd),
+                    COALESCE(s1.lifecycle, s2.lifecycle),
+                    COALESCE(s1.agent, s2.agent),
+                    (s1.session_uid IS NOT NULL OR s2.session_uid IS NOT NULL),
+                    EXISTS(SELECT 1 FROM run_hosts h WHERE h.session_uid = p.session_uid),
+                    EXISTS(SELECT 1 FROM answer_claims c
+                            WHERE c.session_uid = p.session_uid
+                              AND c.request_id = p.request_id)
+               FROM all_pending_approvals p
+               LEFT JOIN sessions s1 ON s1.session_uid = p.session_uid
+               LEFT JOIN codex_sessions s2 ON s2.session_uid = p.session_uid
+              WHERE NOT EXISTS (SELECT 1 FROM answers a
+                                 WHERE a.session_uid = p.session_uid
+                                   AND a.request_id = p.request_id)
+              ORDER BY p.created_ms ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let has_session: bool = row.get(7)?;
+            let cwd: Option<String> = row.get(4)?;
+            let lifecycle: Option<String> = row.get(5)?;
+            let agent: Option<String> = row.get(6)?;
+            Ok(RecoveryPendingApproval {
+                row: PendingApprovalRow {
+                    session_uid: row.get(0)?,
+                    session_id: row.get(1)?,
+                    request_id: row.get(2)?,
+                    card: row.get(3)?,
+                },
+                cwd,
+                lifecycle: if has_session {
+                    lifecycle.as_deref().map(parse_lifecycle)
+                } else {
+                    None
+                },
+                agent: if has_session {
+                    Some(
+                        agent
+                            .as_deref()
+                            .map(AgentKind::from_str_lossy)
+                            .unwrap_or(AgentKind::Claude),
+                    )
+                } else {
+                    None
+                },
+                hosted: row.get(8)?,
+                has_answer_claim: row.get(9)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Close a batch of ended hosted Claude cards that carry no unsettled answer claim
+    /// in a single `BEGIN IMMEDIATE` transaction (deleting each card from
+    /// `pending_approvals` and filing its `ApprovalResolved` event).
+    pub fn close_ended_host_cards_batch(
+        &self,
+        closures: &[(String, String, PendingEvent)],
+    ) -> Result<Vec<(String, String, Option<Event>)>> {
+        if closures.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut out = Vec::with_capacity(closures.len());
+        for (uid, request_id, pending) in closures {
+            tx.prepare_cached(
+                "DELETE FROM pending_approvals WHERE session_uid = ?1 AND request_id = ?2",
+            )?
+            .execute(params![uid, request_id])?;
+            let filed = append_in_tx(&tx, pending)?;
+            out.push((uid.clone(), request_id.clone(), filed));
+        }
+        tx.commit()?;
         Ok(out)
     }
 
@@ -5738,6 +6199,21 @@ impl Store {
     /// At start-up, no offer is in flight: every one is unread again; and no Claude
     /// wake is outstanding.
     pub fn recover_mail(&self) -> Result<usize> {
+        let needs_write: bool = {
+            let conn = self.read();
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mail WHERE state = 'offered')
+                     OR EXISTS(SELECT 1 FROM mail_sent WHERE offer IS NOT NULL)
+                     OR EXISTS(SELECT 1 FROM mail_wake
+                                WHERE outstanding <> 0
+                                  AND session_uid NOT IN (SELECT session_uid FROM codex_sessions))",
+                [],
+                |row| row.get(0),
+            )?
+        };
+        if !needs_write {
+            return Ok(0);
+        }
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let released = tx.execute(
@@ -5754,7 +6230,8 @@ impl Store {
         // must not be queued twice.
         tx.execute(
             "UPDATE mail_wake SET outstanding = 0
-              WHERE session_uid NOT IN (SELECT session_uid FROM codex_sessions)",
+              WHERE outstanding <> 0
+                AND session_uid NOT IN (SELECT session_uid FROM codex_sessions)",
             [],
         )?;
         tx.commit()?;
@@ -6495,52 +6972,397 @@ fn open_reader(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Shared literal `WHERE` predicate for `events_facts` and fact-reconstruction queries.
+///
+/// Kept as a single SQL literal string because bundled SQLite 3.46.0 only matches a
+/// partial index when query predicates use identical literal expressions (bound `?`
+/// parameters never match), and uses a left-associative `OR` chain rather than `IN (...)`
+/// so `INSERT INTO events` emits zero `OP_OpenEphemeral` overhead. Deliberately omits
+/// `kind = 'session_end'` so `events_session_end` remains the unique partial index for
+/// session-end seeks without tie-breaking hijacks.
+///
+/// `user_message` and `notification` are narrowed with `LIKE` to the two JSON keys that
+/// [`protocol::facts::SessionFacts::observe`] inspects (`"message"` for `/model` and
+/// `/effort` local-command receipts, `"model_set"` for effort-clearing notifications).
+/// `LIKE` is an ASCII case-insensitive superset over `serde_json` output and never errors
+/// on malformed JSON, so zero live-fold facts are dropped while routine messages and
+/// notifications stay out of `events_facts`.
+macro_rules! events_facts_where {
+    () => {
+        "kind = 'session_start' \
+        OR (kind = 'user_message' AND payload LIKE '%\"message\"%') \
+        OR kind = 'codex_settings' \
+        OR kind = 'transcript_permission-mode' \
+        OR (kind = 'notification' AND payload LIKE '%\"model_set\"%') \
+        OR kind = 'acp_settings' \
+        OR source = 'hook'"
+    };
+}
+
+#[cfg(test)]
+const EVENTS_FACTS_WHERE: &str = events_facts_where!();
+
+const EVENTS_SESSION_END_DDL: &str =
+    "CREATE INDEX events_session_end ON events(session_uid, seq DESC, source, payload) WHERE kind = 'session_end'";
+
+const EVENTS_FACTS_DDL: &str = concat!(
+    "CREATE INDEX events_facts ON events(session_uid, seq, kind, source, payload, turn_id) WHERE ",
+    events_facts_where!(),
+);
+
+const SESSION_FACTS_SQL: &str = concat!(
+    "SELECT seq, kind, payload, source FROM events WHERE session_uid = ?1 AND (",
+    events_facts_where!(),
+    ") UNION ALL SELECT seq, kind, payload, source FROM events WHERE session_uid = ?1 AND kind = 'session_end' AND source <> 'hook' ORDER BY seq ASC",
+);
+
+const ALL_SESSION_FACTS_SQL: &str = concat!(
+    "SELECT session_uid, seq, kind, payload, source FROM events WHERE ",
+    events_facts_where!(),
+    " ORDER BY session_uid ASC, seq ASC",
+);
+
+const POST_COLUMN_INDEXES_SQL: &str = concat!(
+    "CREATE INDEX IF NOT EXISTS run_hosts_switching ON run_hosts(session_uid, switching) WHERE switching IS NOT NULL;\n",
+    "CREATE INDEX IF NOT EXISTS events_session_end ON events(session_uid, seq DESC, source, payload) WHERE kind = 'session_end';\n",
+    "CREATE INDEX IF NOT EXISTS events_facts ON events(session_uid, seq, kind, source, payload, turn_id) WHERE ",
+    events_facts_where!(),
+    ";\n",
+    "CREATE INDEX IF NOT EXISTS mutation_ledger_session ON mutation_ledger(session_uid);\n",
+    "CREATE INDEX IF NOT EXISTS mail_sent_session ON mail_sent(session_uid);\n",
+    "CREATE INDEX IF NOT EXISTS mail_offered ON mail(seq) WHERE state = 'offered';\n",
+);
+
+const CORE_TABLES: &[&str] = &[
+    "commit_notes",
+    "sessions",
+    "codex_sessions",
+    "events",
+    "answers",
+    "pending_approvals",
+    "codex_pending_approvals",
+    "answer_claims",
+    "text_mutations",
+    "mail",
+    "mail_runs",
+    "mail_wake",
+    "mail_sent",
+    "mutation_ledger",
+    "run_titles",
+    "run_repos",
+    "archived_runs",
+    "run_hosts",
+    "accounts",
+    "account_selection",
+    "projects",
+    "folder_trust",
+    "pairing_codes",
+    "devices",
+];
+
+const CORE_VIEWS: &[&str] = &["all_sessions", "all_pending_approvals"];
+
+const CORE_TRIGGERS: &[&str] = &[
+    "sessions_refuse_codex_shadow",
+    "pending_approvals_refuse_codex_card",
+];
+
+const CORE_INDEXES: &[&str] = &[
+    "sessions_name",
+    "codex_sessions_name",
+    "events_dedup",
+    "answers_request",
+    "codex_pending_approvals_turn",
+    "codex_pending_approvals_item",
+    "mail_by_session",
+    "devices_name",
+];
+
+const POST_COLUMN_INDEXES: &[&str] = &[
+    "run_hosts_switching",
+    "events_session_end",
+    "events_facts",
+    "mutation_ledger_session",
+    "mail_sent_session",
+    "mail_offered",
+];
+
+const LEGACY_TABLES: &[&str] = &["tail_cursors", "deleted_names", "deleted_sessions"];
+
+/// Tables whose primary key leads with `session_uid`, allowing O(S log N)
+/// recursive `MIN(session_uid)` skip-scans instead of full scans.
+const ALWAYS_INDEXED_BY_SESSION_UID: &[&str] = &[
+    "events",
+    "commit_notes",
+    "answers",
+    "pending_approvals",
+    "codex_pending_approvals",
+    "answer_claims",
+    "text_mutations",
+];
+
+struct SchemaCatalog {
+    tables: std::collections::HashSet<String>,
+    views: std::collections::HashSet<String>,
+    triggers: std::collections::HashSet<String>,
+    indexes: std::collections::HashMap<String, Option<String>>,
+}
+
+impl SchemaCatalog {
+    fn load(conn: &Connection) -> Result<Self> {
+        let mut stmt = conn.prepare(
+            "SELECT type, name,
+                    CASE WHEN type = 'index' AND lower(name) IN ('events_session_end', 'events_facts')
+                         THEN sql END
+               FROM sqlite_master",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut tables = std::collections::HashSet::with_capacity(32);
+        let mut views = std::collections::HashSet::with_capacity(4);
+        let mut triggers = std::collections::HashSet::with_capacity(4);
+        let mut indexes = std::collections::HashMap::with_capacity(24);
+        while let Some(row) = rows.next()? {
+            let kind = row.get_ref(0)?.as_str()?;
+            let name = row.get_ref(1)?.as_str()?;
+            let lower = name.to_ascii_lowercase();
+            match kind {
+                "table" => {
+                    tables.insert(lower);
+                }
+                "view" => {
+                    views.insert(lower);
+                }
+                "trigger" => {
+                    triggers.insert(lower);
+                }
+                "index" => {
+                    let sql: Option<String> = row.get(2)?;
+                    indexes.insert(lower, sql);
+                }
+                _ => {}
+            }
+        }
+        Ok(Self {
+            tables,
+            views,
+            triggers,
+            indexes,
+        })
+    }
+
+    /// Callers pass lowercase schema object names.
+    fn has_table(&self, name: &str) -> bool {
+        debug_assert!(name.bytes().all(|b| !b.is_ascii_uppercase()));
+        self.tables.contains(name)
+    }
+
+    fn has_view(&self, name: &str) -> bool {
+        debug_assert!(name.bytes().all(|b| !b.is_ascii_uppercase()));
+        self.views.contains(name)
+    }
+
+    fn has_trigger(&self, name: &str) -> bool {
+        debug_assert!(name.bytes().all(|b| !b.is_ascii_uppercase()));
+        self.triggers.contains(name)
+    }
+
+    fn has_index(&self, name: &str) -> bool {
+        debug_assert!(name.bytes().all(|b| !b.is_ascii_uppercase()));
+        self.indexes.contains_key(name)
+    }
+
+    fn index_matches_ddl(&self, name: &str, expected_ddl: &str) -> bool {
+        debug_assert!(name.bytes().all(|b| !b.is_ascii_uppercase()));
+        self.indexes
+            .get(name)
+            .and_then(Option::as_deref)
+            .is_some_and(|sql| sql.split_whitespace().eq(expected_ddl.split_whitespace()))
+    }
+
+    fn core_schema_missing(&self) -> bool {
+        CORE_TABLES.iter().any(|t| !self.has_table(t))
+            || CORE_VIEWS.iter().any(|v| !self.has_view(v))
+            || CORE_TRIGGERS.iter().any(|tr| !self.has_trigger(tr))
+            || CORE_INDEXES.iter().any(|i| !self.has_index(i))
+    }
+
+    fn post_indexes_missing(&self) -> bool {
+        POST_COLUMN_INDEXES.iter().any(|i| !self.has_index(i))
+            || !self.index_matches_ddl("events_session_end", EVENTS_SESSION_END_DDL)
+            || !self.index_matches_ddl("events_facts", EVENTS_FACTS_DDL)
+    }
+
+    fn has_legacy_tables(&self) -> bool {
+        LEGACY_TABLES.iter().any(|t| self.has_table(t))
+    }
+
+    fn can_skip_scan(&self, table: &str) -> bool {
+        ALWAYS_INDEXED_BY_SESSION_UID.contains(&table)
+            || (table == "mail" && self.has_index("mail_by_session"))
+            || (table == "mutation_ledger" && self.has_index("mutation_ledger_session"))
+            || (table == "mail_sent" && self.has_index("mail_sent_session"))
+    }
+}
+
+fn find_orphan_uids_skip_scan(
+    conn: &Connection,
+    table: &str,
+    limit_one: bool,
+) -> Result<Vec<String>> {
+    let limit = if limit_one { " LIMIT 1" } else { "" };
+    let sql = format!(
+        "WITH RECURSIVE uids(u) AS (
+             SELECT MIN(session_uid) FROM {table}
+             UNION ALL
+             SELECT (SELECT MIN(session_uid) FROM {table} WHERE session_uid > u)
+               FROM uids WHERE u IS NOT NULL
+         )
+         SELECT u FROM uids
+          WHERE u IS NOT NULL
+            AND u NOT IN (SELECT session_uid FROM run_hosts){limit}"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn table_has_orphans(conn: &Connection, catalog: &SchemaCatalog, table: &str) -> Result<bool> {
+    if table == "run_hosts" || !catalog.has_table(table) {
+        return Ok(false);
+    }
+    if catalog.can_skip_scan(table) {
+        return Ok(!find_orphan_uids_skip_scan(conn, table, true)?.is_empty());
+    }
+    let exists: bool = conn.query_row(
+        &format!(
+            "SELECT EXISTS(
+                 SELECT 1 FROM {table}
+                  WHERE session_uid NOT IN (SELECT session_uid FROM run_hosts)
+             )"
+        ),
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(exists)
+}
+
+fn any_orphans_present(conn: &Connection, catalog: &SchemaCatalog) -> Result<bool> {
+    for &table in SESSION_SCOPED_TABLES.iter().chain(SESSION_TABLES) {
+        if table_has_orphans(conn, catalog, table)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn delete_table_orphans(tx: &Connection, catalog: &SchemaCatalog, table: &str) -> Result<usize> {
+    if table == "run_hosts" || !catalog.has_table(table) {
+        return Ok(0);
+    }
+    if catalog.can_skip_scan(table) {
+        let orphans = find_orphan_uids_skip_scan(tx, table, false)?;
+        if orphans.is_empty() {
+            return Ok(0);
+        }
+        let mut stmt = tx.prepare(&format!("DELETE FROM {table} WHERE session_uid = ?1"))?;
+        let mut gone = 0usize;
+        for uid in orphans {
+            gone += stmt.execute(params![uid])?;
+        }
+        return Ok(gone);
+    }
+    if !table_has_orphans(tx, catalog, table)? {
+        return Ok(0);
+    }
+    Ok(tx.execute(
+        &format!(
+            "DELETE FROM {table}
+              WHERE session_uid NOT IN (SELECT session_uid FROM run_hosts)"
+        ),
+        [],
+    )?)
+}
+
+fn needs_project_sync(conn: &Connection) -> Result<bool> {
+    let needed: bool = conn.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM all_sessions AS s
+              WHERE NOT EXISTS (
+                  SELECT 1 FROM projects AS p
+                   WHERE p.path = s.cwd AND p.last_used >= s.created_at
+              )
+         )",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(needed)
+}
+
 impl Store {
     fn migrate(conn: &mut Connection) -> Result<()> {
-        // Read *before* anything below writes it: this is the version the
-        // database was last left at, and the only thing that can tell a
-        // one-shot repair from a restart. `0` on a database this build has never
-        // opened — a fresh file, or one from before `user_version` was used —
-        // and every one-shot gate below reads that as "everything is new here".
-        let from_version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        // Before the transaction below, so that `create_schema` recreates in this same
+        // Before anything below, so that `create_schema` recreates in this same
         // open the `all_sessions` view it drops; and fatal, because a session table that
         // keeps one of its retired columns refuses every run this build begins. See
-        // [`drop_retired_columns`].
+        // [`drop_retired_columns`]. Already read-only when no retired column exists.
         drop_retired_columns(conn)?;
-        // **One `BEGIN IMMEDIATE` over the whole migration.** Every statement below is
-        // transactional in SQLite — `CREATE TABLE`, `CREATE INDEX`, `CREATE VIEW` and
-        // `ALTER TABLE … ADD COLUMN` all roll back cleanly, measured rather than
-        // assumed. `create_schema` is one `execute_batch` of pure DDL with no
-        // transaction control of its own, so it nests here without a second `BEGIN`.
+
+        // Phase 1: read-only check inside one `BEGIN DEFERRED` WAL snapshot so all
+        // version, catalog, column, and orphan checks observe one consistent database
+        // state without acquiring `BEGIN IMMEDIATE`, parsing DDL, scanning `events`,
+        // or dirtying page 1 in the WAL.
+        let fast_clean = {
+            let read_tx =
+                conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let initial_version: i64 =
+                read_tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            let initial_catalog = SchemaCatalog::load(&read_tx)?;
+            initial_version == SCHEMA_VERSION
+                && !initial_catalog.core_schema_missing()
+                && !initial_catalog.post_indexes_missing()
+                && !initial_catalog.has_legacy_tables()
+                && !needs_column_additions_in(&read_tx, &initial_catalog)?
+                && !needs_codex_card_move(&read_tx, &initial_catalog)?
+                && !needs_project_sync(&read_tx)?
+                && !any_orphans_present(&read_tx, &initial_catalog)?
+        };
+        if fast_clean {
+            return Ok(());
+        }
+
+        // Phase 2: **One `BEGIN IMMEDIATE` over every needed migration step.**
+        // Every check is re-evaluated under the write lock so concurrent openers
+        // serialize cleanly, and each step executes only when actually required
+        // (e.g. backfilling `projects` never triggers an unnecessary `events` delete).
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let from_version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let mut catalog = SchemaCatalog::load(&tx)?;
+
         // Asked before anything widens `devices`: a table that already exists
         // without `tailnet_node` holds pairings made before devices were recorded.
         // Asked of the schema, not of `user_version`, which a rollback rewrites.
         let pairings_predate_nodes =
-            table_exists(&tx, "devices")? && !column_exists(&tx, "devices", "tailnet_node")?;
+            catalog.has_table("devices") && !column_exists(&tx, "devices", "tailnet_node")?;
         // Asked before the schema makes it: a store without `run_titles` has its runs' titles filled from history once.
-        let titles_kept = table_exists(&tx, "run_titles")?;
-        create_schema(&tx)?;
-        if !titles_kept {
-            fill_run_titles(&tx)?;
+        let titles_kept = catalog.has_table("run_titles");
+        if catalog.core_schema_missing() {
+            create_schema(&tx)?;
+            if !titles_kept {
+                fill_run_titles(&tx)?;
+            }
+            catalog = SchemaCatalog::load(&tx)?;
         }
         // **Every run without an engine host record goes, with everything filed under
         // it**: the runs the tmux-era engine made, which nothing in this build can host,
         // end or answer. Every start, so a crash between the drops above and this commit
         // is finished by the next open. The children first, then the identity rows.
         let mut removed = 0usize;
-        for table in SESSION_SCOPED_TABLES.iter().chain(SESSION_TABLES) {
-            // A compile-time list in this file; nothing a caller supplies reaches the
-            // statement text.
-            let gone = tx.execute(
-                &format!(
-                    "DELETE FROM {table}
-                      WHERE session_uid NOT IN (SELECT session_uid FROM run_hosts)"
-                ),
-                [],
-            )?;
-            if SESSION_TABLES.contains(table) {
+        for &table in SESSION_SCOPED_TABLES.iter().chain(SESSION_TABLES) {
+            let gone = delete_table_orphans(&tx, &catalog, table)?;
+            if SESSION_TABLES.contains(&table) {
                 removed += gone;
             }
         }
@@ -6554,13 +7376,15 @@ impl Store {
         // table that already exists, so a database written before push existed
         // keeps its old `devices` shape and every push statement fails on a
         // missing column.
-        if needs_column_additions(&tx)? {
-            add_missing_columns(&tx)?;
+        if needs_column_additions_in(&tx, &catalog)? {
+            add_missing_columns_in(&tx, Some(&catalog))?;
         }
         // Created *after* `add_missing_columns` because `run_hosts_switching`
         // names `run_hosts.switching`, which legacy databases acquire only in
         // that step.
-        create_post_column_indexes(&tx)?;
+        if catalog.post_indexes_missing() {
+            create_post_column_indexes(&tx, &catalog)?;
+        }
         // Every row, revoked or not: a device paired before this release and
         // revoked after it, before it ever connected through Tailscale, has no
         // node either, and must keep out what it was just as a revocation from
@@ -6576,7 +7400,7 @@ impl Store {
         //
         // Not gated on `from_version`: a rollback resets the number, and the rows
         // are the only honest question.
-        if needs_codex_card_move(&tx)? {
+        if needs_codex_card_move(&tx, &catalog)? {
             let moved = move_codex_pending_approvals(&tx)?;
             crate::log_info!(
                 "schema: took {moved} approval card(s) out of the shared pending_approvals \
@@ -6587,13 +7411,15 @@ impl Store {
         // Every start, not once: a run filed by a build without the projects
         // table, before an upgrade or after a rollback, is folded in here. It
         // follows `add_missing_columns` because it reads `agent`.
-        tx.execute(
-            &format!(
-                "{RECORD_PROJECTS} SELECT cwd, created_at, agent FROM all_sessions
-                  WHERE true {RECORD_PROJECTS_NEWEST}"
-            ),
-            [],
-        )?;
+        if needs_project_sync(&tx)? {
+            tx.execute(
+                &format!(
+                    "{RECORD_PROJECTS} SELECT cwd, created_at, agent FROM all_sessions
+                      WHERE true {RECORD_PROJECTS_NEWEST}"
+                ),
+                [],
+            )?;
+        }
         // The one-shot for `7`: see [`SCHEMA_VERSION`].
         if from_version < 7 {
             let filed = file_unknown_tasks(&tx)?;
@@ -6604,46 +7430,54 @@ impl Store {
                 );
             }
         }
-        tx.commit()?;
         // An earlier build's transcript cursors, name tombstones and run tombstones:
         // nothing reads them, and a cursor names a run's transcript, so they do not
         // outlive the code that kept them. Every start.
-        conn.execute_batch(
-            "DROP TABLE IF EXISTS tail_cursors; DROP TABLE IF EXISTS deleted_names; \
-             DROP TABLE IF EXISTS deleted_sessions;",
-        )?;
+        if catalog.has_legacy_tables() {
+            tx.execute_batch(
+                "DROP TABLE IF EXISTS tail_cursors; DROP TABLE IF EXISTS deleted_names; \
+                 DROP TABLE IF EXISTS deleted_sessions;",
+            )?;
+        }
         // The one-shot push-tuple repair — see [`SCHEMA_VERSION`] on why it is
         // gated. Ordered after the column additions so the columns it names are
         // present on a legacy database.
         if from_version < 3 {
-            normalize_push_tuples(conn)?;
+            normalize_push_tuples(&tx)?;
         }
         // The one-shot for `6`: see [`SCHEMA_VERSION`].
         if from_version < 6 {
-            conn.execute(
+            tx.execute(
                 "UPDATE sessions SET transcript_path = NULL WHERE lifecycle = 'exited'",
                 [],
             )?;
         }
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        // Only write `user_version` when it differs (exact equality, so rolling back
+        // from a future version > 7 still resets it to 7): SQLite dirties page 1 even
+        // when writing the same value.
+        if from_version != SCHEMA_VERSION {
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 }
 
-/// Indexes that serve the bulk fleet listing and relaunchability lookups without
-/// scanning full `run_hosts` or `events` tables.
-fn create_post_column_indexes(tx: &Connection) -> Result<()> {
-    tx.execute_batch(
-        r#"
-        CREATE INDEX IF NOT EXISTS run_hosts_switching
-            ON run_hosts(session_uid, switching)
-            WHERE switching IS NOT NULL;
-
-        CREATE INDEX IF NOT EXISTS events_session_end
-            ON events(session_uid, seq DESC)
-            WHERE kind = 'session_end';
-        "#,
-    )?;
+/// Indexes that serve fleet listing, session-fact recovery, mail recovery, and
+/// session-scoped cleanup without scanning full `events`, `run_hosts`,
+/// `mutation_ledger`, `mail_sent`, or `mail` tables.
+fn create_post_column_indexes(tx: &Connection, catalog: &SchemaCatalog) -> Result<()> {
+    if catalog.has_index("events_session_end")
+        && !catalog.index_matches_ddl("events_session_end", EVENTS_SESSION_END_DDL)
+    {
+        tx.execute("DROP INDEX events_session_end", [])?;
+    }
+    if catalog.has_index("events_facts")
+        && !catalog.index_matches_ddl("events_facts", EVENTS_FACTS_DDL)
+    {
+        tx.execute("DROP INDEX events_facts", [])?;
+    }
+    tx.execute_batch(POST_COLUMN_INDEXES_SQL)?;
     Ok(())
 }
 
@@ -7416,8 +8250,8 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
 const MISFILED_CARD: &str = "EXISTS(SELECT 1 FROM codex_sessions AS c
                                     WHERE c.session_uid = p.session_uid)";
 
-fn needs_codex_card_move(conn: &Connection) -> Result<bool> {
-    if !table_exists(conn, "pending_approvals")? || !table_exists(conn, "codex_sessions")? {
+fn needs_codex_card_move(conn: &Connection, catalog: &SchemaCatalog) -> Result<bool> {
+    if !catalog.has_table("pending_approvals") || !catalog.has_table("codex_sessions") {
         return Ok(false);
     }
     Ok(conn.query_row(
@@ -7599,18 +8433,45 @@ fn normalize_push_tuples(conn: &Connection) -> Result<()> {
 ///
 /// A table that does not exist contributes nothing: `create_schema` builds it
 /// at the current shape, so there is no column to add afterwards.
-fn missing_columns(conn: &Connection) -> Result<Vec<(&'static str, &'static str, &'static str)>> {
+fn missing_columns_in(
+    conn: &Connection,
+    catalog: Option<&SchemaCatalog>,
+) -> Result<Vec<(&'static str, &'static str, &'static str)>> {
+    let mut cache: std::collections::HashMap<&'static str, Option<Vec<String>>> =
+        std::collections::HashMap::with_capacity(4);
     let mut out = Vec::new();
-    for (table, column, kind) in COLUMN_ADDITIONS {
-        if table_exists(conn, table)? && !column_exists(conn, table, column)? {
-            out.push((*table, *column, *kind));
+    for &(table, column, kind) in COLUMN_ADDITIONS {
+        let cols = match cache.entry(table) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let exists = match catalog {
+                    Some(cat) => cat.has_table(table),
+                    None => table_exists(conn, table)?,
+                };
+                let loaded = if exists {
+                    Some(table_columns_including_generated(conn, table)?)
+                } else {
+                    None
+                };
+                entry.insert(loaded)
+            }
+        };
+        if let Some(cols) = cols {
+            if !cols.iter().any(|name| name == column) {
+                out.push((table, column, kind));
+            }
         }
     }
     Ok(out)
 }
 
+#[cfg(test)]
 fn needs_column_additions(conn: &Connection) -> Result<bool> {
-    Ok(!missing_columns(conn)?.is_empty())
+    Ok(!missing_columns_in(conn, None)?.is_empty())
+}
+
+fn needs_column_additions_in(conn: &Connection, catalog: &SchemaCatalog) -> Result<bool> {
+    Ok(!missing_columns_in(conn, Some(catalog))?.is_empty())
 }
 
 /// Widen the tables that predate a column.
@@ -7622,11 +8483,16 @@ fn needs_column_additions(conn: &Connection) -> Result<bool> {
 /// Takes the caller's connection rather than opening a transaction of its own,
 /// because [`Store::migrate`] runs this inside its one `BEGIN IMMEDIATE`. The
 /// write lock is taken there, earlier, and held across the whole migration.
+#[cfg(test)]
 fn add_missing_columns(conn: &Connection) -> Result<()> {
+    add_missing_columns_in(conn, None)
+}
+
+fn add_missing_columns_in(conn: &Connection, catalog: Option<&SchemaCatalog>) -> Result<()> {
     // Asked again under the write lock: two daemons starting at once can both pass
     // the unlocked check, and the one that arrives second must find nothing left to
     // do rather than repeat an `ALTER` the first one already committed.
-    let additions = missing_columns(conn)?;
+    let additions = missing_columns_in(conn, catalog)?;
     if additions.is_empty() {
         crate::log_debug!("another process widened these tables first; nothing to do");
         return Ok(());
@@ -7649,7 +8515,7 @@ fn add_missing_columns(conn: &Connection) -> Result<()> {
 /// out of `sqlite_master`, because `CREATE TABLE IF NOT EXISTS devices` already
 /// finds a table called `Devices` and no-ops against it. A binary match would
 /// answer "no table" about one SQLite will not create, which is how a table ends
-/// up never being widened by [`missing_columns`] and never repaired.
+/// up never being widened by [`missing_columns_in`] and never repaired.
 fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
     let count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1 COLLATE NOCASE",
@@ -7757,13 +8623,21 @@ const RETIRED_COLUMNS: &[(&str, &str)] = &[
 /// table, so a binary match would leave a column this project retired in place.
 /// A table that does not exist reports no columns and contributes nothing.
 fn retired_columns_present(conn: &Connection) -> Result<Vec<(&'static str, &'static str)>> {
+    let mut cache: std::collections::HashMap<&'static str, Vec<String>> =
+        std::collections::HashMap::with_capacity(4);
     let mut present = Vec::new();
-    for (table, column) in RETIRED_COLUMNS {
-        if table_columns(conn, table)?
+    for &(table, column) in RETIRED_COLUMNS {
+        let cols = match cache.entry(table) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(table_columns(conn, table)?)
+            }
+        };
+        if cols
             .iter()
             .any(|actual| actual.eq_ignore_ascii_case(column))
         {
-            present.push((*table, *column));
+            present.push((table, column));
         }
     }
     Ok(present)
@@ -8016,20 +8890,20 @@ fn append_in_tx(tx: &rusqlite::Transaction<'_>, pending: &PendingEvent) -> Resul
     // the Claude table alone it reads a live Codex run as gone and drops the
     // event as if it were a dedup miss — silently, because `Ok(None)` is
     // exactly what a duplicate returns.
-    let known: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM all_sessions WHERE session_uid = ?1)",
-        params![pending.session_uid],
-        |row| row.get(0),
-    )?;
+    let known: bool = tx
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM all_sessions WHERE session_uid = ?1)")?
+        .query_row(params![pending.session_uid], |row| row.get(0))?;
     if !known {
         return Ok(None);
     }
 
     if let Some(source_event_id) = &pending.source_event_id {
         let existing: Option<i64> = tx
-            .query_row(
+            .prepare_cached(
                 "SELECT seq FROM events
                   WHERE session_uid = ?1 AND source = ?2 AND source_event_id = ?3",
+            )?
+            .query_row(
                 params![
                     pending.session_uid,
                     pending.source.as_str(),
@@ -8043,43 +8917,37 @@ fn append_in_tx(tx: &rusqlite::Transaction<'_>, pending: &PendingEvent) -> Resul
         }
     }
 
-    let next: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_uid = ?1",
-        params![pending.session_uid],
-        |row| row.get(0),
-    )?;
+    let next: i64 = tx
+        .prepare_cached("SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_uid = ?1")?
+        .query_row(params![pending.session_uid], |row| row.get(0))?;
 
     let payload = serde_json::to_string(&pending.payload)?;
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO events(session_uid, session_id, seq, ts, kind, payload, source,
                             source_event_id, turn_id, item_id)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
-            pending.session_uid,
-            pending.session_id,
-            next,
-            pending.ts,
-            pending.kind.as_str(),
-            payload,
-            pending.source.as_str(),
-            pending.source_event_id,
-            pending.turn_id,
-            pending.item_id,
-        ],
-    )?;
+    )?
+    .execute(params![
+        pending.session_uid,
+        pending.session_id,
+        next,
+        pending.ts,
+        pending.kind.as_str(),
+        payload,
+        pending.source.as_str(),
+        pending.source_event_id,
+        pending.turn_id,
+        pending.item_id,
+    ])?;
     if let Some(title) = run_title(pending) {
-        tx.execute(
-            "INSERT OR IGNORE INTO run_titles(session_uid, title) VALUES(?1, ?2)",
-            params![pending.session_uid, title],
-        )?;
+        tx.prepare_cached("INSERT OR IGNORE INTO run_titles(session_uid, title) VALUES(?1, ?2)")?
+            .execute(params![pending.session_uid, title])?;
     }
     if pending.kind == EventKind::Notification
         && pending.payload["notification_type"] == protocol::event::notice::ARCHIVED
     {
-        tx.execute(
-            "INSERT OR IGNORE INTO archived_runs(session_uid) VALUES(?1)",
-            params![pending.session_uid],
-        )?;
+        tx.prepare_cached("INSERT OR IGNORE INTO archived_runs(session_uid) VALUES(?1)")?
+            .execute(params![pending.session_uid])?;
     }
 
     Ok(Some(Event {
@@ -8326,6 +9194,46 @@ fn event_from_row(session_uid: &str, row: &rusqlite::Row<'_>) -> rusqlite::Resul
     })
 }
 
+/// Minimal event projection for [`protocol::facts::SessionFacts::observe`], which
+/// reads only `seq`, `kind`, `payload`, and `source` (starting at column `offset`).
+fn facts_event_from_row(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<Event> {
+    let seq: i64 = row.get(offset)?;
+    let kind = row.get_ref(offset + 1)?.as_str()?;
+    let payload = row.get_ref(offset + 2)?.as_str()?;
+    let source = row.get_ref(offset + 3)?.as_str()?;
+    Ok(Event {
+        seq: seq as u64,
+        session_uid: String::new(),
+        session_id: String::new(),
+        ts: String::new(),
+        kind: EventKind::from_str_lossy(kind),
+        payload: serde_json::from_str(payload).unwrap_or(serde_json::Value::Null),
+        source: parse_source(source),
+        source_event_id: None,
+        turn_id: None,
+        item_id: None,
+    })
+}
+
+/// Minimal projection for `kind = 'session_end'` rows scanned from `events_session_end`.
+fn session_end_event_from_row(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<Event> {
+    let seq: i64 = row.get(offset)?;
+    let payload = row.get_ref(offset + 1)?.as_str()?;
+    let source = row.get_ref(offset + 2)?.as_str()?;
+    Ok(Event {
+        seq: seq as u64,
+        session_uid: String::new(),
+        session_id: String::new(),
+        ts: String::new(),
+        kind: EventKind::SessionEnd,
+        payload: serde_json::from_str(payload).unwrap_or(serde_json::Value::Null),
+        source: parse_source(source),
+        source_event_id: None,
+        turn_id: None,
+        item_id: None,
+    })
+}
+
 /// Whether the Antigravity run `session_uid` is certainly quiet by what its process has filed since the run's newest
 /// end: agy takes each message at once and queues it behind the turn running, then ends that message's turn with the
 /// reply to its prompt, filed under its uuid. So every message and mail wake has its turn's end (or a Stop dropped it
@@ -8335,21 +9243,18 @@ fn acp_quiet(conn: &Connection, session_uid: &str) -> Result<bool> {
     let mut stmt = conn.prepare(
         "SELECT kind, source_event_id, turn_id, payload FROM events
           WHERE session_uid = ?1
-            AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND kind = ?2), 0)
+            AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND kind = 'session_end'), 0)
           ORDER BY seq",
     )?;
     let events = stmt
-        .query_map(
-            params![session_uid, EventKind::SessionEnd.as_str()],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    row.get::<_, String>(3)?,
-                ))
-            },
-        )?
+        .query_map(params![session_uid], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                row.get::<_, String>(3)?,
+            ))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let ends: Vec<&str> = events
         .iter()
@@ -15650,5 +16555,405 @@ mod tests {
         };
         let wal_len = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
         assert_eq!(wal_len, 0, "WAL should checkpoint cleanly when Store drops");
+    }
+
+    #[test]
+    fn startup_partial_indexes_plans_facts_parity_and_clean_reopen_writes_nothing() {
+        // Guard against drift between SQL literal predicate and Rust constants.
+        let expected_where = format!(
+            "kind = '{}' OR (kind = '{}' AND payload LIKE '%\"message\"%') OR kind = '{}' OR kind = '{}' OR (kind = '{}' AND payload LIKE '%\"model_set\"%') OR kind = '{}' OR source = '{}'",
+            EventKind::SessionStart.as_str(),
+            EventKind::UserMessage.as_str(),
+            protocol::facts::CODEX_SETTINGS,
+            protocol::facts::TRANSCRIPT_PERMISSION_MODE,
+            EventKind::Notification.as_str(),
+            protocol::facts::ACP_SETTINGS,
+            Source::Hook.as_str(),
+        );
+        assert_eq!(EVENTS_FACTS_WHERE, expected_where);
+
+        let db = TempDb::unique("startup-plans-and-parity");
+        let store = Store::open(db.path()).unwrap();
+
+        // Populate mixed Claude/Codex/0-event sessions, pre/post-end effort,
+        // plain vs /model-receipt UserMessage, committed vs model_set Notification,
+        // hook-sourced session_end, and orphaned event rows.
+        let u_claude = "01K1STARTUPCLAUDE000000001";
+        let u_codex = "01K1STARTUPCODEX0000000002";
+        let u_empty = "01K1STARTUPEMPTY0000000003";
+        let u_orphan = "01K1STARTUPORPHAN000000004";
+        let mk_row = |uid: &str, cwd: &str, agent: AgentKind, lifecycle: Lifecycle| SessionRow {
+            session_uid: uid.into(),
+            session_id: uid.into(),
+            cwd: cwd.into(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle,
+            created_at: "2026-11-28T00:00:00.000Z".into(),
+            updated_at: "2026-11-28T00:00:00.000Z".into(),
+            agent,
+            codex_thread_id: None,
+        };
+        store
+            .begin_run(
+                &mk_row(u_claude, "/tmp/p1", AgentKind::Claude, Lifecycle::Live),
+                "req-c1",
+                Some("{}"),
+                None,
+            )
+            .unwrap();
+        store
+            .begin_run(
+                &mk_row(u_codex, "/tmp/p2", AgentKind::Codex, Lifecycle::Live),
+                "req-x1",
+                Some("\"trusted\""),
+                None,
+            )
+            .unwrap();
+        store
+            .begin_run(
+                &mk_row(u_empty, "/tmp/p3", AgentKind::Claude, Lifecycle::Exited),
+                "req-e1",
+                Some("{}"),
+                None,
+            )
+            .unwrap();
+
+        let append = |uid: &str, kind: EventKind, source: Source, payload: serde_json::Value| {
+            store
+                .append_event(&PendingEvent {
+                    session_uid: uid.into(),
+                    session_id: uid.into(),
+                    ts: "2026-11-28T00:00:00.000Z".into(),
+                    kind,
+                    payload,
+                    source,
+                    source_event_id: None,
+                    turn_id: Some("t1".into()),
+                    item_id: None,
+                })
+                .unwrap();
+        };
+        append(
+            u_claude,
+            EventKind::SessionStart,
+            Source::Sdk,
+            serde_json::json!({"model": "claude-opus-4-6", "permissionMode": "default"}),
+        );
+        // Plain user message & committed notification must not pollute facts or break parity.
+        append(
+            u_claude,
+            EventKind::UserMessage,
+            Source::Daemon,
+            serde_json::json!({"text": "regular prompt"}),
+        );
+        append(
+            u_claude,
+            EventKind::Notification,
+            Source::Daemon,
+            serde_json::json!({"notification_type": "committed", "oid": "abc", "files": 1}),
+        );
+        // Real /model local-command receipt on a user_message MUST be captured by events_facts.
+        append(
+            u_claude,
+            EventKind::UserMessage,
+            Source::Sdk,
+            serde_json::json!({"message": {"content": "<local-command-stdout>Set model to claude-sonnet-4-5</local-command-stdout>"}}),
+        );
+        append(
+            u_claude,
+            EventKind::Notification,
+            Source::Daemon,
+            serde_json::json!({"notification_type": "model_set", "effort": "high"}),
+        );
+        append(
+            u_claude,
+            EventKind::SessionEnd,
+            Source::Daemon,
+            serde_json::json!({"reason": "Stopped: its process ended"}),
+        );
+        append(
+            u_claude,
+            EventKind::SessionEnd,
+            Source::Hook,
+            serde_json::json!({"permission_mode": "plan"}),
+        );
+        append(
+            u_claude,
+            EventKind::Notification,
+            Source::Daemon,
+            serde_json::json!({"notification_type": "model_set", "effort": "low"}),
+        );
+        append(
+            u_claude,
+            EventKind::TurnComplete,
+            Source::Sdk,
+            serde_json::json!({"subtype": "success"}),
+        );
+        append(
+            u_codex,
+            EventKind::Other(protocol::facts::CODEX_SETTINGS.into()),
+            Source::Codex,
+            serde_json::json!({"model": "gpt-5-codex", "effort": "medium", "approval_policy": "on-request", "sandbox": "workspace-write", "collaboration_mode": "default"}),
+        );
+        // Orphaned events not in all_sessions (inserted directly because append_event rejects unknown sessions).
+        store
+            .write()
+            .execute_batch(&format!(
+                "INSERT INTO events(session_uid, session_id, seq, ts, kind, payload, source)
+                 VALUES ('{u_orphan}', '{u_orphan}', 1, '2026-11-28T00:00:00.000Z', 'agent_message', '{{\"text\":\"orphan 1\"}}', 'sdk'),
+                        ('{u_orphan}', '{u_orphan}', 2, '2026-11-28T00:00:00.000Z', 'session_start', '{{\"model\":\"ghost\"}}', 'sdk');"
+            ))
+            .unwrap();
+
+        // 1. Bulk all_session_facts matches per-session session_facts 1-to-1 and ignores orphans.
+        let bulk = store.all_session_facts().unwrap();
+        assert!(bulk.errors.is_empty());
+        assert_eq!(bulk.live_sessions.len(), 2);
+        assert_eq!(bulk.facts.len(), 3);
+        assert!(!bulk.facts.contains_key(u_orphan));
+        for uid in [u_claude, u_codex, u_empty] {
+            let single = store.session_facts(uid).unwrap();
+            assert_eq!(
+                bulk.facts.get(uid),
+                Some(&single),
+                "facts mismatch for {uid}"
+            );
+        }
+        let claude_facts = bulk.facts.get(u_claude).unwrap();
+        assert_eq!(
+            claude_facts.model.as_ref().map(|f| f.value.as_str()),
+            Some("claude-sonnet-4-5")
+        );
+        assert_eq!(
+            claude_facts.ended_with.as_ref().map(|f| f.value.as_str()),
+            None,
+            "hook-sourced session_end clears ended_with from prior daemon session_end"
+        );
+        assert_eq!(
+            claude_facts.effort.as_ref().map(|f| f.value.as_str()),
+            Some("low")
+        );
+        assert_eq!(
+            claude_facts
+                .permission_mode
+                .as_ref()
+                .map(|f| f.value.as_str()),
+            Some("plan")
+        );
+
+        // 2. log_integrity_counts matches max_seq/count_events and ignores orphans.
+        let counts = store.log_integrity_counts().unwrap();
+        assert_eq!(counts.len(), 3);
+        for (uid, _sid, max, count) in counts {
+            assert_eq!(max, store.max_seq(&uid).unwrap());
+            assert_eq!(count, store.count_events(&uid).unwrap());
+        }
+
+        // 3. orphan_event_count skip-scan counts exact orphan rows (2) and excludes Codex.
+        assert_eq!(store.orphan_event_count().unwrap(), 2);
+
+        // 4. SchemaCatalog tripwire: every non-internal object created by create_schema /
+        // create_post_column_indexes must be listed so fast_clean can never skip a new object.
+        {
+            let conn = store.read();
+            let mut stmt = conn
+                .prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
+                .unwrap();
+            let objects: Vec<(String, String)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            for (kind, name) in objects {
+                let lower = name.to_ascii_lowercase();
+                let tracked = match kind.as_str() {
+                    "table" => CORE_TABLES.contains(&lower.as_str()),
+                    "view" => CORE_VIEWS.contains(&lower.as_str()),
+                    "trigger" => CORE_TRIGGERS.contains(&lower.as_str()),
+                    "index" => {
+                        CORE_INDEXES.contains(&lower.as_str())
+                            || POST_COLUMN_INDEXES.contains(&lower.as_str())
+                    }
+                    _ => true,
+                };
+                assert!(
+                    tracked,
+                    "untracked sqlite_master {kind} `{name}` would be skipped by fast_clean"
+                );
+            }
+        }
+
+        // 5. Verify bundled SQLite 3.46.0 query plans and zero OP_OpenEphemeral on INSERT.
+        {
+            let conn = store.read();
+            let explain_plan = |sql: &str| -> String {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+                stmt.query_map([], |row| row.get::<_, String>(3))
+                    .unwrap()
+                    .map(|r| r.unwrap())
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            };
+            let end_plan = explain_plan(
+                "SELECT payload FROM events WHERE session_uid = 'u' AND kind = 'session_end' ORDER BY seq DESC LIMIT 1",
+            );
+            assert!(
+                end_plan.contains("COVERING INDEX events_session_end"),
+                "events_session_end must be covering and not hijacked, got: {end_plan}"
+            );
+            let bulk_end_plan = explain_plan(
+                "SELECT session_uid, seq, payload, source FROM events WHERE kind = 'session_end' AND source <> 'hook' ORDER BY session_uid ASC, seq DESC",
+            );
+            assert!(
+                bulk_end_plan.contains("COVERING INDEX events_session_end"),
+                "bulk session_end scan must use COVERING INDEX events_session_end, got: {bulk_end_plan}"
+            );
+            let facts_plan = explain_plan(&format!(
+                "SELECT session_uid, seq, kind, payload, source FROM events WHERE {EVENTS_FACTS_WHERE} ORDER BY session_uid ASC, seq ASC"
+            ));
+            assert!(
+                facts_plan.contains("COVERING INDEX events_facts"),
+                "bulk facts must scan COVERING INDEX events_facts, got: {facts_plan}"
+            );
+            let mut hosted_stmt = conn
+                .prepare("EXPLAIN QUERY PLAN SELECT turn_id FROM events WHERE session_uid = ?1 AND source = ?2 AND kind = 'session_start' ORDER BY seq DESC LIMIT 1")
+                .unwrap();
+            let hosted_plan = hosted_stmt
+                .query_map(params!["u", Source::Sdk.as_str()], |row| {
+                    row.get::<_, String>(3)
+                })
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            assert!(
+                hosted_plan.contains("COVERING INDEX events_facts"),
+                "hosted_link must use COVERING INDEX events_facts, got: {hosted_plan}"
+            );
+            let mail_plan =
+                explain_plan("SELECT EXISTS(SELECT 1 FROM mail WHERE state = 'offered')");
+            assert!(
+                mail_plan.contains("INDEX mail_offered"),
+                "recover_mail check must hit mail_offered, got: {mail_plan}"
+            );
+
+            // Verify INSERT INTO events compiles with ZERO OP_OpenEphemeral.
+            let mut ins_stmt = conn
+                .prepare(
+                    "EXPLAIN INSERT INTO events(session_uid, session_id, seq, ts, kind, payload, source, source_event_id, turn_id, item_id)
+                     VALUES ('u', 'u', 1, '2026-11-28T00:00:00Z', 'agent_message', '{}', 'sdk', 'id1', 't1', 'i1')",
+                )
+                .unwrap();
+            let ops: Vec<String> = ins_stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            assert!(
+                !ops.iter().any(|op| op == "OpenEphemeral"),
+                "INSERT INTO events must not emit OP_OpenEphemeral"
+            );
+        }
+
+        // Remove orphan rows so DB is clean, drop Store (checkpoints WAL), then verify
+        // reopening a clean DB writes ZERO WAL frames (PRAGMA data_version unchanged).
+        store
+            .write()
+            .execute(
+                "DELETE FROM events WHERE session_uid = ?1",
+                params![u_orphan],
+            )
+            .unwrap();
+        drop(store);
+
+        let observer = Connection::open(db.path()).unwrap();
+        let dv_before: i64 = observer
+            .pragma_query_value(None, "data_version", |row| row.get(0))
+            .unwrap();
+        let reopened = Store::open(db.path()).unwrap();
+        let dv_after: i64 = observer
+            .pragma_query_value(None, "data_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            dv_before, dv_after,
+            "reopening a clean, up-to-date database must not write any WAL frames"
+        );
+        drop(reopened);
+
+        // Verify upgrading a legacy 2-column events_session_end replaces it with the covering index.
+        observer
+            .execute_batch(
+                "DROP INDEX events_session_end;
+                 CREATE INDEX events_session_end ON events(session_uid, seq DESC) WHERE kind = 'session_end';",
+            )
+            .unwrap();
+        let upgraded = Store::open(db.path()).unwrap();
+        {
+            let conn = upgraded.read();
+            let mut stmt = conn
+                .prepare("EXPLAIN QUERY PLAN SELECT payload FROM events WHERE session_uid = 'u' AND kind = 'session_end' ORDER BY seq DESC LIMIT 1")
+                .unwrap();
+            let plan = stmt
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            assert!(
+                plan.contains("COVERING INDEX events_session_end"),
+                "legacy 2-col events_session_end must upgrade to covering index, got: {plan}"
+            );
+        }
+        // Exercise the parallel (>= 8 sessions) work-stealing path of log_integrity_counts.
+        for i in 0..8 {
+            let uid = format!("01K1STARTUPPAR{i:012}");
+            upgraded
+                .begin_run(
+                    &mk_row(&uid, "/tmp/par", AgentKind::Claude, Lifecycle::Live),
+                    &format!("req-par-{i}"),
+                    Some("{}"),
+                    None,
+                )
+                .unwrap();
+            for seq in 0..=i {
+                upgraded
+                    .append_event(&PendingEvent {
+                        session_uid: uid.clone(),
+                        session_id: uid.clone(),
+                        ts: "2026-11-28T00:00:00.000Z".into(),
+                        kind: EventKind::AgentMessage,
+                        payload: serde_json::json!({ "text": format!("msg {seq}") }),
+                        source: Source::Sdk,
+                        source_event_id: Some(format!("par-{i}-{seq}")),
+                        turn_id: None,
+                        item_id: None,
+                    })
+                    .unwrap();
+            }
+        }
+        let par_counts = upgraded.log_integrity_counts().unwrap();
+        assert_eq!(par_counts.len(), 11);
+        assert!(
+            par_counts.windows(2).all(|w| w[0].0 < w[1].0),
+            "parallel log_integrity_counts must preserve ascending session_uid order"
+        );
+        for (uid, _sid, max, count) in par_counts {
+            assert_eq!(max, upgraded.max_seq(&uid).unwrap());
+            assert_eq!(count, upgraded.count_events(&uid).unwrap());
+        }
+        drop(upgraded);
+
+        // Verify rollback from a future user_version (8 > SCHEMA_VERSION) resets it to 7.
+        observer
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        drop(observer);
+        let rolled_back = Store::open(db.path()).unwrap();
+        let ver: i64 = rolled_back
+            .read()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(ver, SCHEMA_VERSION);
     }
 }

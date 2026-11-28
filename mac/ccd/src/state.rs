@@ -96,6 +96,9 @@ pub struct Endpoint {
     pub tls: bool,
 }
 
+/// Background watch channel carrying the resolved `(exe_path, exe_sha)` once computed.
+pub type ExeIdentityRx = tokio::sync::watch::Receiver<Option<Option<(String, String)>>>;
+
 pub struct Daemon {
     pub config: Config,
     /// The synchronous store.
@@ -150,6 +153,9 @@ pub struct Daemon {
     /// (path, sha256) of the executable this process is running, captured by
     /// `main` at startup for the staleness line in `daemon status`.
     pub exe_identity: std::sync::OnceLock<(String, String)>,
+    /// Background resolution channel for [`Self::exe_identity`] when `main` pins
+    /// the executable descriptor early and hashes it off the startup critical path.
+    pub exe_identity_rx: std::sync::OnceLock<ExeIdentityRx>,
     /// Why no phone can reach this daemon, when its listener refuses every
     /// connection: told by `main` from the advice it logs at startup, so
     /// `codeconnect pair` is refused with that reason instead of being handed a
@@ -544,6 +550,7 @@ impl Daemon {
             bind_ip: std::sync::OnceLock::new(),
             machine_id: std::sync::OnceLock::new(),
             exe_identity: std::sync::OnceLock::new(),
+            exe_identity_rx: std::sync::OnceLock::new(),
             listener_refusal: std::sync::OnceLock::new(),
             relaunch_from: std::sync::OnceLock::new(),
             started_at: protocol::time::now_rfc3339(),
@@ -699,46 +706,14 @@ impl Daemon {
 
         // Cards of runs that had already ended, left by a daemon that did not close
         // them. Closed last, once any answer in flight on one has been settled.
+        let mut ended_claude_batch: Vec<(String, String)> = Vec::new();
         let mut of_ended_runs: Vec<(SessionKey, String)> = Vec::new();
-        match self.db.list_pending_approvals().await {
+        match self.db.list_pending_approvals_for_recovery().await {
             Ok(rows) if !rows.is_empty() => {
-                // Resolved before the lock, because naming a run reads the
-                // database and the lock below admits no awaits.
-                let mut labels: HashMap<String, String> = HashMap::new();
-                // The card's agent, resolved here for the same reason the label
-                // is: `blocked_runs` reads it under a lock that admits no awaits.
-                // A row whose session has since gone is dropped rather than
-                // guessed — a recovered card counted under the wrong agent would
-                // be a doorbell authorized to devices that cannot open it, which
-                // is the failure the agent-scoped count exists to prevent.
-                let mut agents: HashMap<String, protocol::agent::AgentKind> = HashMap::new();
-                let mut ended: HashSet<String> = HashSet::new();
-                // Runs started in an agent host: their cards are the host's, held
-                // across the restart, and its link settles them once it is back.
-                let mut hosted: HashSet<String> = HashSet::new();
-                for row in &rows {
-                    if !labels.contains_key(&row.session_uid) {
-                        let label = self.effective_project_label(&row.session_uid).await;
-                        labels.insert(row.session_uid.clone(), label);
-                    }
-                    if !agents.contains_key(&row.session_uid) {
-                        if let Ok(Some(session)) =
-                            self.db.get_session(row.session_uid.clone()).await
-                        {
-                            if session.lifecycle == Lifecycle::Exited {
-                                ended.insert(row.session_uid.clone());
-                            }
-                            agents.insert(row.session_uid.clone(), session.agent);
-                        }
-                        if let Ok(Some(_)) = self.db.hosted_link(row.session_uid.clone()).await {
-                            hosted.insert(row.session_uid.clone());
-                        }
-                    }
-                }
-
                 let mut inner = self.inner.write().await;
                 let mut restored = 0usize;
-                for row in rows {
+                for rec in rows {
+                    let row = rec.row;
                     let Ok(card) = serde_json::from_str::<ApprovalCard>(&row.card) else {
                         crate::log_error!(
                             "recovery: dropping an undecodable pending card for {}",
@@ -746,7 +721,7 @@ impl Daemon {
                         );
                         continue;
                     };
-                    let Some(agent) = agents.get(&row.session_uid).cloned() else {
+                    let Some(agent) = rec.agent else {
                         crate::log_error!(
                             "recovery: dropping a pending card for {} whose run is gone; its \
                              agent cannot be known, and a card counted under the wrong one \
@@ -755,25 +730,32 @@ impl Daemon {
                         );
                         continue;
                     };
+                    let project_label = rec
+                        .cwd
+                        .as_deref()
+                        .map(crate::project_label::project_label)
+                        .unwrap_or_default();
                     // A Codex run started on the engine has a hosted row too, for its
                     // app-server; its cards are Codex cards, never an agent host's.
-                    let link = agent.is_claude() && hosted.contains(&row.session_uid);
+                    let link = agent.is_claude() && rec.hosted;
                     let question = card.tool_name == protocol::host::ASK_USER_QUESTION;
-                    if ended.contains(&row.session_uid) {
-                        of_ended_runs.push((
-                            SessionKey::new(&row.session_uid, &row.session_id),
-                            row.request_id.clone(),
-                        ));
+                    if rec.lifecycle == Some(Lifecycle::Exited) {
+                        if agent.is_claude() && !rec.has_answer_claim {
+                            ended_claude_batch
+                                .push((row.session_uid.clone(), row.request_id.clone()));
+                        } else {
+                            of_ended_runs.push((
+                                SessionKey::new(&row.session_uid, &row.session_id),
+                                row.request_id.clone(),
+                            ));
+                        }
                     }
                     inner.pending.insert(
                         (row.session_uid.clone(), row.request_id.clone()),
                         PendingApproval {
                             card,
                             session: SessionKey::new(&row.session_uid, &row.session_id),
-                            project_label: labels
-                                .get(&row.session_uid)
-                                .cloned()
-                                .unwrap_or_default(),
+                            project_label,
                             agent,
                             raise: 0,
                             claimed: false,
@@ -797,7 +779,41 @@ impl Daemon {
             Ok(_) => {}
             Err(err) => crate::log_error!("recovery: could not read pending approvals: {err:#}"),
         }
-        // Nobody is left to answer these.
+        // Nobody is left to answer these: batch ended Claude cards with no
+        // unsettled answer claim into one WAL commit before listeners bind.
+        if !ended_claude_batch.is_empty() {
+            let removed_ids: Vec<(String, String)> = {
+                let mut inner = self.inner.write().await;
+                ended_claude_batch
+                    .into_iter()
+                    .filter(|id| inner.pending.remove(id).is_some())
+                    .collect()
+            };
+            let closures: Vec<(String, String, PendingEvent)> = removed_ids
+                .iter()
+                .map(|(uid, request_id)| {
+                    let mut pending =
+                        host_card_closure(&SessionKey::new(uid, uid), request_id, RUN_ENDED);
+                    self.truncate_payload(&mut pending);
+                    (uid.clone(), request_id.clone(), pending)
+                })
+                .collect();
+            match self.db.close_ended_host_cards_batch(closures).await {
+                Ok(filed) => {
+                    for (uid, _request_id, event) in filed {
+                        if let Some(event) = event {
+                            let _ = self.events_tx.send(event.clone());
+                            self.published(&uid, std::slice::from_ref(&event)).await;
+                        }
+                    }
+                }
+                Err(_) => {
+                    for (uid, request_id) in removed_ids {
+                        self.close_host_card(&uid, &request_id).await;
+                    }
+                }
+            }
+        }
         for (session, request_id) in of_ended_runs {
             self.close_card_of_ended_run(&session, &request_id).await;
         }
@@ -812,8 +828,8 @@ impl Daemon {
     /// so a run that has been quiet since the last start reports them too. Every
     /// ingest keeps them current from here on.
     async fn recover_session_facts(&self) {
-        let rows = match self.db.list_sessions().await {
-            Ok(rows) => rows,
+        let bulk = match self.db.all_session_facts().await {
+            Ok(bulk) => bulk,
             Err(err) => {
                 crate::log_error!(
                     "recovery: could not list sessions to rebuild their facts: {err:#}"
@@ -821,20 +837,13 @@ impl Daemon {
                 return;
             }
         };
-        let mut rebuilt = Vec::with_capacity(rows.len());
-        for row in rows {
-            if row.lifecycle == Lifecycle::Live {
-                self.refresh_tree(&row.session_uid);
-            }
-            match self.db.session_facts(row.session_uid.clone()).await {
-                Ok(facts) => rebuilt.push((row.session_uid, facts)),
-                Err(err) => crate::log_error!(
-                    "recovery: could not rebuild the facts of {}: {err:#}",
-                    row.session_uid
-                ),
-            }
+        for uid in bulk.live_sessions {
+            self.refresh_tree(&uid);
         }
-        self.inner.write().await.session_facts.extend(rebuilt);
+        for (uid, err) in bulk.errors {
+            crate::log_error!("recovery: could not rebuild the facts of {uid}: {err:#}");
+        }
+        self.inner.write().await.session_facts.extend(bulk.facts);
     }
 
     /// Record a claimed-but-unsettled answer as a terminal unknown: one a
@@ -899,7 +908,25 @@ impl Daemon {
     /// The daemon's own account of itself, for `codeconnect daemon status` and for
     /// `codeconnect daemon install` deciding whether it is about to fight a process
     /// somebody started by hand.
+    async fn resolved_exe_identity(&self) -> Option<(String, String)> {
+        if let Some(id) = self.exe_identity.get() {
+            return Some(id.clone());
+        }
+        let rx = self.exe_identity_rx.get()?;
+        let mut rx = rx.clone();
+        let resolved = rx
+            .wait_for(|value| value.is_some())
+            .await
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned().flatten());
+        if let Some(id) = &resolved {
+            let _ = self.exe_identity.set(id.clone());
+        }
+        resolved
+    }
+
     pub async fn info(&self) -> protocol::ipc::DaemonInfo {
+        let exe = self.resolved_exe_identity().await;
         protocol::ipc::DaemonInfo {
             pid: std::process::id(),
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -911,8 +938,8 @@ impl Daemon {
             endpoint_port: self.endpoint.port,
             tls: self.endpoint.tls,
             bind_ip: self.bind_ip.get().cloned(),
-            exe_path: self.exe_identity.get().map(|(path, _)| path.clone()),
-            exe_sha: self.exe_identity.get().map(|(_, sha)| sha.clone()),
+            exe_path: exe.as_ref().map(|(path, _)| path.clone()),
+            exe_sha: exe.map(|(_, sha)| sha),
             build_id: {
                 let identity = protocol::build_identity::installed();
                 identity
@@ -4282,6 +4309,93 @@ impl Daemon {
     /// that cannot answer is still stopped. A host gone is the liveness watch's
     /// ([`Self::watch_hosted_runs`]). Last, the Codex runs ([`Self::recover_codex_runs`]).
     pub async fn recover_hosted_runs(self: &Arc<Self>, root: &std::path::Path) {
+        let launcher = self
+            .relaunch_from
+            .get()
+            .map(|(_, cached)| cached.clone())
+            .unwrap_or_else(codex_launcher);
+        if let Ok(snap) = self.db.hosted_runs_recovery_snapshot().await {
+            if !snap.needs_fail_unhosted
+                && !snap.needs_recover_moves
+                && !snap.needs_fail_codex_starts
+            {
+                for watch in snap.claude_hosts {
+                    if protocol::proc_identity::liveness(&watch.host)
+                        != protocol::proc_identity::Liveness::Alive
+                    {
+                        continue;
+                    }
+                    if watch.lifecycle == Lifecycle::Stopping {
+                        tokio::spawn(crate::claude_host::escalate_stop(
+                            Arc::clone(self),
+                            watch.session_uid.clone(),
+                        ));
+                    }
+                    tokio::spawn(crate::claude_host::attach_run(
+                        Arc::clone(self),
+                        root.to_path_buf(),
+                        watch.session_uid,
+                        watch.host,
+                    ));
+                }
+                for watch in snap.codex_hosts {
+                    if watch.lifecycle == Lifecycle::Stopping
+                        && protocol::proc_identity::liveness(&watch.host)
+                            == protocol::proc_identity::Liveness::Alive
+                    {
+                        crate::log_info!(
+                            "{}: was stopping when ccd stopped; its escalation starts again",
+                            watch.session_uid
+                        );
+                        tokio::spawn(crate::claude_host::escalate_stop(
+                            Arc::clone(self),
+                            watch.session_uid,
+                        ));
+                    }
+                }
+                let mut live = Vec::with_capacity(snap.codex_live.len());
+                for (run, switching) in snap.codex_live {
+                    if switching == Some(crate::store::Store::SWITCH_MOVED) {
+                        if let Some(watch) = run.host {
+                            tokio::spawn(async move {
+                                crate::codex_host::stop(&watch.session_uid, watch.host, watch.boot)
+                                    .await;
+                            });
+                        }
+                    } else {
+                        live.push(run);
+                    }
+                }
+                if live.is_empty() {
+                    return;
+                }
+                let codeconnect = match launcher {
+                    Ok(codeconnect) => codeconnect,
+                    Err(why) => {
+                        crate::log_info!(
+                            "{} live Codex run(s) were not connected again: {why}",
+                            live.len()
+                        );
+                        return;
+                    }
+                };
+                for run in live {
+                    if !run.host.as_ref().is_some_and(|watch| {
+                        protocol::proc_identity::liveness(&watch.host)
+                            == protocol::proc_identity::Liveness::Alive
+                    }) {
+                        continue;
+                    }
+                    tokio::spawn(crate::codex_host::reconnect(
+                        Arc::clone(self),
+                        root.to_path_buf(),
+                        run,
+                        codeconnect.clone(),
+                    ));
+                }
+                return;
+            }
+        }
         match self.db.fail_unhosted_starts().await {
             Ok(0) => {}
             Ok(failed) => crate::log_info!(
@@ -4322,7 +4436,7 @@ impl Daemon {
                 watch.host,
             ));
         }
-        self.recover_codex_runs(root, codex_launcher()).await;
+        self.recover_codex_runs(root, launcher).await;
     }
 
     /// The Codex half of [`Self::recover_hosted_runs`], before any socket is open. Every
@@ -17541,5 +17655,33 @@ mod tests {
         let listed = daemon.sessions().await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].session_uid, TEST_UID);
+    }
+
+    #[tokio::test]
+    async fn daemon_info_awaits_background_exe_identity_and_never_blocks_when_unwired() {
+        // Unwired daemon (unit tests) returns immediately without blocking.
+        let unwired = test_daemon();
+        let info = unwired.info().await;
+        assert_eq!(info.exe_path, None);
+        assert_eq!(info.exe_sha, None);
+
+        // Wired daemon awaits background hash resolution and caches it in exe_identity.
+        let daemon = test_daemon();
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let _ = daemon.exe_identity_rx.set(rx);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let _ = tx.send(Some(Some((
+                "/usr/local/bin/ccd".to_string(),
+                "deadbeef".to_string(),
+            ))));
+        });
+        let info = daemon.info().await;
+        assert_eq!(info.exe_path.as_deref(), Some("/usr/local/bin/ccd"));
+        assert_eq!(info.exe_sha.as_deref(), Some("deadbeef"));
+        assert_eq!(
+            daemon.exe_identity.get(),
+            Some(&("/usr/local/bin/ccd".to_string(), "deadbeef".to_string()))
+        );
     }
 }

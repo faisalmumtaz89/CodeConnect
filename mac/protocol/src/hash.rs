@@ -20,8 +20,22 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// executable is megabytes, and reading it whole only to hash it raised a process's peak memory
 /// by its size.
 pub fn sha256_file_hex(path: &std::path::Path) -> std::io::Result<String> {
+    sha256_reader_hex(std::fs::File::open(path)?)
+}
+
+/// [`sha256_hex`] of an already-opened stream, read through a fixed 32 KiB stack buffer so
+/// callers that pin a file descriptor early can hash it without re-opening by path or allocating.
+pub fn sha256_reader_hex<R: std::io::Read>(mut reader: R) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(read) => hasher.update(&buf[..read]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
     Ok(hex_of(hasher.finalize().into()))
 }
 
@@ -332,5 +346,43 @@ mod tests {
             compose_hash_with("cc-1", "look", &[a]),
             compose_hash("cc-1", "look\n2:u1")
         );
+    }
+
+    #[test]
+    fn sha256_reader_hex_retries_interrupted_reads() {
+        struct FlakyReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            interrupt_next: bool,
+        }
+
+        impl std::io::Read for FlakyReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.interrupt_next {
+                    self.interrupt_next = false;
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "simulated EINTR",
+                    ));
+                }
+                if self.pos >= self.data.len() {
+                    return Ok(0);
+                }
+                let take = (self.data.len() - self.pos).min(buf.len()).min(7);
+                buf[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
+                self.pos += take;
+                self.interrupt_next = true;
+                Ok(take)
+            }
+        }
+
+        let payload = vec![b'a'; 70_000];
+        let reader = FlakyReader {
+            data: &payload,
+            pos: 0,
+            interrupt_next: true,
+        };
+        assert_eq!(sha256_reader_hex(reader).unwrap(), sha256_hex(&payload));
+        assert_eq!(sha256_reader_hex(&b""[..]).unwrap(), sha256_hex(b""));
     }
 }

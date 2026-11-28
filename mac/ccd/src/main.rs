@@ -102,20 +102,32 @@ async fn run() -> Result<()> {
     // daemon that already runs in this home, if one does.
     claim_home(&root)?;
 
+    // Its own bytes, pinned now: the file at this path can change under a
+    // running process (that is the whole point of recording it), so opening
+    // the descriptor immediately after `claim_home` pins the exact loaded inode
+    // while hashing runs off the startup critical path; `Daemon::info` awaits
+    // the result so callers never observe a missing digest.
+    let exe_identity_rx = spawn_exe_identity_hasher();
+
     let config = Config::load();
-    // `Store::open` and `report_log_integrity` below are the only synchronous
-    // database calls left on a runtime thread, and deliberately so: they run
-    // before a single listener is bound or task spawned, so there is nothing
-    // for them to block. Everything after this point goes through
-    // [`crate::db::Db`], which runs the same operations on the blocking pool.
-    let store = Arc::new(Store::open(&protocol::db_path())?);
+    let db_path = protocol::db_path();
+    let store_task = async {
+        tokio::task::spawn_blocking(move || Store::open(&db_path))
+            .await
+            .context("opening the event store panicked")?
+    };
+    let net_task = async {
+        let plan = resolve_bind(&config).await;
+        tls::install_crypto_provider();
+        let (acceptor, endpoint) = resolve_transport(&config, &plan).await;
+        Ok::<_, anyhow::Error>((plan, acceptor, endpoint))
+    };
+    let (store, (plan, acceptor, endpoint)) = tokio::try_join!(store_task, net_task)?;
+    let store = Arc::new(store);
     let token = Arc::new(load_or_create_token(&protocol::token_path())?);
     let push = crate::apns::build(&config, Arc::clone(&store));
 
-    let plan = resolve_bind(&config).await;
     let bind = plan.bind;
-    tls::install_crypto_provider();
-    let (acceptor, endpoint) = resolve_transport(&config, &plan).await;
     let certificate = acceptor.is_some();
     let daemon = Daemon::new(config, Arc::clone(&store), push, endpoint);
     // Told once, from the one place that knows it: `daemon_info` serves this
@@ -128,16 +140,7 @@ async fn run() -> Result<()> {
     let _ = daemon
         .machine_id
         .set(load_or_create_machine_id(&protocol::machine_id_path())?);
-    // Its own bytes, hashed now: the file at this path can change under a
-    // running process (that is the whole point of recording it), so the hash
-    // must be of what was actually loaded, as close to exec as we get.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Ok(sha) = protocol::hash::sha256_file_hex(&exe) {
-            let _ = daemon
-                .exe_identity
-                .set((exe.to_string_lossy().to_string(), sha));
-        }
-    }
+    let _ = daemon.exe_identity_rx.set(exe_identity_rx);
 
     crate::log_info!(
         "ccd {} (protocol {}.{}) starting; root={} bind={} host={} tls={} managed={}",
@@ -380,6 +383,36 @@ fn claim_home(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Pin the running executable's inode synchronously and compute its SHA-256 on
+/// a detached background thread so listener bind is never delayed by hashing,
+/// while `Daemon::info` awaits completion before answering.
+fn spawn_exe_identity_hasher() -> state::ExeIdentityRx {
+    let (tx, rx) = tokio::sync::watch::channel(None);
+    let opened = std::env::current_exe().ok().and_then(|exe| {
+        let file = std::fs::File::open(&exe).ok()?;
+        Some((exe.to_string_lossy().to_string(), file))
+    });
+    match opened {
+        Some((path, file)) => {
+            if let Err(err) = std::thread::Builder::new()
+                .name("ccd-exe-hash".into())
+                .spawn(move || {
+                    let result = protocol::hash::sha256_reader_hex(file)
+                        .ok()
+                        .map(|sha| (path, sha));
+                    let _ = tx.send(Some(result));
+                })
+            {
+                crate::log_warn!("could not spawn exe-identity hasher thread: {err}");
+            }
+        }
+        None => {
+            let _ = tx.send(Some(None));
+        }
+    }
+    rx
+}
+
 /// Establish — and repair — the owner-only boundary around `~/.codeconnect`.
 ///
 /// SECURITY.md claims the daemon's database is "protected by file permissions".
@@ -532,6 +565,24 @@ impl LogIntegrity {
 }
 
 fn check_log_integrity(store: &Store) -> Result<LogIntegrity> {
+    if let Ok(rows) = store.log_integrity_counts() {
+        let checked = rows.len();
+        let mut holes = 0usize;
+        for (session_uid, session_id, max, count) in rows {
+            if max != count {
+                holes += 1;
+                crate::log_error!(
+                    "event log integrity: {session_id} ({session_uid}) has max_seq {max} but \
+                     {count} events — the sequence has a hole in it"
+                );
+            }
+        }
+        return Ok(LogIntegrity {
+            checked,
+            holes,
+            unchecked: 0,
+        });
+    }
     let rows = store.list_sessions()?;
     let total = rows.len();
     let mut checked = 0usize;
