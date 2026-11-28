@@ -11,18 +11,20 @@ struct StartedBlock: View {
 
     var body: some View {
         let rows = sessions.compactMap { uid in machines.fleet.first { $0.summary.sessionUID == uid } }
-        VStack(alignment: .leading, spacing: 6) {
-            Text(StartAskWords.startedFrom).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
-            ForEach(rows) { row in
-                Button { openSession(row.id) } label: { line(row) }
-                    .buttonStyle(.plain)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("session.started.\(row.id)")
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(StartAskWords.startedFrom).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
+                ForEach(rows) { row in
+                    Button { openSession(row.id) } label: { line(row) }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("session.started.\(row.id)")
+                }
             }
+            // Under the notice's words, past its mark.
+            .padding(.leading, 21)
+            .padding(.top, 4)
         }
-        // Under the notice's words, past its mark.
-        .padding(.leading, 21)
-        .padding(.top, 4)
     }
 
     private func line(_ row: FleetRow) -> some View {
@@ -42,6 +44,7 @@ struct StartedBlock: View {
             .font(Theme.ui(11.5))
             .foregroundStyle(Theme.text3)
             Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.text3)
+                .accessibilityHidden(true)
         }
         .padding(.horizontal, 12)
         .frame(height: 40)
@@ -82,6 +85,6 @@ struct ReportLine: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("session.report.\(report.fromUID)")
+        .accessibilityIdentifier("session.report.\(report.fromUID).\(Int(report.at.timeIntervalSince1970))")
     }
 }

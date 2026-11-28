@@ -207,7 +207,7 @@ public enum TimelineBuilder {
     }
 
     /// **The rows the session screen draws: every item, less a "Turn complete"
-    /// that something on screen already ends, an ask to start sessions that started them, and a report's own wake.**
+    /// that something on screen already ends, and an ask to start sessions that started them.**
     ///
     /// A turn that ends on Claude's words needs no second line saying so, nor
     /// one that ends on "Interrupted", which says where the turn ended. A
@@ -217,9 +217,7 @@ public enum TimelineBuilder {
     /// screen, so its line stays, as does a turn's that failed, which a reply never ends. Only the row goes: the item stays in the timeline, where fleet
     /// status reads it.
     public static func drawn(_ items: [TimelineItem]) -> [TimelineItem] {
-        let wakes = reportWakes(items)
-        return items.enumerated().compactMap { index, item in
-            if wakes.contains(index) { return nil }
+        items.enumerated().compactMap { index, item in
             // An ask that started its sessions draws nothing: the started notice and its block stand there (50).
             if case .approval(let ask) = item.content, ask.card.toolName == StartAsk.toolName, let outcome = ask.outcome,
                 case .start = outcome.decision, outcome.detail == nil
@@ -801,33 +799,47 @@ public enum TimelineBuilder {
         else { return nil }
         var notice = NoticeItem(
             kind: .other, symbol: "chat-text", title: StartAskWords.report(from: nil, outcome: outcome, at: at),
-            detail: nil, severity: .info)
+            detail: event.payload["text"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }, severity: .info)
         notice.report = NoticeItem.Report(
             fromUID: uid, outcome: outcome, at: at, text: event.payload["text"]?.stringValue ?? "")
         return notice
     }
 
-    /// While a report is on the timeline, the wake that delivered it draws no rows (51): the mail nudge after it, and
-    /// the msg_read whose result holds it (named by its sender's uid). Another mail's wake keeps its rows.
-    /// The Mac's rows, its report rows standing for their wakes (`reportWakes`).
-    public static func withoutReportWakes(_ items: [TimelineItem]) -> [TimelineItem] { items }
+    /// The Mac's rows, its report rows standing for their wakes (`reportWakes`). The iPhone, which draws no report row
+    /// of its own, keeps them.
+    public static func withoutReportWakes(_ items: [TimelineItem]) -> [TimelineItem] {
+        let hidden = reportWakes(items)
+        return items.enumerated().filter { !hidden.contains($0.offset) }.map(\.element)
+    }
 
+    /// The wakes that delivered reports (51): a msg_read row whose every message is a report still awaiting delivery (its
+    /// sender named by uid, "Message <id> from <uid>@…", as ccd's msg_read names it), and the mail nudge that led to
+    /// it. Each report is delivered once, by the read that holds it, hidden or not; any other mail keeps its rows.
     static func reportWakes(_ items: [TimelineItem]) -> Set<Int> {
         var hidden = Set<Int>()
-        var awaited = 0
-        var senders = Set<String>()
+        var awaiting: [String: Int] = [:]
+        var nudge: Int?
         for (index, item) in items.enumerated() {
             switch item.content {
             case .notice(let notice):
                 if let report = notice.report {
-                    awaited += 1
-                    senders.insert(report.fromUID)
-                } else if awaited > 0, notice.kind == .taskReport, notice.title == NoticeItem.mailWake.title {
-                    hidden.insert(index)
-                    awaited -= 1
+                    awaiting[report.fromUID, default: 0] += 1
+                } else if notice.kind == .taskReport, notice.title == NoticeItem.mailWake.title {
+                    nudge = index
                 }
             case .tool(let tool) where tool.name.hasSuffix("msg_read"):
-                if senders.contains(where: { (tool.output ?? "").contains("\($0)@") }) { hidden.insert(index) }
+                let senders = (tool.output ?? "").matches(of: /(?m)^Message \S+ from ([^@\s]+)@/).map { String($0.1) }
+                var left = awaiting
+                var reportsOnly = !senders.isEmpty
+                for sender in senders {
+                    if let count = left[sender], count > 0 { left[sender] = count - 1 } else { reportsOnly = false }
+                }
+                for sender in senders where (awaiting[sender] ?? 0) > 0 { awaiting[sender]! -= 1 }
+                if reportsOnly {
+                    hidden.insert(index)
+                    if let nudge { hidden.insert(nudge) }
+                }
+                nudge = nil
             default: break
             }
         }

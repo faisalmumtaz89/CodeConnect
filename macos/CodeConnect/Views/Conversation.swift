@@ -22,7 +22,7 @@ struct Conversation: View {
     var body: some View {
         let shown = model.shown(for: key)
         ConversationTable(
-            model: model, key: key, items: TimelineBuilder.drawn(shown?.timeline ?? []),
+            model: model, key: key, items: TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(shown?.timeline ?? [])),
             drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest, machines: machines,
             openSession: openSession)
             .overlay {
