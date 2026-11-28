@@ -132,6 +132,65 @@ pub async fn started_base(
     })
 }
 
+/// The untracked files of the work tree at `top` that git ignores and the patterns in `patterns` (gitignore syntax)
+/// name, relative to `top`; none under `.claude/worktrees/`. `None` when git cannot list them.
+pub async fn ignored_matching(
+    top: &str,
+    configured_bin: Option<&str>,
+    patterns: &Path,
+    timeout: Duration,
+) -> Option<Vec<String>> {
+    let git = git_bin(configured_bin)?;
+    let from = format!("--exclude-from={}", patterns.display());
+    let named = run(
+        &git,
+        top,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            &from,
+            "--",
+            ":/",
+            ":(exclude,top).claude/worktrees/",
+        ],
+        timeout,
+        LISTING_CAP,
+    )
+    .await
+    .ok()
+    .filter(|out| out.ok)?;
+    let ignored = run(
+        &git,
+        top,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+            ":/",
+            ":(exclude,top).claude/worktrees/",
+        ],
+        timeout,
+        LISTING_CAP,
+    )
+    .await
+    .ok()
+    .filter(|out| out.ok)?;
+    let ignored: std::collections::HashSet<&str> = ignored.stdout.split('\0').collect();
+    Some(
+        named
+            .stdout
+            .split('\0')
+            .filter(|path| !path.is_empty() && ignored.contains(path))
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
 /// The top folder of the work tree `cwd` is in, as git names it; `None` outside a
 /// repository, or when git cannot answer within `timeout`.
 pub async fn toplevel(

@@ -1039,7 +1039,10 @@ own task then sends the first message on that connection:
   - the same folder list, at the same level;
   - for a folder answered `not_trusted`, every repository-scope skill `skills/list`
     reported, disabled;
-  - CodeConnect's MCP server (`codeconnect mcp`) with the run's uid in its `env`;
+  - CodeConnect's MCP server (`codeconnect mcp`) with the run's uid in its `env`; for a run
+    no other session started, with `--starts`, `tools.sessions_start.approval_mode: "approve"`
+    (Codex then runs it without its own prompt: ccd's ask is the one) and `tool_timeout_sec: 86400`;
+- for a run another session started, its approved mode and effort, by `thread/settings/update`;
 - the thread recorded on the run's row;
 - `turn/start` with the first message under the start's own uuid as its
   `clientUserMessageId`, when the start has one.
@@ -1792,6 +1795,22 @@ shared `/tmp` is not yours to change.
   try again, so the run stays live with no connection: an answer, a Stop and a message are
   refused, and a message wake already on its way stays outstanding, so a new message does not
   wake the run. It has been seen only with Codex's closing delay set to two seconds.
+* **A Claude Code or Codex run no other session started may ask to start sessions** (`>= 73`):
+  its `codeconnect mcp` gets `--starts`, which adds the `sessions_start` tool (`{sessions:
+  [{title, brief}]}`) and opens the server's instructions with when to use it. The call raises
+  an `approval_request` card on the run (`tool_name` `sessions_start`, `tool_input {sessions:
+  [StartRow], trail}`; `trail` is `{commit: {files, branch}}` or `{from: branch}`), each row
+  on the run's own agent, model, effort and mode, its brief ending with ccd's line on where to
+  commit and how it reports, on a branch `<run's branch>-<title's slug>`. `answer` with `start
+  {sessions}` (the card's rows, edited) commits the run's work as the Changes panel's Commit
+  does when the trail says so (a refusal answers `rejected` with git's line and the card stays),
+  makes each row's branch at that commit in a worktree of its own (`.claude/worktrees/`), copies
+  the files git ignores that the repository's `.worktreeinclude` names, and starts each on its
+  agent in its approved mode and effort, its brief its first message, as a run that cannot
+  start sessions; the run gets `sessions_started {oid, approved_at, session_uids}` and each
+  started run `started_by {main_uid, approved_at}`. `deny` keeps the work in the asking run and
+  `text` answers it with the person's words; both start nothing. `allow` is refused. The card
+  closes when the call or the run's turn ends, and the call is told what became of it.
 * **On a Codex run started from an app, Codex asks before each `msg_send`** until its
   card is answered "Allow for this session"; `msg_sessions` and `msg_read`, marked as
   only reading, run without a card (codex 0.170.0).

@@ -1051,7 +1051,11 @@ pub const PROTOCOL_MISMATCH: &str =
 ///
 ///     [`event::SessionSummary::started_by`] ([`event::StartedBy`]): the uid of the session that started this one,
 ///     while that session is listed and not archived. Meanwhile the run's [`ws::RunGit`] base is that session's
-///     branch, local (`remote` empty, `reference` `refs/heads/<branch>`), never fetched. A daemon below 73 sends none.
+///     branch, local (`remote` empty, `reference` `refs/heads/<branch>`), never fetched. A Claude Code or Codex run
+///     may ask to start sessions: its `approval_request` card has `tool_name` `sessions_start` and `tool_input`
+///     `{sessions: [`[`ws::StartRow`]`], trail}`, answered with [`ws::AnswerDecision::Start`], `deny` (keep the work in
+///     this session) or `text`; the notices `sessions_started` and `started_by` say what Start did. A daemon below 73
+///     sends none of these.
 pub const PROTOCOL_MINOR: u32 = 73;
 
 #[cfg(test)]

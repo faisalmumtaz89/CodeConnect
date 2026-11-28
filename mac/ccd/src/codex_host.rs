@@ -114,6 +114,10 @@ pub(crate) struct Run<'a> {
     /// Uploads sent for the start, moved into the run's folder once it is named, before its
     /// first message: their paths are that message's last lines.
     pub attachments: crate::uploads::Pending<'a>,
+    /// The run may start sessions ([`thread_config`]): one that was not itself started.
+    pub starts: bool,
+    /// Settings the thread takes before its first message: a started run's approved mode and effort.
+    pub settings: Vec<crate::claude_host::Setting>,
 }
 
 /// What the run's task needs for the first message, owned: it outlives the start.
@@ -129,6 +133,10 @@ struct FirstSend {
     folders: Vec<PathBuf>,
     /// The folder answer the run started with.
     trust: Trust,
+    /// The run may start sessions ([`thread_config`]).
+    starts: bool,
+    /// Settings the thread takes before its first message.
+    settings: Vec<crate::claude_host::Setting>,
     /// The recorded leader and boot, for the ladder if the first send fails.
     leader: ProcessIdentity,
     boot: Option<BootIdentity>,
@@ -229,6 +237,8 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
                 codeconnect: run.codeconnect.to_string_lossy().into_owned(),
                 folders,
                 trust: run.trust,
+                starts: run.starts,
+                settings: run.settings.clone(),
                 leader,
                 boot,
                 deadline,
@@ -1821,6 +1831,8 @@ async fn settle(
             .map(|(id, _)| (id.clone(), ClearCause::ItemCompleted))
             .collect(),
         Some("turn/completed") => {
+            // An open sessions_start ask closes with the turn that asked, stopped or not.
+            crate::starts::close(daemon, &session.uid, crate::starts::TURN_ENDED).await;
             let cause = if params["turn"]["status"] == "interrupted" {
                 ClearCause::TurnAborted
             } else {
@@ -2160,12 +2172,20 @@ async fn resume_thread(
         keep_settings(&mut params, kept);
     }
     params["threadId"] = json!(run.thread);
+    // A run started by another session starts none, resumed too.
+    let starts = !daemon
+        .db
+        .started_sessions()
+        .await
+        .map_err(|err| format!("could not read whether it was started: {err:#}"))?
+        .contains_key(uid);
     params["config"] = thread_config(
         uid,
         &codeconnect.to_string_lossy(),
         &folders,
         run.trust,
         &skills,
+        starts,
     );
     let answer = match client.call("thread/resume", params.clone()).await {
         Ok(answer) => answer,
@@ -2564,6 +2584,9 @@ async fn launch_again(
         account,
         trust: run.trust,
         attachments: crate::uploads::Pending::default(),
+        // Not read here: the thread is resumed, and resume_thread reads whether the run may start sessions.
+        starts: false,
+        settings: Vec::new(),
     };
     let deadline = Instant::now() + crate::start_session::START_TIMEOUT;
     // A run moved by a switch of account keeps its mode (decision 308).
@@ -2735,6 +2758,7 @@ async fn send_first(
         &send.folders,
         send.trust,
         &skills,
+        send.starts,
     );
     let started = client
         .call("thread/start", params)
@@ -2751,6 +2775,20 @@ async fn send_first(
         Ok(true) => {}
         Ok(false) => return Err("the session ended before its thread was recorded".into()),
         Err(err) => return Err(format!("could not record the session's thread: {err:#}")),
+    }
+    // A started run's approved mode and effort, taken before its brief: `thread/start` takes no effort and no Plan.
+    let mut adapter = CodexAdapter::new(SessionKey::new(&send.uid, &send.uid));
+    adapter.settings_answered(thread, &started);
+    for setting in &send.settings {
+        let now = adapter.settings().cloned();
+        match change_settings(client, thread, &mut adapter, now, false, setting).await {
+            SettingResult::Applied { .. } => {}
+            SettingResult::Refused { reason } | SettingResult::Indeterminate { reason } => {
+                return Err(format!(
+                    "Codex did not take its approved settings: {reason}"
+                ))
+            }
+        }
     }
     if !send.prompt.is_empty() {
         client
@@ -3056,6 +3094,7 @@ fn thread_config(
     folders: &[PathBuf],
     trust: Trust,
     skills: &Value,
+    starts: bool,
 ) -> Value {
     let projects: serde_json::Map<String, Value> = folders
         .iter()
@@ -3070,10 +3109,17 @@ fn thread_config(
         "projects": projects,
         "mcp_servers.codeconnect": {
             "command": codeconnect,
-            "args": protocol::ipc::mail_server_args(uid, &protocol::socket_path()),
+            "args": protocol::ipc::mail_server_args(uid, &protocol::socket_path(), starts),
             "env": {protocol::ENV_SESSION_UID: uid},
         },
     });
+    // sessions_start runs without Codex's own prompt (`approve`: ccd's ask is the only one), and its call waits a day
+    // for the person: measured on codex 0.170.0, where `auto`, `prompt` and `writes` all prompt.
+    if starts {
+        config["mcp_servers.codeconnect"]["tools"] =
+            json!({"sessions_start": {"approval_mode": "approve"}});
+        config["mcp_servers.codeconnect"]["tool_timeout_sec"] = json!(86400);
+    }
     if trust == Trust::Trusted {
         return config;
     }
@@ -3392,11 +3438,41 @@ mod tests {
             account: None,
             trust: Trust::NotTrusted,
             attachments: crate::uploads::Pending::default(),
+            starts: true,
+            settings: Vec::new(),
         }
     }
 
     /// **A Codex start that cannot take its files starts nothing** (minor 50): no codex is
     /// launched, no run is recorded, and the file it could take stays pending.
+    /// **A Codex thread that may start sessions runs sessions_start without Codex's own prompt and waits a day for
+    /// it** (Release 3, measured on codex 0.170.0): with `starts`, the mail server gets `--starts`, the tool
+    /// `approval_mode` `approve` and `tool_timeout_sec` 86400; without it, the server's entry is exactly as before.
+    #[test]
+    fn a_thread_that_starts_sessions_runs_the_tool_unprompted_and_waits() {
+        let config = thread_config("u", "codeconnect", &[], Trust::Trusted, &json!({}), true);
+        let server = &config["mcp_servers.codeconnect"];
+        assert!(server["args"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--starts")));
+        assert_eq!(
+            server["tools"],
+            json!({"sessions_start": {"approval_mode": "approve"}})
+        );
+        assert_eq!(server["tool_timeout_sec"], 86400);
+        let config = thread_config("u", "codeconnect", &[], Trust::Trusted, &json!({}), false);
+        let server = config["mcp_servers.codeconnect"].as_object().unwrap();
+        assert_eq!(
+            server.keys().collect::<Vec<_>>(),
+            ["args", "command", "env"]
+        );
+        assert!(!server["args"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--starts")));
+    }
+
     #[tokio::test]
     async fn a_codex_start_that_cannot_take_its_files_launches_nothing() {
         let rig = rig();
@@ -3884,7 +3960,7 @@ mod tests {
                     "skills.config": [{"path": REPO_SKILL, "enabled": false}],
                     "mcp_servers.codeconnect": {
                         "command": CODECONNECT,
-                        "args": protocol::ipc::mail_server_args(&uid, &protocol::socket_path()),
+                        "args": protocol::ipc::mail_server_args(&uid, &protocol::socket_path(), false),
                         "env": {"CODECONNECT_SESSION_UID": uid},
                     },
                 },
@@ -4758,7 +4834,7 @@ mod tests {
     }
 
     async fn answered(
-        daemon: &Daemon,
+        daemon: &Arc<Daemon>,
         uid: &str,
         card: &protocol::ws::ApprovalCard,
         option: &str,
@@ -4776,7 +4852,7 @@ mod tests {
 
     /// A phone's answer to `card` with `decision`.
     async fn decided(
-        daemon: &Daemon,
+        daemon: &Arc<Daemon>,
         uid: &str,
         card: &protocol::ws::ApprovalCard,
         decision: AnswerDecision,

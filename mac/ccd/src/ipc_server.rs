@@ -435,6 +435,18 @@ async fn read_loop(
                 }
                 return Ok(());
             }
+            ClientFrame::StartSessions { from_uid, sessions } => {
+                // The ask lasts while this connection does: the call's end closes it.
+                let closed = async {
+                    let _ = read_line_limited(reader, MAX_FRAME_BYTES).await;
+                };
+                let (text, refused) =
+                    crate::starts::start_sessions(daemon, &from_uid, sessions, closed).await;
+                let _ = tx
+                    .send(DaemonFrame::SessionsStarted { text, refused })
+                    .await;
+                return Ok(());
+            }
             ClientFrame::MailRead { .. } => {
                 let _ = tx
                     .send(DaemonFrame::Error {

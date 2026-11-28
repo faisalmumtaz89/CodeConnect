@@ -183,6 +183,8 @@ pub struct Daemon {
     /// held while it fetches, so a repository's worktrees fetch it once per
     /// [`BASE_FETCH_WINDOW`] ([`Daemon::fetched_base`]).
     base_fetches: Mutex<HashMap<BaseKey, Arc<Mutex<Option<BaseFetch>>>>>,
+    /// The `sessions_start` asks open now ([`crate::starts`]), each held while its call waits.
+    pub(crate) start_asks: Mutex<HashMap<ApprovalId, crate::starts::StartAsk>>,
     /// The runs' GitHub reads, bounded per branch ([`crate::github::Reads`]).
     github: crate::github::Reads,
     /// One gate per run, held by a person's message to a run with a switch of account from reading the run through
@@ -553,6 +555,7 @@ impl Daemon {
             publish_gates: Mutex::new(HashMap::new()),
             git_gates: Arc::new(Mutex::new(HashMap::new())),
             base_fetches: Mutex::new(HashMap::new()),
+            start_asks: Mutex::new(HashMap::new()),
             github: crate::github::Reads::default(),
             move_gates: Mutex::new(HashMap::new()),
             registration_gates: Mutex::new(HashMap::new()),
@@ -3278,7 +3281,7 @@ impl Daemon {
     /// Apply a phone answer. Idempotent by `(session, request_id)`, guarded by
     /// `payload_hash`.
     pub async fn answer(
-        &self,
+        self: &Arc<Self>,
         request_id: &str,
         payload_hash: &str,
         decision: AnswerDecision,
@@ -3289,6 +3292,19 @@ impl Daemon {
             Ok(uid) => uid,
             Err(reason) => return AnswerResult::Rejected { reason },
         };
+        // A `sessions_start` card is ccd's own: no agent holds it ([`crate::starts`]).
+        if let Some(result) = crate::starts::answer(
+            self,
+            &session_uid,
+            request_id,
+            payload_hash,
+            decision.clone(),
+            answered_on,
+        )
+        .await
+        {
+            return result;
+        }
 
         // **Refused before the claim, and before the decision below.** See
         // [`Daemon::shared_ledgers_admit`]. `approval_target` answers *which run*
@@ -3613,6 +3629,7 @@ impl Daemon {
     /// cards closed. `commit` is the run's registration gate, held since the end was
     /// recorded; it is released before the cards close.
     async fn after_the_end(&self, session: &SessionKey, commit: tokio::sync::OwnedMutexGuard<()>) {
+        crate::starts::close(self, &session.uid, crate::starts::TURN_ENDED).await;
         // Nobody is left to answer this run's cards, whichever agent asked them.
         // They are read under the gate the end was recorded under, and closed
         // after it is released, so an answer in flight on one finishes first.
@@ -4611,6 +4628,85 @@ impl Daemon {
         Ok(Some(events))
     }
 
+    /// Hold `card`, a `sessions_start` ask ccd raised for the run `session` ([`crate::starts`]): listed with the run's
+    /// other cards and filed as its `approval_request`, with no agent host or app-server behind it.
+    pub(crate) async fn hold_start_card(
+        &self,
+        session: &SessionKey,
+        agent: protocol::agent::AgentKind,
+        card: ApprovalCard,
+    ) -> Result<()> {
+        let id: ApprovalId = (session.uid.clone(), card.request_id.clone());
+        let label = self.effective_project_label(&session.uid).await;
+        let pending = PendingEvent::new(
+            session,
+            EventKind::ApprovalRequest,
+            serde_json::json!({ "card": card }),
+            Source::Daemon,
+        )
+        .with_source_event_id(format!("perm:{}", card.request_id));
+        self.inner.lock().await.pending.insert(
+            id,
+            PendingApproval {
+                card,
+                session: session.clone(),
+                project_label: label,
+                agent,
+                raise: 0,
+                claimed: false,
+                tool_ran: false,
+                fork: false,
+                link: false,
+                question: false,
+            },
+        );
+        self.ingest(pending).await?;
+        Ok(())
+    }
+
+    /// Close the `sessions_start` card `request_id` of the run `session`: its answer, or (`by` Timeout) its call or
+    /// turn ending first. Files its `approval_resolved`, and returns what it says.
+    pub(crate) async fn close_start_card(
+        &self,
+        session: &SessionKey,
+        request_id: &str,
+        decision: AnswerDecision,
+        by: ResolvedBy,
+        answered_on: Option<AnsweredOn>,
+        detail: Option<String>,
+    ) -> AnswerOutcome {
+        self.inner
+            .lock()
+            .await
+            .pending
+            .remove(&(session.uid.clone(), request_id.to_string()));
+        let outcome = AnswerOutcome {
+            request_id: request_id.to_string(),
+            session_id: session.name.clone(),
+            decision,
+            resolved_by: by,
+            answered_on,
+            applied_via: AnswerPath::HookReturn,
+            resolved_at: protocol::time::now_rfc3339(),
+            detail,
+            indeterminate: false,
+        };
+        let resolved = PendingEvent::new(
+            session,
+            EventKind::ApprovalResolved,
+            serde_json::to_value(&outcome).unwrap_or(serde_json::Value::Null),
+            Source::Daemon,
+        )
+        .with_source_event_id(format!("resolved:{request_id}"));
+        if let Err(err) = self.ingest(resolved).await {
+            crate::log_error!(
+                "{}: could not close the card {request_id}: {err:#}",
+                session.uid
+            );
+        }
+        outcome
+    }
+
     /// A permission request from the agent host of the hosted run `uid`, message `seq`
     /// from the host `host`: today's card, held for the apps and answered only through
     /// the host. Its `approval_request` event and its row are committed with the
@@ -5509,6 +5605,19 @@ impl Daemon {
         request_id: &str,
         action: &protocol::ws::GitAction,
     ) -> protocol::ws::GitActionResult {
+        self.git_action_as(session_uid, request_id, action, false)
+            .await
+    }
+
+    /// [`Self::git_action`], for the session `session_uid` itself when `asking` ([`crate::starts`]): its own turn waits
+    /// in the call that asked, so that session is not counted as working in its folder; any other still is.
+    pub(crate) async fn git_action_as(
+        self: &Arc<Self>,
+        session_uid: &str,
+        request_id: &str,
+        action: &protocol::ws::GitAction,
+        asking: bool,
+    ) -> protocol::ws::GitActionResult {
         use protocol::ws::{git_refusal as code, GitAction, GitActionResult};
         let refused = |code: &str, detail: Option<String>| GitActionResult::Refused {
             code: code.to_string(),
@@ -5613,7 +5722,11 @@ impl Daemon {
         let busy = match self.db.list_sessions().await {
             Ok(rows) => {
                 let mut busy = false;
-                for other in rows.iter().filter(|other| other.cwd == row.cwd) {
+                for other in rows
+                    .iter()
+                    .filter(|other| other.cwd == row.cwd)
+                    .filter(|other| !(asking && other.session_uid == session_uid))
+                {
                     if self.may_be_working(other).await {
                         busy = true;
                         break;
@@ -9990,7 +10103,7 @@ mod tests {
         seed_run_in(&daemon, started_uid, &started, agent, Lifecycle::Exited);
         daemon
             .store
-            .keep_started_session(started_uid, main_uid, "cc/settings-devices")
+            .keep_started_session(started_uid, main_uid, "cc/settings-devices", "Devices pane")
             .unwrap();
 
         assert_eq!(
@@ -10097,6 +10210,320 @@ mod tests {
             daemon.started_base(&row).await,
             None,
             "and its git reads use the remotes' base"
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// A main run in a repository on `cc/settings` with one uncommitted file, a `.worktreeinclude` naming the ignored
+    /// `.env`, and the run's agents pointed at binaries that are not there, so no start reaches an installed agent.
+    fn asking_run(daemon: &Arc<Daemon>, uid: &str) -> std::path::PathBuf {
+        let main = std::env::temp_dir().join(format!(
+            "ccd-asks-{uid}-{}-{}",
+            std::process::id(),
+            protocol::time::now_unix_ms()
+        ));
+        std::fs::create_dir_all(&main).unwrap();
+        for args in [
+            &["init", "-q", "-b", "cc/settings"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@example.com"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+        ] {
+            git_in(&main, args);
+        }
+        std::fs::write(main.join(".gitignore"), ".env\n.claude/\n").unwrap();
+        std::fs::write(main.join(".worktreeinclude"), ".env\n").unwrap();
+        git_in(&main, &["add", ".gitignore", ".worktreeinclude"]);
+        git_in(&main, &["commit", "-q", "-m", "ignores"]);
+        std::fs::write(main.join(".env"), "SECRET=1\n").unwrap();
+        std::fs::write(main.join("work.txt"), "work\n").unwrap();
+        let main = main.canonicalize().unwrap();
+        seed_run_in(
+            daemon,
+            uid,
+            &main,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Live,
+        );
+        main
+    }
+
+    /// The card of the `sessions_start` ask open on the run `uid`, once it is raised.
+    async fn start_card(daemon: &Arc<Daemon>, uid: &str) -> protocol::ws::ApprovalCard {
+        for _ in 0..200 {
+            let open = daemon
+                .start_asks
+                .lock()
+                .await
+                .keys()
+                .find(|(owner, _)| owner == uid)
+                .map(|(_, request_id)| request_id.clone());
+            let card = open.and_then(|request_id| {
+                daemon
+                    .store
+                    .events_after(uid, 0, 1000)
+                    .unwrap()
+                    .into_iter()
+                    .map(|event| event.payload["card"].clone())
+                    .find(|card| card["request_id"] == request_id.as_str())
+            });
+            if let Some(card) = card {
+                return serde_json::from_value(card).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no card was raised");
+    }
+
+    /// **sessions_start asks the person, and only their answer starts anything** (Release 3, 49): the call raises a
+    /// card on the asking run, listed with its cards, whose rows are the run's own agent, model and mode, each brief
+    /// ending with ccd's line and on a branch off the run's; the trail says Start commits the changed file first.
+    /// An Allow, an old card's hash or rows not the card's are refused and the card stays; Keep in This Session
+    /// answers the call that nothing started and closes the card; words answer it with the person's words; and the
+    /// asking turn's end closes it too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sessions_start_ask_is_answered_only_by_the_person() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA90";
+        let main = asking_run(&daemon, uid);
+        let ask = |daemon: &Arc<Daemon>| {
+            let daemon = Arc::clone(daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![protocol::ipc::SessionToStart {
+                        title: "Devices pane".into(),
+                        brief: "Build the devices pane.".into(),
+                    }],
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+
+        let call = ask(&daemon);
+        let card = start_card(&daemon, uid).await;
+        assert_eq!(card.tool_name, "sessions_start");
+        assert_eq!(
+            card.tool_input["trail"],
+            json!({"commit": {"files": 1, "branch": "cc/settings"}})
+        );
+        let row: protocol::ws::StartRow =
+            serde_json::from_value(card.tool_input["sessions"][0].clone()).unwrap();
+        assert_eq!(row.branch, "cc/settings-devices-pane");
+        assert_eq!(row.agent, protocol::agent::AgentKind::Claude);
+        assert_eq!(
+            row.brief,
+            "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane as you go; “cc-1” merges it \
+             from there. Your last message is your report."
+        );
+        assert_eq!(
+            summary_of(&daemon, uid).await.blocked_on,
+            [card.request_id.clone()]
+        );
+        let answer = |decision: AnswerDecision, hash: &str| {
+            let (daemon, id, hash) = (
+                Arc::clone(&daemon),
+                card.request_id.clone(),
+                hash.to_string(),
+            );
+            async move {
+                daemon
+                    .answer(&id, &hash, decision, Some(uid), AnsweredOn::Mac)
+                    .await
+            }
+        };
+        let rejected = |result: AnswerResult| matches!(result, AnswerResult::Rejected { .. });
+        assert!(rejected(
+            answer(AnswerDecision::Allow, &card.payload_hash).await
+        ));
+        assert!(rejected(
+            answer(AnswerDecision::Deny, "an old card's hash").await
+        ));
+        let other = protocol::ws::StartRow {
+            branch: "elsewhere".into(),
+            ..row.clone()
+        };
+        assert!(rejected(
+            answer(
+                AnswerDecision::Start {
+                    sessions: vec![other]
+                },
+                &card.payload_hash
+            )
+            .await
+        ));
+        assert_eq!(
+            summary_of(&daemon, uid).await.blocked_on.len(),
+            1,
+            "the card stays"
+        );
+
+        assert!(matches!(
+            answer(AnswerDecision::Deny, &card.payload_hash).await,
+            AnswerResult::Applied { .. }
+        ));
+        let (said, refused) = call.await.unwrap();
+        assert!(refused && said.contains("Keep in This Session"), "{said}");
+        assert!(
+            summary_of(&daemon, uid).await.blocked_on.is_empty(),
+            "the card closed"
+        );
+        assert!(daemon
+            .store
+            .events_after(uid, 0, 1000)
+            .unwrap()
+            .iter()
+            .any(|event| event.kind == EventKind::ApprovalResolved));
+
+        let call = ask(&daemon);
+        let card = start_card(&daemon, uid).await;
+        daemon
+            .answer(
+                &card.request_id,
+                &card.payload_hash,
+                AnswerDecision::Text {
+                    text: "Do it yourself, smaller.".into(),
+                },
+                Some(uid),
+                AnsweredOn::Mac,
+            )
+            .await;
+        let (said, refused) = call.await.unwrap();
+        assert!(
+            refused && said.ends_with("Do it yourself, smaller."),
+            "{said}"
+        );
+
+        let call = ask(&daemon);
+        start_card(&daemon, uid).await;
+        crate::starts::close(&daemon, uid, crate::starts::TURN_ENDED).await;
+        assert_eq!(
+            call.await.unwrap(),
+            (crate::starts::TURN_ENDED.to_string(), true)
+        );
+        assert!(summary_of(&daemon, uid).await.blocked_on.is_empty());
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **Start commits the asking run's work, then branches each session from that commit** (Release 3, 49/50): a
+    /// commit git refuses (its pre-commit hook) answers git's line and starts nothing, the card staying; once the hook
+    /// lets it, Start commits the changed file with the Changes panel's Commit, makes the session's branch at that
+    /// commit in a worktree of its own with `.env` copied as `.worktreeinclude` names it, and tells the call which
+    /// sessions started and which did not (here none can: no agent is installed for the test).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_commits_first_then_branches_each_session_from_that_commit() {
+        let _env = crate::ProcessEnvRead::take();
+        let config = Config {
+            claude_bin: Some("/nonexistent/ccd-test/claude".into()),
+            ..Config::default()
+        };
+        let daemon = daemon_on(shared_store(), config);
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA91";
+        let main = asking_run(&daemon, uid);
+        let hook = main.join(".git/hooks/pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let daemon_ = Arc::clone(&daemon);
+        let call = tokio::spawn(async move {
+            crate::starts::start_sessions(
+                &daemon_,
+                uid,
+                vec![protocol::ipc::SessionToStart {
+                    title: "Devices pane".into(),
+                    brief: "Build it.".into(),
+                }],
+                std::future::pending(),
+            )
+            .await
+        });
+        let card = start_card(&daemon, uid).await;
+        let rows: Vec<protocol::ws::StartRow> =
+            serde_json::from_value(card.tool_input["sessions"].clone()).unwrap();
+        let start = || AnswerDecision::Start {
+            sessions: rows.clone(),
+        };
+        let first = daemon
+            .answer(
+                &card.request_id,
+                &card.payload_hash,
+                start(),
+                Some(uid),
+                AnsweredOn::Mac,
+            )
+            .await;
+        assert!(
+            matches!(&first, AnswerResult::Rejected { reason } if reason.contains("hook says no")),
+            "{first:?}"
+        );
+        assert_eq!(
+            git_in(&main, &["rev-list", "--count", "HEAD"]).trim(),
+            "2",
+            "nothing committed"
+        );
+        assert!(
+            git_in(&main, &["branch", "--list", "cc/settings-devices-pane"])
+                .trim()
+                .is_empty()
+        );
+
+        std::fs::remove_file(&hook).unwrap();
+        // The person fixed the hook and asks again: a fresh ask, its commit a fresh one.
+        crate::starts::close(&daemon, uid, crate::starts::TURN_ENDED).await;
+        let _ = call.await;
+        let daemon_ = Arc::clone(&daemon);
+        let call = tokio::spawn(async move {
+            crate::starts::start_sessions(
+                &daemon_,
+                uid,
+                vec![protocol::ipc::SessionToStart {
+                    title: "Devices pane".into(),
+                    brief: "Build it.".into(),
+                }],
+                std::future::pending(),
+            )
+            .await
+        });
+        let card = start_card(&daemon, uid).await;
+        assert!(matches!(
+            daemon
+                .answer(
+                    &card.request_id,
+                    &card.payload_hash,
+                    start(),
+                    Some(uid),
+                    AnsweredOn::Mac
+                )
+                .await,
+            AnswerResult::Applied { .. }
+        ));
+        let (said, refused) = call.await.unwrap();
+        assert!(!refused);
+        assert!(said.contains("“Devices pane” did not start"), "{said}");
+        let head = git_in(&main, &["rev-parse", "HEAD"]).trim().to_string();
+        assert_eq!(
+            git_in(&main, &["log", "-1", "--format=%s"]).trim(),
+            "cc-1",
+            "the Commit's message: its title"
+        );
+        assert_eq!(
+            git_in(&main, &["rev-parse", "cc/settings-devices-pane"]).trim(),
+            head,
+            "branched from the commit Start made"
+        );
+        let worktree = main.join(".claude/worktrees/cc+settings-devices-pane");
+        assert_eq!(
+            std::fs::read_to_string(worktree.join(".env")).unwrap(),
+            "SECRET=1\n"
+        );
+        assert!(
+            worktree.join("work.txt").exists(),
+            "the committed work is the session's"
         );
         let _ = std::fs::remove_dir_all(&main);
     }

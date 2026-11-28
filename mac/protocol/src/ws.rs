@@ -2127,6 +2127,31 @@ pub enum AnswerDecision {
     /// denied without one. A Codex question card declined is answered with no
     /// answers, and Codex's turn goes on.
     Decline,
+    /// Start the sessions a `sessions_start` card asks for (minor 73), as the person left them: the card's own rows,
+    /// in its order, any of title, agent, model, effort, mode and brief edited; `branch` as the card gave it.
+    Start {
+        sessions: Vec<StartRow>,
+    },
+}
+
+/// One session a `sessions_start` card offers to start (the card's `tool_input.sessions`), or that
+/// [`AnswerDecision::Start`] starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartRow {
+    pub title: String,
+    pub agent: crate::agent::AgentKind,
+    /// The model's value, as the start offer lists it; none, the agent's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The mode it starts in, as the agent names it; none, the agent's own start mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Its first message, whole, ending with ccd's line on where to commit and how it reports.
+    pub brief: String,
+    /// The branch it starts on, which ccd chose when it raised the card.
+    pub branch: String,
 }
 
 /// One question's answer on an `AskUserQuestion` card.

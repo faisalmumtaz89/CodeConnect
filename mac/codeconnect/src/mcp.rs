@@ -9,8 +9,9 @@
 //! read from `CODECONNECT_HOME`, because Codex starts its MCP servers with an
 //! environment of its own.
 //!
-//! It offers three tools, `msg_sessions`, `msg_send` and `msg_read`, and
-//! each call is one round trip to the daemon. Everything the agent is told comes
+//! It offers three tools, `msg_sessions`, `msg_send` and `msg_read`, and with
+//! `--starts` a fourth, `sessions_start`, whose call waits on the person as long as they
+//! take. Each call is one round trip to the daemon. Everything the agent is told comes
 //! from the daemon's answer; this process decides nothing. `msg_read` says
 //! one thing more on the same connection: that its answer was written to the
 //! agent, which is what makes the messages read.
@@ -31,7 +32,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let launcher = std::env::var(protocol::ENV_SESSION_UID)
         .ok()
         .filter(|uid| !uid.is_empty());
-    let (session_uid, socket) = parse(args, launcher)?;
+    let (session_uid, socket, starts) = parse(args, launcher)?;
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -41,6 +42,10 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         let mut link = None;
         let ask = |frame: &ClientFrame| {
+            // Its answer waits on the person, as long as they take: no read timeout.
+            if matches!(frame, ClientFrame::StartSessions { .. }) {
+                return crate::daemon::request_waiting_at(&socket, frame);
+            }
             let mut daemon = crate::daemon::DaemonLink::connect(&socket, DAEMON_TIMEOUT)?;
             let reply = daemon.request(frame);
             link = Some(daemon);
@@ -48,7 +53,7 @@ pub fn run(args: &[String]) -> Result<()> {
         };
         // Read at every call, so a changed answer reaches agents already running.
         let acts = protocol::ipc::mail_acts(socket.parent().unwrap_or(&socket));
-        if let Some(Answer { reply, offer }) = answer(&line, &session_uid, acts, ask) {
+        if let Some(Answer { reply, offer }) = answer(&line, &session_uid, acts, starts, ask) {
             serde_json::to_writer(&mut stdout, &reply)?;
             stdout.write_all(b"\n")?;
             stdout.flush()?;
@@ -62,24 +67,27 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The session this server speaks for and the daemon's socket. The session is the
-/// uid the launcher set on the agent this server was started by, and no other: the
-/// `--session-uid` flag comes from a config file, and a command line copied from
-/// an earlier run carries that run's. With none, this agent is no CodeConnect
-/// session's, and the server does not start.
-fn parse(args: &[String], launcher: Option<String>) -> Result<(String, PathBuf)> {
-    let mut socket = None;
+/// The session this server speaks for, the daemon's socket, and whether it offers `sessions_start` (`--starts`).
+/// The session is the uid the launcher set on the agent this server was started by, and no other: the
+/// `--session-uid` flag comes from a config file, and a command line copied from an earlier run carries that run's.
+/// With none, this agent is no CodeConnect session's, and the server does not start.
+fn parse(args: &[String], launcher: Option<String>) -> Result<(String, PathBuf, bool)> {
+    const USAGE: &str = "usage: codeconnect mcp --session-uid <uid> --socket <path> [--starts]";
+    let (mut socket, mut starts) = (None, false);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let value = it.next();
-        match (flag.as_str(), value) {
-            ("--session-uid", Some(_)) => {}
-            ("--socket", Some(value)) => socket = Some(PathBuf::from(value)),
-            _ => bail!("usage: codeconnect mcp --session-uid <uid> --socket <path>"),
+        match flag.as_str() {
+            "--starts" => starts = true,
+            "--session-uid" if it.next().is_some() => {}
+            "--socket" => match it.next() {
+                Some(value) => socket = Some(PathBuf::from(value)),
+                None => bail!(USAGE),
+            },
+            _ => bail!(USAGE),
         }
     }
     let Some(socket) = socket else {
-        bail!("usage: codeconnect mcp --session-uid <uid> --socket <path>");
+        bail!(USAGE);
     };
     let Some(uid) = launcher else {
         bail!(
@@ -87,7 +95,7 @@ fn parse(args: &[String], launcher: Option<String>) -> Result<(String, PathBuf)>
             protocol::ENV_SESSION_UID
         );
     };
-    Ok((uid, socket))
+    Ok((uid, socket, starts))
 }
 
 /// The reply to one JSON-RPC line, and the offer of messages it carries when it
@@ -98,11 +106,12 @@ struct Answer {
 }
 
 /// The answer to one JSON-RPC line, or `None` for a notification. `acts` is the
-/// computer's mail switch ([`crate::mail_trust`]).
+/// computer's mail switch ([`crate::mail_trust`]); `starts`, whether `sessions_start` is offered.
 fn answer(
     line: &str,
     session_uid: &str,
     acts: bool,
+    starts: bool,
     ask: impl FnMut(&ClientFrame) -> Result<DaemonFrame>,
 ) -> Option<Answer> {
     let replied = |reply: Value| Some(Answer { reply, offer: None });
@@ -123,13 +132,13 @@ fn answer(
                     .unwrap_or_else(|| json!("2025-06-18")),
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "codeconnect", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": INSTRUCTIONS,
+                "instructions": instructions(starts),
             }),
             None,
         ),
         "ping" => (json!({}), None),
-        "tools/list" => (json!({"tools": tools()}), None),
-        "tools/call" => call(&params, session_uid, acts, ask),
+        "tools/list" => (json!({"tools": tools(starts)}), None),
+        "tools/call" => call(&params, session_uid, acts, starts, ask),
         _ => {
             return replied(json!({
                 "jsonrpc": "2.0",
@@ -144,8 +153,8 @@ fn answer(
     })
 }
 
-fn tools() -> Value {
-    json!([
+fn tools(starts: bool) -> Value {
+    let mut tools = json!([
         {
             "name": "msg_sessions",
             "description": "Say your own address, and list the other Claude Code and Codex \
@@ -180,7 +189,34 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true},
         },
-    ])
+    ]);
+    if starts {
+        tools.as_array_mut().expect("a list").push(json!({
+            "name": "sessions_start",
+            "description": "Start new sessions for separate parts of your work, each on its own branch from your \
+                current work, while you go on. Each gets its title and its brief, the first message it is sent; \
+                the person approves first, and may edit them. The answer says which started and where, or why \
+                none did. A started session reports to you as a message when its turn ends.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string", "description": "A short name for the session."},
+                                "brief": {"type": "string", "description": "Its first message: the whole task."},
+                            },
+                            "required": ["title", "brief"],
+                        },
+                    },
+                },
+                "required": ["sessions"],
+            },
+        }));
+    }
+    tools
 }
 
 /// One tool call's result, and the offer of messages it carries.
@@ -188,6 +224,7 @@ fn call(
     params: &Value,
     session_uid: &str,
     acts: bool,
+    starts: bool,
     mut ask: impl FnMut(&ClientFrame) -> Result<DaemonFrame>,
 ) -> (Value, Option<String>) {
     let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
@@ -274,6 +311,32 @@ fn call(
                         Some(offer),
                     )
                 }
+                Ok(other) => text(unexpected(&other), true),
+                Err(err) => text(format!("{err:#}"), true),
+            }
+        }
+        Some("sessions_start") if starts => {
+            let sessions: Option<Vec<protocol::ipc::SessionToStart>> = arguments
+                .get("sessions")
+                .and_then(|sessions| serde_json::from_value(sessions.clone()).ok())
+                .filter(|sessions: &Vec<_>| !sessions.is_empty());
+            let Some(sessions) = sessions else {
+                return (
+                    text(
+                        "sessions_start needs `sessions`: a title and a brief for each.".into(),
+                        true,
+                    ),
+                    None,
+                );
+            };
+            match ask(&ClientFrame::StartSessions {
+                from_uid: session_uid.to_string(),
+                sessions,
+            }) {
+                Ok(DaemonFrame::SessionsStarted {
+                    text: said,
+                    refused,
+                }) => text(said, refused),
                 Ok(other) => text(unexpected(&other), true),
                 Err(err) => text(format!("{err:#}"), true),
             }
@@ -382,6 +445,23 @@ fn one_line(label: &str) -> String {
         .collect()
 }
 
+/// What the server says of itself in `initialize`: with `starts`, the paragraph on starting sessions first (Codex
+/// reads only the first 512 characters), then [`INSTRUCTIONS`]; without it, exactly [`INSTRUCTIONS`].
+fn instructions(starts: bool) -> String {
+    if starts {
+        format!("{STARTS} {INSTRUCTIONS}")
+    } else {
+        INSTRUCTIONS.to_string()
+    }
+}
+
+/// When to start sessions, as Release 3's note gives it, word for word.
+const STARTS: &str = "CodeConnect runs this session. To hand a separate change to a new session that works on \
+    its own branch while you go on, call sessions_start (in Claude Code, mcp__codeconnect__sessions_start); the \
+    person approves each start. Keep your own subagents for lookups that change no files. A started session reports \
+    to you as a message: read it with msg_read, answer with msg_send, never SendMessage. A started session cannot \
+    start sessions.";
+
 /// What the server says of itself in `initialize`: when to use its tools, and which first. One sentence, the three
 /// tools' own descriptions saying the rest.
 const INSTRUCTIONS: &str = "CodeConnect runs this session. When your person asks you to contact, ask or tell \
@@ -423,7 +503,7 @@ mod tests {
     use std::path::Path;
 
     fn reply(line: &str, daemon: impl FnMut(&ClientFrame) -> Result<DaemonFrame>) -> Value {
-        answer(line, "01K1B3XQ8ZC0DE5FGH7JKMNPQR", true, daemon)
+        answer(line, "01K1B3XQ8ZC0DE5FGH7JKMNPQR", true, false, daemon)
             .expect("a request is answered")
             .reply
     }
@@ -440,8 +520,9 @@ mod tests {
         let copied = protocol::ipc::mail_server_args(
             "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
             Path::new("/tmp/ccd.sock"),
+            false,
         );
-        let (uid, socket) =
+        let (uid, socket, _) =
             parse(&copied[1..], Some("01K1B3XQ8ZC0DE5FGH7JKMNPZZ".to_string())).unwrap();
         assert_eq!(uid, "01K1B3XQ8ZC0DE5FGH7JKMNPZZ");
         assert_eq!(socket, Path::new("/tmp/ccd.sock"));
@@ -478,6 +559,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
             "u",
             true,
+            false,
             no_daemon
         )
         .is_none());
@@ -748,7 +830,7 @@ mod tests {
         );
         let header = |label: &str| {
             let call = r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"msg_read","arguments":{}}}"#;
-            let read = answer(call, "u", false, |_: &ClientFrame| {
+            let read = answer(call, "u", false, false, |_: &ClientFrame| {
                 Ok(DaemonFrame::AgentMessages {
                     offer: "o1".into(),
                     messages: vec![MailEnvelope {
@@ -780,7 +862,7 @@ mod tests {
             format!("Message m1 from {them} (cc-3@beta):")
         );
         assert!(
-            !tools().to_string().contains("cc-N"),
+            !tools(false).to_string().contains("cc-N"),
             "the descriptions promise no cc-N form"
         );
     }
@@ -810,7 +892,7 @@ mod tests {
                 more_pending: true,
             })
         };
-        let read = answer(call, "u", true, daemon).unwrap();
+        let read = answer(call, "u", true, false, daemon).unwrap();
         assert_eq!(read.offer.as_deref(), Some("o1"));
         assert_eq!(
             read.reply["result"]["content"][0]["text"],
@@ -834,7 +916,7 @@ mod tests {
         };
         // The mail switch off: the agent is told to show the message to the person,
         // and is not handed a call that answers it.
-        let shown = answer(call, "u", false, daemon).unwrap();
+        let shown = answer(call, "u", false, false, daemon).unwrap();
         let shown = shown.reply["result"]["content"][0]["text"]
             .as_str()
             .unwrap();
@@ -848,13 +930,13 @@ mod tests {
             "{shown}"
         );
 
-        let none = answer(call, "u", true, empty).unwrap();
+        let none = answer(call, "u", true, false, empty).unwrap();
         assert_eq!(
             none.reply["result"]["content"][0]["text"],
             "No new messages."
         );
         assert_eq!(none.offer.as_deref(), Some("o2"));
-        let down = answer(call, "u", true, no_daemon).unwrap();
+        let down = answer(call, "u", true, false, no_daemon).unwrap();
         assert_eq!(down.reply["result"]["isError"], true);
         assert_eq!(down.offer, None, "nothing to confirm");
     }
@@ -878,7 +960,7 @@ mod tests {
             }
         }
         let mut all = Vec::new();
-        descriptions(&tools(), &mut all);
+        descriptions(&tools(false), &mut all);
         for text in &all {
             assert!(!text.contains("cc-N@computer"), "{text}");
         }
@@ -895,16 +977,88 @@ mod tests {
 
     /// **Only the three CodeConnect Messages tools are offered or taken**: an old name is answered as no such tool,
     /// and a listing says "sessions", never "agents".
+    /// **With `--starts` the server offers sessions_start and says when to use it** (Release 3): the flag parses
+    /// bare; the handshake's instructions open with the note's paragraph, word for word and whole within the 512
+    /// characters Codex reads, then today's; the tool is listed and its call is one `start_sessions` frame whose
+    /// answer is what the agent reads. Without the flag the server is exactly as before: three tools, today's
+    /// instructions, and sessions_start is no tool.
+    #[test]
+    fn with_starts_the_server_offers_sessions_start_and_says_when() {
+        let args = protocol::ipc::mail_server_args("u", Path::new("/tmp/ccd.sock"), true);
+        let (_, _, starts) = parse(&args[1..], Some("u".into())).unwrap();
+        assert!(starts);
+        let paragraph = "CodeConnect runs this session. To hand a separate change to a new session that works on \
+            its own branch while you go on, call sessions_start (in Claude Code, mcp__codeconnect__sessions_start); \
+            the person approves each start. Keep your own subagents for lookups that change no files. A started \
+            session reports to you as a message: read it with msg_read, answer with msg_send, never SendMessage. A \
+            started session cannot start sessions.";
+        assert_eq!(instructions(true), format!("{paragraph} {INSTRUCTIONS}"));
+        assert!(
+            paragraph.len() <= 512,
+            "Codex reads the first 512 characters"
+        );
+        assert_eq!(instructions(false), INSTRUCTIONS);
+        let names = |starts: bool| -> Vec<String> {
+            tools(starts)
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(
+            names(true),
+            ["msg_sessions", "msg_send", "msg_read", "sessions_start"]
+        );
+        assert_eq!(names(false), ["msg_sessions", "msg_send", "msg_read"]);
+
+        let call = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"sessions_start","arguments":{"sessions":[{"title":"Devices pane","brief":"Build it."}]}}}"#;
+        let asked = RefCell::new(Vec::new());
+        let started = answer(call, "u", true, true, |frame: &ClientFrame| {
+            asked
+                .borrow_mut()
+                .push(serde_json::to_value(frame).unwrap());
+            Ok(DaemonFrame::SessionsStarted {
+                text: "Started Devices pane.".into(),
+                refused: false,
+            })
+        })
+        .unwrap()
+        .reply;
+        assert_eq!(
+            asked.into_inner(),
+            [json!({
+                "type": "start_sessions",
+                "from_uid": "u",
+                "sessions": [{"title": "Devices pane", "brief": "Build it."}],
+            })]
+        );
+        assert_eq!(
+            started["result"]["content"][0]["text"],
+            "Started Devices pane."
+        );
+        assert_eq!(started["result"]["isError"], false);
+        let without = answer(call, "u", true, false, |_: &ClientFrame| {
+            panic!("sessions_start reached the daemon without --starts")
+        })
+        .unwrap()
+        .reply;
+        assert_eq!(
+            without["result"]["content"][0]["text"],
+            "no such tool: sessions_start"
+        );
+    }
+
     #[test]
     fn only_the_messages_tools_are_offered_or_taken() {
-        let names: Vec<String> = tools()
+        let names: Vec<String> = tools(false)
             .as_array()
             .unwrap()
             .iter()
             .map(|tool| tool["name"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(names, ["msg_sessions", "msg_send", "msg_read"]);
-        let described = tools().to_string();
+        let described = tools(false).to_string();
         for old in ["list_agents", "send_message", "read_messages", "agents"] {
             assert!(!described.contains(old), "{old}");
         }

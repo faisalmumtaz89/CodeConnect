@@ -142,6 +142,12 @@ pub mod notice {
     /// branch deleted; minor 67, [`crate::ws::GitAction::Archive`]). The app draws "Archived · worktree and branch
     /// removed".
     pub const ARCHIVED: &str = "archived";
+    /// The person started sessions this run asked for (`{oid, approved_at, session_uids}`, minor 73): the commit they
+    /// branch from and the sessions started, in the card's order.
+    pub const SESSIONS_STARTED: &str = "sessions_started";
+    /// This run was started by another (`{main_uid, approved_at}`, minor 73): its first user message is that session's
+    /// brief, as the person approved it.
+    pub const STARTED_BY: &str = "started_by";
 }
 
 /// Item kinds, following the thread -> turn -> item model.

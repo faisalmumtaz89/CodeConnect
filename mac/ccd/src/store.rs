@@ -1799,19 +1799,26 @@ impl Store {
         Ok(())
     }
 
-    /// Keep the run `session_uid` as started by the session `main_uid`, on its own branch `branch`.
-    #[cfg(test)]
+    /// Keep the run `session_uid` as started by the session `main_uid`, on its own branch `branch`, titled `title`
+    /// as the person approved it: in place of a title its brief, its first message, gave it.
     pub fn keep_started_session(
         &self,
         session_uid: &str,
         main_uid: &str,
         branch: &str,
+        title: &str,
     ) -> Result<()> {
-        let conn = self.write();
-        conn.execute(
+        let mut conn = self.write();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO started_sessions(session_uid, main_uid, branch) VALUES(?1, ?2, ?3)",
             params![session_uid, main_uid, branch],
         )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO run_titles(session_uid, title) VALUES(?1, ?2)",
+            params![session_uid, title],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -10054,7 +10061,7 @@ mod tests {
             .unwrap();
 
         store
-            .keep_started_session(&dead.uid, "01K1B3XQ8ZC0DE5FGH7JKMNPQR", "cc/x")
+            .keep_started_session(&dead.uid, "01K1B3XQ8ZC0DE5FGH7JKMNPQR", "cc/x", "X")
             .unwrap();
 
         store.prune_exited_sessions(&[], false).unwrap();
