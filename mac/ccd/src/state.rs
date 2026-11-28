@@ -5413,20 +5413,13 @@ impl Daemon {
             let Ok(Some(row)) = self.db.get_session(uid.clone()).await else {
                 continue;
             };
-            let base = self.started_base(&row).await;
+            // Its own Archive refuses a branch with commits its starter's branch lacks.
             let timeout = Duration::from_millis(self.config.diff_timeout_ms);
-            let Ok(git) = crate::git::run_git(
-                &row.cwd,
-                self.config.git_bin.as_deref(),
-                base.as_ref(),
-                timeout,
-            )
-            .await
-            else {
-                continue;
-            };
-            let (Some(branch), Some(head_oid), Some(0)) = (git.branch, git.head_oid, git.ahead)
-            else {
+            let git_bin = self.config.git_bin.as_deref();
+            let (Some(branch), Some(head_oid)) = (
+                crate::git::branch(&row.cwd, git_bin, timeout).await,
+                crate::git::ref_oid(&row.cwd, git_bin, "HEAD", timeout).await,
+            ) else {
                 continue;
             };
             let archive = protocol::ws::GitAction::Archive { branch, head_oid };
