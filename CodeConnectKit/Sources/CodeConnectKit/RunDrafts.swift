@@ -42,6 +42,9 @@ public final class RunDrafts {
         if answers.keys.contains(where: { !waiting.contains($0) }) {
             answers = answers.filter { waiting.contains($0.key) }
         }
+        if starts.keys.contains(where: { !waiting.contains($0) }) {
+            starts = starts.filter { waiting.contains($0.key) }
+        }
     }
 }
 

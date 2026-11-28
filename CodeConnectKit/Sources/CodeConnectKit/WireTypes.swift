@@ -1475,7 +1475,8 @@ public struct AnswerOutcome: Codable, Sendable, Hashable {
     /// daemon files a card nobody answered, closed when its run ended or its turn
     /// was stopped: its `deny` is nobody's decision, so it is "Closed".
     public var decisionLabel: String {
-        resolvedBy == .timeout ? "Closed" : decision.label
+        if case .start = decision, let detail { return StartAskWords.nothingStarted(detail) }
+        return resolvedBy == .timeout ? "Closed" : decision.label
     }
 
     /// The device a paired answer came from, by its kind, or nil where the

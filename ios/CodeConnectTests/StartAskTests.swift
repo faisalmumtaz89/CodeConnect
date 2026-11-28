@@ -54,6 +54,8 @@ final class StartAskTests: XCTestCase {
             XCTAssertNotNil(AppModel.decisionMismatch(decision: .allow, agent: agent, isStartAsk: true))
             XCTAssertNotNil(AppModel.decisionMismatch(decision: .start(rows), agent: agent, answersApprovalsByHook: true))
         }
+        // Every other card keeps its own rules: a Deny on a Codex approval is still refused.
+        XCTAssertNotNil(AppModel.decisionMismatch(decision: .deny, agent: .codex))
     }
 
     /// An ask's edits are kept while it waits and dropped once it is answered or closed.

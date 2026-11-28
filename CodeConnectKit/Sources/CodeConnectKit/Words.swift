@@ -271,12 +271,20 @@ public enum CardWords {
 
 /// The ask to start sessions (Release 3, 49), as the Mac words it.
 public enum StartAskWords {
-    public static func heading(_ count: Int) -> String { "" }
-    public static func start(_ count: Int) -> String { "" }
-    public static let keep = ""
-    public static let sayInstead = ""
-    public static func trail(_ trail: StartAsk.Trail) -> String { "" }
-    public static func nothingStarted(_ reason: String) -> String { "" }
+    public static func heading(_ count: Int) -> String { "Start \(count) session\(count == 1 ? "" : "s")?" }
+    public static func start(_ count: Int) -> String { "Start \(count) Session\(count == 1 ? "" : "s")" }
+    public static let keep = "Keep in This Session"
+    public static let sayInstead = "Or say what to do instead…"
+    /// What Start does first.
+    public static func trail(_ trail: StartAsk.Trail) -> String {
+        switch trail {
+        case .commit(let files, let branch):
+            "Start commits \(files) changed file\(files == 1 ? "" : "s") on \(branch) first"
+        case .from(let branch): "Starts from \(branch)"
+        }
+    }
+    /// A closed ask whose commit git refused, in the trail's place: git's first line.
+    public static func nothingStarted(_ reason: String) -> String { "Nothing started · \(reason)" }
 }
 
 /// A question card's answers, as both apps word them.
