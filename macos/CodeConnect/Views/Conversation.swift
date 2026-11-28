@@ -14,6 +14,8 @@ import SwiftUI
 struct Conversation: View {
     let model: AppModel
     let key: String
+    @Environment(Machines.self) private var machines
+    @Environment(\.openSession) private var openSession
     @State private var tail = Tail()
     @State private var latest = Latest()
 
@@ -21,7 +23,8 @@ struct Conversation: View {
         let shown = model.shown(for: key)
         ConversationTable(
             model: model, key: key, items: TimelineBuilder.drawn(shown?.timeline ?? []),
-            drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest)
+            drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest, machines: machines,
+            openSession: openSession)
             .overlay {
                 if shown?.timeline.isEmpty ?? true { NothingRecorded(model: model, key: key) }
             }
