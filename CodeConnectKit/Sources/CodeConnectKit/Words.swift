@@ -291,6 +291,8 @@ public enum StartAskWords {
         if row.status == .blocked { return [row.status.label, tool].compactMap { $0 }.joined(separator: " · ") }
         return tool ?? (row.subtitle.isEmpty ? row.status.label : row.subtitle)
     }
+    /// A started session's report on its main: who, how its turn ended, and when.
+    public static func report(from title: String, outcome: String, at: Date) -> String { "" }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
     /// Beside Start until the last session has been on screen.

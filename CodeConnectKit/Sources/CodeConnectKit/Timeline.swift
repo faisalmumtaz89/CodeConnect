@@ -100,6 +100,17 @@ public struct NoticeItem: Sendable, Hashable {
     public var endsCommand = false
     /// The sessions a main's ask started (`sessions_started`), by uid, in ccd's order: the block under its row.
     public var started: [String] = []
+    /// A started session's report on its main (`report`): drawn as who, how it ended and when, over its words.
+    public var report: Report?
+
+    public struct Report: Sendable, Hashable {
+        public let fromUID: String
+        /// How its turn ended, in ccd's words: the list's own.
+        public let outcome: String
+        public let at: Date
+        /// Its words, whole: its last reply, "" when the turn wrote none.
+        public let text: String
+    }
 
     init(kind: NoticeKind, symbol: String, title: String, detail: String?, severity: NoticeSeverity) {
         self.kind = kind
