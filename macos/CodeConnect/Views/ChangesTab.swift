@@ -83,8 +83,6 @@ struct ChangesPanel: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if proposable {
                         PullRequestRow(row: row, model: model, ready: pullRequestWait(git) == nil, line: line)
-                    } else if let main, !committable, (git.ahead ?? 0) > 0 {
-                        MergedByRow(line: line, title: main.title)
                     } else if !offline, model.mergesPullRequests, let pr = git.pullRequest, pr.state == .open {
                         MergeRow(
                             row: row, model: model, pr: pr, conflicts: compared, quiet: commitWait(git) == nil,
@@ -96,6 +94,8 @@ struct ChangesPanel: View {
                         ArchiveRow(
                             row: row, model: model, branch: branch, headOID: head, quiet: commitWait(git) == nil,
                             line: line)
+                    } else if !offline, let main, !committable, (git.ahead ?? 0) > 0 {
+                        MergedByRow(line: line, title: main.title)
                     } else {
                         line
                         if committable { CommitRow(row: row, model: model, ready: commitWait(git) == nil) }
@@ -473,11 +473,8 @@ private struct MergedByRow: View {
     let title: String
 
     var body: some View {
-        // The state line keeps its own width (its note here is short: no commit note, three file names at most); the
-        // title takes the rest before it is cut.
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            line.fixedSize(horizontal: true, vertical: false)
-            Spacer(minLength: 0)
+            line
             HStack(spacing: 0) {
                 Text(verbatim: "“\(title)").lineLimit(1).truncationMode(.tail)
                 Text(verbatim: "” \(ChangesWords.mergesThisBranch)").fixedSize()
@@ -485,6 +482,10 @@ private struct MergedByRow: View {
             .font(Theme.ui(12))
             .foregroundStyle(Theme.text3)
             .padding(.trailing, 20)
+            // Up to 260 pt is the line's before the state line's, which cuts its own note: the title shows to its
+            // first few words in a side panel, and the state line keeps room for its count and when it was read.
+            .frame(maxWidth: 260, alignment: .trailing)
+            .layoutPriority(1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("“\(title)” \(ChangesWords.mergesThisBranch)")
             .accessibilityAddTraits(.isStaticText)
