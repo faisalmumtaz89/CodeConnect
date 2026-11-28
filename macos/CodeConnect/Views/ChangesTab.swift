@@ -661,7 +661,7 @@ private struct MergeRow: View {
                     .accessibilityLabel(ChangesWords.mergeMethods)
                     .accessibilityIdentifier("changes.merge.methods")
                 }
-                .opacity(ready ? 1 : 0.5)
+                .opacity(ready ? 1 : Theme.disabledOpacity)
                 .overlay(alignment: .topTrailing) {
                     if menuOpen {
                         menu(chosen: method)
@@ -714,7 +714,7 @@ private struct MergeRow: View {
                     Text(ChangesWords.mergeMethodOff(option)).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
                         .lineLimit(1)
                 }
-                .opacity(0.45)
+                .opacity(Theme.disabledOpacity)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("changes.merge.method.\(option.rawValue)")
             }

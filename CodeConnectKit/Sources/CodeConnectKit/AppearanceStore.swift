@@ -113,8 +113,12 @@ public final class AppearanceStore {
         }
     }
 
-    // Split observable outputs:
+    // Split observable outputs (stored so changes to unrelated fields of `preferences` do not trigger invalidations):
     public private(set) var activePalette: ResolvedPalette
+    public private(set) var activeIsDark: Bool
+    public private(set) var effectiveIncreasedContrast: Bool
+    public private(set) var preferredColorScheme: ColorScheme?
+    public private(set) var keepsAppAppearanceSystem: Bool
     public private(set) var activeTypography: TypographyPreferences
     public private(set) var metricsVersion: UInt64 = 0
 
@@ -132,11 +136,20 @@ public final class AppearanceStore {
         let loaded = initial ?? Self.load(from: defaults)
         self.preferences = loaded
         self.activeTypography = loaded.typography
-        self.activePalette = Self.resolve(
+        let resolved = Self.resolve(
             preferences: loaded,
             systemIsDark: systemIsDark,
             systemIncreasedContrast: systemIncreasedContrast
         )
+        self.activePalette = resolved
+        self.activeIsDark = resolved.isDark
+        self.effectiveIncreasedContrast = loaded.increaseContrast || systemIncreasedContrast
+        self.preferredColorScheme = Self.computeColorScheme(
+            mode: loaded.mode,
+            palette: resolved,
+            systemIsDark: systemIsDark
+        )
+        self.keepsAppAppearanceSystem = loaded.mode == .system
     }
 
     /// Configures persistence once at launch (after `RenderWindow.isolateTestLaunch()`).
@@ -173,19 +186,13 @@ public final class AppearanceStore {
         }
     }
 
-    /// The actual polarity rendered on screen (never mismatches a single-polarity custom theme).
-    public var resolvedPolarity: ThemePolarity { activePalette.polarity }
-
-    /// Effective high-contrast state (either user toggle or macOS Accessibility).
-    public var effectiveIncreasedContrast: Bool {
-        preferences.increaseContrast || systemIncreasedContrast
-    }
-
-    /// The active theme for `polarity` (falling back safely to Default if missing).
+    /// The active theme for `polarity` (falling back safely to Default if missing or polarity-incompatible).
     public func activeTheme(for polarity: ThemePolarity) -> AppTheme {
         let wantedID = polarity == .dark ? preferences.darkThemeID : preferences.lightThemeID
-        if let found = theme(id: wantedID), found.hasPalette(for: polarity) || !found.supportsBoth {
-            return found
+        if let found = theme(id: wantedID) {
+            if found.hasPalette(for: polarity) || !preferences.separateLightDark {
+                return found
+            }
         }
         return .defaultTheme
     }
@@ -205,19 +212,6 @@ public final class AppearanceStore {
             || preferences.increaseContrast
     }
 
-    /// SwiftUI `.preferredColorScheme(_:)` value: `nil` only when `.system` renders an adaptive polarity matching macOS.
-    public var preferredColorScheme: ColorScheme? {
-        if preferences.mode == .system, activePalette.polarity == (systemIsDark ? .dark : .light) {
-            return nil
-        }
-        return activePalette.isDark ? .dark : .light
-    }
-
-    /// Whether `NSApp.appearance` should stay `nil` (keeps AppKit KVO observing live macOS appearance changes).
-    public var keepsAppAppearanceSystem: Bool {
-        preferences.mode == .system
-    }
-
     // MARK: Mutations
 
     public func setMode(_ mode: AppearanceMode) {
@@ -231,11 +225,16 @@ public final class AppearanceStore {
         guard preferences.separateLightDark != enabled else { return }
         preferences.separateLightDark = enabled
         if !enabled {
-            // Re-link both slots to the current active theme if it supports both polarities.
             let current = activeTheme
             if current.supportsBoth {
                 preferences.darkThemeID = current.id
                 preferences.lightThemeID = current.id
+            } else if current.primaryPolarity == .dark {
+                preferences.darkThemeID = current.id
+                preferences.lightThemeID = AppTheme.defaultID
+            } else {
+                preferences.lightThemeID = current.id
+                preferences.darkThemeID = AppTheme.defaultID
             }
         }
         recomputePalette()
@@ -243,11 +242,13 @@ public final class AppearanceStore {
     }
 
     /// Selects `id` for `targetSlot` (or the current polarity if `nil`).
-    /// Guarantees zero dead clicks when selecting a single-polarity custom theme.
+    /// Guarantees zero dead clicks when selecting a single-polarity custom theme, and never assigns a
+    /// single-polarity theme to an incompatible slot when `separateLightDark` is active.
     public func selectTheme(id: String, forSlot targetSlot: ThemePolarity? = nil) {
         guard let chosen = theme(id: id) else { return }
 
         if let slot = targetSlot, preferences.mode == .system, preferences.separateLightDark {
+            guard chosen.hasPalette(for: slot) else { return }
             if slot == .dark {
                 preferences.darkThemeID = chosen.id
             } else {
@@ -282,10 +283,12 @@ public final class AppearanceStore {
             case .light where polarity == .dark:
                 preferences.mode = .dark
             case .system:
-                preferences.separateLightDark = true
-                // If macOS is currently the opposite polarity, switch mode so the chosen theme appears immediately.
+                // If macOS is currently the opposite polarity, switch mode so the chosen theme appears immediately
+                // without silently mutating `separateLightDark`.
                 if (systemIsDark ? ThemePolarity.dark : .light) != polarity {
                     preferences.mode = polarity == .dark ? .dark : .light
+                } else {
+                    preferences.separateLightDark = true
                 }
             default:
                 break
@@ -338,8 +341,9 @@ public final class AppearanceStore {
     }
 
     /// Saves a new or edited custom theme, rejecting built-in ID collisions and empty palettes.
+    /// Clears any orphaned slot reference if a previously dual-polarity theme had one variant removed.
     @discardableResult
-    public func saveCustomTheme(_ incoming: AppTheme, select: Bool = true) -> AppTheme? {
+    public func saveCustomTheme(_ incoming: AppTheme, select: Bool = true, forSlot targetSlot: ThemePolarity? = nil) -> AppTheme? {
         guard incoming.light != nil || incoming.dark != nil else { return nil }
         var theme = incoming
         if theme.id.isEmpty || AppTheme.builtInIDs.contains(theme.id) {
@@ -350,13 +354,20 @@ public final class AppearanceStore {
 
         if let index = preferences.customThemes.firstIndex(where: { $0.id == theme.id }) {
             preferences.customThemes[index] = theme
+            if theme.dark == nil && preferences.darkThemeID == theme.id {
+                preferences.darkThemeID = AppTheme.defaultID
+            }
+            if theme.light == nil && preferences.lightThemeID == theme.id {
+                preferences.lightThemeID = AppTheme.defaultID
+            }
         } else {
             guard preferences.customThemes.count < AppearancePreferences.maxCustomThemes else { return nil }
             preferences.customThemes.append(theme)
         }
 
         if select {
-            selectTheme(id: theme.id)
+            let effectiveSlot = targetSlot.flatMap { theme.hasPalette(for: $0) ? $0 : nil }
+            selectTheme(id: theme.id, forSlot: effectiveSlot)
         } else {
             recomputePalette()
             persist()
@@ -382,8 +393,8 @@ public final class AppearanceStore {
         let copy = AppTheme(
             id: UUID().uuidString,
             name: baseName,
-            light: source.light,
-            dark: source.dark
+            light: source.light?.strippingDerivedMicroTokens(),
+            dark: source.dark?.strippingDerivedMicroTokens()
         )
         preferences.customThemes.append(copy)
         persist()
@@ -419,10 +430,16 @@ public final class AppearanceStore {
 
     private func uniqueCopyName(basedOn name: String) -> String {
         let existing = Set(allThemes.map(\.name))
-        let first = AppTheme.sanitizedName("\(name) Copy")
+        func withSuffix(_ suffix: String) -> String {
+            let maxPrefix = max(1, AppTheme.maxNameLength - suffix.count)
+            let trimmed = String(AppTheme.sanitizedName(name).prefix(maxPrefix))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return AppTheme.sanitizedName("\(trimmed.isEmpty ? "Custom Theme" : trimmed)\(suffix)")
+        }
+        let first = withSuffix(" Copy")
         if !existing.contains(first) { return first }
         for n in 2...99 {
-            let candidate = AppTheme.sanitizedName("\(name) Copy \(n)")
+            let candidate = withSuffix(" Copy \(n)")
             if !existing.contains(candidate) { return candidate }
         }
         return first
@@ -443,6 +460,36 @@ public final class AppearanceStore {
         if next != activePalette {
             activePalette = next
         }
+        if activeIsDark != next.isDark {
+            activeIsDark = next.isDark
+        }
+        let nextContrast = preferences.increaseContrast || systemIncreasedContrast
+        if effectiveIncreasedContrast != nextContrast {
+            effectiveIncreasedContrast = nextContrast
+        }
+        let nextScheme = Self.computeColorScheme(
+            mode: preferences.mode,
+            palette: next,
+            systemIsDark: systemIsDark
+        )
+        if preferredColorScheme != nextScheme {
+            preferredColorScheme = nextScheme
+        }
+        let nextKeepsSystem = preferences.mode == .system
+        if keepsAppAppearanceSystem != nextKeepsSystem {
+            keepsAppAppearanceSystem = nextKeepsSystem
+        }
+    }
+
+    private static func computeColorScheme(
+        mode: AppearanceMode,
+        palette: ResolvedPalette,
+        systemIsDark: Bool
+    ) -> ColorScheme? {
+        if mode == .system, palette.polarity == (systemIsDark ? .dark : .light) {
+            return nil
+        }
+        return palette.isDark ? .dark : .light
     }
 
     private static func resolve(

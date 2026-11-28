@@ -24,7 +24,8 @@ struct Conversation: View {
         ConversationTable(
             model: model, key: key, items: TimelineBuilder.drawn(shown?.timeline ?? []),
             drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest,
-            metricsVersion: store.metricsVersion, agentsShown: agentsShown, isDark: store.activePalette.isDark)
+            metricsVersion: store.metricsVersion, agentsShown: agentsShown,
+            isDark: store.activeIsDark, increasedContrast: store.effectiveIncreasedContrast)
             .overlay {
                 if shown?.timeline.isEmpty ?? true { NothingRecorded(model: model, key: key) }
             }

@@ -272,4 +272,102 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertEqual(reloaded.preferences.mode, .light)
         XCTAssertEqual(reloaded.preferences.lightThemeID, "moss")
     }
+
+    // MARK: - Phase VIII Adversarial Regression Tests
+
+    func testContrastChecksCoverRaisedSecondaryAndMutedTextAndSurfaceFixConverges() {
+        var dark = ThemePalette.defaultDark
+        dark.raised = dark.text // 1.0:1 unreadable bubble
+        dark.text2 = dark.window // 1.0:1 unreadable secondary
+        dark.text3 = dark.window // 1.0:1 unreadable muted
+
+        let failing = dark.contrastChecks(isDark: true).filter { !$0.passesAA }
+        let roles = Set(failing.map { "\($0.foregroundRole)->\($0.backgroundRole)" })
+        XCTAssertTrue(roles.contains("Primary text->Elevated surface"))
+        XCTAssertTrue(roles.contains("Secondary text->Background"))
+        XCTAssertTrue(roles.contains("Muted text->Background"))
+
+        // Surface adjustment moves the surface toward dark pole while keeping text intact.
+        let fixedSidebar = ThemeColor(0xD8D8DC).adjustedSurfaceForContrast(against: dark.text, minRatio: 4.6, preferDark: true)
+        XCTAssertGreaterThanOrEqual(dark.text.contrastRatio(against: fixedSidebar), 4.5)
+        XCTAssertLessThan(fixedSidebar.relativeLuminance, 0.25)
+
+        let fixedLightSurface = ThemeColor(0x18181B).adjustedSurfaceForContrast(against: ThemePalette.defaultLight.text, minRatio: 4.6, preferDark: false)
+        XCTAssertGreaterThanOrEqual(ThemePalette.defaultLight.text.contrastRatio(against: fixedLightSurface), 4.5)
+        XCTAssertGreaterThan(fixedLightSurface.relativeLuminance, 0.20)
+    }
+
+    func testDuplicatedCustomThemeStripsHiddenMicroTokens() {
+        let custom = AppTheme.nordic.duplicatedAsCustom(preferredPolarity: .dark, dualPolarity: true, name: "My Nordic")
+        XCTAssertNil(custom.dark?.pane)
+        XCTAssertNil(custom.dark?.link)
+        XCTAssertNil(custom.dark?.diffAddBg)
+        XCTAssertNil(custom.dark?.inputTop)
+        XCTAssertNil(custom.dark?.numericStops)
+        XCTAssertNil(custom.light?.pane)
+        XCTAssertNil(custom.light?.numericStops)
+        // Core colors preserved
+        XCTAssertEqual(custom.dark?.window, ThemePalette.nordicDark.window)
+        XCTAssertEqual(custom.light?.accent, ThemePalette.nordicLight.accent)
+    }
+
+    func testSystemSeparateSlotsGuardSinglePolarityAndSaveSlotRouting() {
+        let store = AppearanceStore(defaults: nil, systemIsDark: true)
+        store.setMode(.system)
+        store.setSeparateLightDark(true)
+        store.selectTheme(id: "nordic", forSlot: .dark)
+        store.selectTheme(id: "paper", forSlot: .light)
+
+        // Single-polarity dark theme cannot be assigned into the Light slot
+        let darkOnly = AppTheme(id: "dark-only", name: "Dusk", light: nil, dark: .midnightDark)
+        store.saveCustomTheme(darkOnly, select: false)
+        store.selectTheme(id: "dark-only", forSlot: .light)
+        XCTAssertEqual(store.preferences.lightThemeID, "paper")
+
+        // Saving a Light custom theme into the Light slot while macOS is Dark preserves System mode & dark slot
+        let lightCustom = AppTheme(id: "light-custom", name: "Warm Light", light: .paperLight, dark: nil)
+        store.saveCustomTheme(lightCustom, select: true, forSlot: .light)
+        XCTAssertEqual(store.preferences.mode, .system)
+        XCTAssertEqual(store.preferences.darkThemeID, "nordic")
+        XCTAssertEqual(store.preferences.lightThemeID, "light-custom")
+
+        // Removing a variant from an active dual-polarity custom theme resets the orphaned slot to Default
+        let dual = AppTheme(id: "dual-custom", name: "Dual", light: .mossLight, dark: .mossDark)
+        store.saveCustomTheme(dual, select: false)
+        store.selectTheme(id: "dual-custom", forSlot: .dark)
+        store.selectTheme(id: "dual-custom", forSlot: .light)
+        let darkOnlyEdited = AppTheme(id: "dual-custom", name: "Dual", light: nil, dark: .mossDark)
+        store.saveCustomTheme(darkOnlyEdited, select: true, forSlot: .dark)
+        XCTAssertEqual(store.preferences.darkThemeID, "dual-custom")
+        XCTAssertEqual(store.preferences.lightThemeID, AppTheme.defaultID)
+
+        // Disabling separateLightDark leaves zero hidden divergence
+        store.setSeparateLightDark(false)
+        XCTAssertEqual(store.preferences.darkThemeID, "dual-custom")
+        XCTAssertEqual(store.preferences.lightThemeID, AppTheme.defaultID)
+    }
+
+    func testUniqueCopyNameHandlesMaxLengthNamesAndStepSync() {
+        let store = AppearanceStore(defaults: nil, systemIsDark: true)
+        let longName = String(repeating: "A", count: AppTheme.maxNameLength)
+        let base = AppTheme(id: "long-1", name: longName, light: nil, dark: .defaultDark)
+        store.saveCustomTheme(base, select: false)
+        let copy1 = store.duplicateTheme(id: "long-1")
+        let copy2 = store.duplicateTheme(id: "long-1")
+        XCTAssertNotNil(copy1)
+        XCTAssertNotNil(copy2)
+        XCTAssertNotEqual(copy1?.name, copy2?.name)
+        XCTAssertLessThanOrEqual(copy1?.name.count ?? 999, AppTheme.maxNameLength)
+        XCTAssertLessThanOrEqual(copy2?.name.count ?? 999, AppTheme.maxNameLength)
+
+        // Stepping larger past readingSize cap does not skew codeSize
+        var typo = TypographyPreferences.default
+        for _ in 0..<6 { typo.stepLarger() }
+        let atMaxCode = typo.codeSize
+        XCTAssertEqual(typo.readingSize, 16.5)
+        XCTAssertEqual(atMaxCode, 14.0)
+        for _ in 0..<2 { typo.stepSmaller() }
+        XCTAssertEqual(typo.readingSize, 13.5)
+        XCTAssertEqual(typo.codeSize, 12.0)
+    }
 }

@@ -186,11 +186,13 @@ struct MainWindow: View {
             WindowChrome(
                 background: Theme.palette.windowColor,
                 forcedAppearance: AppearanceStore.shared.keepsAppAppearanceSystem
-                    && AppearanceStore.shared.activePalette.polarity != (AppearanceStore.shared.systemIsDark ? .dark : .light)
+                    && (AppearanceStore.shared.activeIsDark != AppearanceStore.shared.systemIsDark || AppearanceStore.shared.effectiveIncreasedContrast)
                     ? Theme.appearanceName(
-                        isDark: Theme.palette.isDark,
+                        isDark: AppearanceStore.shared.activeIsDark,
                         increasedContrast: AppearanceStore.shared.effectiveIncreasedContrast)
-                    : nil
+                    : (AppearanceStore.shared.effectiveIncreasedContrast
+                        ? Theme.appearanceName(isDark: AppearanceStore.shared.activeIsDark, increasedContrast: true)
+                        : nil)
             )
         )
         .rowMenuHost(rowMenu)
@@ -207,6 +209,10 @@ struct MainWindow: View {
                 return
             }
             adding = nil
+            if settings == .appearance && appearanceEditorActive {
+                pendingSettingsNavigation = .close
+                return
+            }
             settings = nil
             opened = nil
             startDraft.requestKeyboard()

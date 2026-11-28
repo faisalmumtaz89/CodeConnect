@@ -226,8 +226,8 @@ final class ShellView: TerminalView {
     }
 
     /// Updates terminal colors, 16-color ANSI palette, layer background, and font cleanly.
-    /// Strictly guards `font` assignment because SwiftTerm's `font` setter runs `terminal.softReset()`
-    /// and `selectNone()`, which would disrupt running TUI programs on color-only theme switches.
+    /// Strictly guards `font` assignment because SwiftTerm's `font` setter runs `resetFont()`
+    /// and `selectNone()`, which would trigger a PTY resize and clear selection on color-only switches.
     func applyAppearance(palette: ResolvedPalette, font nextFont: NSFont) {
         let key = TerminalPaletteKey(
             isDark: palette.isDark,
@@ -239,7 +239,7 @@ final class ShellView: TerminalView {
             appliedPaletteKey = key
             let bg = Theme.nsColor(palette.terminalColor)
             let fg = Theme.nsColor(palette.terminalTextColor)
-            appearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
+            appearance = NSAppearance(named: Theme.appearanceName(isDark: palette.isDark, increasedContrast: palette.increasedContrast))
             nativeBackgroundColor = bg
             nativeForegroundColor = fg
             caretColor = fg
@@ -253,7 +253,6 @@ final class ShellView: TerminalView {
                 )
             }
             installColors(ansiColors)
-            needsDisplay = true
         }
         if appliedFont != nextFont {
             appliedFont = nextFont
@@ -339,10 +338,11 @@ private struct ShellHost: NSViewRepresentable {
     }
 
     func updateNSView(_ container: NSView, context: Context) {
-        container.layer?.backgroundColor = Theme.nsColor(palette.terminalColor).cgColor
         if context.coordinator.session != session {
+            container.layer?.backgroundColor = Theme.nsColor(palette.terminalColor).cgColor
             mount(in: container, context: context)
         } else if agentsShown, let view = container.subviews.first as? ShellView {
+            container.layer?.backgroundColor = Theme.nsColor(palette.terminalColor).cgColor
             view.applyAppearance(palette: palette, font: font)
         }
     }

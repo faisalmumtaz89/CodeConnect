@@ -157,7 +157,8 @@ private struct TableBlock: View {
             PanningTable(
                 content: grid(sized: false).fixedSize(),
                 metricsVersion: AppearanceStore.shared.metricsVersion,
-                isDark: Theme.palette.isDark
+                isDark: AppearanceStore.shared.activeIsDark,
+                increasedContrast: AppearanceStore.shared.effectiveIncreasedContrast
             )
         }
         .accessibilityElement(children: .contain)
@@ -272,10 +273,11 @@ private struct PanningTable<Content: View>: NSViewRepresentable {
     let content: Content
     let metricsVersion: UInt64
     let isDark: Bool
+    let increasedContrast: Bool
 
     final class Coordinator {
         var lastMetricsVersion: UInt64 = .max
-        var lastIsDark: Bool?
+        var lastAppearance: (isDark: Bool, increasedContrast: Bool)?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -289,19 +291,21 @@ private struct PanningTable<Content: View>: NSViewRepresentable {
         scroll.verticalScrollElasticity = .none
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
-        scroll.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        scroll.appearance = NSAppearance(named: Theme.appearanceName(isDark: isDark, increasedContrast: increasedContrast))
         let host = NSHostingView(rootView: ThemeRoot(content: content))
         host.setFrameSize(host.fittingSize)
         scroll.documentView = host
         context.coordinator.lastMetricsVersion = metricsVersion
-        context.coordinator.lastIsDark = isDark
+        context.coordinator.lastAppearance = (isDark, increasedContrast)
         return scroll
     }
 
     func updateNSView(_ scroll: WheelPassingScrollView, context: Context) {
-        if context.coordinator.lastIsDark != isDark {
-            context.coordinator.lastIsDark = isDark
-            scroll.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        if context.coordinator.lastAppearance?.isDark != isDark
+            || context.coordinator.lastAppearance?.increasedContrast != increasedContrast
+        {
+            context.coordinator.lastAppearance = (isDark, increasedContrast)
+            scroll.appearance = NSAppearance(named: Theme.appearanceName(isDark: isDark, increasedContrast: increasedContrast))
         }
         guard let host = scroll.documentView as? NSHostingView<ThemeRoot<Content>> else { return }
         host.rootView = ThemeRoot(content: content)

@@ -72,7 +72,6 @@ struct CodeConnectApp: App {
                 .environment(setup)
                 .environment(AppearanceStore.shared)
                 .preferredColorScheme(AppearanceStore.shared.preferredColorScheme)
-                .tint(Theme.accent)
                 .environment(\.updates, updates)
                 // Pin to Top and Hide Project outlast the launch; a render's do not.
                 .onChange(of: layout.pinned) { keepLayout() }
@@ -173,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         withObservationTracking {
             let store = AppearanceStore.shared
             _ = store.keepsAppAppearanceSystem
-            _ = store.activePalette.isDark
+            _ = store.activeIsDark
             _ = store.effectiveIncreasedContrast
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -188,9 +187,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let store = AppearanceStore.shared
         let target: NSAppearance.Name? = store.keepsAppAppearanceSystem
             ? nil
-            : Theme.appearanceName(isDark: store.activePalette.isDark, increasedContrast: store.effectiveIncreasedContrast)
+            : Theme.appearanceName(isDark: store.activeIsDark, increasedContrast: store.effectiveIncreasedContrast)
 
-        guard lastAppliedAppAppearance == nil || lastAppliedAppAppearance != .some(target) else { return }
+        guard lastAppliedAppAppearance != .some(target) else { return }
         lastAppliedAppAppearance = .some(target)
         NSApp.appearance = target.flatMap(NSAppearance.init(named:))
 

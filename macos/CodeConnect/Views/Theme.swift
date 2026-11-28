@@ -21,13 +21,11 @@ enum Theme {
     static var sheet: Color { palette.sheet }
     static var code: Color { palette.code }
     static var terminal: Color { palette.terminal }
-    static var terminalText: Color { palette.terminalText }
     static var codeGround: Color { palette.codeGround }
     static var boxFill: Color { palette.boxFill }
 
     // MARK: Chrome, Borders & Interaction States
     static var hairline: Color { palette.hairline }
-    static var borderStrong: Color { palette.borderStrong }
     static var cardBorder: Color { palette.cardBorder }
     static var menuBorder: Color { palette.menuBorder }
     static var buttonFill: Color { palette.buttonFill }
@@ -45,7 +43,6 @@ enum Theme {
     static var text2: Color { palette.text2 }
     static var text3: Color { palette.text3 }
     static var accent: Color { palette.accent }
-    static var onAccent: Color { palette.onAccent }
     static var prominentFill: Color { palette.prominentFill }
     static var onProminent: Color { palette.onProminent }
     static var submitFill: Color { palette.submitFill }
@@ -176,12 +173,26 @@ enum Theme {
         monoFontCache.removeAll(keepingCapacity: true)
     }
 
+    /// Seeds the main-actor font validation cache from off-thread `MonospaceFonts` discovery results,
+    /// avoiding synchronous main-thread CoreText matching when rendering the Code font picker menu.
+    static func registerDiscoveredMonoFonts(_ entries: [MonospaceFonts.Entry]) {
+        for entry in entries {
+            if case .custom(let family) = entry.font, let psName = entry.postScriptName {
+                if verifiedMonoNameCache.count >= 64 { verifiedMonoNameCache.removeAll(keepingCapacity: true) }
+                verifiedMonoNameCache[family] = psName
+            }
+        }
+    }
+
     /// Resolves either a PostScript name or family name to an upright Regular monospace PostScript name.
-    /// Returns `nil` when uninstalled so SwiftUI never silently falls back to proportional Helvetica/SF Pro.
+    /// Rejects proportional faces even when matched by exact PostScript name, and returns `nil` when
+    /// uninstalled so SwiftUI never silently falls back to Helvetica/SF Pro.
     private static func resolvedCustomMonoPostScriptName(_ name: String) -> String? {
         if let cached = verifiedMonoNameCache[name] { return cached }
         let resolved: String? = {
-            if let exact = NSFont(name: name, size: 12) {
+            if let exact = NSFont(name: name, size: 12),
+               CTFontGetSymbolicTraits(exact as CTFont).contains(.traitMonoSpace)
+            {
                 return exact.fontName
             }
             let desc = NSFontDescriptor(fontAttributes: [.family: name])
@@ -189,7 +200,10 @@ enum Theme {
             let upright = matches.filter { descriptor in
                 let traits = CTFontDescriptorCopyAttribute(descriptor, kCTFontTraitsAttribute) as? [CFString: Any]
                 let sym = CTFontSymbolicTraits(rawValue: (traits?[kCTFontSymbolicTrait] as? UInt32) ?? 0)
-                return !sym.contains(.traitItalic) && !sym.contains(.traitColorGlyphs) && !sym.contains(.traitVertical)
+                return sym.contains(.traitMonoSpace)
+                    && !sym.contains(.traitItalic)
+                    && !sym.contains(.traitColorGlyphs)
+                    && !sym.contains(.traitVertical)
             }
             let best = upright.min { lhs, rhs in
                 func weightScore(_ d: CTFontDescriptor) -> Double {
@@ -200,6 +214,7 @@ enum Theme {
             }
             return best.flatMap { CTFontDescriptorCopyAttribute($0, kCTFontNameAttribute) as? String }
         }()
+        if verifiedMonoNameCache.count >= 64 { verifiedMonoNameCache.removeAll(keepingCapacity: true) }
         verifiedMonoNameCache[name] = resolved
         return resolved
     }
@@ -234,6 +249,7 @@ final class MonospaceFonts {
 
     private(set) var entries: [Entry] = MonospaceFonts.builtInEntries
     private(set) var loaded = false
+    @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var loading = false
     @ObservationIgnored private var observer: NSObjectProtocol?
 
@@ -249,9 +265,11 @@ final class MonospaceFonts {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                guard let self else { return }
                 Theme.clearFontValidationCache()
-                self?.loaded = false
-                self?.loadIfNeeded()
+                self.generation &+= 1
+                self.loaded = false
+                self.loadIfNeeded()
             }
         }
     }
@@ -259,12 +277,18 @@ final class MonospaceFonts {
     func loadIfNeeded() {
         guard !loaded, !loading else { return }
         loading = true
+        let expectedGen = generation
         Task.detached(priority: .userInitiated) {
             let discovered = Self.discoverInstalledMonospaceFamilies()
             await MainActor.run {
+                self.loading = false
+                guard self.generation == expectedGen else {
+                    self.loadIfNeeded()
+                    return
+                }
+                Theme.registerDiscoveredMonoFonts(discovered)
                 self.entries = Self.builtInEntries + discovered
                 self.loaded = true
-                self.loading = false
             }
         }
     }
@@ -328,14 +352,6 @@ final class MonospaceFonts {
         let widths = advances.map(\.width)
         guard let minW = widths.min(), let maxW = widths.max(), minW > 2 else { return false }
         return (maxW - minW) <= 0.5
-    }
-}
-
-extension Color {
-    init(themeHex hex: UInt32) {
-        self.init(
-            .sRGB, red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
-            blue: Double(hex & 0xFF) / 255)
     }
 }
 
@@ -421,7 +437,7 @@ struct WindowChrome: NSViewRepresentable {
                 appliedHex = background.hex
                 window.backgroundColor = Theme.nsColor(background)
             }
-            if appliedAppearance == nil || appliedAppearance != .some(forcedAppearance) {
+            if appliedAppearance != .some(forcedAppearance) {
                 appliedAppearance = .some(forcedAppearance)
                 window.appearance = forcedAppearance.flatMap(NSAppearance.init(named:))
             }

@@ -201,6 +201,39 @@ public struct ThemeColor: Hashable, Sendable, Codable {
         return (finalFG, finalBG)
     }
 
+    /// Adjusts `self` (a surface background) toward its polarity pole until `foreground` clears `minRatio`
+    /// against it, keeping `foreground` completely unchanged.
+    public func adjustedSurfaceForContrast(
+        against foreground: ThemeColor, minRatio: Double = 4.6, preferDark: Bool
+    ) -> ThemeColor {
+        if foreground.contrastRatio(against: self) >= minRatio { return self }
+        let primaryPole = ThemeColor(preferDark ? 0x000000 : 0xFFFFFF)
+        let secondaryPole = ThemeColor(preferDark ? 0xFFFFFF : 0x000000)
+
+        func search(toward pole: ThemeColor) -> ThemeColor {
+            var lo = 0.0
+            var hi = 1.0
+            for _ in 0..<18 {
+                let mid = (lo + hi) * 0.5
+                if foreground.contrastRatio(against: mixed(with: pole, amount: mid)) >= minRatio {
+                    hi = mid
+                } else {
+                    lo = mid
+                }
+            }
+            return mixed(with: pole, amount: hi)
+        }
+
+        if foreground.contrastRatio(against: primaryPole) >= minRatio {
+            return search(toward: primaryPole)
+        }
+        if foreground.contrastRatio(against: secondaryPole) >= minRatio {
+            return search(toward: secondaryPole)
+        }
+        return foreground.contrastRatio(against: primaryPole) >= foreground.contrastRatio(against: secondaryPole)
+            ? primaryPole : secondaryPole
+    }
+
     public init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         guard let parsed = ThemeColor(hexString: raw) else {
@@ -322,16 +355,14 @@ public struct TypographyPreferences: Codable, Hashable, Sendable {
     public var isDefault: Bool { self == .default }
 
     public mutating func stepLarger() {
-        if let next = Self.readingSizeSteps.first(where: { $0 > readingSize + 0.01 }) {
-            readingSize = next
-        }
+        guard let next = Self.readingSizeSteps.first(where: { $0 > readingSize + 0.01 }) else { return }
+        readingSize = next
         codeSize = Self.clamp(codeSize + 1.0, to: Self.codeSizeRange, fallback: Self.defaultCodeSize)
     }
 
     public mutating func stepSmaller() {
-        if let prev = Self.readingSizeSteps.last(where: { $0 < readingSize - 0.01 }) {
-            readingSize = prev
-        }
+        guard let prev = Self.readingSizeSteps.last(where: { $0 < readingSize - 0.01 }) else { return }
+        readingSize = prev
         codeSize = Self.clamp(codeSize - 1.0, to: Self.codeSizeRange, fallback: Self.defaultCodeSize)
     }
 
@@ -556,9 +587,24 @@ public struct ThemePalette: Codable, Hashable, Sendable {
         public var isCritical: Bool { ratio < 3.0 }
     }
 
+    /// Returns a copy with uneditable hidden micro-tokens cleared to `nil` so they derive
+    /// dynamically from the user's edited core colors in custom themes.
+    public func strippingDerivedMicroTokens() -> ThemePalette {
+        ThemePalette(
+            window: window, sidebar: sidebar, text: text, accent: accent,
+            code: code, amber: amber, green: green, red: red,
+            raised: raised, sheet: sheet, text2: text2, text3: text3,
+            terminal: terminal, terminalText: terminalText, onAccent: onAccent
+        )
+    }
+
     public func contrastChecks(isDark: Bool) -> [ContrastCheck] {
-        let resolved = ResolvedPalette(palette: self, polarity: isDark ? .dark : .light)
-        return [
+        contrastChecks(resolved: ResolvedPalette(palette: self, polarity: isDark ? .dark : .light))
+    }
+
+    /// Evaluates WCAG AA contrast checks against an already-resolved palette (avoids redundant `ResolvedPalette` construction).
+    public func contrastChecks(resolved: ResolvedPalette) -> [ContrastCheck] {
+        [
             ContrastCheck(
                 foregroundRole: "Primary text", backgroundRole: "Background",
                 ratio: resolved.textColor.contrastRatio(against: resolved.windowColor), required: 4.5),
@@ -566,11 +612,20 @@ public struct ThemePalette: Codable, Hashable, Sendable {
                 foregroundRole: "Primary text", backgroundRole: "Sidebar",
                 ratio: resolved.textColor.contrastRatio(against: resolved.sidebarColor), required: 4.5),
             ContrastCheck(
+                foregroundRole: "Primary text", backgroundRole: "Elevated surface",
+                ratio: resolved.textColor.contrastRatio(against: resolved.raisedColor), required: 4.5),
+            ContrastCheck(
                 foregroundRole: "Primary text", backgroundRole: "Sheet",
                 ratio: resolved.textColor.contrastRatio(against: resolved.sheetColor), required: 4.5),
             ContrastCheck(
                 foregroundRole: "Primary text", backgroundRole: "Code",
                 ratio: resolved.textColor.contrastRatio(against: resolved.codeColor), required: 4.5),
+            ContrastCheck(
+                foregroundRole: "Secondary text", backgroundRole: "Background",
+                ratio: resolved.text2Color.contrastRatio(against: resolved.windowColor), required: 4.5),
+            ContrastCheck(
+                foregroundRole: "Muted text", backgroundRole: "Background",
+                ratio: resolved.text3Color.contrastRatio(against: resolved.windowColor), required: 4.5),
             ContrastCheck(
                 foregroundRole: "Terminal text", backgroundRole: "Terminal",
                 ratio: resolved.terminalTextColor.contrastRatio(against: resolved.terminalColor), required: 4.5),
@@ -614,10 +669,10 @@ extension ThemePalette {
     public static let defaultLight = ThemePalette(
         window: ThemeColor(0xF8F8FA), sidebar: ThemeColor(0xF0F0F4),
         text: ThemeColor(0x18181B), accent: ThemeColor(0x18181B),
-        code: ThemeColor(0xF2F2F6), amber: ThemeColor(0x945604),
+        code: ThemeColor(0xF2F2F6), amber: ThemeColor(0x8C5003),
         green: ThemeColor(0x116E42), red: ThemeColor(0xB8252E),
         raised: ThemeColor(0xEFEFF4), sheet: ThemeColor(0xFFFFFF),
-        text2: ThemeColor(0x4A4A53), text3: ThemeColor(0x686873),
+        text2: ThemeColor(0x46464F), text3: ThemeColor(0x5E5E68),
         terminal: ThemeColor(0xEBEBF0), terminalText: ThemeColor(0x232329),
         onAccent: ThemeColor(0xFAFAFB), pane: ThemeColor(0xECECF1),
         link: ThemeColor(0x18181B), diffAddBg: ThemeColor(0xE4F3EB),
@@ -632,7 +687,7 @@ extension ThemePalette {
         window: ThemeColor(0x0A0A0A), sidebar: ThemeColor(0x050505),
         text: ThemeColor(0xE5E5E5), accent: ThemeColor(0xFFFFFF),
         code: ThemeColor(0x070707), amber: ThemeColor(0xDF9F42),
-        green: ThemeColor(0x52B788), red: ThemeColor(0xE06666),
+        green: ThemeColor(0x52B788), red: ThemeColor(0xEB7272),
         raised: ThemeColor(0x171717), sheet: ThemeColor(0x141414),
         text2: ThemeColor(0xA0A0A0), text3: ThemeColor(0x828282),
         terminal: ThemeColor(0x000000), terminalText: ThemeColor(0xC4C4C4),
@@ -645,20 +700,21 @@ extension ThemePalette {
         chromeInk: ThemeColor(0xFFFFFF)
     )
 
+    /// High-contrast architectural gallery white + graphite sidebar + stark ink (distinct from Default Light's soft neutral).
     public static let monochromeLight = ThemePalette(
-        window: ThemeColor(0xFAFAFA), sidebar: ThemeColor(0xF0F0F0),
-        text: ThemeColor(0x111111), accent: ThemeColor(0x111111),
-        code: ThemeColor(0xF2F2F2), amber: ThemeColor(0x8E5406),
-        green: ThemeColor(0x156E44), red: ThemeColor(0xB32727),
-        raised: ThemeColor(0xEFEFEF), sheet: ThemeColor(0xFFFFFF),
-        text2: ThemeColor(0x474747), text3: ThemeColor(0x686868),
-        terminal: ThemeColor(0xEAEAEA), terminalText: ThemeColor(0x1C1C1C),
-        onAccent: ThemeColor(0xFFFFFF), pane: ThemeColor(0xEBEBEB),
-        link: ThemeColor(0x111111), diffAddBg: ThemeColor(0xE5F3EC),
-        diffRemoveBg: ThemeColor(0xF9E5E5), inputTop: ThemeColor(0xFFFFFF),
-        inputBottom: ThemeColor(0xFBFBFB), usageTrack: ThemeColor(0xDCDCDC),
-        usageFill: ThemeColor(0x1F1F1F),
-        numericStops: [ThemeColor(0xCBCBCB), ThemeColor(0xA0A0A0), ThemeColor(0x707070), ThemeColor(0x3D3D3D)],
+        window: ThemeColor(0xFFFFFF), sidebar: ThemeColor(0xE4E4E7),
+        text: ThemeColor(0x09090B), accent: ThemeColor(0x000000),
+        code: ThemeColor(0xEBEBEE), amber: ThemeColor(0x7D4800),
+        green: ThemeColor(0x105D37), red: ThemeColor(0xA31D24),
+        raised: ThemeColor(0xF0F0F2), sheet: ThemeColor(0xFFFFFF),
+        text2: ThemeColor(0x3A3A40), text3: ThemeColor(0x54545C),
+        terminal: ThemeColor(0xE2E2E6), terminalText: ThemeColor(0x0F0F12),
+        onAccent: ThemeColor(0xFFFFFF), pane: ThemeColor(0xE6E6EA),
+        link: ThemeColor(0x000000), diffAddBg: ThemeColor(0xE2F2E9),
+        diffRemoveBg: ThemeColor(0xFAE2E4), inputTop: ThemeColor(0xFFFFFF),
+        inputBottom: ThemeColor(0xF7F7F8), usageTrack: ThemeColor(0xD0D0D6),
+        usageFill: ThemeColor(0x09090B),
+        numericStops: [ThemeColor(0xC4C4CA), ThemeColor(0x94949C), ThemeColor(0x63636B), ThemeColor(0x27272A)],
         chromeInk: ThemeColor(0x000000)
     )
 
@@ -666,7 +722,7 @@ extension ThemePalette {
         window: ThemeColor(0x161412), sidebar: ThemeColor(0x100E0C),
         text: ThemeColor(0xE4DFD7), accent: ThemeColor(0xD99164),
         code: ThemeColor(0x12100E), amber: ThemeColor(0xE5A94C),
-        green: ThemeColor(0x6BB381), red: ThemeColor(0xDF6D66),
+        green: ThemeColor(0x6BB381), red: ThemeColor(0xEB7972),
         raised: ThemeColor(0x221F1B), sheet: ThemeColor(0x1F1C18),
         text2: ThemeColor(0xABA398), text3: ThemeColor(0x8E867B),
         terminal: ThemeColor(0x0D0B0A), terminalText: ThemeColor(0xC7BFB3),
@@ -685,7 +741,7 @@ extension ThemePalette {
         code: ThemeColor(0xEFEAE0), amber: ThemeColor(0x8C5306),
         green: ThemeColor(0x1E6B40), red: ThemeColor(0xAE2D27),
         raised: ThemeColor(0xEEE8DE), sheet: ThemeColor(0xFCFBF8),
-        text2: ThemeColor(0x50483E), text3: ThemeColor(0x6B6256),
+        text2: ThemeColor(0x4A4239), text3: ThemeColor(0x5E554B),
         terminal: ThemeColor(0xE8E2D6), terminalText: ThemeColor(0x2B251F),
         onAccent: ThemeColor(0xFCFBF8), pane: ThemeColor(0xEAE4D9),
         link: ThemeColor(0x7D3917), diffAddBg: ThemeColor(0xE4EFE3),
@@ -700,7 +756,7 @@ extension ThemePalette {
         window: ThemeColor(0x141921), sidebar: ThemeColor(0x0F131A),
         text: ThemeColor(0xDBE2EC), accent: ThemeColor(0x7FAFD8),
         code: ThemeColor(0x11151C), amber: ThemeColor(0xE6AB52),
-        green: ThemeColor(0x66B88D), red: ThemeColor(0xE26D75),
+        green: ThemeColor(0x66B88D), red: ThemeColor(0xEE7B83),
         raised: ThemeColor(0x1F2632), sheet: ThemeColor(0x1C222D),
         text2: ThemeColor(0xA0AEBF), text3: ThemeColor(0x8291A5),
         terminal: ThemeColor(0x0C1016), terminalText: ThemeColor(0xBAC6D6),
@@ -719,7 +775,7 @@ extension ThemePalette {
         code: ThemeColor(0xECF1F6), amber: ThemeColor(0x8C5206),
         green: ThemeColor(0x156B45), red: ThemeColor(0xB02A34),
         raised: ThemeColor(0xEAF0F6), sheet: ThemeColor(0xFBFDFE),
-        text2: ThemeColor(0x3D4C5E), text3: ThemeColor(0x58687A),
+        text2: ThemeColor(0x3A495A), text3: ThemeColor(0x516072),
         terminal: ThemeColor(0xE5ECF3), terminalText: ThemeColor(0x202B38),
         onAccent: ThemeColor(0xF8FBFE), pane: ThemeColor(0xE6ECF3),
         link: ThemeColor(0x22507D), diffAddBg: ThemeColor(0xE0F0EC),
@@ -753,7 +809,7 @@ extension ThemePalette {
         code: ThemeColor(0xEEF0F8), amber: ThemeColor(0x905304),
         green: ThemeColor(0x136D45), red: ThemeColor(0xB8283B),
         raised: ThemeColor(0xECEFF7), sheet: ThemeColor(0xFDFDFF),
-        text2: ThemeColor(0x434763), text3: ThemeColor(0x626685),
+        text2: ThemeColor(0x3E425C), text3: ThemeColor(0x575B78),
         terminal: ThemeColor(0xE7EAF5), terminalText: ThemeColor(0x1E2036),
         onAccent: ThemeColor(0xFAFAFF), pane: ThemeColor(0xE7EAF4),
         link: ThemeColor(0x363FA3), diffAddBg: ThemeColor(0xE2F2EE),
@@ -768,7 +824,7 @@ extension ThemePalette {
         window: ThemeColor(0x111614), sidebar: ThemeColor(0x0C100E),
         text: ThemeColor(0xD8E1DB), accent: ThemeColor(0x6CB891),
         code: ThemeColor(0x0E1311), amber: ThemeColor(0xE5AA4D),
-        green: ThemeColor(0x65BE89), red: ThemeColor(0xE26D6D),
+        green: ThemeColor(0x65BE89), red: ThemeColor(0xEC7979),
         raised: ThemeColor(0x1C2420), sheet: ThemeColor(0x19201D),
         text2: ThemeColor(0x9EAEA3), text3: ThemeColor(0x819287),
         terminal: ThemeColor(0x090D0B), terminalText: ThemeColor(0xB6C4BB),
@@ -787,7 +843,7 @@ extension ThemePalette {
         code: ThemeColor(0xEDF1ED), amber: ThemeColor(0x8C5306),
         green: ThemeColor(0x196A40), red: ThemeColor(0xAF2B2B),
         raised: ThemeColor(0xEBF0EB), sheet: ThemeColor(0xFCFDFA),
-        text2: ThemeColor(0x3E4F44), text3: ThemeColor(0x596A5F),
+        text2: ThemeColor(0x3A4A40), text3: ThemeColor(0x526358),
         terminal: ThemeColor(0xE6ECE6), terminalText: ThemeColor(0x212E26),
         onAccent: ThemeColor(0xF7FBF8), pane: ThemeColor(0xE7ECE7),
         link: ThemeColor(0x1E5A3E), diffAddBg: ThemeColor(0xE0F1E6),
@@ -866,7 +922,8 @@ public struct AppTheme: Codable, Hashable, Identifiable, Sendable {
         )
     }
 
-    /// Creates a new unsaved custom copy starting from this theme.
+    /// Creates a new unsaved custom copy starting from this theme, stripping hidden micro-tokens
+    /// so derived surfaces cascade cleanly when core colors are edited.
     public func duplicatedAsCustom(
         preferredPolarity: ThemePolarity,
         dualPolarity: Bool = false,
@@ -877,12 +934,12 @@ public struct AppTheme: Codable, Hashable, Identifiable, Sendable {
             return AppTheme(
                 id: UUID().uuidString,
                 name: copyName.isEmpty ? "Custom Theme" : copyName,
-                light: light ?? .defaultLight,
-                dark: dark ?? .defaultDark
+                light: (light ?? .defaultLight).strippingDerivedMicroTokens(),
+                dark: (dark ?? .defaultDark).strippingDerivedMicroTokens()
             )
         }
         let actualPolarity = resolvedPolarity(preferring: preferredPolarity)
-        let p = palette(for: actualPolarity)
+        let p = palette(for: actualPolarity).strippingDerivedMicroTokens()
         return AppTheme(
             id: UUID().uuidString,
             name: copyName.isEmpty ? "Custom Theme" : copyName,
@@ -942,7 +999,6 @@ public struct ResolvedPalette: Equatable, Sendable {
     public let amberColor: ThemeColor
     public let diffAddBgColor: ThemeColor
     public let diffRemoveBgColor: ThemeColor
-    public let chromeInkColor: ThemeColor
 
     // SwiftUI Surfaces
     public let window: Color
@@ -977,7 +1033,6 @@ public struct ResolvedPalette: Equatable, Sendable {
 
     // Polarity-aware Chrome, Borders, Hover & Overlays
     public let hairline: Color
-    public let borderStrong: Color
     public let cardBorder: Color
     public let menuBorder: Color
     public let buttonFill: Color
@@ -1103,7 +1158,6 @@ public struct ResolvedPalette: Equatable, Sendable {
         self.amberColor = baseAmber
         self.diffAddBgColor = baseDiffAddBg
         self.diffRemoveBgColor = baseDiffRemoveBg
-        self.chromeInkColor = baseChromeInk
 
         self.window = baseWindow.color
         self.sidebar = baseSidebar.color
@@ -1147,13 +1201,12 @@ public struct ResolvedPalette: Equatable, Sendable {
             self.onSubmit = baseOnAccent.color
             self.cardFill = baseSheet.color
             self.cardMuted = baseText3.color
-            self.keyCapOnProminentText = baseOnAccent.color(opacity: 0.78)
-            self.keyCapOnProminentFill = baseOnAccent.color(opacity: dark ? 0.10 : 0.16)
-            self.keyCapOnProminentBorder = baseOnAccent.color(opacity: dark ? 0.10 : 0.18)
+            self.keyCapOnProminentText = baseOnAccent.color(opacity: 0.92)
+            self.keyCapOnProminentFill = baseOnAccent.color(opacity: dark ? 0.12 : 0.16)
+            self.keyCapOnProminentBorder = baseOnAccent.color(opacity: dark ? 0.14 : 0.20)
         }
 
         self.hairline = baseChromeInk.color(opacity: increasedContrast ? (dark ? 0.24 : 0.32) : (dark ? 0.07 : 0.09))
-        self.borderStrong = baseChromeInk.color(opacity: increasedContrast ? (dark ? 0.34 : 0.46) : (dark ? 0.14 : 0.18))
         self.cardBorder = baseChromeInk.color(opacity: increasedContrast ? (dark ? 0.34 : 0.46) : (dark ? 0.09 : 0.11))
         self.menuBorder = baseChromeInk.color(opacity: increasedContrast ? (dark ? 0.34 : 0.46) : (dark ? 0.10 : 0.12))
         self.buttonFill = baseChromeInk.color(opacity: dark ? 0.08 : 0.055)
@@ -1163,7 +1216,9 @@ public struct ResolvedPalette: Equatable, Sendable {
         self.selected = baseChromeInk.color(opacity: increasedContrast ? 0.14 : (dark ? 0.075 : 0.085))
         self.selectedBorder = increasedContrast ? baseChromeInk.color(opacity: dark ? 0.34 : 0.46) : .clear
         self.hover = baseChromeInk.color(opacity: increasedContrast ? 0.08 : (dark ? 0.04 : 0.045))
-        self.overHoverVeil = dark ? Color.white.opacity(0.06) : baseChromeInk.color(opacity: 0.065)
+        self.overHoverVeil = dark
+            ? Color.white.opacity(0.06)
+            : (baseAccent.relativeLuminance < 0.2 ? Color.white.opacity(0.14) : baseChromeInk.color(opacity: 0.08))
         self.disabledOpacity = increasedContrast ? 0.58 : 0.45
 
         let resolvedInputTop = raw.inputTop ?? (dark
@@ -1262,7 +1317,7 @@ public struct ResolvedPalette: Equatable, Sendable {
                 ThemeColor(0xC792EA),                                    // 5 magenta
                 ThemeColor(0x56B6C2),                                    // 6 cyan
                 text,                                                    // 7 white
-                terminal.mixed(with: ThemeColor(0xFFFFFF), amount: 0.42),// 8 bright black
+                terminal.mixed(with: ThemeColor(0xFFFFFF), amount: 0.46).adjustedForContrast(against: terminal, minRatio: 4.6), // 8 bright black
                 red.mixed(with: ThemeColor(0xFFFFFF), amount: 0.18),     // 9 bright red
                 green.mixed(with: ThemeColor(0xFFFFFF), amount: 0.18),   // 10 bright green
                 amber.mixed(with: ThemeColor(0xFFFFFF), amount: 0.20),   // 11 bright yellow

@@ -11,7 +11,6 @@ struct AppearanceSettings: View {
     let onNavigate: (SettingsNavigationTarget) -> Void
 
     @Environment(AppearanceStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var fonts = MonospaceFonts.shared
     /// Which polarity slot is being browsed when `mode == .system && separateLightDark`.
     @State private var inspectedSlot: ThemePolarity?
@@ -22,12 +21,20 @@ struct AppearanceSettings: View {
     @State private var renameText = ""
     /// Custom theme pending deletion via `Confirmation`.
     @State private var deleting: AppTheme?
-    /// Whether the monospace font dropdown panel is open.
+    /// Whether the monospace font dropdown popover is open.
     @State private var fontMenuOpen = false
+
+    private var atCustomThemeCap: Bool {
+        store.preferences.customThemes.count >= AppearancePreferences.maxCustomThemes
+    }
+
+    private var isBrowsingSeparateSlots: Bool {
+        store.preferences.mode == .system && store.preferences.separateLightDark
+    }
 
     /// The polarity currently previewed on the Appearance page (live polarity, or inspected slot in System mode).
     private var previewPolarity: ThemePolarity {
-        if store.preferences.mode == .system, store.preferences.separateLightDark, let inspectedSlot {
+        if isBrowsingSeparateSlots, let inspectedSlot {
             return inspectedSlot
         }
         return store.desiredPolarity
@@ -55,7 +62,8 @@ struct AppearanceSettings: View {
                         editorActive = false
                     },
                     onSave: { saved in
-                        store.saveCustomTheme(saved, select: true)
+                        let targetSlot: ThemePolarity? = isBrowsingSeparateSlots ? previewPolarity : nil
+                        guard store.saveCustomTheme(saved, select: true, forSlot: targetSlot) != nil else { return }
                         editorSession = nil
                         editorActive = false
                     },
@@ -134,16 +142,28 @@ struct AppearanceSettings: View {
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 24) {
-            Text("Appearance")
-                .font(Theme.ui(15, .semibold))
-                .foregroundStyle(Theme.text)
-                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Appearance")
+                    .font(Theme.ui(15, .semibold))
+                    .foregroundStyle(Theme.text)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if let badge = previewBadgeText {
+                    Text(badge)
+                        .font(Theme.ui(11.5, .medium))
+                        .foregroundStyle(Theme.text2)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Theme.boxFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.hairline))
+                        .accessibilityIdentifier("settings.appearance.previewSlotBadge")
+                }
+            }
 
             AppearancePreviewStage(
                 palette: previewPalette,
                 typography: store.activeTypography,
-                themeName: previewTheme.name,
-                badgeText: previewBadgeText
+                themeName: previewTheme.name
             )
 
             modeGroup
@@ -151,7 +171,6 @@ struct AppearanceSettings: View {
             themeGallerySection
 
             typographyGroup
-                .zIndex(fontMenuOpen ? 10 : 0)
 
             contrastGroup
 
@@ -189,7 +208,7 @@ struct AppearanceSettings: View {
     private var modeGroup: some View {
         SettingsGroup(title: "Mode") {
             SettingsRow(
-                title: "Appearance",
+                title: "Color mode",
                 line: modeSubtitle
             ) {
                 SegmentedTrack(
@@ -272,21 +291,22 @@ struct AppearanceSettings: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if activeID != AppTheme.defaultID {
-                Button {
-                    applyInstant {
-                        store.resetActiveThemeToDefault(
-                            forSlot: store.preferences.separateLightDark ? previewPolarity : nil
-                        )
+                    Button {
+                        applyInstant {
+                            store.resetActiveThemeToDefault(
+                                forSlot: store.preferences.separateLightDark ? previewPolarity : nil
+                            )
+                        }
+                    } label: {
+                        Text("Reset to Default")
                     }
-                } label: {
-                    Text("Reset to Default")
-                }
-                .buttonStyle(.hover(bare: true, id: "settings.appearance.resetTheme"))
-                .font(Theme.ui(11.5))
-                .foregroundStyle(Theme.text3)
-                .accessibilityIdentifier("settings.appearance.resetTheme")
+                    .buttonStyle(.hover(bare: true, flush: .trailing, id: "settings.appearance.resetTheme"))
+                    .font(Theme.ui(11.5))
+                    .foregroundStyle(Theme.text3)
+                    .accessibilityIdentifier("settings.appearance.resetTheme")
                 }
                 if !store.preferences.customThemes.isEmpty {
+                    let canOpenCustomize = activeIsCustom || !atCustomThemeCap
                     Button(activeIsCustom ? "Edit…" : "Customize…") {
                         if activeIsCustom {
                             openEditorForExisting(previewTheme)
@@ -294,14 +314,16 @@ struct AppearanceSettings: View {
                             openCustomizer(for: previewTheme)
                         }
                     }
-                    .buttonStyle(.hover(bare: true, id: "settings.appearance.customize"))
+                    .buttonStyle(.hover(bare: true, flush: .trailing, id: "settings.appearance.customize"))
                     .font(Theme.ui(11.5, .medium))
                     .foregroundStyle(Theme.text2)
+                    .disabled(!canOpenCustomize)
+                    .help(canOpenCustomize ? "" : "Maximum of \(AppearancePreferences.maxCustomThemes) custom themes reached.")
                     .accessibilityIdentifier("settings.appearance.customize")
                 }
             }
 
-            if store.preferences.mode == .system, store.preferences.separateLightDark {
+            if isBrowsingSeparateSlots {
                 polaritySlotSwitcher
             }
 
@@ -319,15 +341,9 @@ struct AppearanceSettings: View {
                             supportsBoth: true,
                             primaryPolarity: theme.primaryPolarity,
                             selected: activeID == theme.id,
-                            palette: p,
-                            hostAccent: Theme.accent,
-                            hostText: Theme.text,
-                            hostText2: Theme.text2,
-                            hostText3: Theme.text3,
-                            hostHairline: Theme.hairline,
-                            hostBoxFill: Theme.boxFill,
-                            hostSelected: Theme.selected,
-                            increasedContrast: store.effectiveIncreasedContrast
+                            compatible: true,
+                            canCreateCopy: !atCustomThemeCap,
+                            palette: p
                         ),
                         onSelect: { selectCard(theme) },
                         onCustomize: { openCustomizer(for: theme) },
@@ -364,6 +380,7 @@ struct AppearanceSettings: View {
 
                     LazyVGrid(columns: columns, spacing: 12) {
                         ForEach(store.preferences.customThemes) { theme in
+                            let compatible = !isBrowsingSeparateSlots || theme.hasPalette(for: previewPolarity)
                             let p = theme.resolvedPalette(
                                 preferring: previewPolarity,
                                 increasedContrast: store.effectiveIncreasedContrast
@@ -376,15 +393,9 @@ struct AppearanceSettings: View {
                                     supportsBoth: theme.supportsBoth,
                                     primaryPolarity: theme.primaryPolarity,
                                     selected: activeID == theme.id,
-                                    palette: p,
-                                    hostAccent: Theme.accent,
-                                    hostText: Theme.text,
-                                    hostText2: Theme.text2,
-                                    hostText3: Theme.text3,
-                                    hostHairline: Theme.hairline,
-                                    hostBoxFill: Theme.boxFill,
-                                    hostSelected: Theme.selected,
-                                    increasedContrast: store.effectiveIncreasedContrast
+                                    compatible: compatible,
+                                    canCreateCopy: !atCustomThemeCap,
+                                    palette: p
                                 ),
                                 onSelect: { selectCard(theme) },
                                 onCustomize: { openEditorForExisting(theme) },
@@ -397,7 +408,7 @@ struct AppearanceSettings: View {
                             )
                         }
 
-                        if store.preferences.customThemes.count < AppearancePreferences.maxCustomThemes {
+                        if !atCustomThemeCap {
                             newThemeTile
                         }
                     }
@@ -407,8 +418,8 @@ struct AppearanceSettings: View {
     }
 
     private var polaritySlotSwitcher: some View {
-        let lightName = store.activeTheme(for: .light).name
-        let darkName = store.activeTheme(for: .dark).name
+        let lightName = store.activeTheme(for: .light).name.displaySafe
+        let darkName = store.activeTheme(for: .dark).name.displaySafe
         return SegmentedTrack(
             options: [ThemePolarity.light, .dark],
             chosen: previewPolarity,
@@ -423,6 +434,8 @@ struct AppearanceSettings: View {
                 Text("\(slot.label) · \(slot == .light ? lightName : darkName)")
                     .font(Theme.ui(12, chosen ? .medium : .regular))
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 180, alignment: .leading)
             }
             .foregroundStyle(chosen ? Theme.text : Theme.text3)
             .padding(.horizontal, 12)
@@ -463,7 +476,7 @@ struct AppearanceSettings: View {
         return SettingsGroup(title: "Typography") {
             SettingsRow(
                 title: "Reading text",
-                line: "Conversation prose, lists, and tables. Also ⌘+ and ⌘−."
+                line: "Conversation prose, lists, and tables. ⌘+ and ⌘− also scale code; ⌘0 resets."
             ) {
                 SegmentedTrack(
                     options: TypographyPreferences.readingSizeSteps,
@@ -552,22 +565,20 @@ struct AppearanceSettings: View {
         }
         .buttonStyle(.hover(radius: 6, id: "settings.appearance.codeFont"))
         .accessibilityLabel("Code font, \(current.displayName)")
+        .accessibilityValue(fontMenuOpen ? "open" : "closed")
         .accessibilityIdentifier("settings.appearance.codeFont")
-        .overlay(alignment: .topTrailing) {
-            if fontMenuOpen {
-                codeFontMenu(current: current)
-                    .openPanel()
-                    .offset(y: 26 + Theme.panelGap)
-            }
+        .popover(isPresented: $fontMenuOpen, arrowEdge: .bottom) {
+            ThemeRoot(content: codeFontMenu(current: current))
+                .environment(AppearanceStore.shared)
+                .preferredColorScheme(AppearanceStore.shared.preferredColorScheme)
+                .presentationBackground(Theme.sheet)
         }
-        .closesPanel($fontMenuOpen)
-        .zIndex(fontMenuOpen ? 10 : 0)
     }
 
     private func codeFontMenu(current: CodeFont) -> some View {
-        PanelScroll {
+        ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(fonts.entries.enumerated()), id: \.element.id) { index, entry in
+                ForEach(fonts.entries) { entry in
                     let isChosen = entry.font == current
                     let rowID = "settings.appearance.codeFont.\(entry.id)"
                     Button {
@@ -587,18 +598,16 @@ struct AppearanceSettings: View {
                             }
                         }
                     }
-                    .buttonStyle(.panelRow)
+                    .buttonStyle(.hover(radius: 6, id: rowID))
                     .accessibilityIdentifier(rowID)
-                    .panelRow(index, id: rowID) {
-                        store.updateTypography { $0.codeFont = entry.font }
-                        fontMenuOpen = false
-                    }
+                    .accessibilityAddTraits(isChosen ? .isSelected : [])
                 }
             }
+            .padding(MenuMetrics.inset)
         }
         .frame(width: 224)
         .frame(maxHeight: 260)
-        .menuCard()
+        .background(Theme.sheet)
     }
 
     private func sizeStepper(
@@ -634,7 +643,8 @@ struct AppearanceSettings: View {
             Text(formatted)
                 .font(Theme.mono(12).monospacedDigit())
                 .foregroundStyle(Theme.text)
-                .frame(width: 50, alignment: .center)
+                .lineLimit(1)
+                .frame(width: 62, alignment: .center)
                 .accessibilityIdentifier("\(idPrefix).value")
 
             Button {
@@ -684,15 +694,15 @@ struct AppearanceSettings: View {
     // MARK: - Actions
 
     private func selectCard(_ theme: AppTheme) {
+        if isBrowsingSeparateSlots && !theme.hasPalette(for: previewPolarity) { return }
         applyInstant {
-            let slot: ThemePolarity? = (store.preferences.mode == .system && store.preferences.separateLightDark)
-                ? previewPolarity
-                : nil
+            let slot: ThemePolarity? = isBrowsingSeparateSlots ? previewPolarity : nil
             store.selectTheme(id: theme.id, forSlot: slot)
         }
     }
 
     private func openCustomizer(for base: AppTheme) {
+        guard !atCustomThemeCap else { return }
         let copy = base.duplicatedAsCustom(
             preferredPolarity: previewPolarity,
             dualPolarity: false,
@@ -700,8 +710,8 @@ struct AppearanceSettings: View {
         )
         editorSession = ThemeEditorSession(
             initial: copy,
-            basePaletteLight: base.light ?? .defaultLight,
-            basePaletteDark: base.dark ?? .defaultDark,
+            basePaletteLight: (base.light ?? .defaultLight).strippingDerivedMicroTokens(),
+            basePaletteDark: (base.dark ?? .defaultDark).strippingDerivedMicroTokens(),
             editingPolarity: copy.primaryPolarity,
             isNew: true
         )
@@ -751,7 +761,6 @@ struct AppearancePreviewStage: View {
     let palette: ResolvedPalette
     let typography: TypographyPreferences
     let themeName: String
-    var badgeText: String? = nil
 
     var body: some View {
         let p = palette
@@ -1027,17 +1036,6 @@ struct AppearancePreviewStage: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Theme.cardBorder)
         )
-        .overlay(alignment: .topTrailing) {
-            if let badgeText {
-                Text(badgeText)
-                    .font(Theme.ui(10.5, .medium))
-                    .foregroundStyle(p.onAccent)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(p.accent, in: Capsule())
-                    .padding(8)
-            }
-        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Preview of \(themeName) in \(palette.polarity.label) mode")
         .accessibilityIdentifier("settings.appearance.preview")
@@ -1059,7 +1057,7 @@ struct AppearancePreviewStage: View {
     }
 }
 
-// MARK: - Equatable Pure-Vector Theme Preview Card (205 × 136 pt, 0 shadows / 0 NSHostingView)
+// MARK: - Pure-Vector Theme Preview Card (205 × 136 pt, 0 shadows / 0 NSHostingView)
 
 struct ThemeCardSpec: Equatable {
     let id: String
@@ -1068,18 +1066,12 @@ struct ThemeCardSpec: Equatable {
     let supportsBoth: Bool
     let primaryPolarity: ThemePolarity
     let selected: Bool
+    let compatible: Bool
+    let canCreateCopy: Bool
     let palette: ResolvedPalette
-    let hostAccent: Color
-    let hostText: Color
-    let hostText2: Color
-    let hostText3: Color
-    let hostHairline: Color
-    let hostBoxFill: Color
-    let hostSelected: Color
-    let increasedContrast: Bool
 }
 
-struct ThemePreviewCard: View, Equatable {
+struct ThemePreviewCard: View {
     static let cardHeight: CGFloat = 136
 
     let spec: ThemeCardSpec
@@ -1089,10 +1081,6 @@ struct ThemePreviewCard: View, Equatable {
     let onRename: (() -> Void)?
     let onDelete: (() -> Void)?
 
-    nonisolated static func == (lhs: ThemePreviewCard, rhs: ThemePreviewCard) -> Bool {
-        lhs.spec == rhs.spec
-    }
-
     @Environment(RowMenu.self) private var rowMenu
     @State private var hovered = false
     @State private var moreFrame: CGRect = .zero
@@ -1100,37 +1088,51 @@ struct ThemePreviewCard: View, Equatable {
     private var cardID: String { "settings.appearance.theme.\(spec.id)" }
     private var moreID: String { "\(cardID).more" }
     private var menuOpen: Bool { rowMenu.shown?.owner == moreID }
+    private var showsMore: Bool { !spec.isBuiltIn || hovered || menuOpen || HoverButtonStyle.forced(moreID) }
+
+    private var polarityDescription: String {
+        if spec.supportsBoth { return "\(spec.palette.polarity.label) theme" }
+        return "\(spec.primaryPolarity.label)-only theme"
+    }
 
     var body: some View {
         let p = spec.palette
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         let borderColor = spec.selected
-            ? spec.hostAccent
-            : hovered ? spec.hostText3.opacity(0.6) : spec.hostHairline
+            ? Theme.accent
+            : hovered && spec.compatible ? Theme.text3.opacity(0.6) : Theme.hairline
 
         Button(action: onSelect) {
             VStack(spacing: 0) {
                 miniWindow(p)
                     .frame(height: 104)
-                Rectangle().fill(spec.hostHairline).frame(height: 1)
+                Rectangle().fill(Theme.hairline).frame(height: 1)
                 footer(p)
                     .frame(height: 31)
             }
-            .background(spec.hostBoxFill)
+            .background(Theme.boxFill)
             .clipShape(shape)
             .overlay(shape.strokeBorder(borderColor, lineWidth: spec.selected ? 1.5 : 1))
+            .opacity(spec.compatible ? 1 : Theme.disabledOpacity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(spec.name), \(p.polarity.label) theme")
+        .disabled(!spec.compatible)
+        .contentShape(.focusEffect, shape)
+        .help(spec.compatible ? "" : "\(spec.primaryPolarity.label)-only theme — switch to the \(spec.primaryPolarity.label) slot to use it.")
+        .accessibilityLabel("\(spec.name), \(polarityDescription)")
         .accessibilityValue(spec.isBuiltIn ? "" : "Custom")
         .accessibilityAddTraits(spec.selected ? .isSelected : [])
         .accessibilityIdentifier(cardID)
         .accessibilityActions {
-            Button(spec.isBuiltIn ? "Customize as Copy" : "Edit") { onCustomize() }
-                .accessibilityIdentifier("\(cardID).editAction")
-            Button("Duplicate") { onDuplicate() }
-                .accessibilityIdentifier("\(cardID).duplicateAction")
+            if !spec.isBuiltIn || spec.canCreateCopy {
+                Button(spec.isBuiltIn ? "Customize as Copy" : "Edit") { onCustomize() }
+                    .accessibilityIdentifier("\(cardID).editAction")
+            }
+            if spec.canCreateCopy {
+                Button("Duplicate") { onDuplicate() }
+                    .accessibilityIdentifier("\(cardID).duplicateAction")
+            }
             if let onRename {
                 Button("Rename") { onRename() }
                     .accessibilityIdentifier("\(cardID).renameAction")
@@ -1141,8 +1143,9 @@ struct ThemePreviewCard: View, Equatable {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if hovered || menuOpen || HoverButtonStyle.forced(moreID) {
+            if showsMore {
                 moreButton
+                    .opacity(!spec.isBuiltIn && !hovered && !menuOpen ? 0.55 : 1)
                     .padding(.trailing, 5)
                     .padding(.bottom, 4.5)
             }
@@ -1335,36 +1338,41 @@ struct ThemePreviewCard: View, Equatable {
         HStack(spacing: 6) {
             Text(spec.name.displaySafe)
                 .font(Theme.ui(12, spec.selected ? .semibold : .medium))
-                .foregroundStyle(spec.selected ? spec.hostText : spec.hostText2)
+                .foregroundStyle(spec.selected ? Theme.text : Theme.text2)
                 .lineLimit(1)
                 .truncationMode(.tail)
             if !spec.isBuiltIn && !spec.supportsBoth {
                 Image(systemName: spec.primaryPolarity == .dark ? "moon" : "sun.max")
                     .font(.system(size: 9.5))
-                    .foregroundStyle(spec.hostText3)
+                    .foregroundStyle(Theme.text3)
+                    .help("\(spec.primaryPolarity.label)-only custom theme")
                     .accessibilityHidden(true)
             }
             Spacer(minLength: 4)
-            if !(hovered || menuOpen || HoverButtonStyle.forced(moreID)) {
-                if spec.selected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(spec.hostAccent)
+            // Always reserve the trailing indicator / menu slot so long names never shift on hover.
+            ZStack(alignment: .trailing) {
+                if !showsMore {
+                    if spec.selected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Theme.accent)
+                            .accessibilityHidden(true)
+                    } else {
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(p.window)
+                                .frame(width: 7, height: 7)
+                                .overlay(Circle().strokeBorder(Theme.text3.opacity(0.45), lineWidth: 0.5))
+                            Circle()
+                                .fill(p.accent)
+                                .frame(width: 7, height: 7)
+                                .overlay(Circle().strokeBorder(Theme.text3.opacity(0.45), lineWidth: 0.5))
+                        }
                         .accessibilityHidden(true)
-                } else {
-                    HStack(spacing: 3) {
-                        Circle()
-                            .fill(p.window)
-                            .frame(width: 7, height: 7)
-                            .overlay(Circle().strokeBorder(spec.hostText3.opacity(0.45), lineWidth: 0.5))
-                        Circle()
-                            .fill(p.accent)
-                            .frame(width: 7, height: 7)
-                            .overlay(Circle().strokeBorder(spec.hostText3.opacity(0.45), lineWidth: 0.5))
                     }
-                    .accessibilityHidden(true)
                 }
             }
+            .frame(width: 24, alignment: .trailing)
         }
         .padding(.horizontal, 10)
     }
@@ -1375,13 +1383,12 @@ struct ThemePreviewCard: View, Equatable {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(spec.hostText2)
+                .foregroundStyle(Theme.text2)
                 .frame(width: 24, height: 22)
-                .background(menuOpen ? spec.hostSelected : .clear, in: RoundedRectangle(cornerRadius: 5))
+                .background(menuOpen ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: 5, id: moreID))
-        .focusable(false)
         .help("Theme actions")
         .accessibilityLabel("Actions for \(spec.name)")
         .accessibilityIdentifier(moreID)
@@ -1389,22 +1396,29 @@ struct ThemePreviewCard: View, Equatable {
     }
 
     private func showMenu(at rect: CGRect) {
-        var items: [RowMenu.Item] = [
-            RowMenu.Item(
-                id: "\(cardID).edit",
-                title: spec.isBuiltIn ? "Customize as Copy…" : "Edit…",
-                symbol: "slider.horizontal.3",
-                destructive: false,
-                perform: onCustomize
-            ),
-            RowMenu.Item(
-                id: "\(cardID).duplicate",
-                title: "Duplicate",
-                symbol: PanelSymbol.copy,
-                destructive: false,
-                perform: onDuplicate
-            ),
-        ]
+        var items: [RowMenu.Item] = []
+        if !spec.isBuiltIn || spec.canCreateCopy {
+            items.append(
+                RowMenu.Item(
+                    id: "\(cardID).edit",
+                    title: spec.isBuiltIn ? "Customize as Copy…" : "Edit…",
+                    symbol: "slider.horizontal.3",
+                    destructive: false,
+                    perform: onCustomize
+                )
+            )
+        }
+        if spec.canCreateCopy {
+            items.append(
+                RowMenu.Item(
+                    id: "\(cardID).duplicate",
+                    title: "Duplicate",
+                    symbol: PanelSymbol.copy,
+                    destructive: false,
+                    perform: onDuplicate
+                )
+            )
+        }
         if let onRename {
             items.append(
                 RowMenu.Item(
@@ -1427,6 +1441,7 @@ struct ThemePreviewCard: View, Equatable {
                 )
             )
         }
+        guard !items.isEmpty else { return }
         rowMenu.toggle(rect, owner: moreID, items: items)
     }
 }
@@ -1437,18 +1452,10 @@ private struct ThemeSwitch: View {
     let label: String
     let id: String
     @Binding var isOn: Bool
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button {
-            if reduceMotion {
-                isOn.toggle()
-            } else {
-                withAnimation(.easeInOut(duration: 0.14)) {
-                    isOn.toggle()
-                }
-            }
+            isOn.toggle()
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
                 Capsule()
@@ -1460,7 +1467,6 @@ private struct ThemeSwitch: View {
                     .padding(3)
             }
             .frame(width: 34, height: 20)
-            .opacity(isEnabled ? 1 : 0.45)
             .contentShape(Capsule())
         }
         .accessibilityLabel(label)

@@ -443,7 +443,7 @@
         }
 
         static var increaseContrastOverride: Bool {
-            UserDefaults.standard.bool(forKey: "CC_INCREASE_CONTRAST")
+            UserDefaults.standard.bool(forKey: "CC_SYSTEM_INCREASE_CONTRAST")
         }
 
         /// The address and code `-CC_RENDER_PAIR` asks the pairing form to submit.

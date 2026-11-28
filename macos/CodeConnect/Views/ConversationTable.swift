@@ -23,16 +23,20 @@ struct ConversationTable: NSViewRepresentable {
     let metricsVersion: UInt64
     let agentsShown: Bool
     let isDark: Bool
+    let increasedContrast: Bool
 
     func makeCoordinator() -> ConversationColumn {
-        ConversationColumn(model: model, key: key, tail: tail, latest: latest, metricsVersion: metricsVersion, isDark: isDark)
+        ConversationColumn(
+            model: model, key: key, tail: tail, latest: latest,
+            metricsVersion: metricsVersion, agentsShown: agentsShown,
+            isDark: isDark, increasedContrast: increasedContrast)
     }
 
     func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
 
     func updateNSView(_ view: NSScrollView, context: Context) {
         noteFollow("UPDATE")
-        context.coordinator.syncAppearance(isDark: isDark)
+        context.coordinator.syncAppearance(isDark: isDark, increasedContrast: increasedContrast)
         context.coordinator.syncTypography(metricsVersion: metricsVersion, agentsShown: agentsShown)
         context.coordinator.show(items, drawnThrough: drawnThrough, gap: gap, model: model)
     }
@@ -84,14 +88,19 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     private let sizer = NSHostingController(rootView: AnyView(EmptyView()))
     private var appliedMetricsVersion: UInt64
     private var pendingTypographyRemeasure = false
-    private var appliedIsDark: Bool?
+    private var isAgentsShown: Bool
+    private var appliedAppearance: (isDark: Bool, increasedContrast: Bool)?
 
-    init(model: AppModel, key: String, tail: Tail, latest: Latest, metricsVersion: UInt64, isDark: Bool) {
+    init(
+        model: AppModel, key: String, tail: Tail, latest: Latest,
+        metricsVersion: UInt64, agentsShown: Bool, isDark: Bool, increasedContrast: Bool
+    ) {
         self.model = model
         self.key = key
         self.tail = tail
         self.latest = latest
         self.appliedMetricsVersion = metricsVersion
+        self.isAgentsShown = agentsShown
         super.init()
         // First: the scroll view's background setting lives on its clip view, so a clip swapped in later drew its own.
         scroll.contentView = PageClip()
@@ -99,7 +108,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsetsZero
-        syncAppearance(isDark: isDark)
+        syncAppearance(isDark: isDark, increasedContrast: increasedContrast)
         let column = NSTableColumn(identifier: .init("row"))
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
@@ -150,16 +159,19 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         tail.detach()
     }
 
-    func syncAppearance(isDark: Bool) {
-        guard appliedIsDark != isDark else { return }
-        appliedIsDark = isDark
-        scroll.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+    func syncAppearance(isDark: Bool, increasedContrast: Bool) {
+        if let applied = appliedAppearance, applied.isDark == isDark, applied.increasedContrast == increasedContrast {
+            return
+        }
+        appliedAppearance = (isDark, increasedContrast)
+        scroll.appearance = NSAppearance(named: Theme.appearanceName(isDark: isDark, increasedContrast: increasedContrast))
         scroll.scrollerKnobStyle = isDark ? .light : .dark
     }
 
     /// Re-measures visible rows once on typography changes, deferred while Settings covers the conversation.
     /// Color-only theme switches never increment `metricsVersion`, so they incur zero row measurement.
     func syncTypography(metricsVersion: UInt64, agentsShown: Bool) {
+        isAgentsShown = agentsShown
         if metricsVersion != appliedMetricsVersion {
             appliedMetricsVersion = metricsVersion
             pendingTypographyRemeasure = true
@@ -167,6 +179,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         guard pendingTypographyRemeasure, agentsShown else { return }
         pendingTypographyRemeasure = false
         measured = []
+        reports = [:]
         guard width > 10, !entries.isEmpty else { return }
         var heights: [String: CGFloat] = [:]
         for index in nearScreen() { heights[entries[index].place] = measure(entries[index]) }
@@ -323,6 +336,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     /// further out is measured when it comes near. Applied on the next turn, outside any table call; a row the reader
     /// opened to read (the column stopped following: `left()`) grows below its top.
     private func reported(_ place: String, _ height: CGFloat) {
+        guard isAgentsShown else { return }
         guard let index = entries.firstIndex(where: { $0.place == place }), nearScreen().contains(index),
             abs(layout.rows[index].height - ceil(height)) > 0.5
         else { return }

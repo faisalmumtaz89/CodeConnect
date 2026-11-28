@@ -24,15 +24,20 @@ struct ThemeEditor: View {
     let onSave: (AppTheme) -> Void
     let onNavigate: (SettingsNavigationTarget) -> Void
 
+    private enum ActiveModal: Hashable {
+        case discard, reset, removeVariant, lowContrast
+    }
+
     @Environment(AppearanceStore.self) private var store
+    @Environment(ConfirmationQueue.self) private var asks
     @State private var draft: AppTheme
     @State private var polarity: ThemePolarity
     @State private var showAdvanced = false
-    @State private var confirmingDiscard = false
+    @State private var activeModal: ActiveModal?
     @State private var deferredNavigation: SettingsNavigationTarget?
-    @State private var confirmingReset = false
-    @State private var confirmingLowContrast = false
     @State private var contrastAnnounceTask: Task<Void, Never>?
+    @State private var focusedHexRow: String?
+    @State private var activePopoverRow: String?
     @FocusState private var nameFocused: Bool
 
     init(
@@ -68,15 +73,6 @@ struct ThemeEditor: View {
         polarity == .dark ? session.basePaletteDark : session.basePaletteLight
     }
 
-    private var previewResolved: ResolvedPalette {
-        ResolvedPalette(
-            palette: currentPalette,
-            polarity: polarity,
-            isLegacyDefaultDark: false,
-            increasedContrast: store.effectiveIncreasedContrast
-        )
-    }
-
     private var allChecks: [ThemePalette.ContrastCheck] {
         var checks: [ThemePalette.ContrastCheck] = []
         if let dark = draft.dark { checks += dark.contrastChecks(isDark: true) }
@@ -84,29 +80,48 @@ struct ThemeEditor: View {
         return checks
     }
 
-    private var currentChecks: [ThemePalette.ContrastCheck] {
-        currentPalette.contrastChecks(isDark: polarity == .dark)
-    }
-
-    private var currentFailingChecks: [ThemePalette.ContrastCheck] {
-        currentChecks.filter { !$0.passesAA }
-    }
-
     private var criticalFailuresAcrossAllPolarities: [ThemePalette.ContrastCheck] {
         allChecks.filter(\.isCritical)
     }
 
+    private var editorOwnsEscape: Bool {
+        !asks.isAsking && !nameFocused && focusedHexRow == nil && activePopoverRow == nil
+    }
+
     var body: some View {
+        let p = currentPalette
+        let resolved = ResolvedPalette(
+            palette: p,
+            polarity: polarity,
+            isLegacyDefaultDark: false,
+            increasedContrast: store.effectiveIncreasedContrast
+        )
+        let failingChecks = p.contrastChecks(resolved: resolved).filter { !$0.passesAA }
+
+        withEditorConfirmations(editorContent(palette: p, resolved: resolved, failingChecks: failingChecks))
+    }
+
+    @ViewBuilder
+    private func editorContent(
+        palette p: ThemePalette,
+        resolved: ResolvedPalette,
+        failingChecks: [ThemePalette.ContrastCheck]
+    ) -> some View {
         VStack(spacing: 0) {
-            // Pinned top bar + live preview stage: stays visible while scrolling through Core and Advanced colors.
-            VStack(alignment: .leading, spacing: 16) {
-                headerBar
+            // Pinned top bar + live preview stage (+ compact contrast alert bar when failing):
+            // stays visible while scrolling through Core and Advanced color rows.
+            VStack(alignment: .leading, spacing: 14) {
+                headerBar(palette: p)
 
                 AppearancePreviewStage(
-                    palette: previewResolved,
+                    palette: resolved,
                     typography: store.activeTypography,
                     themeName: AppTheme.sanitizedName(draft.name).isEmpty ? "Untitled Theme" : draft.name
                 )
+
+                if !failingChecks.isEmpty {
+                    contrastWarningBanner(count: failingChecks.count)
+                }
             }
             .frame(maxWidth: 640, alignment: .leading)
             .padding(.horizontal, 32)
@@ -120,15 +135,14 @@ struct ThemeEditor: View {
                 VStack(alignment: .leading, spacing: 20) {
                     nameAndPolarityRow
 
-                    coreSurfaceGroup
+                    coreSurfaceGroup(palette: p)
+                        .id("core-surface-\(polarity.rawValue)")
 
-                    coreCodeAndSignalGroup
+                    coreCodeAndSignalGroup(palette: p, resolved: resolved)
+                        .id("core-code-\(polarity.rawValue)")
 
-                    advancedSection
-
-                    if !currentFailingChecks.isEmpty {
-                        contrastWarningFooter
-                    }
+                    advancedSection(palette: p, resolved: resolved)
+                        .id("advanced-\(polarity.rawValue)")
                 }
                 .frame(maxWidth: 640, alignment: .leading)
                 .padding(.horizontal, 32)
@@ -140,23 +154,29 @@ struct ThemeEditor: View {
         // Hold Esc while the editor is open so MainWindow never closes Settings underneath us.
         .focusedSceneValue(\.settingsHoldsEscape, true)
         .background {
-            Button("Cancel Theme Editor") { requestClose() }
-                .keyboardShortcut(.cancelAction)
-                .accessibilityIdentifier("settings.appearance.editor.esc")
-                .opacity(0)
-                .allowsHitTesting(false)
+            if editorOwnsEscape {
+                Button("Cancel Theme Editor") { requestClose() }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("settings.appearance.editor.esc")
+                    .opacity(0)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onChange(of: polarity) { _, _ in
+            focusedHexRow = nil
+            activePopoverRow = nil
         }
         .onChange(of: pendingNavigation) { _, requested in
             guard let requested else { return }
             pendingNavigation = nil
             if isDirty {
                 deferredNavigation = requested
-                confirmingDiscard = true
+                activeModal = .discard
             } else {
                 onNavigate(requested)
             }
         }
-        .onChange(of: currentFailingChecks.count) { oldCount, newCount in
+        .onChange(of: failingChecks.count) { oldCount, newCount in
             scheduleContrastAnnouncement(oldCount: oldCount, newCount: newCount)
         }
         .onDisappear {
@@ -169,8 +189,18 @@ struct ThemeEditor: View {
                 }
             }
         #endif
-        .confirmation(Binding(get: { confirmingDiscard ? true : nil }, set: { confirmingDiscard = $0 != nil })) { _ in
-            Confirmation(
+    }
+
+    private func withEditorConfirmations<Content: View>(_ content: Content) -> some View {
+        content.confirmation($activeModal) { modal in
+            confirmationModel(for: modal)
+        }
+    }
+
+    private func confirmationModel(for modal: ActiveModal) -> Confirmation {
+        switch modal {
+        case .discard:
+            return Confirmation(
                 title: "Discard changes to “\(displayName)”?",
                 message: "Your unsaved color edits will be lost.",
                 answers: [
@@ -187,23 +217,34 @@ struct ThemeEditor: View {
                     },
                 ]
             )
-        }
-        .confirmation(Binding(get: { confirmingReset ? true : nil }, set: { confirmingReset = $0 != nil })) { _ in
-            Confirmation(
+        case .reset:
+            return Confirmation(
                 title: "Reset \(polarity.label) colors?",
                 message: "Every customized color in this \(polarity.label.lowercased()) palette returns to its starting value.",
                 answers: [
                     .init(title: "Cancel", kind: .cancel, id: "settings.appearance.editor.reset.cancel"),
                     .init(title: "Reset", kind: .destructive, id: "settings.appearance.editor.reset.confirm") {
+                        focusedHexRow = nil
                         mutateCurrentPalette { $0 = basePalette }
                     },
                 ]
             )
-        }
-        .confirmation(Binding(get: { confirmingLowContrast ? true : nil }, set: { confirmingLowContrast = $0 != nil })) { _ in
-            Confirmation(
+        case .removeVariant:
+            let remaining: ThemePolarity = polarity == .dark ? .light : .dark
+            return Confirmation(
+                title: "Remove \(polarity.label) variant?",
+                message: "This theme will become a \(remaining.label.lowercased())-only theme. Your \(polarity.label.lowercased()) palette edits will be removed.",
+                answers: [
+                    .init(title: "Cancel", kind: .cancel, id: "settings.appearance.editor.removeVariant.cancel"),
+                    .init(title: "Remove", kind: .destructive, id: "settings.appearance.editor.removeVariant.confirm") {
+                        removeCurrentPolarityVariant()
+                    },
+                ]
+            )
+        case .lowContrast:
+            return Confirmation(
                 title: "Low contrast may be hard to read",
-                message: "Some text colors have less than 3:1 contrast against their background. Fix contrast automatically, or save anyway?",
+                message: "Some text or surfaces have less than 3:1 contrast. Fix contrast automatically, or save anyway?",
                 answers: [
                     .init(title: "Cancel", kind: .cancel, id: "settings.appearance.editor.lowContrast.cancel"),
                     .init(title: "Save Anyway", kind: .destructive, id: "settings.appearance.editor.lowContrast.saveAnyway") {
@@ -225,7 +266,7 @@ struct ThemeEditor: View {
 
     // MARK: - Header & Metadata
 
-    private var headerBar: some View {
+    private func headerBar(palette: ThemePalette) -> some View {
         HStack(spacing: 10) {
             Button(action: requestClose) {
                 HStack(spacing: 5) {
@@ -236,19 +277,18 @@ struct ThemeEditor: View {
                         .font(Theme.ui(13, .medium))
                 }
                 .foregroundStyle(Theme.text2)
-                .padding(.horizontal, 6)
                 .frame(height: 26)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.hover(radius: 6, id: "settings.appearance.editor.back"))
+            .buttonStyle(.hover(bare: true, flush: .leading, id: "settings.appearance.editor.back"))
             .accessibilityLabel("Back to Appearance")
             .accessibilityIdentifier("settings.appearance.editor.back")
 
             Spacer()
 
-            if currentPalette != basePalette {
+            if palette != basePalette {
                 ActionButton(title: "Reset", key: nil, prominent: false, id: "settings.appearance.editor.reset") {
-                    confirmingReset = true
+                    activeModal = .reset
                 }
             }
 
@@ -260,13 +300,15 @@ struct ThemeEditor: View {
                 attemptSave()
             }
             .keyboardShortcut("s", modifiers: .command)
-            .disabled(!canSave)
+            .disabled(!canSave || asks.isAsking)
         }
     }
 
     private var nameAndPolarityRow: some View {
         HStack(spacing: 12) {
             TextField("", text: $draft.name, prompt: Text("Theme name").foregroundStyle(Theme.text3))
+                .accessibilityLabel("Theme name")
+                .accessibilityIdentifier("settings.appearance.editor.name")
                 .textFieldStyle(.plain)
                 .font(Theme.ui(13, .medium))
                 .foregroundStyle(Theme.text)
@@ -277,8 +319,6 @@ struct ThemeEditor: View {
                 .background(Theme.code, in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.hairline))
                 .onExitCommand { nameFocused = false }
-                .accessibilityLabel("Theme name")
-                .accessibilityIdentifier("settings.appearance.editor.name")
 
             Spacer()
 
@@ -304,17 +344,12 @@ struct ThemeEditor: View {
                     }
                     .fixedSize()
 
-                    Button {
-                        removeCurrentPolarityVariant()
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.text3)
-                            .frame(width: 26, height: 26)
-                            .contentShape(Rectangle())
+                    Button("Remove \(polarity.label)…") {
+                        activeModal = .removeVariant
                     }
-                    .buttonStyle(.hover(radius: 6, id: "settings.appearance.editor.removeVariant"))
-                    .help("Remove \(polarity.label) variant")
+                    .buttonStyle(.hover(bare: true, flush: .trailing, id: "settings.appearance.editor.removeVariant"))
+                    .font(Theme.ui(11.5))
+                    .foregroundStyle(Theme.text3)
                     .accessibilityLabel("Remove \(polarity.label) variant")
                     .accessibilityIdentifier("settings.appearance.editor.removeVariant")
                 }
@@ -344,8 +379,7 @@ struct ThemeEditor: View {
 
     // MARK: - Tier 1 Core Color Groups (8 Understandable Roles)
 
-    private var coreSurfaceGroup: some View {
-        let p = currentPalette
+    private func coreSurfaceGroup(palette p: ThemePalette) -> some View {
         let base = basePalette
         return SettingsGroup(title: "Surfaces & Text") {
             ColorTokenRow(
@@ -356,9 +390,28 @@ struct ThemeEditor: View {
                 isModified: p.window != base.window,
                 contrastRatio: p.text.contrastRatio(against: p.window),
                 contrastRole: "Primary text on Background",
-                onChange: { color in mutateCurrentPalette { $0.window = color } },
-                onReset: { mutateCurrentPalette { $0.window = base.window } },
-                onFixContrast: { fixTextVsSurface(\.window) }
+                focusedHexRow: $focusedHexRow,
+                activePopoverRow: $activePopoverRow,
+                onChange: { color in
+                    mutateCurrentPalette { pal in
+                        pal.window = color
+                        // Cascade unedited derived surfaces and text tiers automatically.
+                        if pal.raised == base.raised { pal.raised = nil }
+                        if pal.sheet == base.sheet { pal.sheet = nil }
+                        if pal.text2 == base.text2 { pal.text2 = nil }
+                        if pal.text3 == base.text3 { pal.text3 = nil }
+                    }
+                },
+                onReset: {
+                    mutateCurrentPalette { pal in
+                        pal.window = base.window
+                        if pal.raised == nil { pal.raised = base.raised }
+                        if pal.sheet == nil { pal.sheet = base.sheet }
+                        if pal.text2 == nil { pal.text2 = base.text2 }
+                        if pal.text3 == nil { pal.text3 = base.text3 }
+                    }
+                },
+                onFixContrast: { fixWindowAndText() }
             )
             ColorTokenRow(
                 id: "sidebar",
@@ -368,9 +421,11 @@ struct ThemeEditor: View {
                 isModified: p.sidebar != base.sidebar,
                 contrastRatio: p.text.contrastRatio(against: p.sidebar),
                 contrastRole: "Primary text on Sidebar",
+                focusedHexRow: $focusedHexRow,
+                activePopoverRow: $activePopoverRow,
                 onChange: { color in mutateCurrentPalette { $0.sidebar = color } },
                 onReset: { mutateCurrentPalette { $0.sidebar = base.sidebar } },
-                onFixContrast: { fixTextVsSurface(\.sidebar) }
+                onFixContrast: { fixSurface(\.sidebar) }
             )
             ColorTokenRow(
                 id: "text",
@@ -380,9 +435,25 @@ struct ThemeEditor: View {
                 isModified: p.text != base.text,
                 contrastRatio: p.text.contrastRatio(against: p.window),
                 contrastRole: "Primary text on Background",
-                onChange: { color in mutateCurrentPalette { $0.text = color } },
-                onReset: { mutateCurrentPalette { $0.text = base.text } },
-                onFixContrast: { fixTextVsSurface(\.window) }
+                focusedHexRow: $focusedHexRow,
+                activePopoverRow: $activePopoverRow,
+                onChange: { color in
+                    mutateCurrentPalette { pal in
+                        pal.text = color
+                        if pal.text2 == base.text2 { pal.text2 = nil }
+                        if pal.text3 == base.text3 { pal.text3 = nil }
+                        if pal.terminalText == base.terminalText { pal.terminalText = nil }
+                    }
+                },
+                onReset: {
+                    mutateCurrentPalette { pal in
+                        pal.text = base.text
+                        if pal.text2 == nil { pal.text2 = base.text2 }
+                        if pal.text3 == nil { pal.text3 = base.text3 }
+                        if pal.terminalText == nil { pal.terminalText = base.terminalText }
+                    }
+                },
+                onFixContrast: { fixWindowAndText() }
             )
             ColorTokenRow(
                 id: "accent",
@@ -392,8 +463,22 @@ struct ThemeEditor: View {
                 isModified: p.accent != base.accent,
                 contrastRatio: p.effectiveOnAccent().contrastRatio(against: p.accent),
                 contrastRole: "Button label on Accent",
-                onChange: { color in mutateCurrentPalette { $0.accent = color; $0.link = nil } },
-                onReset: { mutateCurrentPalette { $0.accent = base.accent; $0.link = base.link } },
+                focusedHexRow: $focusedHexRow,
+                activePopoverRow: $activePopoverRow,
+                onChange: { color in
+                    mutateCurrentPalette { pal in
+                        pal.accent = color
+                        pal.link = nil
+                        if pal.onAccent == base.onAccent { pal.onAccent = nil }
+                    }
+                },
+                onReset: {
+                    mutateCurrentPalette { pal in
+                        pal.accent = base.accent
+                        pal.link = base.link
+                        if pal.onAccent == nil { pal.onAccent = base.onAccent }
+                    }
+                },
                 onFixContrast: {
                     mutateCurrentPalette { pal in
                         let fixed = ThemeColor.guaranteeContrast(
@@ -408,10 +493,8 @@ struct ThemeEditor: View {
         }
     }
 
-    private var coreCodeAndSignalGroup: some View {
-        let p = currentPalette
+    private func coreCodeAndSignalGroup(palette p: ThemePalette, resolved res: ResolvedPalette) -> some View {
         let base = basePalette
-        let res = previewResolved
         return SettingsGroup(title: "Code & Meaning") {
             ColorTokenRow(
                 id: "code",
@@ -421,9 +504,25 @@ struct ThemeEditor: View {
                 isModified: p.code != base.code,
                 contrastRatio: p.text.contrastRatio(against: p.code),
                 contrastRole: "Primary text on Code",
-                onChange: { color in mutateCurrentPalette { $0.code = color; $0.diffAddBg = nil; $0.diffRemoveBg = nil } },
-                onReset: { mutateCurrentPalette { $0.code = base.code; $0.diffAddBg = base.diffAddBg; $0.diffRemoveBg = base.diffRemoveBg } },
-                onFixContrast: { fixTextVsSurface(\.code) }
+                focusedHexRow: $focusedHexRow,
+                activePopoverRow: $activePopoverRow,
+                onChange: { color in
+                    mutateCurrentPalette { pal in
+                        pal.code = color
+                        pal.diffAddBg = nil
+                        pal.diffRemoveBg = nil
+                        if pal.terminal == base.terminal { pal.terminal = nil }
+                    }
+                },
+                onReset: {
+                    mutateCurrentPalette { pal in
+                        pal.code = base.code
+                        pal.diffAddBg = base.diffAddBg
+                        pal.diffRemoveBg = base.diffRemoveBg
+                        if pal.terminal == nil { pal.terminal = base.terminal }
+                    }
+                },
+                onFixContrast: { fixSurface(\.code) }
             )
             ColorTokenRow(
                 id: "amber",
@@ -433,6 +532,8 @@ struct ThemeEditor: View {
                 isModified: p.amber != base.amber,
                 contrastRatio: p.amber.contrastRatio(against: p.window),
                 contrastRole: "Attention on Background",
+                focusedHexRow: $focusedHexRow,
+                activePopoverRow: $activePopoverRow,
                 onChange: { color in mutateCurrentPalette { $0.amber = color } },
                 onReset: { mutateCurrentPalette { $0.amber = base.amber } },
                 onFixContrast: {
@@ -447,14 +548,11 @@ struct ThemeEditor: View {
                 isModified: p.green != base.green,
                 contrastRatio: p.green.contrastRatio(against: res.diffAddBgColor),
                 contrastRole: "Added text on diff tint",
+                focusedHexRow: $focusedHexRow,
+                activePopoverRow: $activePopoverRow,
                 onChange: { color in mutateCurrentPalette { $0.green = color; $0.diffAddBg = nil } },
                 onReset: { mutateCurrentPalette { $0.green = base.green; $0.diffAddBg = base.diffAddBg } },
-                onFixContrast: {
-                    mutateCurrentPalette {
-                        let bg = ResolvedPalette(palette: $0, polarity: polarity).diffAddBgColor
-                        $0.green = $0.green.adjustedForContrast(against: bg, minRatio: 4.6)
-                    }
-                }
+                onFixContrast: { fixDiffSignal(\.green, isAdd: true) }
             )
             ColorTokenRow(
                 id: "red",
@@ -464,22 +562,18 @@ struct ThemeEditor: View {
                 isModified: p.red != base.red,
                 contrastRatio: p.red.contrastRatio(against: res.diffRemoveBgColor),
                 contrastRole: "Removed text on diff tint",
+                focusedHexRow: $focusedHexRow,
+                activePopoverRow: $activePopoverRow,
                 onChange: { color in mutateCurrentPalette { $0.red = color; $0.diffRemoveBg = nil } },
                 onReset: { mutateCurrentPalette { $0.red = base.red; $0.diffRemoveBg = base.diffRemoveBg } },
-                onFixContrast: {
-                    mutateCurrentPalette {
-                        let bg = ResolvedPalette(palette: $0, polarity: polarity).diffRemoveBgColor
-                        $0.red = $0.red.adjustedForContrast(against: bg, minRatio: 4.6)
-                    }
-                }
+                onFixContrast: { fixDiffSignal(\.red, isAdd: false) }
             )
         }
     }
 
     // MARK: - Tier 2 Advanced Disclosure (7 Live Optional Overrides)
 
-    private var advancedSection: some View {
-        let p = currentPalette
+    private func advancedSection(palette p: ThemePalette, resolved res: ResolvedPalette) -> some View {
         let dark = polarity == .dark
         return VStack(alignment: .leading, spacing: 10) {
             Button {
@@ -503,7 +597,8 @@ struct ThemeEditor: View {
                 .padding(.vertical, 4)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.hover(bare: true, id: "settings.appearance.editor.advanced"))
+            .buttonStyle(.hover(bare: true, flush: .leading, id: "settings.appearance.editor.advanced"))
+            .accessibilityValue(showAdvanced ? "open" : "closed")
             .accessibilityIdentifier("settings.appearance.editor.advanced")
 
             if showAdvanced {
@@ -513,20 +608,20 @@ struct ThemeEditor: View {
                         id: "raised",
                         title: "Elevated surface",
                         subtitle: "Your message bubbles, chips, and attachment tiles.",
-                        value: p.effectiveRaised(isDark: dark),
+                        value: res.raisedColor,
                         isAuto: p.raised == nil,
-                        isModified: p.raised != base.raised,
-                        contrastRatio: p.text.contrastRatio(against: p.effectiveRaised(isDark: dark)),
+                        isModified: p.raised != base.raised || p.raised != nil,
+                        resetTooltip: p.raised != base.raised ? "Reset Elevated surface" : "Switch Elevated surface to Auto",
+                        contrastRatio: res.textColor.contrastRatio(against: res.raisedColor),
                         contrastRole: "Primary text on Elevated surface",
+                        focusedHexRow: $focusedHexRow,
+                        activePopoverRow: $activePopoverRow,
                         onChange: { color in mutateCurrentPalette { $0.raised = color } },
-                        onReset: { mutateCurrentPalette { $0.raised = base.raised } },
+                        onReset: { mutateCurrentPalette { $0.raised = ($0.raised != base.raised) ? base.raised : nil } },
                         onFixContrast: {
                             mutateCurrentPalette { pal in
-                                let fixed = ThemeColor.guaranteeContrast(
-                                    foreground: pal.text, background: pal.effectiveRaised(isDark: dark),
-                                    minRatio: 4.6, preferDarkSurface: dark
-                                )
-                                pal.raised = fixed.background
+                                pal.raised = pal.effectiveRaised(isDark: dark)
+                                    .adjustedSurfaceForContrast(against: pal.text, minRatio: 4.6, preferDark: dark)
                             }
                         }
                     )
@@ -534,34 +629,37 @@ struct ThemeEditor: View {
                         id: "sheet",
                         title: "Popover & sheet",
                         subtitle: "Dropdown menus, dialogs, and Add Computer sheet.",
-                        value: p.effectiveSheet(isDark: dark),
+                        value: res.sheetColor,
                         isAuto: p.sheet == nil,
-                        isModified: p.sheet != base.sheet,
-                        contrastRatio: p.text.contrastRatio(against: p.effectiveSheet(isDark: dark)),
+                        isModified: p.sheet != base.sheet || p.sheet != nil,
+                        resetTooltip: p.sheet != base.sheet ? "Reset Popover & sheet" : "Switch Popover & sheet to Auto",
+                        contrastRatio: res.textColor.contrastRatio(against: res.sheetColor),
                         contrastRole: "Primary text on Popover & sheet",
+                        focusedHexRow: $focusedHexRow,
+                        activePopoverRow: $activePopoverRow,
                         onChange: { color in mutateCurrentPalette { $0.sheet = color } },
-                        onReset: { mutateCurrentPalette { $0.sheet = base.sheet } },
+                        onReset: { mutateCurrentPalette { $0.sheet = ($0.sheet != base.sheet) ? base.sheet : nil } },
                         onFixContrast: {
                             mutateCurrentPalette { pal in
-                                let fixed = ThemeColor.guaranteeContrast(
-                                    foreground: pal.text, background: pal.effectiveSheet(isDark: dark),
-                                    minRatio: 4.6, preferDarkSurface: dark
-                                )
-                                pal.sheet = fixed.background
+                                pal.sheet = pal.effectiveSheet(isDark: dark)
+                                    .adjustedSurfaceForContrast(against: pal.text, minRatio: 4.6, preferDark: dark)
                             }
                         }
                     )
                     ColorTokenRow(
                         id: "text2",
                         title: "Secondary text",
-                        subtitle: "Supporting labels, diffs context, and timestamps.",
-                        value: p.effectiveText2(isDark: dark),
+                        subtitle: "Supporting labels, diff context, and timestamps.",
+                        value: res.text2Color,
                         isAuto: p.text2 == nil,
-                        isModified: p.text2 != base.text2,
-                        contrastRatio: p.effectiveText2(isDark: dark).contrastRatio(against: p.window),
+                        isModified: p.text2 != base.text2 || p.text2 != nil,
+                        resetTooltip: p.text2 != base.text2 ? "Reset Secondary text" : "Switch Secondary text to Auto",
+                        contrastRatio: res.text2Color.contrastRatio(against: res.windowColor),
                         contrastRole: "Secondary text on Background",
+                        focusedHexRow: $focusedHexRow,
+                        activePopoverRow: $activePopoverRow,
                         onChange: { color in mutateCurrentPalette { $0.text2 = color } },
-                        onReset: { mutateCurrentPalette { $0.text2 = base.text2 } },
+                        onReset: { mutateCurrentPalette { $0.text2 = ($0.text2 != base.text2) ? base.text2 : nil } },
                         onFixContrast: {
                             mutateCurrentPalette {
                                 $0.text2 = $0.effectiveText2(isDark: dark).adjustedForContrast(against: $0.window, minRatio: 4.6)
@@ -572,13 +670,16 @@ struct ThemeEditor: View {
                         id: "text3",
                         title: "Muted text",
                         subtitle: "Section headings, line numbers, and quiet metadata.",
-                        value: p.effectiveText3(isDark: dark),
+                        value: res.text3Color,
                         isAuto: p.text3 == nil,
-                        isModified: p.text3 != base.text3,
-                        contrastRatio: p.effectiveText3(isDark: dark).contrastRatio(against: p.window),
+                        isModified: p.text3 != base.text3 || p.text3 != nil,
+                        resetTooltip: p.text3 != base.text3 ? "Reset Muted text" : "Switch Muted text to Auto",
+                        contrastRatio: res.text3Color.contrastRatio(against: res.windowColor),
                         contrastRole: "Muted text on Background",
+                        focusedHexRow: $focusedHexRow,
+                        activePopoverRow: $activePopoverRow,
                         onChange: { color in mutateCurrentPalette { $0.text3 = color } },
-                        onReset: { mutateCurrentPalette { $0.text3 = base.text3 } },
+                        onReset: { mutateCurrentPalette { $0.text3 = ($0.text3 != base.text3) ? base.text3 : nil } },
                         onFixContrast: {
                             mutateCurrentPalette {
                                 $0.text3 = $0.effectiveText3(isDark: dark).adjustedForContrast(against: $0.window, minRatio: 4.6)
@@ -589,39 +690,48 @@ struct ThemeEditor: View {
                         id: "terminal",
                         title: "Terminal background",
                         subtitle: "Embedded shell surface.",
-                        value: p.effectiveTerminal(isDark: dark),
+                        value: res.terminalColor,
                         isAuto: p.terminal == nil,
-                        isModified: p.terminal != base.terminal,
-                        contrastRatio: p.effectiveTerminalText(isDark: dark).contrastRatio(against: p.effectiveTerminal(isDark: dark)),
+                        isModified: p.terminal != base.terminal || p.terminal != nil,
+                        resetTooltip: p.terminal != base.terminal ? "Reset Terminal background" : "Switch Terminal background to Auto",
+                        contrastRatio: res.terminalTextColor.contrastRatio(against: res.terminalColor),
                         contrastRole: "Terminal text on Terminal background",
+                        focusedHexRow: $focusedHexRow,
+                        activePopoverRow: $activePopoverRow,
                         onChange: { color in mutateCurrentPalette { $0.terminal = color } },
-                        onReset: { mutateCurrentPalette { $0.terminal = base.terminal } },
+                        onReset: { mutateCurrentPalette { $0.terminal = ($0.terminal != base.terminal) ? base.terminal : nil } },
                         onFixContrast: { fixTerminalContrast() }
                     )
                     ColorTokenRow(
                         id: "terminalText",
                         title: "Terminal text",
                         subtitle: "Default shell foreground and caret.",
-                        value: p.effectiveTerminalText(isDark: dark),
+                        value: res.terminalTextColor,
                         isAuto: p.terminalText == nil,
-                        isModified: p.terminalText != base.terminalText,
-                        contrastRatio: p.effectiveTerminalText(isDark: dark).contrastRatio(against: p.effectiveTerminal(isDark: dark)),
+                        isModified: p.terminalText != base.terminalText || p.terminalText != nil,
+                        resetTooltip: p.terminalText != base.terminalText ? "Reset Terminal text" : "Switch Terminal text to Auto",
+                        contrastRatio: res.terminalTextColor.contrastRatio(against: res.terminalColor),
                         contrastRole: "Terminal text on Terminal background",
+                        focusedHexRow: $focusedHexRow,
+                        activePopoverRow: $activePopoverRow,
                         onChange: { color in mutateCurrentPalette { $0.terminalText = color } },
-                        onReset: { mutateCurrentPalette { $0.terminalText = base.terminalText } },
+                        onReset: { mutateCurrentPalette { $0.terminalText = ($0.terminalText != base.terminalText) ? base.terminalText : nil } },
                         onFixContrast: { fixTerminalContrast() }
                     )
                     ColorTokenRow(
                         id: "onAccent",
                         title: "On accent text",
                         subtitle: "Label color drawn over prominent Accent buttons.",
-                        value: p.effectiveOnAccent(),
+                        value: res.onAccentColor,
                         isAuto: p.onAccent == nil,
-                        isModified: p.onAccent != base.onAccent,
-                        contrastRatio: p.effectiveOnAccent().contrastRatio(against: p.accent),
+                        isModified: p.onAccent != base.onAccent || p.onAccent != nil,
+                        resetTooltip: p.onAccent != base.onAccent ? "Reset On accent text" : "Switch On accent text to Auto",
+                        contrastRatio: res.onAccentColor.contrastRatio(against: res.accentColor),
                         contrastRole: "On accent text on Accent",
+                        focusedHexRow: $focusedHexRow,
+                        activePopoverRow: $activePopoverRow,
                         onChange: { color in mutateCurrentPalette { $0.onAccent = color } },
-                        onReset: { mutateCurrentPalette { $0.onAccent = base.onAccent } },
+                        onReset: { mutateCurrentPalette { $0.onAccent = ($0.onAccent != base.onAccent) ? base.onAccent : nil } },
                         onFixContrast: {
                             mutateCurrentPalette {
                                 $0.onAccent = $0.effectiveOnAccent().adjustedForContrast(against: $0.accent, minRatio: 4.6)
@@ -633,12 +743,11 @@ struct ThemeEditor: View {
         }
     }
 
-    private var contrastWarningFooter: some View {
-        let count = currentFailingChecks.count
+    private func contrastWarningBanner(count: Int) -> some View {
         let noun = count == 1 ? "color pair is" : "color pairs are"
         return HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 12))
+                .font(.system(size: 11.5))
                 .foregroundStyle(Theme.amber)
                 .accessibilityHidden(true)
             Text("\(count) \(noun) below WCAG AA contrast (4.5:1).")
@@ -646,11 +755,12 @@ struct ThemeEditor: View {
                 .foregroundStyle(Theme.amber)
             Spacer()
             ActionButton(title: "Fix All", key: nil, prominent: false, small: true, id: "settings.appearance.editor.fixAll") {
+                focusedHexRow = nil
                 autoFix(polarity: polarity)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 7)
         .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.amber.opacity(0.35)))
         .accessibilityElement(children: .contain)
@@ -671,6 +781,8 @@ struct ThemeEditor: View {
 
     private func removeCurrentPolarityVariant() {
         guard draft.supportsBoth else { return }
+        focusedHexRow = nil
+        activePopoverRow = nil
         if polarity == .dark {
             draft.dark = nil
             polarity = .light
@@ -680,15 +792,45 @@ struct ThemeEditor: View {
         }
     }
 
-    private func fixTextVsSurface(_ keyPath: WritableKeyPath<ThemePalette, ThemeColor>) {
+    private func fixWindowAndText() {
         let dark = polarity == .dark
         mutateCurrentPalette { pal in
             let fixed = ThemeColor.guaranteeContrast(
-                foreground: pal.text, background: pal[keyPath: keyPath],
+                foreground: pal.text, background: pal.window,
                 minRatio: 4.6, preferDarkSurface: dark
             )
             pal.text = fixed.foreground
-            pal[keyPath: keyPath] = fixed.background
+            pal.window = fixed.background
+        }
+    }
+
+    private func fixSurface(_ keyPath: WritableKeyPath<ThemePalette, ThemeColor>) {
+        let dark = polarity == .dark
+        mutateCurrentPalette { pal in
+            pal[keyPath: keyPath] = pal[keyPath: keyPath]
+                .adjustedSurfaceForContrast(against: pal.text, minRatio: 4.6, preferDark: dark)
+        }
+    }
+
+    private func fixDiffSignal(_ keyPath: WritableKeyPath<ThemePalette, ThemeColor>, isAdd: Bool) {
+        let dark = polarity == .dark
+        mutateCurrentPalette { pal in
+            if isAdd { pal.diffAddBg = nil } else { pal.diffRemoveBg = nil }
+            // Two passes account for the feedback shift when `diffAddBg`/`diffRemoveBg` derives from `code.mixed(with: signal)`.
+            for _ in 0..<2 {
+                let res = ResolvedPalette(palette: pal, polarity: polarity)
+                let bg = isAdd ? res.diffAddBgColor : res.diffRemoveBgColor
+                pal[keyPath: keyPath] = pal[keyPath: keyPath].adjustedForContrast(against: bg, minRatio: 4.7)
+            }
+            // If `code` itself is near mid-grey, nudge `code` slightly toward the polarity pole so diff text always clears AA.
+            let checkRes = ResolvedPalette(palette: pal, polarity: polarity)
+            let bg = isAdd ? checkRes.diffAddBgColor : checkRes.diffRemoveBgColor
+            if pal[keyPath: keyPath].contrastRatio(against: bg) < 4.5 {
+                pal.code = pal.code.adjustedSurfaceForContrast(against: pal.text, minRatio: 5.5, preferDark: dark)
+                let res2 = ResolvedPalette(palette: pal, polarity: polarity)
+                let bg2 = isAdd ? res2.diffAddBgColor : res2.diffRemoveBgColor
+                pal[keyPath: keyPath] = pal[keyPath: keyPath].adjustedForContrast(against: bg2, minRatio: 4.7)
+            }
         }
     }
 
@@ -708,51 +850,68 @@ struct ThemeEditor: View {
     private func autoFix(polarity target: ThemePolarity) {
         let dark = target == .dark
         guard var pal = (dark ? draft.dark : draft.light) else { return }
+
+        // 1. Anchor Background to polarity pole if near mid-grey, then guarantee Primary text vs Background.
+        let pole = ThemeColor(dark ? 0x000000 : 0xFFFFFF)
+        let idealText = ThemeColor(dark ? 0xE2E2E6 : 0x161619)
+        if idealText.contrastRatio(against: pal.window) < 4.6 {
+            pal.window = pal.window.adjustedSurfaceForContrast(against: idealText, minRatio: 5.0, preferDark: dark)
+        }
         let textWin = ThemeColor.guaranteeContrast(
             foreground: pal.text, background: pal.window, minRatio: 4.6, preferDarkSurface: dark)
         pal.text = textWin.foreground
         pal.window = textWin.background
 
-        let textSide = ThemeColor.guaranteeContrast(
-            foreground: pal.text, background: pal.sidebar, minRatio: 4.6, preferDarkSurface: dark)
-        pal.sidebar = textSide.background
+        // 2. Move every secondary surface toward its polarity pole against fixed `pal.text` (never breaks window contrast).
+        pal.sidebar = pal.sidebar.adjustedSurfaceForContrast(against: pal.text, minRatio: 4.6, preferDark: dark)
+        pal.code = pal.code.adjustedSurfaceForContrast(against: pal.text, minRatio: 4.6, preferDark: dark)
 
-        let textCode = ThemeColor.guaranteeContrast(
-            foreground: pal.text, background: pal.code, minRatio: 4.6, preferDarkSurface: dark)
-        pal.code = textCode.background
+        let effRaised = pal.effectiveRaised(isDark: dark)
+        if pal.text.contrastRatio(against: effRaised) < 4.5 {
+            pal.raised = effRaised.adjustedSurfaceForContrast(against: pal.text, minRatio: 4.6, preferDark: dark)
+        }
+        let effSheet = pal.effectiveSheet(isDark: dark)
+        if pal.text.contrastRatio(against: effSheet) < 4.5 {
+            pal.sheet = effSheet.adjustedSurfaceForContrast(against: pal.text, minRatio: 4.6, preferDark: dark)
+        }
 
-        if let raised = pal.raised {
-            pal.raised = ThemeColor.guaranteeContrast(
-                foreground: pal.text, background: raised, minRatio: 4.6, preferDarkSurface: dark).background
+        // 3. Secondary / muted text against Background.
+        let effT2 = pal.effectiveText2(isDark: dark)
+        if effT2.contrastRatio(against: pal.window) < 4.5 {
+            pal.text2 = effT2.adjustedForContrast(against: pal.window, minRatio: 4.6)
         }
-        if let sheet = pal.sheet {
-            pal.sheet = ThemeColor.guaranteeContrast(
-                foreground: pal.text, background: sheet, minRatio: 4.6, preferDarkSurface: dark).background
+        let effT3 = pal.effectiveText3(isDark: dark)
+        if effT3.contrastRatio(against: pal.window) < 4.5 {
+            pal.text3 = effT3.adjustedForContrast(against: pal.window, minRatio: 4.6)
         }
-        if let t2 = pal.text2 {
-            pal.text2 = t2.adjustedForContrast(against: pal.window, minRatio: 4.6)
-        }
-        if let t3 = pal.text3 {
-            pal.text3 = t3.adjustedForContrast(against: pal.window, minRatio: 4.6)
-        }
-        let term = ThemeColor.guaranteeContrast(
-            foreground: pal.effectiveTerminalText(isDark: dark),
-            background: pal.effectiveTerminal(isDark: dark),
-            minRatio: 4.6, preferDarkSurface: dark)
-        if pal.terminal != nil || pal.terminalText != nil || pal.effectiveTerminalText(isDark: dark).contrastRatio(against: pal.effectiveTerminal(isDark: dark)) < 4.5 {
+
+        // 4. Terminal text vs Terminal background.
+        let effTermBg = pal.effectiveTerminal(isDark: dark)
+        let effTermFg = pal.effectiveTerminalText(isDark: dark)
+        if effTermFg.contrastRatio(against: effTermBg) < 4.5 {
+            let term = ThemeColor.guaranteeContrast(
+                foreground: effTermFg, background: effTermBg, minRatio: 4.6, preferDarkSurface: dark)
             pal.terminalText = term.foreground
             pal.terminal = term.background
         }
+
+        // 5. OnAccent vs Accent.
         let onAcc = ThemeColor.guaranteeContrast(
             foreground: pal.effectiveOnAccent(), background: pal.accent, minRatio: 4.6, preferDarkSurface: !dark)
         pal.onAccent = onAcc.foreground
         pal.accent = onAcc.background
         pal.link = nil
 
+        // 6. Semantic signals (Attention, Added, Removed) with 2-pass diff-tint convergence.
         pal.amber = pal.amber.adjustedForContrast(against: pal.window, minRatio: 4.6)
-        let res = ResolvedPalette(palette: pal, polarity: target)
-        pal.green = pal.green.adjustedForContrast(against: res.diffAddBgColor, minRatio: 4.6)
-        pal.red = pal.red.adjustedForContrast(against: res.diffRemoveBgColor, minRatio: 4.6)
+        pal.diffAddBg = nil
+        pal.diffRemoveBg = nil
+        for _ in 0..<2 {
+            let res = ResolvedPalette(palette: pal, polarity: target)
+            pal.green = pal.green.adjustedForContrast(against: res.diffAddBgColor, minRatio: 4.7)
+            pal.red = pal.red.adjustedForContrast(against: res.diffRemoveBgColor, minRatio: 4.7)
+        }
+        _ = pole
 
         if dark { draft.dark = pal } else { draft.light = pal }
     }
@@ -764,16 +923,16 @@ struct ThemeEditor: View {
 
     private func requestClose() {
         if isDirty {
-            confirmingDiscard = true
+            activeModal = .discard
         } else {
             onClose()
         }
     }
 
     private func attemptSave() {
-        guard canSave else { return }
+        guard canSave, !asks.isAsking else { return }
         if !criticalFailuresAcrossAllPolarities.isEmpty {
-            confirmingLowContrast = true
+            activeModal = .lowContrast
         } else {
             onSave(draft)
         }
@@ -788,19 +947,20 @@ struct ThemeEditor: View {
             let message = newCount == 0
                 ? "All color pairs now meet WCAG AA contrast."
                 : "\(newCount) color \(newCount == 1 ? "pair is" : "pairs are") below WCAG AA contrast."
+            let target: Any = NSApp.mainWindow ?? NSApp as Any
             NSAccessibility.post(
-                element: NSApp.mainWindow as Any,
+                element: target,
                 notification: .announcementRequested,
                 userInfo: [
                     .announcement: message,
-                    .priority: NSAccessibilityPriorityLevel.medium,
+                    .priority: NSAccessibilityPriorityLevel.medium.rawValue,
                 ]
             )
         }
     }
 }
 
-// MARK: - Single Color Token Row + Native `closesPanel` sRGB Color Popover + Eyedropper
+// MARK: - Single Color Token Row + Native SwiftUI `.popover` sRGB Color Picker + Eyedropper
 
 private struct ColorTokenRow: View {
     let id: String
@@ -809,8 +969,11 @@ private struct ColorTokenRow: View {
     let value: ThemeColor
     var isAuto = false
     let isModified: Bool
+    var resetTooltip: String? = nil
     let contrastRatio: Double?
     let contrastRole: String
+    @Binding var focusedHexRow: String?
+    @Binding var activePopoverRow: String?
     let onChange: (ThemeColor) -> Void
     let onReset: () -> Void
     let onFixContrast: () -> Void
@@ -822,7 +985,9 @@ private struct ColorTokenRow: View {
 
     init(
         id: String, title: String, subtitle: String, value: ThemeColor,
-        isAuto: Bool = false, isModified: Bool, contrastRatio: Double?, contrastRole: String,
+        isAuto: Bool = false, isModified: Bool, resetTooltip: String? = nil,
+        contrastRatio: Double?, contrastRole: String,
+        focusedHexRow: Binding<String?>, activePopoverRow: Binding<String?>,
         onChange: @escaping (ThemeColor) -> Void, onReset: @escaping () -> Void, onFixContrast: @escaping () -> Void
     ) {
         self.id = id
@@ -831,8 +996,11 @@ private struct ColorTokenRow: View {
         self.value = value
         self.isAuto = isAuto
         self.isModified = isModified
+        self.resetTooltip = resetTooltip
         self.contrastRatio = contrastRatio
         self.contrastRole = contrastRole
+        _focusedHexRow = focusedHexRow
+        _activePopoverRow = activePopoverRow
         self.onChange = onChange
         self.onReset = onReset
         self.onFixContrast = onFixContrast
@@ -868,6 +1036,24 @@ private struct ColorTokenRow: View {
 
             contrastIndicator
 
+            // Reset button sits to the left of the hex field so every swatch aligns flush with the 14 pt card margin.
+            if isModified {
+                Button(action: {
+                    hexFocused = false
+                    onReset()
+                }) {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.text3)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.hover(radius: 5, id: "\(controlID).reset"))
+                .help(resetTooltip ?? "Reset \(title)")
+                .accessibilityLabel(resetTooltip ?? "Reset \(title)")
+                .accessibilityIdentifier("\(controlID).reset")
+            }
+
             TextField("", text: $hexInput, prompt: Text("#000000").foregroundStyle(Theme.text3))
                 .accessibilityLabel("\(title) hex value")
                 .accessibilityIdentifier("\(controlID).hex")
@@ -884,14 +1070,36 @@ private struct ColorTokenRow: View {
                     hexInput = value.hexString
                     hexFocused = false
                 }
+                .onChange(of: hexInput) { _, typed in
+                    guard hexFocused else { return }
+                    let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let stripped = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+                    // Commit valid 6-digit hex live so draft, preview, isDirty, and Save/⌘S stay synced immediately.
+                    if stripped.count == 6, let parsed = ThemeColor(hexString: stripped), parsed != value {
+                        onChange(parsed)
+                    }
+                }
                 .onChange(of: hexFocused) { _, focused in
-                    if !focused { commitHex() }
+                    if focused {
+                        focusedHexRow = id
+                    } else {
+                        if focusedHexRow == id { focusedHexRow = nil }
+                        commitHex()
+                    }
+                }
+                .onChange(of: focusedHexRow) { _, active in
+                    if active != id && hexFocused {
+                        hexFocused = false
+                    }
                 }
                 .onChange(of: value) { _, next in
                     if !hexFocused { hexInput = next.hexString }
                 }
 
-            Button { pickerOpen.toggle() } label: {
+            Button {
+                hexFocused = false
+                pickerOpen.toggle()
+            } label: {
                 RoundedRectangle(cornerRadius: 6)
                     .fill(value.color)
                     .frame(width: 26, height: 26)
@@ -904,6 +1112,13 @@ private struct ColorTokenRow: View {
             .accessibilityValue(value.hexString)
             .accessibilityHint("Opens color picker")
             .accessibilityIdentifier("\(controlID).swatch")
+            .onChange(of: pickerOpen) { _, open in
+                if open {
+                    activePopoverRow = id
+                } else if activePopoverRow == id {
+                    activePopoverRow = nil
+                }
+            }
             .popover(isPresented: $pickerOpen, arrowEdge: .trailing) {
                 ThemeRoot(
                     content: ColorPopover(
@@ -919,28 +1134,10 @@ private struct ColorTokenRow: View {
                 .preferredColorScheme(AppearanceStore.shared.preferredColorScheme)
                 .presentationBackground(Theme.sheet)
             }
-
-            ZStack {
-                if isModified {
-                    Button(action: onReset) {
-                        Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Theme.text3)
-                            .frame(width: 20, height: 20)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.hover(radius: 5, id: "\(controlID).reset"))
-                    .help(isAuto ? "Auto" : "Reset \(title)")
-                    .accessibilityLabel("Reset \(title)")
-                    .accessibilityIdentifier("\(controlID).reset")
-                }
-            }
-            .frame(width: 20, height: 20)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .onHover { hovered = $0 }
-        .zIndex(pickerOpen ? 20 : 0)
     }
 
     @ViewBuilder
@@ -955,14 +1152,17 @@ private struct ColorTokenRow: View {
                         .accessibilityHidden(true)
                     Text(String(format: "%.1f:1", ratio))
                         .font(Theme.mono(10.5).monospacedDigit())
-                    Button("Fix", action: onFixContrast)
-                        .buttonStyle(.hover(radius: 4, id: "\(controlID).fix"))
-                        .font(Theme.ui(10.5, .semibold))
-                        .padding(.horizontal, 5)
-                        .frame(height: 18)
-                        .background(tone.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
-                        .accessibilityLabel("Fix contrast for \(title)")
-                        .accessibilityIdentifier("\(controlID).fix")
+                    Button("Fix") {
+                        hexFocused = false
+                        onFixContrast()
+                    }
+                    .buttonStyle(.hover(radius: 4, id: "\(controlID).fix"))
+                    .font(Theme.ui(10.5, .semibold))
+                    .padding(.horizontal, 5)
+                    .frame(height: 18)
+                    .background(tone.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                    .accessibilityLabel("Fix contrast for \(title)")
+                    .accessibilityIdentifier("\(controlID).fix")
                 }
                 .foregroundStyle(tone)
                 .help("\(contrastRole): \(String(format: "%.1f:1", ratio)) — WCAG AA recommends 4.5:1")
@@ -987,9 +1187,9 @@ private struct ColorTokenRow: View {
     }
 }
 
-/// Self-contained sRGB color popover built on CodeConnect's `menuCard()` + `closesPanel` infrastructure.
-/// Includes 2D Saturation/Brightness canvas, Hue slider, curated quick-swatches, and native macOS
-/// `NSColorSampler` eyedropper — zero floating `NSColorPanel` window leaks and pure sRGB math.
+/// Self-contained sRGB color popover presented natively via SwiftUI `.popover`.
+/// Includes 2D Saturation/Brightness canvas, Hue slider, curated quick-swatches, native macOS
+/// `NSColorSampler` eyedropper, and accessible HSB slider representations for VoiceOver/keyboard users.
 private struct ColorPopover: View {
     let title: String
     let color: ThemeColor
@@ -1039,7 +1239,7 @@ private struct ColorPopover: View {
                 .accessibilityIdentifier("settings.appearance.popover.eyedropper")
             }
 
-            // 2D Saturation × Brightness pad
+            // 2D Saturation × Brightness pad (with accessible Slider representation for VoiceOver & keyboard)
             GeometryReader { geo in
                 let pureHue = ThemeColor(hue: hue, saturation: 1, brightness: 1).color
                 ZStack {
@@ -1071,8 +1271,26 @@ private struct ColorPopover: View {
                 )
             }
             .frame(height: 112)
+            .accessibilityRepresentation {
+                VStack {
+                    Slider(
+                        value: Binding(get: { saturation }, set: { saturation = $0; emitHSB() }),
+                        in: 0...1
+                    ) { Text("Saturation") }
+                    .accessibilityLabel("Saturation")
+                    .accessibilityValue("\(Int((saturation * 100).rounded()))%")
+                    .accessibilityIdentifier("settings.appearance.popover.saturation")
+                    Slider(
+                        value: Binding(get: { brightness }, set: { brightness = $0; emitHSB() }),
+                        in: 0...1
+                    ) { Text("Brightness") }
+                    .accessibilityLabel("Brightness")
+                    .accessibilityValue("\(Int((brightness * 100).rounded()))%")
+                    .accessibilityIdentifier("settings.appearance.popover.brightness")
+                }
+            }
 
-            // Hue slider strip
+            // Hue slider strip (with accessible Slider representation)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 5)
@@ -1100,6 +1318,15 @@ private struct ColorPopover: View {
                 )
             }
             .frame(height: 14)
+            .accessibilityRepresentation {
+                Slider(
+                    value: Binding(get: { hue }, set: { hue = $0; emitHSB() }),
+                    in: 0...0.999
+                ) { Text("Hue") }
+                .accessibilityLabel("Hue")
+                .accessibilityValue("\(Int((hue * 360).rounded())) degrees")
+                .accessibilityIdentifier("settings.appearance.popover.hue")
+            }
 
             // Quick swatches
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 6), spacing: 5) {
@@ -1117,6 +1344,7 @@ private struct ColorPopover: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Color \(swatch.hexString)")
+                    .accessibilityAddTraits(swatch == color ? .isSelected : [])
                     .accessibilityIdentifier("settings.appearance.popover.swatch.\(swatch.hexString)")
                 }
             }
@@ -1154,7 +1382,9 @@ private struct ColorPopover: View {
                 green: Double(srgb.greenComponent),
                 blue: Double(srgb.blueComponent)
             )
-            applyColor(picked)
+            Task { @MainActor in
+                applyColor(picked)
+            }
         }
     }
 }
