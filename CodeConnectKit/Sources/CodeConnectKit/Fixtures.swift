@@ -128,6 +128,9 @@ enum Fixtures {
         /// **The same ask, kept in the session** (Release 3): `startAsk` with ccd's own Keep in This Session
         /// resolution of it (`keptAskJSON`), so the conversation draws the closed ask.
         case askKept
+        /// **`started` with a report that carries its words** (51): the recording, whose reports predate `text`, and
+        /// ccd's own report notice (`reportJSON`) filed on the main after its last event, from `alpha`.
+        case reported
 
         init?(_ raw: String?) {
             guard let raw, let value = Variant(rawValue: raw) else { return nil }
@@ -139,7 +142,8 @@ enum Fixtures {
             case .deck, .ended, .ended45, .longOutput: return deckCards
             case .stacked, .wideTool, .mcpApproval: return deckCards + [stackedCard]
             case .spoofedCommand: return [spoofedCard]
-            case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started, .startAsk, .askKept:
+            case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started, .startAsk, .askKept,
+                .reported:
                 return []
             case .single: return deckCards.filter { $0.sessionID == "fx-1" }
             case .sessionGrant: return [sessionGrantCard]
@@ -158,7 +162,7 @@ enum Fixtures {
             case .ended45: return 45
             case .deck, .stacked, .longOutput, .wideTool, .mcpApproval, .spoofedCommand, .empty,
                 .single, .timeline, .timelineLongName, .hostedSettings, .sessionGrant, .antigravity, .started, .startAsk,
-                .askKept:
+                .askKept, .reported:
                 return 0
             }
         }
@@ -175,7 +179,7 @@ enum Fixtures {
             case .empty: return 0
             case .hostedSettings: return 5
             case .antigravity, .startAsk, .askKept: return 1
-            case .started: return 3
+            case .started, .reported: return 3
             case .timeline, .timelineLongName: return 7
             }
         }
@@ -284,6 +288,7 @@ enum Fixtures {
         if variant == .started { return recordedFrames(startedRunsJSON, now: now) }
         if variant == .startAsk { return recordedFrames(startedRunsJSON, now: now, askOpen: true) }
         if variant == .askKept { return recordedFrames(startedRunsJSON, now: now, askOpen: true, kept: true) }
+        if variant == .reported { return recordedFrames(startedRunsJSON, now: now, reported: true) }
         let cards = variant.cards
         let held = variant.heldCard.map { [$0] } ?? []
         var messages: [ServerMessage] = []
@@ -497,7 +502,11 @@ enum Fixtures {
     /// waits: its summary's `last_seq` is the card's, the card is what it is blocked on, and it carries a live Claude
     /// run's menus (`liveClaudeMenusJSON`), which the recording, taken once it had ended, has none of.
     /// `kept` then resolves that card by ccd's own Keep in This Session (`keptAskJSON`), filed on that run after it.
-    private static func recordedFrames(_ json: String, now: Date, askOpen: Bool = false, kept: Bool = false) -> [ServerMessage] {
+    /// `reported` files ccd's own report notice (`reportJSON`) on the run that started the others, after its last event,
+    /// from the first session it started, at `now`.
+    private static func recordedFrames(
+        _ json: String, now: Date, askOpen: Bool = false, kept: Bool = false, reported: Bool = false
+    ) -> [ServerMessage] {
         let ack = helloAckJSON.replacingOccurrences(
             of: #""browse_folders":true}"#, with: #""browse_folders":true,"claude_interrupt":true,"stop_run":true}"#)
         let recorded = json.replacingOccurrences(of: "@STAMP@", with: rfc3339(now))
@@ -531,6 +540,25 @@ enum Fixtures {
                 sessions = .array([.object(main)])
             }
         }
+        if reported, var list = sessions.arrayValue,
+            let at = list.firstIndex(where: { $0["started_by"] == nil }), var main = list[at].objectValue,
+            let uid = main["session_uid"], let last = main["last_seq"]?.intValue,
+            let from = list.first(where: { $0["started_by"]?["session_uid"] == uid })?["session_uid"],
+            var notice = (try? JSONDecoder().decode(JSONValue.self, from: Data(reportJSON.utf8)))?.objectValue,
+            var payload = notice["payload"]?.objectValue
+        {
+            payload["from_uid"] = from
+            payload["at"] = .string(rfc3339(now))
+            notice["payload"] = .object(payload)
+            notice["session_id"] = uid
+            notice["session_uid"] = uid
+            notice["seq"] = .int(Int64(last + 1))
+            notice["ts"] = .string(rfc3339(now))
+            events.append(.object(notice))
+            main["last_seq"] = .int(Int64(last + 1))
+            list[at] = .object(main)
+            sessions = .array(list)
+        }
         let frames: [JSONValue] =
             [.object(["type": .string("sessions"), "sessions": sessions])]
             + events.map { .object(["type": .string("event"), "event": $0]) }
@@ -540,6 +568,12 @@ enum Fixtures {
     /// An Antigravity run started in a stand-in rig (mac/agent-host's stand-in agy), waiting on its first card: the
     /// rig ccd's own `sessions` list and the run's events, recorded whole by the e2e kit (`wire`), times as `@STAMP@` and
     /// the rig's home as `@HOME@`, so a render shows `/Users/dev/proj-alpha`, as the other fixtures' folders read.
+    /// ccd's report notice with its words (`fixtures/wire/r3-report.json`'s `report_notice`); `reported` files it on the
+    /// recorded main, from its first started session.
+    private static let reportJSON = #"""
+        {"kind":"notification","payload":{"at":"2026-11-28T12:00:00.000Z","branch":"cc/settings-devices","commits":1,"from_uid":"01K1B3XQ8ZC0DE5FGH7JKMR3B1","notification_type":"report","outcome":"finished","text":"Done: the devices pane.","uncommitted":true},"seq":1,"session_id":"01K1B3XQ8ZC0DE5FGH7JKMR3B0","session_uid":"01K1B3XQ8ZC0DE5FGH7JKMR3B0","source":"daemon","ts":"2026-11-28T12:00:00.000Z"}
+        """#
+
     /// ccd's resolution of a start ask by Keep in This Session (`fixtures/wire/r3-start-ask.json`'s
     /// `resolved_after_keep_in_this_session`); `askKept` gives it the recorded card's request id, run and next seq.
     private static let keptAskJSON = #"""
