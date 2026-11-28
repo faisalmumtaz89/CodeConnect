@@ -71,6 +71,10 @@ struct StartAskBlock: View {
                     Group {
                         if held {
                             HStack(spacing: 8) {
+                                if answerable, let reason = startBlocked {
+                                    Text(reason).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
+                                        .accessibilityIdentifier("\(id).blocked")
+                                }
                                 Spacer(minLength: 0)
                                 if answerable { answers }
                             }
@@ -118,18 +122,6 @@ struct StartAskBlock: View {
             // The last session's bottom edge: on screen once, and every session has been.
             Color.clear.frame(height: 1)
                 .onScrollVisibilityChange(threshold: 1) { if $0 { gate.hasSeenCommand = true } }
-            if let banner { banner.accessibilityIdentifier("\(id).banner") }
-            if let note = model.outcomeNote(for: key, lastSend: nil) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let symbol = note.tone.symbol {
-                        Image(systemName: symbol).foregroundStyle(note.tone.color).accessibilityHidden(true)
-                    }
-                    Text(note.text).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
-                }
-                .font(Theme.ui(12))
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("\(id).outcome")
-            }
         }
         .focusedValue(\.composerHoldsEscape, editing != nil ? true : nil)
     }
@@ -164,12 +156,12 @@ struct StartAskBlock: View {
                     .accessibilityIdentifier("\(id).row.\(index).title")
                 if let chips {
                     chip(
-                        agent: row.agent, chips.model, after: chips.effort, changed: chips.modelChanged, danger: false,
-                        id: "\(id).row.\(index).model")
+                        agent: row.agent, chips.model, after: chips.effort, changed: chips.modelChanged,
+                        afterChanged: chips.effortChanged, danger: false, id: "\(id).row.\(index).model")
                     if let mode = chips.mode {
                         chip(
-                            agent: nil, mode, after: nil, changed: chips.modeChanged, danger: chips.danger,
-                            id: "\(id).row.\(index).mode")
+                            agent: nil, mode, after: nil, changed: chips.modeChanged, afterChanged: false,
+                            danger: chips.danger, id: "\(id).row.\(index).mode")
                     }
                 }
             }
@@ -206,12 +198,14 @@ struct StartAskBlock: View {
     /// A row's model (with its effort) or mode: grey while it is this session's, white once changed, red for a mode
     /// that asks for confirmation.
     private func chip(
-        agent: AgentKind?, _ text: String?, after: String?, changed: Bool, danger: Bool, id: String
+        agent: AgentKind?, _ text: String?, after: String?, changed: Bool, afterChanged: Bool, danger: Bool, id: String
     ) -> some View {
         HStack(spacing: 5) {
             if let agent { AgentMark(agent: agent) }
-            Text(text ?? "").font(Theme.ui(12, .medium))
-            if let after { Text("· \(after)").font(Theme.ui(12)).foregroundStyle(Theme.text3) }
+            if let text { Text(text).font(Theme.ui(12, .medium)) }
+            if let after {
+                Text("· \(after)").font(Theme.ui(12)).foregroundStyle(afterChanged ? Theme.text : Theme.text3)
+            }
         }
         .foregroundStyle(danger ? Theme.red : changed ? Theme.text : Theme.text2)
         .lineLimit(1)
@@ -222,26 +216,45 @@ struct StartAskBlock: View {
         .accessibilityIdentifier(id)
     }
 
+    /// What became of an answer, and of the run's last stop or message: in the box, where the answers are read.
+    @ViewBuilder private var outcomes: some View {
+        if let banner { banner.accessibilityIdentifier("\(id).banner") }
+        if let note = model.outcomeNote(for: key, lastSend: nil) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let symbol = note.tone.symbol {
+                    Image(systemName: symbol).foregroundStyle(note.tone.color).accessibilityHidden(true)
+                }
+                Text(note.text).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+            }
+            .font(Theme.ui(12))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("\(id).outcome")
+        }
+    }
+
     // MARK: The box
 
     private var box: some View {
         InputBox(barHeight: 46) {
-            TextField(
-                "", text: Binding { words } set: { words = $0 },
-                prompt: Text(StartAskWords.sayInstead).foregroundStyle(Theme.text3), axis: .vertical
-            )
-            .textFieldStyle(.plain)
-            .font(Theme.ui(15))
-            .lineSpacing(InputBoxLayout.lineSpacing)
-            .foregroundStyle(Theme.text)
-            .lineLimit(1...4)
-            .focused($wordsFocused)
-            .sendsOnReturn { if !typed.isEmpty { send(.text(typed)) } }
-            .onExitCommand { wordsFocused = false }
-            .focusedValue(\.composerHoldsEscape, wordsFocused ? true : nil)
-            .disabled(blocked != nil)
-            .accessibilityLabel(StartAskWords.sayInstead)
-            .accessibilityIdentifier("\(id).words")
+            VStack(alignment: .leading, spacing: 10) {
+                outcomes
+                TextField(
+                    "", text: Binding { words } set: { words = $0 },
+                    prompt: Text(StartAskWords.sayInstead).foregroundStyle(Theme.text3), axis: .vertical
+                )
+                .textFieldStyle(.plain)
+                .font(Theme.ui(15))
+                .lineSpacing(InputBoxLayout.lineSpacing)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1...4)
+                .focused($wordsFocused)
+                .sendsOnReturn { if !typed.isEmpty { send(.text(typed)) } }
+                .onExitCommand { wordsFocused = false }
+                .focusedValue(\.composerHoldsEscape, wordsFocused ? true : nil)
+                .disabled(blocked != nil || !answerable)
+                .accessibilityLabel(StartAskWords.sayInstead)
+                .accessibilityIdentifier("\(id).words")
+            }
         } leading: {
             if let reason = startBlocked, answerable {
                 Text(reason).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).yields(0)
@@ -266,10 +279,15 @@ struct StartAskBlock: View {
             .disabled(blocked != nil)
             .answerKey("d", .command, when: keyed)
         } else {
-            ActionButton(title: StartAskWords.sendInstead, key: keyed ? "↩" : nil, prominent: false, id: "\(id).sendInstead") {
+            // ↩ is Send Instead's only while no row's title or brief is being edited.
+            ActionButton(
+                title: StartAskWords.sendInstead, key: keyed && editing == nil ? "↩" : nil, prominent: false,
+                id: "\(id).sendInstead"
+            ) {
                 send(.text(typed))
             }
             .disabled(blocked != nil)
+            .answerKey(.return, [], when: keyed && editing == nil)
         }
         ActionButton(
             title: StartAskWords.start(ask.rows.count), key: keyed && typed.isEmpty ? "⌘↩" : nil, prominent: true,

@@ -58,6 +58,12 @@ public struct StartAsk: Sendable, Hashable {
     }
 
     public static func chips(_ row: Row, session: SessionSummary) -> Chips {
+        // A row of another agent: its own values only, as sent; this session's menus and facts are another agent's.
+        guard row.agent == session.agent else {
+            return Chips(
+                model: row.model, modelChanged: true, effort: row.effort.map(EffortConfirmation.label(for:)),
+                effortChanged: row.effort != nil, mode: row.mode, modeChanged: row.mode != nil, danger: false)
+        }
         let menus = session.menus
         let own = menus?.selectedModel ?? session.model?.value
         let modelChanged = row.model != nil && row.model != own
@@ -65,15 +71,23 @@ public struct StartAsk: Sendable, Hashable {
         // The entry as RunSettings finds a model: by its value, else (never "default") by the model it resolves to.
         let entry = menus?.models.first { $0.value == model }
             ?? menus?.models.first { $0.value != "default" && $0.resolvedModel == model }
-        let effort = entry.flatMap { RunSettings.effortInForce(on: $0, fact: row.effort ?? session.effort?.value) }
+        // As the reply bar names it: none on a model that offers none, "Default" on one where none is chosen.
+        let effort = entry.map { entry in
+            entry.efforts.isEmpty
+                ? nil : RunSettings.effortInForce(on: entry, fact: row.effort ?? session.effort?.value)
+                    .map(EffortConfirmation.label(for:)) ?? "Default"
+        } ?? row.effort.map(EffortConfirmation.label(for:))
         let mode = row.mode ?? session.permissionMode?.value
         let shownMode = menus?.modes.first { $0.value == mode }
         // An unchanged model reads as the reply bar names the session's.
         let named = modelChanged ? row.model : session.model?.value ?? own
         return Chips(
-            model: named.map { RunSettings.modelName(confirmed: $0, menus: menus, label: modelChanged ? nil : session.modelLabel).text },
+            // A model the menus don't list reads as sent.
+            model: modelChanged && entry == nil
+                ? row.model
+                : named.map { RunSettings.modelName(confirmed: $0, menus: menus, label: modelChanged ? nil : session.modelLabel).text },
             modelChanged: modelChanged,
-            effort: effort.map(EffortConfirmation.label(for:)),
+            effort: effort,
             effortChanged: row.effort != nil && row.effort != session.effort?.value,
             mode: shownMode?.label ?? mode,
             modeChanged: row.mode != nil && row.mode != session.permissionMode?.value,
