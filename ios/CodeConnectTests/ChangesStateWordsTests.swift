@@ -250,6 +250,12 @@ final class ChangesStateWordsTests: XCTestCase {
         XCTAssertEqual(ChangesWords.conflictTitle("macos/Views/ReplyUsage.swift"), "Both changed in ReplyUsage.swift")
     }
 
+    /// The buttons that send a failure or a conflict to the run's agent name it (artboards 07, 17).
+    func testTheSendButtonsNameTheAgent() {
+        XCTAssertEqual(ChangesWords.sendTo("Codex"), "Send to Codex", "07")
+        XCTAssertEqual(ChangesWords.askToResolve("Codex"), "Ask Codex to Resolve", "17")
+    }
+
     /// A check's duration as artboard 07 writes it: seconds alone under a minute, minutes and two-digit seconds under
     /// an hour, then hours and two-digit minutes.
     func testACheckDurationIsWrittenAsTheDesignWritesIt() {

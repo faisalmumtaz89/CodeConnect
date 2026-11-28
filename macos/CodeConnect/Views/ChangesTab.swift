@@ -108,7 +108,8 @@ struct ChangesPanel: View {
                     back: back)
             }
             if let checks, tab == .checks {
-                ChecksList(checks: checks, complete: git?.pullRequest?.checksComplete != false)
+                ChecksList(
+                    checks: checks, complete: git?.pullRequest?.checksComplete != false, model: model, key: key)
             } else if let diff {
                 // One branch draws a read diff, the one on hand or, while it is read again, the last one, so a reread
                 // keeps the same views and their folds, scroll and unsent comment.
@@ -454,6 +455,57 @@ private struct PullRequestRow: View {
     }
 }
 
+/// Sends a failed check or a conflict to the run's agent, as a message of its own (`ChangesWords.sendCheck`,
+/// `sendConflict`), and says what became of it: Sent for a few seconds once it landed, else the run's own outcome
+/// note, as a hunk's comment does. Off while the run can't take a message.
+private struct SendToRun: View {
+    let model: AppModel
+    let key: String
+    let title: String
+    let id: String
+    let message: () -> String
+    @State private var sending = false
+    @State private var result: ComposeAttempt?
+    @State private var hasSent = false
+    @State private var sent = false
+
+    var body: some View {
+        let blocked = model.sendBlockedReason(for: key, draft: title, files: false)
+        HStack(spacing: 8) {
+            ActionButton(title: title, key: nil, prominent: false, small: true, id: id, action: send)
+                .disabled(blocked != nil || sending)
+                .help(blocked ?? "")
+            if sent {
+                KitNote(text: ChangesWords.commentSent, tone: .success, id: "\(id).sent")
+            } else if hasSent, let note = model.outcomeNote(for: key, lastSend: result) {
+                KitNote(text: note.text, tone: note.tone, id: "\(id).note")
+            }
+        }
+    }
+
+    private func send() {
+        let text = message()
+        sending = true
+        result = nil
+        hasSent = true
+        Task {
+            let landed: Bool
+            if model.shownSummary(for: key)?.isCodex == true {
+                landed = await model.composeToCodex(sessionKey: key, text: text)?.landed == true
+            } else {
+                let attempt = await model.send(text: text, to: key)
+                result = attempt
+                landed = attempt.landed
+            }
+            sending = false
+            guard landed else { return }
+            sent = true
+            try? await Task.sleep(for: .seconds(4))
+            sent = false
+        }
+    }
+}
+
 /// A commit's conflicts with its base (artboard 17), each file's under its name: the lines on this branch, then the
 /// base's, each marked at its edge. A file's hunks are read when its block comes into view.
 private struct ConflictsList: View {
@@ -498,8 +550,20 @@ private struct ConflictBlock: View {
     var body: some View {
         let reply = model.conflict(for: key, path: path)
         VStack(alignment: .leading, spacing: 8) {
-            Text(ChangesWords.conflictTitle(path)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
-                .padding(.horizontal, 2)
+            HStack(spacing: 8) {
+                Text(ChangesWords.conflictTitle(path)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
+                Spacer(minLength: 8)
+                // Its hunks, once read, are what is sent.
+                if let hunks = reply?.hunks {
+                    SendToRun(
+                        model: model, key: key,
+                        title: ChangesWords.askToResolve(
+                            model.shownSummary(for: key)?.agent.displayName ?? "the agent"),
+                        id: "changes.conflict.resolve"
+                    ) { ChangesWords.sendConflict(nil, path: path, base: base, hunks: hunks) }
+                }
+            }
+            .padding(.horizontal, 2)
             VStack(alignment: .leading, spacing: 0) {
                 if let hunks = reply?.hunks {
                     if hunks.isEmpty { quiet(ChangesWords.conflictNoLines) }
@@ -780,12 +844,14 @@ private struct ChecksList: View {
     let checks: [RunGit.PullRequest.Check]
     /// False when there were more than the computer reads, or its head moved while they were read.
     let complete: Bool
+    let model: AppModel
+    let key: String
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(checks.enumerated()), id: \.offset) { _, check in
-                    CheckRow(check: check)
+                    CheckRow(check: check, model: model, key: key)
                 }
                 if !complete {
                     Text(ChangesWords.checksNotAll).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
@@ -805,6 +871,8 @@ private struct ChecksList: View {
 /// and a link to its log, open in place.
 private struct CheckRow: View {
     let check: RunGit.PullRequest.Check
+    let model: AppModel
+    let key: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -833,11 +901,18 @@ private struct CheckRow: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("changes.check.failure")
                     }
-                    if let url = check.url.flatMap(URL.init(string:)) {
-                        Link(destination: url) { Text(verbatim: "Log ↗") }
-                            .font(Theme.ui(11.5))
-                            .foregroundStyle(Theme.text3)
-                            .accessibilityIdentifier("changes.check.log")
+                    HStack(spacing: 8) {
+                        SendToRun(
+                            model: model, key: key,
+                            title: ChangesWords.sendTo(model.shownSummary(for: key)?.agent.displayName ?? "the agent"),
+                            id: "changes.check.send"
+                        ) { ChangesWords.sendCheck(nil, check: check) }
+                        if let url = check.url.flatMap(URL.init(string:)) {
+                            Link(destination: url) { Text(verbatim: "Log ↗") }
+                                .font(Theme.ui(11.5))
+                                .foregroundStyle(Theme.text3)
+                                .accessibilityIdentifier("changes.check.log")
+                        }
                     }
                 }
                 .padding(.horizontal, 10)

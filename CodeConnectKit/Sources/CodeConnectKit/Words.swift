@@ -605,6 +605,11 @@ public enum ChangesWords {
             excerpts: [Excerpt(label: "", text: hunk.text, language: "diff")], tail: "")
     }
 
+    /// The button that sends a failed check to the run's agent (artboard 07), by the agent's name.
+    public static func sendTo(_ agent: String) -> String { "Send to \(agent)" }
+    /// The button that sends a file's conflict to the run's agent (artboard 17), by the agent's name.
+    public static func askToResolve(_ agent: String) -> String { "Ask \(agent) to Resolve" }
+
     /// A failed check sent to the agent: its name, its first failure line and its log, then the person's words, if any.
     public static func sendCheck(_ words: String?, check: RunGit.PullRequest.Check) -> String {
         var head = "The check `\(check.name)` failed"
