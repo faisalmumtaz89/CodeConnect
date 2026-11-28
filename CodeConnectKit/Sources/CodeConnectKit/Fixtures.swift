@@ -511,8 +511,8 @@ enum Fixtures {
             of: #""browse_folders":true}"#, with: #""browse_folders":true,"claude_interrupt":true,"stop_run":true}"#)
         let recorded = json.replacingOccurrences(of: "@STAMP@", with: rfc3339(now))
             .replacingOccurrences(of: "@HOME@", with: "/Users/dev")
-        guard let run = try? JSONDecoder().decode(JSONValue.self, from: Data(recorded.utf8)),
-            var sessions = run["sessions"], var events = run["events"]?.arrayValue
+        guard let recording = try? JSONDecoder().decode(JSONValue.self, from: Data(recorded.utf8)),
+            var sessions = recording["sessions"], var events = recording["events"]?.arrayValue
         else { return [] }
         if askOpen {
             guard let ask = events.first(where: { $0["payload"]?["card"]?["tool_name"]?.stringValue == StartAsk.toolName }),
