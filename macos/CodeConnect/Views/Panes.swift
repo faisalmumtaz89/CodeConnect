@@ -8,6 +8,11 @@ enum Panes {
     static let runHidden = "panes.runHidden"
 }
 
+extension EnvironmentValues {
+    /// Opens a session by its key in the main window: what a row that names another session does when clicked.
+    @Entry var openSession: (String) -> Void = { _ in }
+}
+
 extension FocusedValues {
     /// A run is open in the main window: only then do the list and the run hide.
     @Entry var runIsOpen: Bool?

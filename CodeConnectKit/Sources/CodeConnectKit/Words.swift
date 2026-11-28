@@ -286,7 +286,11 @@ public enum StartAskWords {
     }
     /// A started session's second line in the block: waiting on you (and on what), the tool it is on, else its own
     /// sentence, else its status.
-    public static func doing(_ row: FleetRow) -> String { "" }
+    public static func doing(_ row: FleetRow) -> String {
+        let tool = row.activity.map { [$0.tool, $0.argument].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ") }
+        if row.status == .blocked { return [row.status.label, tool].compactMap { $0 }.joined(separator: " · ") }
+        return tool ?? (row.subtitle.isEmpty ? row.status.label : row.subtitle)
+    }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
     /// Beside Start until the last session has been on screen.
