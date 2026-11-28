@@ -10342,9 +10342,16 @@ mod tests {
             "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane as you go; “cc-1” merges it \
              from there. Your last message is your report."
         );
+        let listed = summary_of(&daemon, uid).await;
+        assert_eq!(listed.blocked_on, std::slice::from_ref(&card.request_id));
         assert_eq!(
-            summary_of(&daemon, uid).await.blocked_on,
-            std::slice::from_ref(&card.request_id)
+            listed
+                .pending
+                .iter()
+                .map(|card| card.request_id.as_str())
+                .collect::<Vec<_>>(),
+            [card.request_id.as_str()],
+            "listed with the ref an app fetches the card by"
         );
         let answer = |decision: AnswerDecision, hash: &str| {
             let (daemon, id, hash) = (
