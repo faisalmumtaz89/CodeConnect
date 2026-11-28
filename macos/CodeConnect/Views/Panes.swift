@@ -8,9 +8,16 @@ enum Panes {
     static let runHidden = "panes.runHidden"
 }
 
+/// Opens a session by its key in the main window: what a row that names another session does when clicked. Every one is
+/// equal: it only ever sets the window's open session, so a view reading it never needs drawing again for it.
+struct OpenSession: Equatable {
+    let open: (String) -> Void
+    func callAsFunction(_ key: String) { open(key) }
+    static func == (lhs: OpenSession, rhs: OpenSession) -> Bool { true }
+}
+
 extension EnvironmentValues {
-    /// Opens a session by its key in the main window: what a row that names another session does when clicked.
-    @Entry var openSession: (String) -> Void = { _ in }
+    @Entry var openSession = OpenSession { _ in }
 }
 
 extension FocusedValues {

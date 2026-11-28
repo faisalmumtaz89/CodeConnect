@@ -82,7 +82,7 @@ struct MainWindow: View {
                     SessionPane(row: open, model: model, changesOpen: changesOpen(of: open.id))
                         .id(open.id)
                         .environment(\.replyFocusRequest, replyFocus)
-                        .environment(\.openSession) { opened = $0 }
+                        .environment(\.openSession, OpenSession { opened = $0 })
                         .environment(\.headerClearance, clearance(first: !showsList, last: true))
                 } else if showsStart {
                     if showsList { Rectangle().fill(Theme.hairline).frame(width: 1) }
