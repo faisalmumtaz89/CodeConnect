@@ -102,6 +102,13 @@ public struct NoticeItem: Sendable, Hashable {
     public var started: [String] = []
     /// The latest report from each of them on this timeline, by uid: what their block rows say once reported.
     public var reports: [String: Report] = [:]
+    /// Who started this session, and when the ask was approved (`started_by`): its opening's first row (52).
+    public var startedBy: StartedBy?
+
+    public struct StartedBy: Sendable, Hashable {
+        public let mainUID: String
+        public let at: Date
+    }
     /// A started session's report on its main (`report`): drawn as who, how it ended and when, over its words.
     public var report: Report?
 
@@ -157,6 +164,8 @@ public struct TimelineItem: Sendable, Hashable, Identifiable {
     /// is false. The row model carries it rather than the enum, so nothing that
     /// pattern-matches `Content` changes.
     public let notSent: Bool
+    /// A started session's first message, its brief, as its main sent it: the main's uid (52). Nil on every other row.
+    public var briefFrom: String?
 
     public init(id: String, seq: UInt64, date: Date, content: Content, notSent: Bool = false) {
         self.id = id
@@ -666,6 +675,15 @@ public enum TimelineBuilder {
             if !observations.contains(event.kind) { atSessionTop = false }
         }
 
+        // A started session opens with who started it, then its brief, marked as theirs (52), however ccd filed the two.
+        if let at = items.firstIndex(where: { if case .notice(let n) = $0.content { n.startedBy != nil } else { false } }),
+            case .notice(let notice) = items[at].content, let main = notice.startedBy?.mainUID,
+            let brief = items.firstIndex(where: { if case .userMessage = $0.content { true } else { false } })
+        {
+            items[brief].briefFrom = main
+            if at > brief { items.insert(items.remove(at: at), at: brief) }
+        }
+
         // A started notice's block reads each session's latest report, wherever on the timeline it came.
         let reports = latestReports(items)
         if !reports.isEmpty {
@@ -806,6 +824,18 @@ public enum TimelineBuilder {
         return notice
     }
 
+    /// A started session's opening row (52): who started it, named where it is drawn, and when the ask was approved. Nil
+    /// for one missing them, which is drawn as any other notice.
+    private static func startedByNotice(_ event: Event) -> NoticeItem? {
+        guard let main = event.payload["main_uid"]?.stringValue,
+            let at = event.payload["approved_at"]?.stringValue.flatMap(ISO8601.parse)
+        else { return nil }
+        var notice = NoticeItem(
+            kind: .other, symbol: "git-branch", title: StartAskWords.startedBy(nil, at: at), detail: nil, severity: .info)
+        notice.startedBy = NoticeItem.StartedBy(mainUID: main, at: at)
+        return notice
+    }
+
     /// A started session's report on its main (51): its title is the fleet's, so the row is named where it is drawn; the
     /// notice's own title names no one. Nil for one missing its fields, which is drawn as any other notice.
     private static func reportNotice(_ event: Event) -> NoticeItem? {
@@ -876,6 +906,7 @@ public enum TimelineBuilder {
         let type = event.notificationType ?? "notification"
         if type == EngineNotice.sessionsStarted, let started = startedNotice(event) { return started }
         if type == EngineNotice.report, let report = reportNotice(event) { return report }
+        if type == EngineNotice.startedBy, let startedBy = startedByNotice(event) { return startedBy }
         switch type {
         case EngineNotice.conversationCleared:
             // ccd's own notice that a hosted run's `/clear` reset the conversation: the row a terminal run's clear

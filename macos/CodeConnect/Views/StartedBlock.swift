@@ -96,3 +96,26 @@ struct ReportLine: View {
         .accessibilityIdentifier("session.report.\(report.fromUID).\(Int(report.at.timeIntervalSince1970))")
     }
 }
+
+/// A started session's opening row (Release 3, 52): who started it (its title, from the fleet) and when the ask was
+/// approved.
+struct StartedByLine: View {
+    let startedBy: NoticeItem.StartedBy
+    @Environment(Machines.self) private var machines
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: "arrow.triangle.branch").font(.system(size: 11)).foregroundStyle(Theme.text3)
+                .frame(width: 14).accessibilityHidden(true)
+            Text(StartAskWords.startedBy(machines.title(ofSession: startedBy.mainUID), at: startedBy.at))
+                .font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("session.startedByLine")
+    }
+}
+
+extension Machines {
+    /// What a session is called in the list, by its uid; nil when it is not in the fleet.
+    func title(ofSession uid: String) -> String? { fleet.first { $0.summary.sessionUID == uid }?.title }
+}

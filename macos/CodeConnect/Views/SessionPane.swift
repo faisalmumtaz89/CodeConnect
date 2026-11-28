@@ -140,6 +140,7 @@ private struct Band: View {
     let model: AppModel
     @Binding var changesOpen: Bool
     @Environment(\.headerClearance) private var headerClearance
+    @Environment(Machines.self) private var machines
 
     var body: some View {
         HStack(spacing: 10) {
@@ -170,7 +171,13 @@ private struct Band: View {
         let branch = row.summary.gitBranch?.displaySafe
         let computer = row.machineName ?? "Unknown computer"
         let word = link.machineWord.map { live ? "· \($0)" : RunListWords.offline }
+        let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: 5) {
+            if let starter {
+                Text(StartAskWords.startedByHeader(starter)).lineLimit(1).truncationMode(.tail)
+                    .accessibilityIdentifier("session.startedBy")
+                Text(verbatim: "·").accessibilityHidden(true)
+            }
             Text(row.label.project)
             if let branch {
                 Image(systemName: "chevron.right").font(.system(size: 7, weight: .semibold)).accessibilityHidden(true)

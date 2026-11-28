@@ -307,6 +307,14 @@ public enum StartAskWords {
         guard let report, ![.running, .stopping, .blocked].contains(row.status) else { return doing(row) }
         return left(report)
     }
+    /// A started session's opening: who started it and when the ask was approved.
+    public static func startedBy(_ title: String?, at: Date) -> String {
+        "Started by \(title.map { "“\($0)”" } ?? "another session") · you approved at \(at.formatted(.dateTime.hour().minute()))"
+    }
+    /// Above a started session's brief: its main by title, or another session when it is not in the fleet.
+    public static func briefFrom(_ title: String?) -> String { "From \(title.map { "“\($0)”" } ?? "another session")" }
+    /// A started session's header, before where it runs.
+    public static func startedByHeader(_ title: String) -> String { "Started by “\(title)”" }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
     /// Beside Start until the last session has been on screen.

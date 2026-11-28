@@ -145,7 +145,7 @@ struct ConversationRow: View {
     @ViewBuilder private var content: some View {
         switch item.content {
         case .userMessage(let text, let isCommand):
-            Prompt(text: text, isCommand: isCommand, notSent: item.notSent)
+            Prompt(text: text, isCommand: isCommand, notSent: item.notSent, briefFrom: item.briefFrom)
         case .agentMessage(let text, let isInterrupted):
             Prose(text: text, isInterrupted: isInterrupted)
         case .tool(let tool):
@@ -157,6 +157,8 @@ struct ConversationRow: View {
             VStack(alignment: .leading, spacing: 0) {
                 if let report = notice.report {
                     ReportLine(report: report)
+                } else if let startedBy = notice.startedBy {
+                    StartedByLine(startedBy: startedBy)
                 } else {
                     NoticeLine(notice: notice)
                 }
@@ -187,10 +189,18 @@ private struct Prompt: View {
     let text: String
     let isCommand: Bool
     let notSent: Bool
+    /// A started session's brief: the uid of the session that sent it, named above it (52).
+    var briefFrom: String? = nil
+    @Environment(Machines.self) private var machines
 
     var body: some View {
         let sent = AttachedFiles.split(text)
         VStack(alignment: .leading, spacing: 6) {
+            if let briefFrom {
+                Text(StartAskWords.briefFrom(machines.title(ofSession: briefFrom)))
+                    .font(Theme.ui(11.5)).foregroundStyle(Theme.text3).padding(.leading, 2)
+                    .accessibilityIdentifier("session.briefFrom")
+            }
             if !sent.words.isEmpty { block(sent.words) }
             if !sent.paths.isEmpty { SentFiles(paths: sent.paths) }
             if notSent {
