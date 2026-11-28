@@ -301,6 +301,8 @@ public enum StartAskWords {
         "\(report.outcome.prefix(1).uppercased())\(report.outcome.dropFirst()) · \(report.commits) commit\(report.commits == 1 ? "" : "s") on \(report.branch)"
             + (report.uncommitted ? "; uncommitted changes stay in its worktree" : "")
     }
+    /// A started session's line in the main's block.
+    public static func blockLine(_ row: FleetRow, report: NoticeItem.Report?) -> String { "" }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
     /// Beside Start until the last session has been on screen.

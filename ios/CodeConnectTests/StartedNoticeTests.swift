@@ -56,5 +56,25 @@ final class StartedNoticeTests: XCTestCase {
         XCTAssertEqual(StartAskWords.doing(row(.running, "Reading the panes", nil)), "Reading the panes")
         XCTAssertEqual(StartAskWords.doing(row(.done, "", nil)), "Done")
     }
+
+    /// A reported session's card says what it left while it rests, and what it is doing once it works again.
+    func testABlockLineFollowsTheSessionOnceReported() throws {
+        let json = #"{"session_uid":"c","session_id":"c","cwd":"/w","lifecycle":"live","link":"attached","last_seq":1,"created_at":"2026-11-28T12:00:00.000Z","updated_at":"2026-11-28T12:00:00.000Z"}"#
+        let summary = try JSONDecoder().decode(SessionSummary.self, from: Data(json.utf8))
+        func row(_ status: FleetStatus) -> FleetRow {
+            FleetRow(
+                summary: summary, status: status, subtitle: "", activity: FleetActivity(tool: "Edit", argument: "Pane.swift"),
+                label: RunLabel(project: "w", qualifier: nil), capability: .control, blockedCount: 0, lastActivityAt: nil,
+                cachedAt: nil, machineID: nil, machineName: nil)
+        }
+        let report = NoticeItem.Report(
+            fromUID: "c", outcome: "finished", at: Date(timeIntervalSince1970: 1_800_000_000), text: "", commits: 1,
+            branch: "cc/w", uncommitted: false)
+        XCTAssertEqual(StartAskWords.blockLine(row(.done), report: report), "Finished · 1 commit on cc/w")
+        XCTAssertEqual(StartAskWords.blockLine(row(.idle), report: report), "Finished · 1 commit on cc/w")
+        XCTAssertEqual(StartAskWords.blockLine(row(.running), report: report), "Edit Pane.swift")
+        XCTAssertEqual(StartAskWords.blockLine(row(.blocked), report: report), "Waiting for you · Edit Pane.swift")
+        XCTAssertEqual(StartAskWords.blockLine(row(.running), report: nil), "Edit Pane.swift")
+    }
 }
 
