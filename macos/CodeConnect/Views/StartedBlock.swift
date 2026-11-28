@@ -50,3 +50,36 @@ struct StartedBlock: View {
         .contentShape(RoundedRectangle(cornerRadius: 8))
     }
 }
+
+/// A started session's report on its main (Release 3, 51): who (its title, from the fleet), how its turn ended and
+/// when, over its words, whole, as the session wrote them.
+struct ReportLine: View {
+    let report: NoticeItem.Report
+    @Environment(Machines.self) private var machines
+
+    var body: some View {
+        let title = machines.fleet.first { $0.summary.sessionUID == report.fromUID }?.title
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "arrow.turn.down.left").font(.system(size: 10)).accessibilityHidden(true)
+                Text(StartAskWords.report(from: title, outcome: report.outcome, at: report.at))
+            }
+            .font(Theme.ui(11.5))
+            .foregroundStyle(Theme.text3)
+            .padding(.leading, 2)
+            if !report.text.isEmpty {
+                Text(report.text)
+                    .font(Theme.ui(13))
+                    .foregroundStyle(Theme.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("session.report.\(report.fromUID)")
+    }
+}

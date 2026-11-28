@@ -153,7 +153,11 @@ struct ConversationRow: View {
         case .approval(let approval):
             RequestBlock(approval: approval, model: model)
         case .notice(let notice):
-            NoticeLine(notice: notice)
+            if let report = notice.report {
+                ReportLine(report: report)
+            } else {
+                NoticeLine(notice: notice)
+            }
             if !notice.started.isEmpty { StartedBlock(sessions: notice.started) }
         }
     }

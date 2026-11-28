@@ -207,7 +207,7 @@ public enum TimelineBuilder {
     }
 
     /// **The rows the session screen draws: every item, less a "Turn complete"
-    /// that something on screen already ends, and an ask to start sessions that started them.**
+    /// that something on screen already ends, an ask to start sessions that started them, and a report's own wake.**
     ///
     /// A turn that ends on Claude's words needs no second line saying so, nor
     /// one that ends on "Interrupted", which says where the turn ended. A
@@ -217,7 +217,9 @@ public enum TimelineBuilder {
     /// screen, so its line stays, as does a turn's that failed, which a reply never ends. Only the row goes: the item stays in the timeline, where fleet
     /// status reads it.
     public static func drawn(_ items: [TimelineItem]) -> [TimelineItem] {
-        items.enumerated().compactMap { index, item in
+        let wakes = reportWakes(items)
+        return items.enumerated().compactMap { index, item in
+            if wakes.contains(index) { return nil }
             // An ask that started its sessions draws nothing: the started notice and its block stand there (50).
             if case .approval(let ask) = item.content, ask.card.toolName == StartAsk.toolName, let outcome = ask.outcome,
                 case .start = outcome.decision, outcome.detail == nil
@@ -791,9 +793,48 @@ public enum TimelineBuilder {
         return notice
     }
 
+    /// A started session's report on its main (51): its title is the fleet's, so the row is named where it is drawn; the
+    /// notice's own title names no one. Nil for one missing its fields, which is drawn as any other notice.
+    private static func reportNotice(_ event: Event) -> NoticeItem? {
+        guard let uid = event.payload["from_uid"]?.stringValue, let outcome = event.payload["outcome"]?.stringValue,
+            let at = event.payload["at"]?.stringValue.flatMap(ISO8601.parse)
+        else { return nil }
+        var notice = NoticeItem(
+            kind: .other, symbol: "chat-text", title: StartAskWords.report(from: nil, outcome: outcome, at: at),
+            detail: nil, severity: .info)
+        notice.report = NoticeItem.Report(
+            fromUID: uid, outcome: outcome, at: at, text: event.payload["text"]?.stringValue ?? "")
+        return notice
+    }
+
+    /// While a report is on the timeline, the wake that delivered it draws no rows (51): the mail nudge after it, and
+    /// the msg_read whose result holds it (named by its sender's uid). Another mail's wake keeps its rows.
+    static func reportWakes(_ items: [TimelineItem]) -> Set<Int> {
+        var hidden = Set<Int>()
+        var awaited = 0
+        var senders = Set<String>()
+        for (index, item) in items.enumerated() {
+            switch item.content {
+            case .notice(let notice):
+                if let report = notice.report {
+                    awaited += 1
+                    senders.insert(report.fromUID)
+                } else if awaited > 0, notice.kind == .taskReport, notice.title == NoticeItem.mailWake.title {
+                    hidden.insert(index)
+                    awaited -= 1
+                }
+            case .tool(let tool) where tool.name.hasSuffix("msg_read"):
+                if senders.contains(where: { (tool.output ?? "").contains("\($0)@") }) { hidden.insert(index) }
+            default: break
+            }
+        }
+        return hidden
+    }
+
     private static func notice(for event: Event, accountName: (String?) -> String?) -> NoticeItem? {
         let type = event.notificationType ?? "notification"
         if type == EngineNotice.sessionsStarted, let started = startedNotice(event) { return started }
+        if type == EngineNotice.report, let report = reportNotice(event) { return report }
         switch type {
         case EngineNotice.conversationCleared:
             // ccd's own notice that a hosted run's `/clear` reset the conversation: the row a terminal run's clear
