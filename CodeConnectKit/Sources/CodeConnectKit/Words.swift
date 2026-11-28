@@ -274,6 +274,11 @@ public enum StartAskWords {
     public static func heading(_ count: Int) -> String { "Start \(count) session\(count == 1 ? "" : "s")?" }
     public static func start(_ count: Int) -> String { "Start \(count) Session\(count == 1 ? "" : "s")" }
     public static let keep = "Keep in This Session"
+    /// Beside this session's own row above the sessions it would start.
+    public static let thisSession = "this session"
+    /// A row's title and brief, for VoiceOver.
+    public static let title = "Title"
+    public static let brief = "Brief"
     public static let sayInstead = "Or say what to do instead…"
     /// What Start does first.
     public static func trail(_ trail: StartAsk.Trail) -> String {

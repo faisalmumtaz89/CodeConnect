@@ -102,13 +102,16 @@ extension View {
     }
 }
 
-/// A request as the agent asked it: a question (Claude's or Codex's) as its questions, anything else as a decision.
+/// A request as the agent asked it: an ask to start sessions as its sessions, a question (Claude's or Codex's) as its
+/// questions, anything else as a decision.
 struct RequestBlock: View {
     let approval: ApprovalItem
     let model: AppModel
 
     var body: some View {
-        if let questions = DecisionCard.questionCard(
+        if approval.card.verification.hashMatchesDisplayText, let ask = StartAsk(card: approval.card) {
+            StartAskBlock(approval: approval, raised: ask, model: model)
+        } else if let questions = DecisionCard.questionCard(
             card: approval.card, agent: model.shownSummary(for: approval.sessionKey)?.agent)
         {
             QuestionBlock(approval: approval, questions: questions, model: model)
