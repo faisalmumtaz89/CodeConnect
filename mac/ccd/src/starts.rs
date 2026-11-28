@@ -613,6 +613,7 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
             "commits": commits,
             "branch": started.branch,
             "uncommitted": uncommitted,
+            "text": text,
         }),
     )
     .await;

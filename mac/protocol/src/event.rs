@@ -148,8 +148,9 @@ pub mod notice {
     /// This run was started by another (`{main_uid, approved_at}`, minor 73): its first user message is that session's
     /// brief, as the person approved it.
     pub const STARTED_BY: &str = "started_by";
-    /// A run this one started reported (`{from_uid, outcome, at, commits, branch, uncommitted}`, minor 73): how its turn
-    /// or it ended, its commits on its branch, and whether it left changes uncommitted. Its reply came as mail.
+    /// A run this one started reported (`{from_uid, outcome, at, commits, branch, uncommitted, text}`, minor 73): how its
+    /// turn or it ended, its commits on its branch, whether it left changes uncommitted, and `text`, the report's words
+    /// exactly as its mail carries them, for the apps to show. Its reply came as mail.
     pub const REPORT: &str = "report";
 }
 

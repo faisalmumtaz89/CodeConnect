@@ -11045,7 +11045,7 @@ mod tests {
 
     /// **A started run's turn reports to the session that started it** (Release 3, 51): its turn's end files mail
     /// from it to that session, "“<title>” · finished · 1 commit on <branch>; uncommitted changes stay in its worktree"
-    /// then its last reply, which never expires, and a `report` notice on that session. After a finished turn, a turn
+    /// then its last reply, which never expires, and a `report` notice on that session with the same words. After a finished turn, a turn
     /// reports again only when it read a message from that session; the person's End always does.
     #[cfg(unix)]
     #[tokio::test]
@@ -11087,6 +11087,10 @@ mod tests {
         );
         assert_eq!(read.messages[0].from, format!("{child}@this.computer"));
         let first = &reports(&daemon)[0];
+        assert_eq!(
+            first["text"], read.messages[0].text,
+            "the notice's words are the mail's"
+        );
         assert_eq!(
             (
                 &first["from_uid"],
