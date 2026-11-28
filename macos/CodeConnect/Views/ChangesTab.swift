@@ -477,7 +477,7 @@ private struct SendToRun: View {
                 .help(blocked ?? "")
             if sent {
                 KitNote(text: ChangesWords.commentSent, tone: .success, id: "\(id).sent")
-            } else if hasSent, let note = model.outcomeNote(for: key, lastSend: result) {
+            } else if !sending, hasSent, let note = model.outcomeNote(for: key, lastSend: result) {
                 KitNote(text: note.text, tone: note.tone, id: "\(id).note")
             }
         }
@@ -499,6 +499,8 @@ private struct SendToRun: View {
             }
             sending = false
             guard landed else { return }
+            // Landed: what the run does next is its own, not this button's.
+            hasSent = false
             sent = true
             try? await Task.sleep(for: .seconds(4))
             sent = false
@@ -559,7 +561,7 @@ private struct ConflictBlock: View {
                         model: model, key: key,
                         title: ChangesWords.askToResolve(
                             model.shownSummary(for: key)?.agent.displayName ?? "the agent"),
-                        id: "changes.conflict.resolve"
+                        id: "changes.conflict.resolve.\(path)"
                     ) { ChangesWords.sendConflict(nil, path: path, base: base, hunks: hunks) }
                 }
             }
@@ -892,7 +894,7 @@ private struct CheckRow: View {
             .frame(height: 30)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("changes.check.\(check.name)")
-            if check.state == .fail, check.failureLine != nil || check.url != nil {
+            if check.state == .fail {
                 VStack(alignment: .leading, spacing: 8) {
                     if let line = check.failureLine {
                         Text(verbatim: line.displaySafe).font(Theme.mono(11.5)).foregroundStyle(Theme.text2)
@@ -905,7 +907,7 @@ private struct CheckRow: View {
                         SendToRun(
                             model: model, key: key,
                             title: ChangesWords.sendTo(model.shownSummary(for: key)?.agent.displayName ?? "the agent"),
-                            id: "changes.check.send"
+                            id: "changes.check.send.\(check.name)"
                         ) { ChangesWords.sendCheck(nil, check: check) }
                         if let url = check.url.flatMap(URL.init(string:)) {
                             Link(destination: url) { Text(verbatim: "Log ↗") }
