@@ -370,4 +370,89 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertEqual(typo.readingSize, 13.5)
         XCTAssertEqual(typo.codeSize, 12.0)
     }
+
+    // MARK: - Start Screen Animation Tests
+
+    func testCuratedThemesPairWithDistinctStartAnimationsAndDefaultRemainsNumeric() {
+        XCTAssertEqual(AppTheme.defaultTheme.resolvedPalette(preferring: .dark).startAnimationStyle, .numeric)
+        XCTAssertEqual(AppTheme.defaultTheme.resolvedPalette(preferring: .light).startAnimationStyle, .numeric)
+        XCTAssertEqual(AppTheme.monochrome.resolvedPalette(preferring: .dark).startAnimationStyle, .dots)
+        XCTAssertEqual(AppTheme.paper.resolvedPalette(preferring: .dark).startAnimationStyle, .contour)
+        XCTAssertEqual(AppTheme.nordic.resolvedPalette(preferring: .dark).startAnimationStyle, .aurora)
+        XCTAssertEqual(AppTheme.midnight.resolvedPalette(preferring: .dark).startAnimationStyle, .starfield)
+        XCTAssertEqual(AppTheme.moss.resolvedPalette(preferring: .dark).startAnimationStyle, .rain)
+
+        // All 6 curated families have unique start screen animation styles
+        let styles = Set(AppTheme.builtIn.map { $0.resolvedPalette(preferring: .dark).startAnimationStyle })
+        XCTAssertEqual(styles.count, 6)
+    }
+
+    func testStartFieldPatternsRespectCalmZoneHoverRipplesAndPersistence() throws {
+        let size = CGSize(width: 900, height: 640)
+        let box = CGRect(x: 250, y: 260, width: 400, height: 120)
+        let cache = StartField.GridCache()
+        let stillMoment = NumericField.moment(at: Date(timeIntervalSinceReferenceDate: 12), still: true, hover: nil, ripples: [])
+
+        for style in [StartAnimationStyle.dots, .contour, .aurora, .starfield, .rain] {
+            let elements = StartField.elements(style: style, size: size, clear: box, cache: cache, moment: stillMoment, speed: 1.0)
+            XCTAssertFalse(elements.isEmpty, "\(style.rawValue) should generate elements outside calm zone")
+            for el in elements {
+                XCTAssertFalse(box.contains(el.point), "\(style.rawValue) drew inside calm box at \(el.point)")
+                XCTAssertTrue((0...3).contains(el.stop))
+                XCTAssertGreaterThan(el.opacity, 0)
+            }
+        }
+        XCTAssertTrue(StartField.elements(style: .none, size: size, clear: box, cache: cache, moment: stillMoment).isEmpty)
+
+        // Compact preview geometry generates visible marks/elements around the miniature composer box
+        let previewSize = CGSize(width: 780, height: 270)
+        let previewBox = CGRect(x: 200, y: 92, width: 380, height: 86)
+        let numCache = NumericField.Cache()
+        let compactMarks = NumericField.marks(size: previewSize, clear: previewBox, cache: numCache, moment: stillMoment, compact: true)
+        XCTAssertGreaterThan(compactMarks.count, 100)
+        for mark in compactMarks { XCTAssertFalse(previewBox.contains(mark.point)) }
+        for style in [StartAnimationStyle.dots, .contour, .aurora, .starfield, .rain] {
+            let previewEls = StartField.elements(style: style, size: previewSize, clear: previewBox, cache: cache, moment: stillMoment, compact: true)
+            XCTAssertGreaterThan(previewEls.count, 40, "compact preview for \(style.rawValue) should draw visibly")
+            for el in previewEls { XCTAssertFalse(previewBox.contains(el.point)) }
+        }
+
+        // Scaled ambient drift speeds must keep interactive click ripple timing on wall-clock time
+        let clickPoint = CGPoint(x: 120, y: 120)
+        let t0: TimeInterval = 500_000_000
+        let ripples = NumericField.ring(at: clickPoint, time: t0, adding: [], clear: box, still: false)
+        let calmBase = NumericField.moment(at: Date(timeIntervalSinceReferenceDate: t0 + 0.12), still: false, hover: nil, ripples: [])
+        let calmRipple = NumericField.moment(at: Date(timeIntervalSinceReferenceDate: t0 + 0.12), still: false, hover: nil, ripples: ripples)
+        let baseMarks = NumericField.marks(size: size, clear: box, cache: numCache, moment: calmBase, speed: 0.55)
+        let rippledMarks = NumericField.marks(size: size, clear: box, cache: numCache, moment: calmRipple, speed: 0.55)
+        XCTAssertNotEqual(baseMarks, rippledMarks, "Calm speed must still activate click ripples on NumericField")
+
+        // Custom color ramp + intensity scaling + JSON persistence round-trip
+        var customPal = ThemePalette.nordicDark.strippingDerivedMicroTokens()
+        customPal.startAnimation = StartAnimationConfig(
+            style: .starfield,
+            motion: .lively,
+            intensity: .vivid,
+            color: ThemeColor(0xF59E0B)
+        )
+        let resolved = ResolvedPalette(palette: customPal, polarity: .dark)
+        XCTAssertEqual(resolved.startAnimationStyle, .starfield)
+        XCTAssertEqual(resolved.startAnimationMotion, .lively)
+        XCTAssertEqual(resolved.startAnimationIntensity, .vivid)
+        XCTAssertEqual(resolved.startAnimationColor, ThemeColor(0xF59E0B))
+        XCTAssertEqual(resolved.numericStops.last, ThemeColor(0xF59E0B))
+        XCTAssertGreaterThan(resolved.numericMaxAlpha, 0.62)
+
+        let theme = AppTheme(id: "anim-custom", name: "Starry Amber", light: nil, dark: customPal)
+        let encoded = try JSONEncoder().encode(theme)
+        let decoded = try JSONDecoder().decode(AppTheme.self, from: encoded)
+        XCTAssertEqual(decoded.dark?.startAnimation, customPal.startAnimation)
+
+        // Unknown animation enum values fall back gracefully without corrupting theme
+        let corruptAnimJSON = #"{"style":"unknown_future_fx","motion":"warp","intensity":"ultra"}"#
+        let fallback = try JSONDecoder().decode(StartAnimationConfig.self, from: Data(corruptAnimJSON.utf8))
+        XCTAssertEqual(fallback.style, .numeric)
+        XCTAssertEqual(fallback.motion, .normal)
+        XCTAssertEqual(fallback.intensity, .normal)
+    }
 }

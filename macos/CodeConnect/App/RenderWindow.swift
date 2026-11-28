@@ -144,6 +144,8 @@
         static var opensThemeEditor: Bool { UserDefaults.standard.bool(forKey: "CC_THEME_EDITOR") }
         static var opensThemeEditorAdvanced: Bool { UserDefaults.standard.bool(forKey: "CC_THEME_EDITOR_ADVANCED") }
         static var forcesLowContrastDemo: Bool { UserDefaults.standard.bool(forKey: "CC_LOW_CONTRAST_DEMO") }
+        static var opensStartPreview: Bool { UserDefaults.standard.bool(forKey: "CC_START_PREVIEW") }
+        static var scrollsToAnimation: Bool { UserDefaults.standard.bool(forKey: "CC_SCROLL_TO_ANIMATION") }
 
         static var settingsSection: SettingsSection? {
             let named = UserDefaults.standard.string(forKey: "CC_SETTINGS_TAB").flatMap(SettingsSection.init(rawValue:))

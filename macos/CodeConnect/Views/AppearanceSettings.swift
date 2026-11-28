@@ -2,9 +2,31 @@ import AppKit
 import CodeConnectKit
 import SwiftUI
 
-/// Settings › Appearance: live preview stage, appearance mode (`System | Light | Dark`),
-/// curated 2×3 dual-polarity theme gallery, custom theme management, reading/code/terminal
-/// typography controls, and high-contrast toggle.
+/// Which surface `AppearancePreviewStage` and `ThemePreviewCard` showcase.
+enum AppearancePreviewMode: String, CaseIterable, Equatable, Identifiable {
+    case workspace
+    case startScreen
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .workspace: "Workspace"
+        case .startScreen: "Start screen"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .workspace: "rectangle.split.3x1"
+        case .startScreen: "sparkles"
+        }
+    }
+}
+
+/// Settings › Appearance: live preview stage (Workspace | Start screen), appearance mode
+/// (`System | Light | Dark`), curated 2×3 dual-polarity theme gallery, custom theme management,
+/// reading/code/terminal typography controls, and high-contrast toggle.
 struct AppearanceSettings: View {
     @Binding var editorActive: Bool
     @Binding var pendingNavigation: SettingsNavigationTarget?
@@ -14,6 +36,8 @@ struct AppearanceSettings: View {
     @State private var fonts = MonospaceFonts.shared
     /// Which polarity slot is being browsed when `mode == .system && separateLightDark`.
     @State private var inspectedSlot: ThemePolarity?
+    /// Whether previews showcase the 3-zone Workspace or the animated Start Screen ground.
+    @State private var previewMode: AppearancePreviewMode = .workspace
     /// Active in-place Theme Editor session (replaces overview cleanly while keeping SettingsList live).
     @State private var editorSession: ThemeEditorSession?
     /// Custom theme currently being renamed via `Confirmation.Field`.
@@ -89,6 +113,9 @@ struct AppearanceSettings: View {
             fonts.loadIfNeeded()
             editorActive = editorSession != nil
             #if DEBUG
+                if RenderWindow.opensStartPreview {
+                    previewMode = .startScreen
+                }
                 if RenderWindow.opensThemeEditor, editorSession == nil {
                     openCustomizer(for: store.activeTheme)
                 }
@@ -142,7 +169,7 @@ struct AppearanceSettings: View {
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 24) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 10) {
                 Text("Appearance")
                     .font(Theme.ui(15, .semibold))
                     .foregroundStyle(Theme.text)
@@ -158,12 +185,14 @@ struct AppearanceSettings: View {
                         .overlay(Capsule().strokeBorder(Theme.hairline))
                         .accessibilityIdentifier("settings.appearance.previewSlotBadge")
                 }
+                PreviewModePicker(mode: $previewMode, idPrefix: "settings.appearance.previewMode")
             }
 
             AppearancePreviewStage(
                 palette: previewPalette,
                 typography: store.activeTypography,
-                themeName: previewTheme.name
+                themeName: previewTheme.name,
+                mode: previewMode
             )
 
             modeGroup
@@ -343,6 +372,7 @@ struct AppearanceSettings: View {
                             selected: activeID == theme.id,
                             compatible: true,
                             canCreateCopy: !atCustomThemeCap,
+                            previewMode: previewMode,
                             palette: p
                         ),
                         onSelect: { selectCard(theme) },
@@ -395,6 +425,7 @@ struct AppearanceSettings: View {
                                     selected: activeID == theme.id,
                                     compatible: compatible,
                                     canCreateCopy: !atCustomThemeCap,
+                                    previewMode: previewMode,
                                     palette: p
                                 ),
                                 onSelect: { selectCard(theme) },
@@ -752,15 +783,45 @@ struct AppearanceSettings: View {
     }
 }
 
-// MARK: - Live Preview Stage (640 × 176 pt, real Inter + Menlo typography, < 1.5 ms/frame)
+/// Compact `Workspace | Start screen` preview mode toggle shared by Appearance overview and ThemeEditor.
+struct PreviewModePicker: View {
+    @Binding var mode: AppearancePreviewMode
+    let idPrefix: String
 
-/// Honest 3-zone miniature slice of CodeConnect (Sidebar | Conversation + Code + Input | Diff + Terminal).
+    var body: some View {
+        SegmentedTrack(
+            options: AppearancePreviewMode.allCases,
+            chosen: mode,
+            fill: Theme.boxFill,
+            id: { "\(idPrefix).\($0.rawValue)" },
+            choose: { mode = $0 }
+        ) { option, chosen in
+            HStack(spacing: 4.5) {
+                Image(systemName: option.symbol)
+                    .font(.system(size: 9.5))
+                    .accessibilityHidden(true)
+                Text(option.label)
+                    .font(Theme.ui(11.5, chosen ? .medium : .regular))
+            }
+            .foregroundStyle(chosen ? Theme.text : Theme.text3)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+        }
+        .fixedSize()
+    }
+}
+
+// MARK: - Live Preview Stage (640 × 176 pt, Workspace & Live Start Screen Animation)
+
+/// Honest miniature slice of CodeConnect: either the 3-zone Workspace (Sidebar | Conversation + Code + Input |
+/// Diff + Terminal) or the animated Start Screen (Sidebar | Live `NumericGround` + Start Prompt Box).
 /// Driven purely by the passed `ResolvedPalette` and `TypographyPreferences` so the Theme Editor can
-/// drive it at 120 Hz from a local draft without touching global state.
+/// drive it live from a local draft without touching global state.
 struct AppearancePreviewStage: View {
     let palette: ResolvedPalette
     let typography: TypographyPreferences
     let themeName: String
+    var mode: AppearancePreviewMode = .workspace
 
     var body: some View {
         let p = palette
@@ -770,7 +831,131 @@ struct AppearancePreviewStage: View {
 
         HStack(spacing: 0) {
             // Zone 1: Mini Sidebar (140 pt)
-            VStack(alignment: .leading, spacing: 0) {
+            miniSidebar(p: p)
+
+            Rectangle().fill(p.hairline).frame(width: 1)
+
+            if mode == .startScreen {
+                miniStartScreen(p: p)
+            } else {
+                miniWorkspace(p: p, proseSize: proseSize, codeSize: codeSize, termSize: termSize)
+            }
+        }
+        .frame(height: 176)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Theme.cardBorder)
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            mode == .startScreen
+                ? "Start screen preview of \(themeName) with \(p.startAnimationStyle.label) animation in \(palette.polarity.label) mode"
+                : "Workspace preview of \(themeName) in \(palette.polarity.label) mode"
+        )
+        .accessibilityIdentifier("settings.appearance.preview")
+    }
+
+    private func miniStartScreen(p: ResolvedPalette) -> some View {
+        let styleCaption = p.startAnimationStyle == .none
+            ? "No animation"
+            : "\(p.startAnimationStyle.label) · \(p.startAnimationMotion.label)"
+        return GeometryReader { geo in
+            let inset: CGFloat = 5
+            let panelW = max(120, geo.size.width - inset * 2)
+            let panelH = max(80, geo.size.height - inset * 2)
+            let boxW = min(236, max(168, panelW * 0.49))
+            let boxH: CGFloat = 54
+            let clearRect = CGRect(
+                x: (panelW - boxW) * 0.5,
+                y: (panelH - boxH) * 0.5,
+                width: boxW,
+                height: boxH
+            )
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(p.window)
+
+                NumericGround(clear: clearRect, previewPalette: p, scale: 0.62)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                // Centered miniature StartForm composer box
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("What do you want to work on?")
+                        .font(Theme.ui(10.5))
+                        .foregroundStyle(p.text3)
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "desktopcomputer")
+                                .font(.system(size: 7.5))
+                                .foregroundStyle(p.text2)
+                            Text("Mac Studio")
+                                .font(Theme.ui(8.5, .medium))
+                                .foregroundStyle(p.text2)
+                        }
+                        .padding(.horizontal, 5)
+                        .frame(height: 16)
+                        .background(p.selected, in: RoundedRectangle(cornerRadius: 4))
+
+                        HStack(spacing: 3) {
+                            Image(systemName: "folder")
+                                .font(.system(size: 7.5))
+                                .foregroundStyle(p.text2)
+                            Text("codeconnect")
+                                .font(Theme.ui(8.5, .medium))
+                                .foregroundStyle(p.text2)
+                        }
+                        .padding(.horizontal, 5)
+                        .frame(height: 16)
+                        .background(p.buttonFill, in: RoundedRectangle(cornerRadius: 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(p.hairline))
+
+                        Spacer(minLength: 4)
+
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(p.onSubmit)
+                            .frame(width: 17, height: 17)
+                            .background(p.submitFill, in: RoundedRectangle(cornerRadius: 4.5))
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(width: boxW, height: boxH)
+                .background(
+                    LinearGradient(colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom),
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                )
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.inputBorder))
+
+                // Quiet animation style caption in bottom-right corner
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Text(styleCaption)
+                            .font(Theme.ui(9.5, .medium))
+                            .foregroundStyle(p.text2)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(p.sheet.opacity(0.88), in: Capsule())
+                            .overlay(Capsule().strokeBorder(p.hairline))
+                            .padding(7)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.hairline))
+            .padding(inset)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(p.pane)
+    }
+
+    private func miniSidebar(p: ResolvedPalette) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
                     ForEach(0..<3, id: \.self) { _ in
                         Circle().fill(p.text3.opacity(0.35)).frame(width: 6, height: 6)
@@ -858,9 +1043,10 @@ struct AppearancePreviewStage: View {
             }
             .frame(width: 140)
             .background(p.sidebar)
+    }
 
-            Rectangle().fill(p.hairline).frame(width: 1)
-
+    @ViewBuilder
+    private func miniWorkspace(p: ResolvedPalette, proseSize: CGFloat, codeSize: CGFloat, termSize: CGFloat) -> some View {
             // Zone 2: Mini Conversation + InputBox (300 pt)
             VStack(alignment: .leading, spacing: 7) {
                 // Header
@@ -1029,16 +1215,6 @@ struct AppearancePreviewStage: View {
                 .background(p.terminal)
             }
             .frame(width: 198)
-        }
-        .frame(height: 176)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Theme.cardBorder)
-        )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Preview of \(themeName) in \(palette.polarity.label) mode")
-        .accessibilityIdentifier("settings.appearance.preview")
     }
 
     private func previewDiffRow(
@@ -1068,6 +1244,7 @@ struct ThemeCardSpec: Equatable {
     let selected: Bool
     let compatible: Bool
     let canCreateCopy: Bool
+    let previewMode: AppearancePreviewMode
     let palette: ResolvedPalette
 }
 
@@ -1227,6 +1404,216 @@ struct ThemePreviewCard: View {
 
             Rectangle().fill(p.hairline).frame(width: 1)
 
+            if spec.previewMode == .startScreen {
+                miniStartPane(p)
+            } else {
+                miniConversationPane(p)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// Pure-vector miniature Start Screen showcasing each theme's signature background animation style
+    /// (zero `Canvas` / zero Metal GPU overhead in the 2×3 gallery).
+    private func miniStartPane(_ p: ResolvedPalette) -> some View {
+        let stops = p.numericStops.map(\.color)
+        let alpha = min(0.95, p.numericMaxAlpha * 1.25)
+        return ZStack {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(p.window)
+
+            miniStartPattern(style: p.startAnimationStyle, stops: stops, alpha: alpha)
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+
+            // Centered miniature Start prompt box sitting on calm ground
+            VStack(alignment: .leading, spacing: 4) {
+                Capsule().fill(p.text3.opacity(0.65)).frame(width: 48, height: 2)
+                HStack(spacing: 3) {
+                    RoundedRectangle(cornerRadius: 1.5).fill(p.selected).frame(width: 22, height: 6)
+                    RoundedRectangle(cornerRadius: 1.5).fill(p.buttonFill).frame(width: 18, height: 6)
+                    Spacer(minLength: 2)
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(p.submitFill)
+                        .frame(width: 8, height: 8)
+                        .overlay {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 4, weight: .heavy))
+                                .foregroundStyle(p.onSubmit)
+                        }
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
+            .frame(width: 92, height: 26)
+            .background(
+                LinearGradient(colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom),
+                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+            )
+            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(p.inputBorder, lineWidth: 0.6))
+        }
+        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(p.hairline, lineWidth: 0.6))
+        .padding(4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(p.pane)
+    }
+
+    @ViewBuilder
+    private func miniStartPattern(style: StartAnimationStyle, stops: [Color], alpha: Double) -> some View {
+        let s1 = stops[min(1, stops.count - 1)].opacity(alpha * 0.72)
+        let s2 = stops[min(2, stops.count - 1)].opacity(alpha * 0.90)
+        let s3 = stops[min(3, stops.count - 1)].opacity(alpha)
+
+        switch style {
+        case .none:
+            EmptyView()
+
+        case .numeric:
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    Text("9 4 7 2 : . 0 3 8\n1 6 0 . 5 9 : 4 2")
+                        .font(Theme.fixedMenlo(5.5).weight(.medium))
+                        .foregroundStyle(s2)
+                        .lineSpacing(1)
+                    Spacer()
+                    Text("4 8 1 : . 7 3\n2 0 9 5 . : 6")
+                        .font(Theme.fixedMenlo(5.5).weight(.medium))
+                        .foregroundStyle(s3)
+                        .multilineTextAlignment(.trailing)
+                        .lineSpacing(1)
+                }
+                Spacer()
+                HStack(spacing: 0) {
+                    Text(". : 3 8 4 1 7\n6 2 0 . 9 5 :")
+                        .font(Theme.fixedMenlo(5.5).weight(.medium))
+                        .foregroundStyle(s1)
+                        .lineSpacing(1)
+                    Spacer()
+                    Text("7 1 5 . : 2 9 4\n0 3 8 6 : . 1 5")
+                        .font(Theme.fixedMenlo(5.5).weight(.medium))
+                        .foregroundStyle(s2)
+                        .multilineTextAlignment(.trailing)
+                        .lineSpacing(1)
+                }
+            }
+            .padding(6)
+
+        case .dots:
+            VStack(spacing: 7) {
+                ForEach(0..<8, id: \.self) { row in
+                    HStack(spacing: 9) {
+                        ForEach(0..<11, id: \.self) { col in
+                            let inCenter = row >= 2 && row <= 5 && col >= 2 && col <= 8
+                            let wave = (row + col * 2) % 4
+                            let size: CGFloat = wave == 3 ? 3.2 : (wave == 2 ? 2.4 : 1.6)
+                            Circle()
+                                .fill(wave == 3 ? s3 : (wave == 2 ? s2 : s1))
+                                .frame(width: size, height: size)
+                                .opacity(inCenter ? 0 : 1)
+                        }
+                    }
+                }
+            }
+
+        case .contour:
+            VStack(spacing: 8) {
+                ForEach(0..<7, id: \.self) { row in
+                    HStack(spacing: 8) {
+                        ForEach(0..<9, id: \.self) { col in
+                            let inCenter = row >= 2 && row <= 4 && col >= 2 && col <= 6
+                            let deg = Double((row * 17 + col * 23) % 70 - 35)
+                            let bright = (row + col) % 3 == 0
+                            Capsule()
+                                .fill(bright ? s3 : s2)
+                                .frame(width: bright ? 7.5 : 5.5, height: 1.2)
+                                .rotationEffect(.degrees(deg))
+                                .opacity(inCenter ? 0 : 1)
+                        }
+                    }
+                }
+            }
+
+        case .aurora:
+            VStack(spacing: 0) {
+                HStack(alignment: .top, spacing: 5.5) {
+                    ForEach(0..<16, id: \.self) { idx in
+                        let h: CGFloat = CGFloat(8 + ((idx * 7 + 3) % 14))
+                        let bright = idx % 3 == 1
+                        Capsule()
+                            .fill(bright ? s3 : s2)
+                            .frame(width: 1.5, height: h)
+                    }
+                }
+                Spacer()
+                HStack(alignment: .bottom, spacing: 5.5) {
+                    ForEach(0..<16, id: \.self) { idx in
+                        let h: CGFloat = CGFloat(7 + ((idx * 11 + 5) % 13))
+                        let bright = idx % 4 == 2
+                        Capsule()
+                            .fill(bright ? s3 : s1)
+                            .frame(width: 1.5, height: h)
+                    }
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+
+        case .starfield:
+            GeometryReader { geo in
+                let coords: [(CGFloat, CGFloat, CGFloat, Bool)] = [
+                    (0.10, 0.14, 2.2, true), (0.24, 0.18, 1.5, false), (0.42, 0.12, 1.8, false),
+                    (0.68, 0.15, 2.4, true), (0.86, 0.22, 1.6, false), (0.91, 0.44, 2.0, false),
+                    (0.08, 0.48, 1.8, false), (0.12, 0.80, 2.2, true), (0.31, 0.86, 1.6, false),
+                    (0.56, 0.88, 1.8, false), (0.78, 0.82, 2.4, true), (0.90, 0.74, 1.5, false),
+                    (0.18, 0.28, 1.4, false), (0.82, 0.30, 1.5, false), (0.20, 0.74, 1.4, false),
+                    (0.66, 0.80, 1.6, false),
+                ]
+                ZStack {
+                    ForEach(0..<coords.count, id: \.self) { idx in
+                        let pt = coords[idx]
+                        let x = pt.0 * geo.size.width
+                        let y = pt.1 * geo.size.height
+                        Group {
+                            if pt.3 {
+                                ZStack {
+                                    Capsule().fill(s3).frame(width: pt.2 * 2.8, height: 0.8)
+                                    Capsule().fill(s3).frame(width: 0.8, height: pt.2 * 2.8)
+                                    Circle().fill(s3).frame(width: pt.2, height: pt.2)
+                                }
+                            } else {
+                                Circle().fill(idx % 2 == 0 ? s2 : s1).frame(width: pt.2, height: pt.2)
+                            }
+                        }
+                        .position(x: x, y: y)
+                    }
+                }
+            }
+
+        case .rain:
+            GeometryReader { geo in
+                let streaks: [(CGFloat, CGFloat, CGFloat, Bool)] = [
+                    (0.08, 0.18, 14, true), (0.16, 0.68, 12, false), (0.24, 0.20, 10, false),
+                    (0.35, 0.14, 9, true), (0.50, 0.14, 11, false), (0.66, 0.16, 13, true),
+                    (0.79, 0.22, 12, false), (0.89, 0.40, 16, true), (0.93, 0.76, 11, false),
+                    (0.10, 0.78, 12, true), (0.28, 0.84, 10, false), (0.46, 0.86, 11, true),
+                    (0.72, 0.82, 13, false), (0.84, 0.76, 14, true),
+                ]
+                ZStack {
+                    ForEach(0..<streaks.count, id: \.self) { idx in
+                        let st = streaks[idx]
+                        VStack(spacing: 1) {
+                            Capsule().fill(st.3 ? s2 : s1).frame(width: 1.2, height: st.2)
+                            if st.3 {
+                                Circle().fill(s3).frame(width: 2.2, height: 2.2)
+                            }
+                        }
+                        .position(x: st.0 * geo.size.width, y: st.1 * geo.size.height)
+                    }
+                }
+            }
+        }
+    }
+
+    private func miniConversationPane(_ p: ResolvedPalette) -> some View {
             // Miniature Conversation + Diff + InputBox
             VStack(alignment: .leading, spacing: 0) {
                 // Header band
@@ -1330,8 +1717,6 @@ struct ThemePreviewCard: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(p.window)
-        }
-        .accessibilityHidden(true)
     }
 
     private func footer(_ p: ResolvedPalette) -> some View {
