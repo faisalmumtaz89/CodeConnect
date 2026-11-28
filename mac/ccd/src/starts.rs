@@ -196,8 +196,9 @@ async fn close_where(daemon: &Daemon, which: impl Fn(&(String, String)) -> bool,
 }
 
 /// The answer to the card `request_id` of the run `uid`, when it is an open ask; `None` for every other card. The ask
-/// is taken out of the open asks before anything slow, so no other card or turn waits on it; a refused commit puts it
-/// back, the card staying. Start answers once its commit is made, and the sessions start after, the call told then.
+/// is taken out of the open asks before anything slow, so no other card or turn waits on it; a commit git refuses
+/// closes the card with git's line and tells the call. Start answers once its commit is made, and the sessions start
+/// after, the call told then.
 pub(crate) async fn answer(
     daemon: &Arc<Daemon>,
     uid: &str,
@@ -253,8 +254,23 @@ pub(crate) async fn answer(
         AnswerDecision::Start { sessions } => {
             let oid = match commit(daemon, uid, request_id, &ask).await {
                 Ok(oid) => oid,
+                // git refused it: the card closes with git's line, and the call hears it. The agent may ask again,
+                // with a fresh card and a fresh commit.
                 Err(reason) => {
-                    daemon.start_asks.lock().await.insert(id, ask);
+                    daemon
+                        .close_start_card(
+                            &session,
+                            request_id,
+                            decision,
+                            ResolvedBy::Phone,
+                            Some(answered_on),
+                            Some(reason.clone()),
+                        )
+                        .await;
+                    let _ = ask.reply.send((
+                        format!("git refused the commit: {reason}; nothing was started."),
+                        true,
+                    ));
                     return Some(AnswerResult::Rejected { reason });
                 }
             };

@@ -480,7 +480,9 @@ fn the_card<'a>(inner: &'a Inner, session_uid: &str, key: &CardKey) -> Option<&'
 fn phone_can_answer(entry: &PendingApproval) -> bool {
     !entry.tool_ran
         && !entry.claimed
-        && (matches!(entry.agent, protocol::agent::AgentKind::Codex) || entry.link)
+        && (matches!(entry.agent, protocol::agent::AgentKind::Codex)
+            || entry.link
+            || entry.card.tool_name == crate::starts::TOOL)
 }
 
 /// The decisions a doorbell may speak of, read under one lock: how many cards
@@ -10344,6 +10346,16 @@ mod tests {
         );
         let listed = summary_of(&daemon, uid).await;
         assert_eq!(listed.blocked_on, std::slice::from_ref(&card.request_id));
+        assert!(
+            daemon
+                .inner
+                .lock()
+                .await
+                .pending
+                .values()
+                .all(phone_can_answer),
+            "the phone can answer it, so a doorbell rings for it"
+        );
         assert_eq!(
             listed
                 .pending
@@ -10528,10 +10540,21 @@ mod tests {
                 .is_empty()
         );
 
+        // The refusal closes the card, and the call hears git's line: nothing started.
+        assert!(
+            summary_of(&daemon, uid).await.blocked_on.is_empty(),
+            "the card closed"
+        );
+        let (said, refused) = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("the refusal answers the call")
+            .unwrap();
+        assert!(
+            refused && said.contains("git refused the commit: hook says no"),
+            "{said}"
+        );
         std::fs::remove_file(&hook).unwrap();
-        // The person fixed the hook and asks again: a fresh ask, its commit a fresh one.
-        crate::starts::close(&daemon, uid, crate::starts::TURN_ENDED).await;
-        let _ = call.await;
+        // The person fixed the hook and the agent asks again: a fresh ask, its commit a fresh one.
         let daemon_ = Arc::clone(&daemon);
         let call = tokio::spawn(async move {
             crate::starts::start_sessions(

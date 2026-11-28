@@ -1803,7 +1803,8 @@ shared `/tmp` is not yours to change.
   on the run's own agent, model, effort and mode, its brief ending with ccd's line on where to
   commit and how it reports, on a branch `<run's branch>-<title's slug>`. `answer` with `start
   {sessions}` (the card's rows, edited) commits the run's work as the Changes panel's Commit
-  does when the trail says so (a refusal answers `rejected` with git's line and the card stays),
+  does when the trail says so (a refusal answers `rejected` with git's line, closes the card with that
+  line as its `approval_resolved` detail and tells the call; the agent may ask again),
   makes each row's branch at that commit in a worktree of its own (`.claude/worktrees/`), copies
   the files git ignores that the repository's `.worktreeinclude` names, and starts each on its
   agent in its approved mode and effort, its brief its first message, as a run that cannot
