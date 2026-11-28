@@ -319,7 +319,7 @@ struct FleetList: View {
             .task(id: rows.first?.id) {
                 guard let row = rows.first else { return }
                 switch RenderWindow.confirm {
-                case "endRun": ending = row
+                case "endRun": ending = opened.flatMap { key in rows.first { $0.id == key } } ?? row
                 case "endNote": endNote = "It is still starting; end it once it has started."
                 case "remove": removing = row
                 case "removeNote": removeNote = FleetWords.removalRefused(.stillRunning)
