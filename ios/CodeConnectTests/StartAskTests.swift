@@ -274,7 +274,7 @@ final class StartAskTests: XCTestCase {
         let json = """
             {"session_uid":"cx","session_id":"cx","cwd":"/w","lifecycle":"running","link":"attached","last_seq":3,\
             "created_at":"2026-11-28T12:00:00.000Z","updated_at":"2026-11-28T12:00:00.000Z","agent":"codex",\
-            "model":{"seq":3,"value":"gpt-6-astra"},"permission_mode":{"seq":3,"value":"auto"},\
+            "model":{"seq":3,"value":"gpt-6-astra"},"effort":{"seq":3,"value":"high"},"permission_mode":{"seq":3,"value":"auto"},\
             "menus":{"selected_model":"gpt-6-astra","models":[\
             {"value":"gpt-6.1-sol","label":"GPT-6.1-Sol","efforts":["low","high"],"default_effort":"low"},\
             {"value":"gpt-6-astra","label":"GPT-6-Astra","efforts":["low","high"]}],\
@@ -284,9 +284,12 @@ final class StartAskTests: XCTestCase {
         var raised = try ask("card_with_commit_trail").rows[0]
         raised.agent = .codex
         raised.model = "gpt-6-astra"
+        raised.effort = "high"
         let none = choice(.codex, nil, "Default"), astra = choice(.codex, "gpt-6-astra", "GPT-6-Astra")
         let row = StartAsk.choose(none, row: raised, raised: raised, session: main)
         XCTAssertNil(row.model)
+        // Its effort is let go: the default model's efforts aren't known here.
+        XCTAssertNil(row.effort)
         XCTAssertTrue(StartAsk.chosen(none, row: row, raised: raised, session: main))
         XCTAssertFalse(StartAsk.chosen(astra, row: row, raised: raised, session: main))
         let chips = StartAsk.chips(row, session: main, offered: [none, astra], raised: raised)
@@ -295,6 +298,13 @@ final class StartAskTests: XCTestCase {
         XCTAssertNil(StartAsk.efforts(row, raised: raised, session: main))
         let back = StartAsk.choose(astra, row: row, raised: raised, session: main)
         XCTAssertFalse(StartAsk.chips(back, session: main, offered: [none, astra], raised: raised).modelChanged)
+        // An effort let go reads as the model's own default, which the session starts at, never this session's.
+        var maxed = raised
+        maxed.effort = "max"
+        let sol = StartAsk.choose(choice(.codex, "gpt-6.1-sol", "GPT-6.1-Sol"), row: maxed, raised: raised, session: main)
+        XCTAssertNil(sol.effort)
+        XCTAssertEqual(StartAsk.chips(sol, session: main, raised: raised).effort, "Low")
+        XCTAssertEqual(StartAsk.efforts(sol, raised: raised, session: main)?.inForce?.value, "low")
     }
 }
 
