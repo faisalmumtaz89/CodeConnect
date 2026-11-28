@@ -125,6 +125,9 @@ enum Fixtures {
         /// **The same session asking to start them** (Release 3, 49): `started`'s recording up to the main's own
         /// `sessions_start` card, which waits, before any session is started.
         case startAsk
+        /// **The same ask, kept in the session** (Release 3): `startAsk` with ccd's own Keep in This Session
+        /// resolution of it (`keptAskJSON`), so the conversation draws the closed ask.
+        case askKept
 
         init?(_ raw: String?) {
             guard let raw, let value = Variant(rawValue: raw) else { return nil }
@@ -136,7 +139,8 @@ enum Fixtures {
             case .deck, .ended, .ended45, .longOutput: return deckCards
             case .stacked, .wideTool, .mcpApproval: return deckCards + [stackedCard]
             case .spoofedCommand: return [spoofedCard]
-            case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started, .startAsk: return []
+            case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started, .startAsk, .askKept:
+                return []
             case .single: return deckCards.filter { $0.sessionID == "fx-1" }
             case .sessionGrant: return [sessionGrantCard]
             }
@@ -153,7 +157,8 @@ enum Fixtures {
             case .ended: return 8
             case .ended45: return 45
             case .deck, .stacked, .longOutput, .wideTool, .mcpApproval, .spoofedCommand, .empty,
-                .single, .timeline, .timelineLongName, .hostedSettings, .sessionGrant, .antigravity, .started, .startAsk:
+                .single, .timeline, .timelineLongName, .hostedSettings, .sessionGrant, .antigravity, .started, .startAsk,
+                .askKept:
                 return 0
             }
         }
@@ -169,7 +174,7 @@ enum Fixtures {
             case .stacked, .longOutput, .wideTool, .mcpApproval: return 5
             case .empty: return 0
             case .hostedSettings: return 5
-            case .antigravity, .startAsk: return 1
+            case .antigravity, .startAsk, .askKept: return 1
             case .started: return 3
             case .timeline, .timelineLongName: return 7
             }
@@ -278,6 +283,7 @@ enum Fixtures {
         if variant == .antigravity { return recordedFrames(antigravityRunJSON, now: now) }
         if variant == .started { return recordedFrames(startedRunsJSON, now: now) }
         if variant == .startAsk { return recordedFrames(startedRunsJSON, now: now, askOpen: true) }
+        if variant == .askKept { return recordedFrames(startedRunsJSON, now: now, askOpen: true, kept: true) }
         let cards = variant.cards
         let held = variant.heldCard.map { [$0] } ?? []
         var messages: [ServerMessage] = []
@@ -490,7 +496,8 @@ enum Fixtures {
     /// `askOpen` keeps only the run whose `sessions_start` card was answered, and its events up to that card, which then
     /// waits: its summary's `last_seq` is the card's, the card is what it is blocked on, and it carries a live Claude
     /// run's menus (`liveClaudeMenusJSON`), which the recording, taken once it had ended, has none of.
-    private static func recordedFrames(_ json: String, now: Date, askOpen: Bool = false) -> [ServerMessage] {
+    /// `kept` then resolves that card by ccd's own Keep in This Session (`keptAskJSON`), filed on that run after it.
+    private static func recordedFrames(_ json: String, now: Date, askOpen: Bool = false, kept: Bool = false) -> [ServerMessage] {
         let ack = helloAckJSON.replacingOccurrences(
             of: #""browse_folders":true}"#, with: #""browse_folders":true,"claude_interrupt":true,"stop_run":true}"#)
         let recorded = json.replacingOccurrences(of: "@STAMP@", with: rfc3339(now))
@@ -508,6 +515,21 @@ enum Fixtures {
             main["menus"] = try? JSONDecoder().decode(JSONValue.self, from: Data(liveClaudeMenusJSON.utf8))
             sessions = .array([.object(main)])
             events = events.filter { $0["session_uid"] == uid && ($0["seq"]?.intValue ?? .max) <= (seq.intValue ?? 0) }
+            if kept, var resolved = (try? JSONDecoder().decode(JSONValue.self, from: Data(keptAskJSON.utf8)))?.objectValue,
+                var payload = resolved["payload"]?.objectValue, let at = seq.intValue
+            {
+                payload["request_id"] = request
+                payload["session_id"] = uid
+                resolved["payload"] = .object(payload)
+                resolved["session_id"] = uid
+                resolved["session_uid"] = uid
+                resolved["seq"] = .int(Int64(at + 1))
+                resolved["source_event_id"] = request.stringValue.map { .string("resolved:\($0)") }
+                events.append(.object(resolved))
+                main["last_seq"] = .int(Int64(at + 1))
+                main["blocked_on"] = .array([])
+                sessions = .array([.object(main)])
+            }
         }
         let frames: [JSONValue] =
             [.object(["type": .string("sessions"), "sessions": sessions])]
@@ -518,6 +540,12 @@ enum Fixtures {
     /// An Antigravity run started in a stand-in rig (mac/agent-host's stand-in agy), waiting on its first card: the
     /// rig ccd's own `sessions` list and the run's events, recorded whole by the e2e kit (`wire`), times as `@STAMP@` and
     /// the rig's home as `@HOME@`, so a render shows `/Users/dev/proj-alpha`, as the other fixtures' folders read.
+    /// ccd's resolution of a start ask by Keep in This Session (`fixtures/wire/r3-start-ask.json`'s
+    /// `resolved_after_keep_in_this_session`); `askKept` gives it the recorded card's request id, run and next seq.
+    private static let keptAskJSON = #"""
+        {"kind":"approval_resolved","payload":{"answered_on":"mac","applied_via":"hook_return","decision":{"type":"deny"},"request_id":"start-01K1B3XQ8ZC0DE5FGH7JKMR3R2","resolved_at":"2026-11-28T12:00:00.000Z","resolved_by":"phone","session_id":"01K1B3XQ8ZC0DE5FGH7JKMR3A0"},"seq":2,"session_id":"01K1B3XQ8ZC0DE5FGH7JKMR3A0","session_uid":"01K1B3XQ8ZC0DE5FGH7JKMR3A0","source":"daemon","source_event_id":"resolved:start-01K1B3XQ8ZC0DE5FGH7JKMR3R2","ts":"2026-11-28T12:00:00.000Z"}
+        """#
+
     /// A live Claude run's menus, as ccd sends them: `fixtures/claude/minor-46-wire.json`'s `session_hosted_live`.
     private static let liveClaudeMenusJSON = #"""
         {"models":[{"detail":"Use the default model (currently Opus 5.5) · $4/$20 per Mtok","efforts":["low","medium","high","xhigh","max"],"label":"Default (recommended)","resolved_model":"claude-opus-5-5","value":"default"},{"detail":"Opus 5.5 · Best for everyday, complex tasks · $4/$20 per Mtok","efforts":["low","medium","high","xhigh","max"],"label":"Opus","resolved_model":"claude-opus-5-5","value":"opus"},{"detail":"Fable 5.1 · Most capable for your hardest and longest-running tasks · $10/$50 per Mtok","efforts":["low","medium","high","xhigh","max"],"label":"Fable","resolved_model":"claude-fable-5-1","value":"fable"},{"detail":"Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok","efforts":["low","medium","high","xhigh","max"],"label":"Sonnet","resolved_model":"claude-sonnet-5-5","value":"sonnet"},{"detail":"Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)","efforts":["low","medium","high","xhigh","max"],"label":"Haiku","resolved_model":"claude-haiku-5-5","value":"haiku"}],"modes":[{"label":"Ask before edits","value":"default"},{"label":"Accept edits","value":"acceptEdits"},{"label":"Plan","value":"plan"},{"confirm":true,"label":"Bypass permissions","value":"bypassPermissions"}],"selected_model":"default"}
