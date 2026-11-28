@@ -210,8 +210,8 @@ private struct PanelToggle: View {
             .foregroundStyle(Theme.text)
             .padding(.horizontal, 8)
             .frame(height: 22)
-            .background(Color.white.opacity(open ? 0.13 : 0.08), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.06)))
+            .background(open ? Theme.buttonFillActive : Theme.buttonFill, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.buttonBorder))
         }
         .buttonStyle(.hover(id: "session.changes.toggle"))
         .help(open ? "Hide Changes" : "Show Changes")
@@ -240,6 +240,7 @@ struct LineDelta: View {
 
 extension CodexProse.CodexTone {
     /// A Kit outcome's tone on the Mac: its colour only where it means something, and one symbol per tone.
+    @MainActor
     var color: Color {
         switch self {
         case .info, .success: Theme.text3

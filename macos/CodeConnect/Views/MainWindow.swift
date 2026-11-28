@@ -34,6 +34,8 @@ struct MainWindow: View {
     @State private var changesInPlace = false
     /// Whether the open run's composer is using Esc: its commands list is open or its field has focus.
     @FocusedValue(\.composerHoldsEscape) private var composerHoldsEscape
+    /// Whether an inline Settings sub-view (such as the Theme Editor) or text field holds Esc before closing Settings.
+    @FocusedValue(\.settingsHoldsEscape) private var settingsHoldsEscape
     /// Raised by Return in the run list: the open run's reply box takes the cursor.
     @State private var replyFocus = 0
     @Environment(ConfirmationQueue.self) private var asks
@@ -146,7 +148,17 @@ struct MainWindow: View {
         }
         .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .background(WindowChrome())
+        .background(
+            WindowChrome(
+                background: Theme.palette.windowColor,
+                forcedAppearance: AppearanceStore.shared.keepsAppAppearanceSystem
+                    && AppearanceStore.shared.activePalette.polarity != (AppearanceStore.shared.systemIsDark ? .dark : .light)
+                    ? Theme.appearanceName(
+                        isDark: Theme.palette.isDark,
+                        increasedContrast: AppearanceStore.shared.effectiveIncreasedContrast)
+                    : nil
+            )
+        )
         .rowMenuHost(rowMenu)
         // Whether the agents are on screen, for what they do only while seen (`agentsShown`): outside the row menu's
         // host, which closes with every other panel.
@@ -198,8 +210,8 @@ struct MainWindow: View {
         // Esc closes its list, or leaves its field, first. Nor while the run's shell has the keyboard: there Esc is the
         // program's (an editor's own), and a window shortcut would take it before the shell saw it.
         .background {
-            // Esc in Settings goes back to the agents, unless an ask or a sheet holds it.
-            if settings != nil, adding == nil, !asks.isAsking {
+            // Esc in Settings goes back to the agents, unless an ask, sheet, or inline editor/field holds it.
+            if settings != nil, adding == nil, !asks.isAsking, settingsHoldsEscape != true {
                 Button("Back") { settings = nil }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("settings.close")
@@ -250,10 +262,12 @@ struct MainWindow: View {
             if none { layout.onlyNeedsYou = false }
         }
         .sheet(item: $adding, onDismiss: { repairing = nil }) { _ in
-            AddSheet(address: $repairing)
-            // A sheet stands in the middle of the window: clear of the 52-point header above it, so as far from the
-            // bottom edge.
-            .environment(\.sheetRoom, height - 2 * 52)
+            ThemeRoot(content: AddSheet(address: $repairing))
+                .environment(AppearanceStore.shared)
+                .preferredColorScheme(AppearanceStore.shared.preferredColorScheme)
+                // A sheet stands in the middle of the window: clear of the 52-point header above it, so as far from the
+                // bottom edge.
+                .environment(\.sheetRoom, height - 2 * 52)
                 #if DEBUG
                     .renderLook()
                 #endif
@@ -432,11 +446,11 @@ struct ActionButton: View {
                 }
                 if let key { KeyCap(key, onLight: prominent) }
             }
-            .foregroundStyle(prominent ? Color.black : destructive ? Theme.red : Theme.text)
+            .foregroundStyle(prominent ? Theme.onProminent : destructive ? Theme.red : Theme.text)
             .padding(.horizontal, small ? 8 : 10)
             .frame(height: small ? 22 : 26)
-            .background(prominent ? Theme.text : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(prominent ? Color.clear : Color.white.opacity(0.06)))
+            .background(prominent ? Theme.prominentFill : Theme.buttonFill, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(prominent ? Color.clear : Theme.buttonBorder))
         }
         // The faint face shows the hover's fill through it; the white one, opaque, lightens instead.
         .buttonStyle(.hover(over: prominent, id: id))

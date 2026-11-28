@@ -20,15 +20,20 @@ struct ConversationTable: NSViewRepresentable {
     let gap: GapNotice?
     let tail: Tail
     let latest: Latest
+    let metricsVersion: UInt64
+    let agentsShown: Bool
+    let isDark: Bool
 
     func makeCoordinator() -> ConversationColumn {
-        ConversationColumn(model: model, key: key, tail: tail, latest: latest)
+        ConversationColumn(model: model, key: key, tail: tail, latest: latest, metricsVersion: metricsVersion, isDark: isDark)
     }
 
     func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
 
     func updateNSView(_ view: NSScrollView, context: Context) {
         noteFollow("UPDATE")
+        context.coordinator.syncAppearance(isDark: isDark)
+        context.coordinator.syncTypography(metricsVersion: metricsVersion, agentsShown: agentsShown)
         context.coordinator.show(items, drawnThrough: drawnThrough, gap: gap, model: model)
     }
 
@@ -77,12 +82,16 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     private var reports: [String: CGFloat] = [:]
     private var observers: [NSObjectProtocol] = []
     private let sizer = NSHostingController(rootView: AnyView(EmptyView()))
+    private var appliedMetricsVersion: UInt64
+    private var pendingTypographyRemeasure = false
+    private var appliedIsDark: Bool?
 
-    init(model: AppModel, key: String, tail: Tail, latest: Latest) {
+    init(model: AppModel, key: String, tail: Tail, latest: Latest, metricsVersion: UInt64, isDark: Bool) {
         self.model = model
         self.key = key
         self.tail = tail
         self.latest = latest
+        self.appliedMetricsVersion = metricsVersion
         super.init()
         // First: the scroll view's background setting lives on its clip view, so a clip swapped in later drew its own.
         scroll.contentView = PageClip()
@@ -90,6 +99,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsetsZero
+        syncAppearance(isDark: isDark)
         let column = NSTableColumn(identifier: .init("row"))
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
@@ -138,6 +148,30 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         tail.detach()
+    }
+
+    func syncAppearance(isDark: Bool) {
+        guard appliedIsDark != isDark else { return }
+        appliedIsDark = isDark
+        scroll.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        scroll.scrollerKnobStyle = isDark ? .light : .dark
+    }
+
+    /// Re-measures visible rows once on typography changes, deferred while Settings covers the conversation.
+    /// Color-only theme switches never increment `metricsVersion`, so they incur zero row measurement.
+    func syncTypography(metricsVersion: UInt64, agentsShown: Bool) {
+        if metricsVersion != appliedMetricsVersion {
+            appliedMetricsVersion = metricsVersion
+            pendingTypographyRemeasure = true
+        }
+        guard pendingTypographyRemeasure, agentsShown else { return }
+        pendingTypographyRemeasure = false
+        measured = []
+        guard width > 10, !entries.isEmpty else { return }
+        var heights: [String: CGFloat] = [:]
+        for index in nearScreen() { heights[entries[index].place] = measure(entries[index]) }
+        apply("typography", .init(heights: heights))
+        measureNearScreen()
     }
 
     // MARK: The rows

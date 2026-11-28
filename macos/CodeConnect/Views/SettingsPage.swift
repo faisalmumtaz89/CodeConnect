@@ -120,6 +120,7 @@ struct SettingsList: View {
             .padding(.horizontal, 10)
             .frame(height: 30)
             .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Theme.selectedBorder : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: 6, id: each.id))
@@ -816,7 +817,7 @@ private struct AccountRow: View {
             .padding(.horizontal, 10).padding(.vertical, 9)
             .background(
                 // The check alone marks the row in use; only a row a click would choose lights under the pointer.
-                lit && !inUse ? Color.white.opacity(Theme.hoverLift) : .clear,
+                lit && !inUse ? Theme.hover : .clear,
                 in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }

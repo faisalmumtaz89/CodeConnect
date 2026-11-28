@@ -361,6 +361,64 @@
                 }, uniquingKeysWith: { $1 })
         }
 
+        /// `-CC_APPEARANCE system|light|dark`, `-CC_THEME <id>`, `-CC_CODE_FONT menlo|sf-mono|<family>`,
+        /// `-CC_CODE_SIZE <pt>`, `-CC_READING_SIZE <pt>`, `-CC_TERMINAL_SIZE <pt>`, `-CC_INCREASE_CONTRAST YES`,
+        /// `-CC_SYSTEM_LIGHT YES`: deterministic appearance overrides for throwaway renders.
+        static var appearancePreferences: AppearancePreferences {
+            let defaults = UserDefaults.standard
+            var prefs = AppearancePreferences.default
+            if let mode = defaults.string(forKey: "CC_APPEARANCE").flatMap(AppearanceMode.init(rawValue:)) {
+                prefs.mode = mode
+            }
+            if let themeID = defaults.string(forKey: "CC_THEME"), !themeID.isEmpty {
+                prefs.darkThemeID = themeID
+                prefs.lightThemeID = themeID
+            }
+            if let fontRaw = defaults.string(forKey: "CC_CODE_FONT"), !fontRaw.isEmpty {
+                switch fontRaw {
+                case "menlo": prefs.typography.codeFont = .menlo
+                case "sf-mono": prefs.typography.codeFont = .sfMono
+                default: prefs.typography.codeFont = .custom(fontRaw)
+                }
+            }
+            if defaults.object(forKey: "CC_CODE_SIZE") != nil {
+                prefs.typography = TypographyPreferences(
+                    readingSize: prefs.typography.readingSize,
+                    codeFont: prefs.typography.codeFont,
+                    codeSize: defaults.double(forKey: "CC_CODE_SIZE"),
+                    terminalSize: prefs.typography.terminalSize
+                )
+            }
+            if defaults.object(forKey: "CC_READING_SIZE") != nil {
+                prefs.typography = TypographyPreferences(
+                    readingSize: defaults.double(forKey: "CC_READING_SIZE"),
+                    codeFont: prefs.typography.codeFont,
+                    codeSize: prefs.typography.codeSize,
+                    terminalSize: prefs.typography.terminalSize
+                )
+            }
+            if defaults.object(forKey: "CC_TERMINAL_SIZE") != nil {
+                prefs.typography = TypographyPreferences(
+                    readingSize: prefs.typography.readingSize,
+                    codeFont: prefs.typography.codeFont,
+                    codeSize: prefs.typography.codeSize,
+                    terminalSize: defaults.double(forKey: "CC_TERMINAL_SIZE")
+                )
+            }
+            if defaults.bool(forKey: "CC_INCREASE_CONTRAST") {
+                prefs.increaseContrast = true
+            }
+            return prefs
+        }
+
+        static var systemIsDarkOverride: Bool {
+            !UserDefaults.standard.bool(forKey: "CC_SYSTEM_LIGHT")
+        }
+
+        static var increaseContrastOverride: Bool {
+            UserDefaults.standard.bool(forKey: "CC_INCREASE_CONTRAST")
+        }
+
         /// The address and code `-CC_RENDER_PAIR` asks the pairing form to submit.
         static var pairing: (address: String, code: String)? {
             guard let words = UserDefaults.standard.string(forKey: "CC_RENDER_PAIR")?.split(separator: " "),
@@ -444,7 +502,9 @@
                     backdrop.isReleasedWhenClosed = false
                     backdrop.hasShadow = false
                     backdrop.ignoresMouseEvents = true
-                    backdrop.backgroundColor = NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1)
+                    backdrop.backgroundColor = AppearanceStore.shared.activePalette.isLegacyDefaultDark
+                        ? NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1)
+                        : Theme.nsColor(AppearanceStore.shared.activePalette.windowColor)
                     backdrop.order(.below, relativeTo: window.windowNumber)
                     self.backdrop = backdrop
                     window.alphaValue = 1
@@ -490,18 +550,34 @@
         @MainActor static func checkFaces() {
             let context = EnvironmentValues().fontResolutionContext
             func resolved(_ font: Font) -> CTFont { font.resolve(in: context).ctFont }
-            let wanted: [(face: CTFont, is: String)] = [
+            let wantedUI: [(face: CTFont, is: String)] = [
                 (resolved(Theme.ui(13)), "Inter Variable 400"), (resolved(Theme.ui(13, .medium)), "Inter Variable 500"),
                 (resolved(Theme.ui(13, .semibold)), "Inter Variable 600"), (Theme.uiFont(13, .semibold), "Inter Variable 600"),
                 (resolved(Theme.ui(Prose.size).bold()), "Inter Variable 700"),
                 (resolved(Theme.ui(Prose.size).italic()), "Inter Variable 400 italic"),
                 (resolved(Theme.ui(Prose.size).bold().italic()), "Inter Variable 700 italic"),
-                (resolved(Theme.mono(12)), "Menlo-Regular"), (Theme.monoFont(12), "Menlo-Regular"),
             ]
-            for want in wanted {
+            for want in wantedUI {
                 let face = described(want.face)
                 print("face: \(face)")
                 if face != want.is { fault("a Theme font resolves to \(face), not \(want.is)") }
+            }
+            let swiftUIMono = resolved(Theme.mono(12))
+            let appKitMono = Theme.monoFont(12)
+            let swiftUIMonoName = described(swiftUIMono)
+            let appKitMonoName = described(appKitMono)
+            print("face: \(swiftUIMonoName)")
+            print("face: \(appKitMonoName)")
+            if AppearanceStore.shared.activeTypography.codeFont == .menlo {
+                if swiftUIMonoName != "Menlo-Regular" { fault("a Theme font resolves to \(swiftUIMonoName), not Menlo-Regular") }
+                if appKitMonoName != "Menlo-Regular" { fault("a Theme font resolves to \(appKitMonoName), not Menlo-Regular") }
+            } else {
+                if !CTFontGetSymbolicTraits(swiftUIMono).contains(.traitMonoSpace) {
+                    fault("custom code font \(swiftUIMonoName) fell back to a non-monospace face")
+                }
+                if !CTFontGetSymbolicTraits(appKitMono).contains(.traitMonoSpace) {
+                    fault("AppKit code font \(appKitMonoName) fell back to a non-monospace face")
+                }
             }
         }
 

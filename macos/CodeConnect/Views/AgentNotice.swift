@@ -36,7 +36,7 @@ struct AgentNotice: View {
                         .accessibilityIdentifier("agent.notice.there")
                         // "CodeConnect sees it when you're done": see `StartContext.watchSignIn`.
                         .task(id: context.id) { await context.watchSignIn() }
-                    Text(StartContext.claudeSignIn).font(Theme.mono(12)).foregroundStyle(Theme.text)
+                    Text(StartContext.claudeSignIn).font(Theme.code(12)).foregroundStyle(Theme.text)
                         .textSelection(.enabled)
                         .padding(.leading, 10)
                         .padding(.trailing, CopyButton.slot)
@@ -53,7 +53,7 @@ struct AgentNotice: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.code.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent.notice")

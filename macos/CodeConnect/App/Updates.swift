@@ -154,10 +154,10 @@ struct UpdateButton: View {
         Button(action: press) {
             Text(state.title)
                 .font(Theme.ui(12, .medium))
-                .foregroundStyle(Theme.window)
+                .foregroundStyle(Theme.onSubmit)
                 .padding(.horizontal, 10)
                 .frame(height: Self.height)
-                .background(InputBoxSubmit.lit, in: Capsule())
+                .background(Theme.submitFill, in: Capsule())
         }
         .buttonStyle(.hover(radius: Self.height / 2, over: true, id: "update.button"))
         .disabled(state.working)

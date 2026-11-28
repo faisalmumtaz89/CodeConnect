@@ -113,9 +113,9 @@ private struct ConfirmationHost: ViewModifier {
             .overlay {
                 if let shown = queue.shown.last {
                     ZStack {
-                        // The window under the ask takes no clicks while it is up, and is dimmed by 60% so no control in
+                        // The window under the ask takes no clicks while it is up, and is dimmed so no control in
                         // it reads as live.
-                        Color.black.opacity(0.6).contentShape(Rectangle()).onTapGesture {}
+                        Theme.palette.scrim.contentShape(Rectangle()).onTapGesture {}
                         ConfirmationCard(
                             confirmation: shown.confirmation, typed: shown.confirmation.field?.text ?? .constant("")
                         ) { answer in
@@ -200,9 +200,9 @@ private struct ConfirmationCard: View {
         .padding(20)
         .frame(width: 400, alignment: .leading)
         .background(Theme.sheet, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.09)))
-        .shadow(color: .black.opacity(0.55), radius: 32, y: 24)
-        .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardBorder))
+        .shadow(color: Theme.palette.confirmShadowDeep, radius: Theme.palette.isDark ? 32 : 28, y: Theme.palette.isDark ? 24 : 16)
+        .shadow(color: Theme.palette.confirmShadowClose, radius: 4, y: 2)
         .focusable(confirmation.field == nil)
         .focusEffectDisabled()
         .focused($holdsKeyboard)

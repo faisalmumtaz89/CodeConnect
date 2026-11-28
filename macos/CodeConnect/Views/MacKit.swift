@@ -5,13 +5,14 @@ import SwiftUI
 extension AttributedString {
     /// Markdown as the Mac draws it. A `code` run names a command, and a command reads as one
     /// unit, so its spaces do not break: the whole command wraps to the next line together. A link
-    /// is underlined in the accent colour, so it reads as one whatever colour its text is set in; a
+    /// is underlined in the active link colour, so it reads as one whatever colour its text is set in; a
     /// click opens it.
+    @MainActor
     init(macMarkdown source: String) {
         let unbroken = source.replacing(/`[^`]*`/) { $0.output.replacingOccurrences(of: " ", with: "\u{00A0}") }
         self = (try? AttributedString(markdown: unbroken)) ?? AttributedString(source)
         for range in runs.filter({ $0[AttributeScopes.FoundationAttributes.LinkAttribute.self] != nil }).map(\.range) {
-            self[range][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = CC.color.accent
+            self[range][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = Theme.link
             self[range][AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] = .single
         }
     }
@@ -96,10 +97,16 @@ struct HoverButtonStyle: ButtonStyle {
         var body: some View {
             let off = !enabled || forcedState("disabled")
             let lit = (hovering || forced) && !off
+            let isDark = Theme.palette.isDark
             configuration.label
                 .disabled(forcedState("disabled"))
                 .background(lit && !over ? Theme.hover : .clear, in: plate)
-                .brightness(lit && over ? lift : 0)
+                .overlay {
+                    if lit && over && !isDark {
+                        plate.fill(Theme.overHoverVeil).allowsHitTesting(false)
+                    }
+                }
+                .brightness(lit && over && isDark ? lift : 0)
                 .opacity(off && fades ? Theme.disabledOpacity : configuration.isPressed || forcedState("pressed") ? 0.7 : 1)
                 // What lights is what a click takes: the button's whole frame, its rounded-off corners included, so a
                 // corner that lit never leaves a click to whatever lies under it. A bare label's fill reaches past its
@@ -184,6 +191,10 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
                         segment(option, isChosen)
                     }
                         .background(isChosen ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: trackRadius - trackInset))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: trackRadius - trackInset)
+                                .strokeBorder(isChosen ? Theme.selectedBorder : .clear)
+                        )
                         .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier(id(option))
@@ -233,6 +244,8 @@ extension FocusedValues {
     @Entry var composerHoldsEscape: Bool?
     /// A field of the run's changes (a hunk's comment) has the keyboard: what waits on you takes no keys meanwhile.
     @Entry var changesFieldFocused: Bool?
+    /// An inline Settings editor or field holds Esc before `MainWindow` closes Settings.
+    @Entry var settingsHoldsEscape: Bool?
 }
 
 /// Where a panel stands across its bounds, every panel's one rule: as wide as `widest` where the bounds have the room,
@@ -433,7 +446,7 @@ extension EnvironmentValues {
 /// chooses the lit row. Each row of the panel says where it stands and whether it can be chosen (`panelRow`).
 @Observable @MainActor final class PanelLight {
     /// A lit row's plate, in every panel.
-    static let fill = Theme.selected
+    static var fill: Color { Theme.selected }
 
     private(set) var light = MenuLight()
     /// The row the keys last lit, which a panel that scrolls brings into sight (`PanelScroll`).
@@ -507,10 +520,18 @@ private struct PanelRow: ViewModifier {
 
     func body(content: Content) -> some View {
         let lit = light?.light.lit == index
+        let isDark = Theme.palette.isDark
         content
-            // A menu's row draws its own light inside its gap (`MenuRow`); a track's segment lightens.
+            // A menu's row draws its own light inside its gap (`MenuRow`); a track's segment lifts polarity-safely.
             .environment(\.menuRowLit, lit && !lifts)
-            .brightness(lit && lifts ? Theme.segmentLift : 0)
+            .overlay {
+                if lit && lifts && !isDark {
+                    RoundedRectangle(cornerRadius: trackRadius - trackInset)
+                        .fill(Theme.overHoverVeil)
+                        .allowsHitTesting(false)
+                }
+            }
+            .brightness(lit && lifts && isDark ? Theme.segmentLift : 0)
             .onHover { if $0 { light?.enter(index) } }
             .onAppear {
                 register()
@@ -553,14 +574,16 @@ enum MenuMetrics {
 
 extension View {
     /// Every menu's card, whatever it holds: the sheet's fill, a fine border, corners of 9, its rows 5 pt in, and one
-    /// deep shadow.
+    /// polarity-calibrated shadow.
+    @MainActor
     func menuCard() -> some View {
-        padding(MenuMetrics.inset)
+        let p = Theme.palette
+        return padding(MenuMetrics.inset)
             .background {
                 RoundedRectangle(cornerRadius: MenuMetrics.cardRadius).fill(Theme.sheet)
-                    .shadow(color: .black.opacity(0.6), radius: 25, y: 18)
+                    .shadow(color: p.menuShadowColor, radius: p.menuShadowRadius, y: p.menuShadowY)
             }
-            .overlay(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius).strokeBorder(Color.white.opacity(0.1)))
+            .overlay(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius).strokeBorder(Theme.menuBorder))
     }
 }
 
@@ -583,10 +606,11 @@ struct MenuDivider: View {
 
 extension View {
     /// A field in a menu card, to filter or name: 32 pt tall, 10 pt in, a faint fill and border, corners of 8.
+    @MainActor
     func menuField() -> some View {
         padding(.horizontal, 10)
             .frame(height: 32)
-            .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+            .background(Theme.palette.menuFieldFill, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
     }
 }

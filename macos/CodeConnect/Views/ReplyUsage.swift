@@ -46,7 +46,7 @@ struct ReplyUsage: View {
                 Text("\(Text(context.used).foregroundStyle(Theme.text2))\(window)").font(Theme.mono(11))
             }
             if bar.context != nil && bar.ring != nil {
-                Rectangle().fill(Color.white.opacity(0.1)).frame(width: 1, height: 14)
+                Rectangle().fill(Theme.menuBorder).frame(width: 1, height: 14)
             }
             if let ring = bar.ring {
                 UsageRing(percent: ring.usedPercent, red: ring.usedPercent >= 100)
@@ -100,9 +100,9 @@ struct UsageRing: View {
     var body: some View {
         ZStack {
             // Inside its frame: the track's border and the share's arc stand within the 14 pt, never across its edge.
-            Circle().strokeBorder(Color(themeHex: 0x2C2C33), lineWidth: 2.4)
+            Circle().strokeBorder(Theme.palette.usageTrack, lineWidth: 2.4)
             Circle().inset(by: 1.2).trim(from: 0, to: CGFloat(percent) / 100)
-                .stroke(red ? Theme.red : Color(themeHex: 0xD4D4D8), style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+                .stroke(red ? Theme.red : Theme.palette.usageFill, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
         .frame(width: 14, height: 14)

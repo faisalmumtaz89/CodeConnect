@@ -173,12 +173,14 @@ struct QuestionBlock: View {
     }
 
     private func field(_ prompt: String, text: Binding<String>, id: String) -> some View {
-        TextField(prompt, text: text)
+        TextField("", text: text, prompt: Text(prompt).foregroundStyle(Theme.text3))
             .textFieldStyle(.plain)
             .font(Theme.ui(12.5))
+            .foregroundStyle(Theme.text)
             .padding(.horizontal, 8)
             .frame(height: 26)
             .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.hairline))
             .disabled(!editable)
             .accessibilityLabel(prompt)
             .accessibilityIdentifier(id)

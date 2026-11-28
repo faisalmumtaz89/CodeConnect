@@ -16,12 +16,15 @@ struct Conversation: View {
     let key: String
     @State private var tail = Tail()
     @State private var latest = Latest()
+    @Environment(\.agentsShown) private var agentsShown
 
     var body: some View {
         let shown = model.shown(for: key)
+        let store = AppearanceStore.shared
         ConversationTable(
             model: model, key: key, items: TimelineBuilder.drawn(shown?.timeline ?? []),
-            drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest)
+            drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest,
+            metricsVersion: store.metricsVersion, agentsShown: agentsShown, isDark: store.activePalette.isDark)
             .overlay {
                 if shown?.timeline.isEmpty ?? true { NothingRecorded(model: model, key: key) }
             }
@@ -64,9 +67,9 @@ private struct LatestPill: View {
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 12)
                 .frame(height: 24)
-                .background(Theme.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.09)))
-                .shadow(color: .black.opacity(0.5), radius: 12, y: 8)
+                .background(Theme.palette.latestPillFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.cardBorder))
+                .shadow(color: Theme.palette.latestPillShadow, radius: Theme.palette.isDark ? 12 : 10, y: Theme.palette.isDark ? 8 : 4)
                 .contentShape(Capsule())
             }
             .buttonStyle(.hover(radius: 12, over: true, id: "session.latest"))
@@ -194,7 +197,7 @@ private struct Prompt: View {
 
     private func block(_ text: String) -> some View {
         Text(text)
-            .font(isCommand ? Theme.mono(12.5) : Theme.ui(13))
+            .font(isCommand ? Theme.code(12.5) : Theme.reading(13))
             .foregroundStyle(Theme.text)
             .lineSpacing(3)
             .textSelection(.enabled)
