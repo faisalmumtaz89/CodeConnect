@@ -115,6 +115,20 @@ pub enum ClientFrame {
     MailRead {
         offer: String,
     },
+    /// The session `from_uid` asks to start `sessions` (Release 3). The daemon asks the person and answers with
+    /// [`DaemonFrame::SessionsStarted`] once they answer, or the ask closes; the reply can take as long as that.
+    StartSessions {
+        from_uid: String,
+        sessions: Vec<SessionToStart>,
+    },
+}
+
+/// One session an agent asks to start ([`ClientFrame::StartSessions`]): its title and its brief, the first message it
+/// is sent. It starts on the asking session's own agent, model, effort and mode unless the person changes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionToStart {
+    pub title: String,
+    pub brief: String,
 }
 
 impl ClientFrame {
@@ -293,6 +307,12 @@ pub enum DaemonFrame {
         /// More unread messages wait than this batch holds.
         more_pending: bool,
     },
+    /// What became of a [`ClientFrame::StartSessions`], as the agent is told it: the sessions started, or why none
+    /// was. `refused` when nothing started.
+    SessionsStarted {
+        text: String,
+        refused: bool,
+    },
 }
 
 /// The line that wakes a session for its messages when the computer's act-on-messages switch is on, or never set:
@@ -426,6 +446,10 @@ pub struct MailEnvelope {
     pub agent: String,
     pub project: String,
     pub text: String,
+    /// The title of the session that started the reader, when it sent this (Release 3): the reader answers it in its
+    /// last message, which goes back to that session as its report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_to: Option<String>,
 }
 
 /// A change in where one of the reader's own sent messages stands.
@@ -541,16 +565,21 @@ impl DaemonInfo {
 }
 
 /// The arguments that start `codeconnect mcp`, the mail server, for the run
-/// `session_uid`, speaking to the daemon at `socket`. The launcher and ccd both
-/// build a run's server from this, and `codeconnect mcp` parses them back.
-pub fn mail_server_args(session_uid: &str, socket: &std::path::Path) -> Vec<String> {
-    vec![
+/// `session_uid`, speaking to the daemon at `socket`; with `starts`, the server also offers
+/// `sessions_start` (Release 3: a Claude Code or Codex run that was not itself started). The
+/// launcher and ccd both build a run's server from this, and `codeconnect mcp` parses them back.
+pub fn mail_server_args(session_uid: &str, socket: &std::path::Path, starts: bool) -> Vec<String> {
+    let mut args: Vec<String> = vec![
         "mcp".into(),
         "--session-uid".into(),
         session_uid.into(),
         "--socket".into(),
         socket.to_string_lossy().into_owned(),
-    ]
+    ];
+    if starts {
+        args.push("--starts".into());
+    }
+    args
 }
 
 #[cfg(test)]

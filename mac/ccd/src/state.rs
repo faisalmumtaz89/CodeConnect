@@ -183,6 +183,10 @@ pub struct Daemon {
     /// held while it fetches, so a repository's worktrees fetch it once per
     /// [`BASE_FETCH_WINDOW`] ([`Daemon::fetched_base`]).
     base_fetches: Mutex<HashMap<BaseKey, Arc<Mutex<Option<BaseFetch>>>>>,
+    /// The `sessions_start` asks open now ([`crate::starts`]), each held while its call waits.
+    pub(crate) start_asks: Mutex<HashMap<ApprovalId, crate::starts::StartAsk>>,
+    /// One report at a time per started run, and a read that owes one after it ([`crate::starts::report`]).
+    pub(crate) report_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// The runs' GitHub reads, bounded per branch ([`crate::github::Reads`]).
     github: crate::github::Reads,
     /// One gate per run, held by a person's message to a run with a switch of account from reading the run through
@@ -478,7 +482,9 @@ fn the_card<'a>(inner: &'a Inner, session_uid: &str, key: &CardKey) -> Option<&'
 fn phone_can_answer(entry: &PendingApproval) -> bool {
     !entry.tool_ran
         && !entry.claimed
-        && (matches!(entry.agent, protocol::agent::AgentKind::Codex) || entry.link)
+        && (matches!(entry.agent, protocol::agent::AgentKind::Codex)
+            || entry.link
+            || entry.card.tool_name == crate::starts::TOOL)
 }
 
 /// The decisions a doorbell may speak of, read under one lock: how many cards
@@ -553,6 +559,8 @@ impl Daemon {
             publish_gates: Mutex::new(HashMap::new()),
             git_gates: Arc::new(Mutex::new(HashMap::new())),
             base_fetches: Mutex::new(HashMap::new()),
+            start_asks: Mutex::new(HashMap::new()),
+            report_gates: Mutex::new(HashMap::new()),
             github: crate::github::Reads::default(),
             move_gates: Mutex::new(HashMap::new()),
             registration_gates: Mutex::new(HashMap::new()),
@@ -3278,7 +3286,7 @@ impl Daemon {
     /// Apply a phone answer. Idempotent by `(session, request_id)`, guarded by
     /// `payload_hash`.
     pub async fn answer(
-        &self,
+        self: &Arc<Self>,
         request_id: &str,
         payload_hash: &str,
         decision: AnswerDecision,
@@ -3289,6 +3297,19 @@ impl Daemon {
             Ok(uid) => uid,
             Err(reason) => return AnswerResult::Rejected { reason },
         };
+        // A `sessions_start` card is ccd's own: no agent holds it ([`crate::starts`]).
+        if let Some(result) = crate::starts::answer(
+            self,
+            &session_uid,
+            request_id,
+            payload_hash,
+            decision.clone(),
+            answered_on,
+        )
+        .await
+        {
+            return result;
+        }
 
         // **Refused before the claim, and before the decision below.** See
         // [`Daemon::shared_ledgers_admit`]. `approval_target` answers *which run*
@@ -3612,7 +3633,13 @@ impl Daemon {
     /// What follows a run's recorded end, its `SessionEnd` already in the log: its
     /// cards closed. `commit` is the run's registration gate, held since the end was
     /// recorded; it is released before the cards close.
-    async fn after_the_end(&self, session: &SessionKey, commit: tokio::sync::OwnedMutexGuard<()>) {
+    async fn after_the_end(
+        self: &Arc<Self>,
+        session: &SessionKey,
+        commit: tokio::sync::OwnedMutexGuard<()>,
+    ) {
+        crate::starts::close(self, &session.uid, crate::starts::TURN_ENDED).await;
+        crate::starts::report_end_later(self, &session.uid);
         // Nobody is left to answer this run's cards, whichever agent asked them.
         // They are read under the gate the end was recorded under, and closed
         // after it is released, so an answer in flight on one finishes first.
@@ -3639,7 +3666,7 @@ impl Daemon {
     /// when `host` is no longer the run's recorded host, or the cursor did not move: nothing
     /// was written, and the message must not be acknowledged.
     pub(crate) async fn end_hosted_run(
-        &self,
+        self: &Arc<Self>,
         session_uid: &str,
         host: protocol::proc_identity::ProcessIdentity,
         seq: Option<u64>,
@@ -3749,6 +3776,7 @@ impl Daemon {
         let titles = self.db.run_titles().await?;
         let archived = self.db.archived_runs().await?;
         let repos = self.db.run_repos().await?;
+        let started = self.db.started_sessions().await?;
         // And the request event of every open card, one query per card on the
         // dedup index: the seq its pending ref names, and a Codex card's turn. The
         // cards are snapshotted first, so one raised after the snapshot is listed in
@@ -3893,6 +3921,7 @@ impl Daemon {
             &titles,
             &archived,
             &repos,
+            &started,
         );
         for session in &mut sessions {
             if let (Some(fact), Some(id)) =
@@ -4609,6 +4638,104 @@ impl Daemon {
         Ok(Some(events))
     }
 
+    /// Hold `card`, a `sessions_start` ask ccd raised for the run `session` ([`crate::starts`]): listed with the run's
+    /// other cards and filed as its `approval_request`, with no agent host or app-server behind it.
+    pub(crate) async fn hold_start_card(
+        self: &Arc<Self>,
+        session: &SessionKey,
+        agent: protocol::agent::AgentKind,
+        card: ApprovalCard,
+    ) -> Result<()> {
+        let id: ApprovalId = (session.uid.clone(), card.request_id.clone());
+        let label = self.effective_project_label(&session.uid).await;
+        let pending = PendingEvent::new(
+            session,
+            EventKind::ApprovalRequest,
+            serde_json::json!({ "card": card }),
+            Source::Daemon,
+        )
+        .with_source_event_id(format!("perm:{}", card.request_id));
+        self.inner.lock().await.pending.insert(
+            id.clone(),
+            PendingApproval {
+                card,
+                session: session.clone(),
+                project_label: label,
+                agent,
+                raise: 0,
+                claimed: false,
+                tool_ran: false,
+                fork: false,
+                link: false,
+                question: false,
+            },
+        );
+        let request_id = id.1.clone();
+        let filed = match self.ingest(pending).await {
+            Ok(filed) => filed,
+            Err(err) => {
+                self.inner.lock().await.pending.remove(&id);
+                return Err(err);
+            }
+        };
+        // It rings the phones as any card does.
+        if let Some(event) = filed {
+            if let Some(ticket) = self.push_gate.admit_decision(&session.uid, &request_id) {
+                self.dispatch_push(
+                    session.uid.clone(),
+                    event.seq,
+                    ticket,
+                    false,
+                    Some(CardKey(request_id)),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Close the `sessions_start` card `request_id` of the run `session`: its answer, or (`by` Timeout) its call or
+    /// turn ending first. Files its `approval_resolved`, and returns what it says.
+    pub(crate) async fn close_start_card(
+        &self,
+        session: &SessionKey,
+        request_id: &str,
+        decision: AnswerDecision,
+        by: ResolvedBy,
+        answered_on: Option<AnsweredOn>,
+        detail: Option<String>,
+    ) -> AnswerOutcome {
+        self.inner
+            .lock()
+            .await
+            .pending
+            .remove(&(session.uid.clone(), request_id.to_string()));
+        let outcome = AnswerOutcome {
+            request_id: request_id.to_string(),
+            session_id: session.name.clone(),
+            decision,
+            resolved_by: by,
+            answered_on,
+            applied_via: AnswerPath::HookReturn,
+            resolved_at: protocol::time::now_rfc3339(),
+            detail,
+            indeterminate: false,
+        };
+        let resolved = PendingEvent::new(
+            session,
+            EventKind::ApprovalResolved,
+            serde_json::to_value(&outcome).unwrap_or(serde_json::Value::Null),
+            Source::Daemon,
+        )
+        .with_source_event_id(format!("resolved:{request_id}"));
+        if let Err(err) = self.ingest(resolved).await {
+            crate::log_error!(
+                "{}: could not close the card {request_id}: {err:#}",
+                session.uid
+            );
+        }
+        outcome
+    }
+
     /// A permission request from the agent host of the hosted run `uid`, message `seq`
     /// from the host `host`: today's card, held for the apps and answered only through
     /// the host. Its `approval_request` event and its row are committed with the
@@ -4997,7 +5124,10 @@ impl Daemon {
         titles: &HashMap<String, String>,
         archived: &HashSet<String>,
         repos: &HashMap<String, (String, protocol::event::RepoFact)>,
+        started: &HashMap<String, String>,
     ) -> Vec<SessionSummary> {
+        // A started run names the session that started it while that session is listed and not archived.
+        let listed: HashSet<String> = rows.iter().map(|row| row.session_uid.clone()).collect();
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             // A hosted run's link is its connection to its agent host or app-server,
@@ -5116,6 +5246,12 @@ impl Daemon {
                 limit: None,
                 archived: archived.contains(&row.session_uid),
                 repo,
+                started_by: started
+                    .get(&row.session_uid)
+                    .filter(|main| listed.contains(*main) && !archived.contains(*main))
+                    .map(|main| protocol::event::StartedBy {
+                        session_uid: main.clone(),
+                    }),
             });
         }
         out
@@ -5248,6 +5384,76 @@ impl Daemon {
 
     // ------------------------------------------------------------ diff
 
+    /// Stop the runs the session `session_ref` started that are still running, as its End stops it.
+    pub async fn stop_started(self: &Arc<Self>, session_ref: &str) {
+        let Ok(main) = self.resolve(session_ref).await else {
+            return;
+        };
+        for uid in self
+            .db
+            .started_from(main.session_uid)
+            .await
+            .unwrap_or_default()
+        {
+            if let Ok(Some(row)) = self.db.get_session(uid.clone()).await {
+                if matches!(row.lifecycle, Lifecycle::Starting | Lifecycle::Live) {
+                    let _ = self.stop_run(&uid).await;
+                }
+            }
+        }
+    }
+
+    /// Archive each run `main` started whose branch its own branch has ([`Self::archive`]); a run that is working, has
+    /// changes, or has commits its starter's branch lacks stays as it is.
+    async fn archive_started(self: &Arc<Self>, request_id: &str, main: &SessionRow) {
+        let started = self
+            .db
+            .started_from(main.session_uid.clone())
+            .await
+            .unwrap_or_default();
+        let archived = self.db.archived_runs().await.unwrap_or_default();
+        for uid in started.into_iter().filter(|uid| !archived.contains(uid)) {
+            let Ok(Some(row)) = self.db.get_session(uid.clone()).await else {
+                continue;
+            };
+            // Its own Archive refuses a branch with commits its starter's branch lacks.
+            let timeout = Duration::from_millis(self.config.diff_timeout_ms);
+            let git_bin = self.config.git_bin.as_deref();
+            let (Some(branch), Some(head_oid)) = (
+                crate::git::branch(&row.cwd, git_bin, timeout).await,
+                crate::git::ref_oid(&row.cwd, git_bin, "HEAD", timeout).await,
+            ) else {
+                continue;
+            };
+            let archive = protocol::ws::GitAction::Archive { branch, head_oid };
+            let _ = self
+                .git_action(&uid, &format!("{request_id}:{uid}"), &archive)
+                .await;
+        }
+    }
+
+    /// The base the run `row` compares with while the session that started it is listed and not archived: that
+    /// session's branch, local ([`crate::git::started_base`]). `None` for every other run, which compares with its
+    /// remotes' default branch.
+    pub(crate) async fn started_base(&self, row: &SessionRow) -> Option<protocol::ws::RunGitBase> {
+        let main_uid = self
+            .db
+            .started_sessions()
+            .await
+            .ok()?
+            .remove(&row.session_uid)?;
+        if self.db.archived_runs().await.ok()?.contains(&main_uid) {
+            return None;
+        }
+        let main = self.db.get_session(main_uid).await.ok()??;
+        crate::git::started_base(
+            &main.cwd,
+            self.config.git_bin.as_deref(),
+            Duration::from_millis(self.config.diff_timeout_ms),
+        )
+        .await
+    }
+
     /// `git diff HEAD` for a session's working directory, or against its base's merge-base
     /// ([`crate::git::collect`]).
     ///
@@ -5256,12 +5462,14 @@ impl Daemon {
     /// filesystem.
     pub async fn diff(&self, session_ref: &str, from_base: bool) -> Result<crate::git::Diff> {
         let row = self.resolve(session_ref).await?;
+        let started = self.started_base(&row).await;
         let gate = self.git_gate(&row.cwd).await;
         let _one_at_a_time = gate.lock().await;
         Ok(crate::git::collect(
             &row.cwd,
             self.config.git_bin.as_deref(),
             from_base,
+            started.as_ref(),
             self.config.diff_max_bytes,
             Duration::from_millis(self.config.diff_timeout_ms),
         )
@@ -5279,10 +5487,12 @@ impl Daemon {
         let row = self.resolve(session_ref).await?;
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let git_bin = self.config.git_bin.as_deref();
-        let ends = match crate::git::conflict_ends(&row.cwd, git_bin, timeout).await {
-            Ok(ends) => ends,
-            Err(note) => return Ok((None, Some(note))),
-        };
+        let started = self.started_base(&row).await;
+        let ends =
+            match crate::git::conflict_ends(&row.cwd, git_bin, started.as_ref(), timeout).await {
+                Ok(ends) => ends,
+                Err(note) => return Ok((None, Some(note))),
+            };
         let (base_oid, fetched_at, note) = self.fetched_base(&row.cwd, &ends).await;
         let Some(base_oid) = base_oid else {
             return Ok((None, note));
@@ -5317,6 +5527,17 @@ impl Daemon {
     ) -> (Option<String>, Option<String>, Option<String>) {
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let git_bin = self.config.git_bin.as_deref();
+        // A started run's base is a local branch: compared as it stands, with nothing to fetch.
+        if ends.base.remote.is_empty() {
+            return match crate::git::ref_oid(cwd, git_bin, &ends.base.reference, timeout).await {
+                Some(oid) => (Some(oid), None, None),
+                None => (
+                    None,
+                    None,
+                    Some(format!("{} could not be read", ends.base.reference)),
+                ),
+            };
+        }
         let key = (
             ends.common_dir.clone(),
             ends.base.remote.clone(),
@@ -5400,10 +5621,11 @@ impl Daemon {
         let row = self.resolve(session_ref).await?;
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let git_bin = self.config.git_bin.as_deref();
+        let started = self.started_base(&row).await;
         let (read, urls) = {
             let gate = self.git_gate(&row.cwd).await;
             let _one_at_a_time = gate.lock().await;
-            let read = crate::git::run_git(&row.cwd, git_bin, timeout).await;
+            let read = crate::git::run_git(&row.cwd, git_bin, started.as_ref(), timeout).await;
             let urls = match &read {
                 Ok(git) => match &git.branch {
                     Some(branch) => {
@@ -5459,6 +5681,19 @@ impl Daemon {
         session_uid: &str,
         request_id: &str,
         action: &protocol::ws::GitAction,
+    ) -> protocol::ws::GitActionResult {
+        self.git_action_as(session_uid, request_id, action, false)
+            .await
+    }
+
+    /// [`Self::git_action`], for the session `session_uid` itself when `asking` ([`crate::starts`]): its own turn waits
+    /// in the call that asked, so that session is not counted as working in its folder; any other still is.
+    pub(crate) async fn git_action_as(
+        self: &Arc<Self>,
+        session_uid: &str,
+        request_id: &str,
+        action: &protocol::ws::GitAction,
+        asking: bool,
     ) -> protocol::ws::GitActionResult {
         use protocol::ws::{git_refusal as code, GitAction, GitActionResult};
         let refused = |code: &str, detail: Option<String>| GitActionResult::Refused {
@@ -5564,7 +5799,11 @@ impl Daemon {
         let busy = match self.db.list_sessions().await {
             Ok(rows) => {
                 let mut busy = false;
-                for other in rows.iter().filter(|other| other.cwd == row.cwd) {
+                for other in rows
+                    .iter()
+                    .filter(|other| other.cwd == row.cwd)
+                    .filter(|other| !(asking && other.session_uid == session_uid))
+                {
                     if self.may_be_working(other).await {
                         busy = true;
                         break;
@@ -5847,7 +6086,8 @@ impl Daemon {
         if let Err(refused) = still(self).await {
             return refused;
         }
-        let ends = match crate::git::conflict_ends(&top, git_bin, timeout).await {
+        let started = self.started_base(row).await;
+        let ends = match crate::git::conflict_ends(&top, git_bin, started.as_ref(), timeout).await {
             Ok(ends) => ends,
             Err(_) => return ActionOutcome::Refused(code::BASE_UNKNOWN, None),
         };
@@ -5928,6 +6168,9 @@ impl Daemon {
                 }
             }
         }
+        // Every check of its own holds: the sessions it started go with it when its branch has their work, each by its
+        // own Archive, which keeps one that is working or has changes; the app's card names the ones that stay.
+        Box::pin(self.archive_started(request_id, row)).await;
         if let Err(line) = crate::git::remove_worktree(&main, git_bin, &top).await {
             return ActionOutcome::Refused(code::GIT_FAILED, Some(format!("ended; {line}")));
         }
@@ -5997,7 +6240,14 @@ impl Daemon {
         use protocol::ws::{git_refusal as code, PrState};
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let gh_bin = self.config.gh_bin.as_deref();
-        let git = match crate::git::run_git(&row.cwd, self.config.git_bin.as_deref(), timeout).await
+        let started = self.started_base(row).await;
+        let git = match crate::git::run_git(
+            &row.cwd,
+            self.config.git_bin.as_deref(),
+            started.as_ref(),
+            timeout,
+        )
+        .await
         {
             Ok(git) => git,
             Err(note) => return ActionOutcome::Refused(code::NOT_A_REPOSITORY, Some(note)),
@@ -6101,7 +6351,8 @@ impl Daemon {
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let git_bin = self.config.git_bin.as_deref();
         let gh_bin = self.config.gh_bin.as_deref();
-        let git = match crate::git::run_git(&row.cwd, git_bin, timeout).await {
+        let started = self.started_base(row).await;
+        let git = match crate::git::run_git(&row.cwd, git_bin, started.as_ref(), timeout).await {
             Ok(git) => git,
             Err(note) => return ActionOutcome::Refused(code::NOT_A_REPOSITORY, Some(note)),
         };
@@ -6816,7 +7067,10 @@ const DENIAL_WITH_REASON: &str = "The user doesn't want to proceed with this too
 /// Accepted miss: that card's request event was filed by the daemon, so it is not found
 /// under `Hook` and the fleet lists the card in `blocked_on` without a ref.
 fn request_event_source(entry: &PendingApproval) -> Source {
-    if entry.link || matches!(entry.agent, protocol::agent::AgentKind::Codex) {
+    if entry.link
+        || matches!(entry.agent, protocol::agent::AgentKind::Codex)
+        || entry.card.tool_name == crate::starts::TOOL
+    {
         Source::Daemon
     } else {
         Source::Hook
@@ -7157,7 +7411,10 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// The git gate of the run folder `cwd` in `gates` ([`Daemon::git_gate`]).
-async fn git_gate_in(gates: &Mutex<HashMap<String, Arc<Mutex<()>>>>, cwd: &str) -> Arc<Mutex<()>> {
+pub(crate) async fn git_gate_in(
+    gates: &Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    cwd: &str,
+) -> Arc<Mutex<()>> {
     let mut gates = gates.lock().await;
     gates.retain(|_, gate| Arc::strong_count(gate) > 1);
     Arc::clone(gates.entry(cwd.to_string()).or_default())
@@ -9864,6 +10121,1618 @@ mod tests {
             .iter()
             .filter(|event| event.payload["notification_type"] == protocol::event::notice::ARCHIVED)
             .count()
+    }
+
+    /// **A started run compares with the branch of the session that started it, local, while that session is listed
+    /// and not archived** (Release 3): the listing names that session; its Changes read, diff and conflicts take that
+    /// branch as their base, never fetched, so a commit the main session made before
+    /// the start (and origin's default branch has not got) is not the started run's; Archive takes it once the main
+    /// session's branch has it. Once the main session is archived, the run is any other run again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_started_run_compares_with_its_main_sessions_branch() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, started_uid) = ("01K1B3XQ8ZC0DE5FGH7JKMNA80", "01K1B3XQ8ZC0DE5FGH7JKMNA81");
+        let main = std::env::temp_dir().join(format!(
+            "ccd-started-{}-{}",
+            std::process::id(),
+            protocol::time::now_unix_ms()
+        ));
+        std::fs::create_dir_all(&main).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@example.com"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+            // A remote nothing can be fetched from: a fetch of the base would fail and say so.
+            &[
+                "remote",
+                "add",
+                "origin",
+                "file:///nonexistent/ccd-started/origin.git",
+            ],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+            &["checkout", "-q", "-b", "cc/settings"],
+        ] {
+            git_in(&main, args);
+        }
+        // The main session's own work, committed before the start; origin's main has not got it.
+        std::fs::write(main.join("main-only.txt"), "main\n").unwrap();
+        git_in(&main, &["add", "main-only.txt"]);
+        git_in(&main, &["commit", "-q", "-m", "main's work"]);
+        git_in(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "cc/settings-devices",
+                ".claude/worktrees/devices",
+            ],
+        );
+        let main = main.canonicalize().unwrap();
+        let started = main.join(".claude/worktrees/devices");
+        std::fs::write(started.join("devices.txt"), "devices\n").unwrap();
+        git_in(&started, &["add", "devices.txt"]);
+        git_in(&started, &["commit", "-q", "-m", "devices"]);
+        let head = git_in(&started, &["rev-parse", "HEAD"]).trim().to_string();
+        let agent = protocol::agent::AgentKind::Claude;
+        // An ended main session still exists: the started run keeps its base.
+        seed_run_in(&daemon, main_uid, &main, agent.clone(), Lifecycle::Exited);
+        seed_run_in(&daemon, started_uid, &started, agent, Lifecycle::Exited);
+        daemon
+            .store
+            .keep_started_session(started_uid, main_uid, "cc/settings-devices", "Devices pane")
+            .unwrap();
+
+        assert_eq!(
+            summary_of(&daemon, started_uid).await.started_by,
+            Some(protocol::event::StartedBy {
+                session_uid: main_uid.into()
+            })
+        );
+        assert_eq!(summary_of(&daemon, main_uid).await.started_by, None);
+
+        let git = daemon.run_git(started_uid).await.unwrap().unwrap();
+        assert_eq!(
+            git.base,
+            Some(protocol::ws::RunGitBase {
+                name: "cc/settings".into(),
+                remote: String::new(),
+                reference: "refs/heads/cc/settings".into(),
+            })
+        );
+        assert_eq!(
+            git.ahead,
+            Some(1),
+            "devices only, not the main session's work"
+        );
+        assert_eq!(
+            git.from_base.as_ref().map(|from| from.changed.files),
+            Some(1),
+            "devices.txt only, not main-only.txt"
+        );
+        let diff = daemon.diff(started_uid, true).await.unwrap();
+        assert_eq!(
+            diff.files
+                .unwrap()
+                .iter()
+                .map(|file| file.path.clone())
+                .collect::<Vec<_>>(),
+            ["devices.txt"]
+        );
+        let (conflicts, note) = daemon.conflicts(started_uid).await.unwrap();
+        assert_eq!(
+            note, None,
+            "nothing was fetched, so no failed fetch is told"
+        );
+        let conflicts = conflicts.expect("compared with the local branch");
+        assert_eq!(
+            conflicts.base_oid,
+            git_in(&main, &["rev-parse", "cc/settings"]).trim(),
+            "the main session's tip"
+        );
+        assert_eq!(
+            (conflicts.clean, conflicts.fetched_at),
+            (true, None),
+            "clean, and never fetched"
+        );
+
+        assert!(matches!(
+            daemon
+                .git_action(started_uid, "s-1", &archive("cc/settings-devices", &head))
+                .await,
+            protocol::ws::GitActionResult::Refused { ref code, .. }
+                if code == protocol::ws::git_refusal::BRANCH_HAS_COMMITS
+        ));
+        // The main session merges the branch.
+        git_in(&main, &["merge", "-q", "--ff-only", "cc/settings-devices"]);
+        assert_eq!(
+            daemon.run_git(started_uid).await.unwrap().unwrap().ahead,
+            Some(0)
+        );
+        assert!(
+            matches!(
+                daemon.git_action(started_uid, "s-pr", &protocol::ws::GitAction::CreatePr).await,
+                protocol::ws::GitActionResult::Refused { ref code, .. }
+                    if code == protocol::ws::git_refusal::NOTHING_TO_PROPOSE
+            ),
+            "Create PR measures against the same base: nothing is left to propose"
+        );
+        assert_eq!(
+            daemon
+                .git_action(started_uid, "s-2", &archive("cc/settings-devices", &head))
+                .await,
+            protocol::ws::GitActionResult::Done {
+                sha: None,
+                pr: None
+            }
+        );
+
+        // The main session archived: the run is any other run again.
+        daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(main_uid, main_uid),
+                    EventKind::Notification,
+                    json!({"notification_type": protocol::event::notice::ARCHIVED}),
+                    Source::Daemon,
+                )
+                .with_source_event_id("archived-main".to_string()),
+            )
+            .await
+            .unwrap()
+            .expect("a new notice");
+        assert_eq!(summary_of(&daemon, started_uid).await.started_by, None);
+        let row = daemon.store.get_session(started_uid).unwrap().unwrap();
+        assert_eq!(
+            daemon.started_base(&row).await,
+            None,
+            "and its git reads use the remotes' base"
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// A main run in a repository on `cc/settings` with one uncommitted file, a `.worktreeinclude` naming the ignored
+    /// `.env`, and the run's agents pointed at binaries that are not there, so no start reaches an installed agent.
+    fn asking_run(daemon: &Arc<Daemon>, uid: &str) -> std::path::PathBuf {
+        let main = std::env::temp_dir().join(format!(
+            "ccd-asks-{uid}-{}-{}",
+            std::process::id(),
+            protocol::time::now_unix_ms()
+        ));
+        std::fs::create_dir_all(&main).unwrap();
+        for args in [
+            &["init", "-q", "-b", "cc/settings"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@example.com"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+        ] {
+            git_in(&main, args);
+        }
+        std::fs::write(main.join(".gitignore"), ".env\n.claude/\n").unwrap();
+        std::fs::write(main.join(".worktreeinclude"), ".env\n").unwrap();
+        git_in(&main, &["add", ".gitignore", ".worktreeinclude"]);
+        git_in(&main, &["commit", "-q", "-m", "ignores"]);
+        std::fs::write(main.join(".env"), "SECRET=1\n").unwrap();
+        std::fs::write(main.join("work.txt"), "work\n").unwrap();
+        let main = main.canonicalize().unwrap();
+        seed_run_in(
+            daemon,
+            uid,
+            &main,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Live,
+        );
+        main
+    }
+
+    /// The card of the `sessions_start` ask open on the run `uid`, once it is raised.
+    async fn start_card(daemon: &Arc<Daemon>, uid: &str) -> protocol::ws::ApprovalCard {
+        for _ in 0..200 {
+            let open = daemon
+                .start_asks
+                .lock()
+                .await
+                .keys()
+                .find(|(owner, _)| owner == uid)
+                .map(|(_, request_id)| request_id.clone());
+            let card = open.and_then(|request_id| {
+                daemon
+                    .store
+                    .events_after(uid, 0, 1000)
+                    .unwrap()
+                    .into_iter()
+                    .map(|event| event.payload["card"].clone())
+                    .find(|card| card["request_id"] == request_id.as_str())
+            });
+            if let Some(card) = card {
+                return serde_json::from_value(card).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no card was raised");
+    }
+
+    /// **An ask with nothing to commit starts from the branch** (Release 3, 49): its trail is `from` the asking run's
+    /// branch, and Start commits nothing first.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_ask_with_nothing_to_commit_starts_from_the_branch() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA91";
+        let main = asking_run(&daemon, uid);
+        git_in(&main, &["add", "work.txt"]);
+        git_in(&main, &["commit", "-q", "-m", "work"]);
+        let call = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![protocol::ipc::SessionToStart {
+                        title: "Devices pane".into(),
+                        brief: "Build the devices pane.".into(),
+                    }],
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+        let card = start_card(&daemon, uid).await;
+        assert_eq!(card.tool_input["trail"], json!({"from": "cc/settings"}));
+        crate::starts::close(&daemon, uid, crate::starts::TURN_ENDED).await;
+        let _ = tokio::time::timeout(Duration::from_secs(10), call).await;
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **The ask lasts while its call is open** (Release 3, 49): the call's end closes the card, and nothing starts.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_calls_end_closes_its_ask() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA92";
+        let main = asking_run(&daemon, uid);
+        let (end_call, call_ended) = tokio::sync::oneshot::channel::<()>();
+        let call = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![protocol::ipc::SessionToStart {
+                        title: "Devices pane".into(),
+                        brief: "Build the devices pane.".into(),
+                    }],
+                    async {
+                        let _ = call_ended.await;
+                    },
+                )
+                .await
+            })
+        };
+        let card = start_card(&daemon, uid).await;
+        assert_eq!(summary_of(&daemon, uid).await.blocked_on, [card.request_id]);
+        end_call.send(()).unwrap();
+        let (said, refused) = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("the call is answered")
+            .unwrap();
+        assert!(refused);
+        assert!(said.contains("nothing was started"), "{said}");
+        assert!(
+            summary_of(&daemon, uid).await.blocked_on.is_empty(),
+            "the card closed"
+        );
+        assert!(daemon.start_asks.lock().await.is_empty());
+        assert!(
+            git_in(&main, &["branch", "--list", "cc/settings-devices-pane"])
+                .trim()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **sessions_start asks the person, and only their answer starts anything** (Release 3, 49): the call raises a
+    /// card on the asking run, listed with its cards, whose rows are the run's own agent, model and mode, each brief
+    /// ending with ccd's line and on a branch off the run's; the trail says Start commits the changed file first.
+    /// An Allow, an old card's hash or rows not the card's are refused and the card stays; Keep in This Session
+    /// answers the call that nothing started and closes the card; words answer it with the person's words; and the
+    /// asking turn's end closes it too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sessions_start_ask_is_answered_only_by_the_person() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA90";
+        let main = asking_run(&daemon, uid);
+        let ask = |daemon: &Arc<Daemon>| {
+            let daemon = Arc::clone(daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![protocol::ipc::SessionToStart {
+                        title: "Devices pane".into(),
+                        brief: "Build the devices pane.".into(),
+                    }],
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+
+        let call = ask(&daemon);
+        let card = start_card(&daemon, uid).await;
+        assert_eq!(card.tool_name, "sessions_start");
+        assert_eq!(
+            card.tool_input["trail"],
+            json!({"commit": {"files": 1, "branch": "cc/settings"}})
+        );
+        let row: protocol::ws::StartRow =
+            serde_json::from_value(card.tool_input["sessions"][0].clone()).unwrap();
+        assert_eq!(row.branch, "cc/settings-devices-pane");
+        assert_eq!(row.agent, protocol::agent::AgentKind::Claude);
+        assert_eq!(
+            row.brief,
+            "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane as you go; “cc-1” merges it \
+             from there. Your last message is your report."
+        );
+        let listed = summary_of(&daemon, uid).await;
+        assert_eq!(listed.blocked_on, std::slice::from_ref(&card.request_id));
+        assert!(
+            daemon
+                .inner
+                .lock()
+                .await
+                .pending
+                .values()
+                .all(phone_can_answer),
+            "the phone can answer it, so a doorbell rings for it"
+        );
+        assert_eq!(
+            listed
+                .pending
+                .iter()
+                .map(|card| card.request_id.as_str())
+                .collect::<Vec<_>>(),
+            [card.request_id.as_str()],
+            "listed with the ref an app fetches the card by"
+        );
+        let answer = |decision: AnswerDecision, hash: &str| {
+            let (daemon, id, hash) = (
+                Arc::clone(&daemon),
+                card.request_id.clone(),
+                hash.to_string(),
+            );
+            async move {
+                daemon
+                    .answer(&id, &hash, decision, Some(uid), AnsweredOn::Mac)
+                    .await
+            }
+        };
+        let rejected = |result: AnswerResult| matches!(result, AnswerResult::Rejected { .. });
+        assert!(rejected(
+            answer(AnswerDecision::Allow, &card.payload_hash).await
+        ));
+        assert!(rejected(
+            answer(AnswerDecision::Deny, "an old card's hash").await
+        ));
+        let other = protocol::ws::StartRow {
+            branch: "elsewhere".into(),
+            ..row.clone()
+        };
+        assert!(rejected(
+            answer(
+                AnswerDecision::Start {
+                    sessions: vec![other]
+                },
+                &card.payload_hash
+            )
+            .await
+        ));
+        assert_eq!(
+            summary_of(&daemon, uid).await.blocked_on.len(),
+            1,
+            "the card stays"
+        );
+
+        assert!(matches!(
+            answer(AnswerDecision::Deny, &card.payload_hash).await,
+            AnswerResult::Applied { .. }
+        ));
+        let (said, refused) = call.await.unwrap();
+        assert!(refused && said.contains("Keep in This Session"), "{said}");
+        assert!(
+            summary_of(&daemon, uid).await.blocked_on.is_empty(),
+            "the card closed"
+        );
+        assert!(daemon
+            .store
+            .events_after(uid, 0, 1000)
+            .unwrap()
+            .iter()
+            .any(|event| event.kind == EventKind::ApprovalResolved));
+
+        let call = ask(&daemon);
+        let card = start_card(&daemon, uid).await;
+        daemon
+            .answer(
+                &card.request_id,
+                &card.payload_hash,
+                AnswerDecision::Text {
+                    text: "Do it yourself, smaller.".into(),
+                },
+                Some(uid),
+                AnsweredOn::Mac,
+            )
+            .await;
+        let (said, refused) = call.await.unwrap();
+        assert!(
+            refused && said.ends_with("Do it yourself, smaller."),
+            "{said}"
+        );
+
+        let call = ask(&daemon);
+        start_card(&daemon, uid).await;
+        crate::starts::close(&daemon, uid, crate::starts::TURN_ENDED).await;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), call)
+                .await
+                .expect("the turn's end answers the call")
+                .unwrap(),
+            (crate::starts::TURN_ENDED.to_string(), true)
+        );
+        assert!(summary_of(&daemon, uid).await.blocked_on.is_empty());
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **Start commits the asking run's work, then branches each session from that commit** (Release 3, 49/50): a
+    /// commit git refuses (its pre-commit hook) closes the card with git's line and starts nothing; once the hook
+    /// lets it, Start commits the changed file with the Changes panel's Commit, makes the session's branch at that
+    /// commit in a worktree of its own with `.env` copied as `.worktreeinclude` names it, and tells the call which
+    /// sessions started and which did not (here none can: no agent is installed for the test).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_commits_first_then_branches_each_session_from_that_commit() {
+        let _env = crate::ProcessEnvRead::take();
+        let config = Config {
+            claude_bin: Some("/nonexistent/ccd-test/claude".into()),
+            ..Config::default()
+        };
+        let daemon = daemon_on(shared_store(), config);
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA91";
+        let main = asking_run(&daemon, uid);
+        let hook = main.join(".git/hooks/pre-commit");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\nsleep 2\necho 'hook says no' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let daemon_ = Arc::clone(&daemon);
+        let call = tokio::spawn(async move {
+            crate::starts::start_sessions(
+                &daemon_,
+                uid,
+                vec![protocol::ipc::SessionToStart {
+                    title: "Devices pane".into(),
+                    brief: "Build it.".into(),
+                }],
+                std::future::pending(),
+            )
+            .await
+        });
+        let card = start_card(&daemon, uid).await;
+        let rows: Vec<protocol::ws::StartRow> =
+            serde_json::from_value(card.tool_input["sessions"].clone()).unwrap();
+        let start = || AnswerDecision::Start {
+            sessions: rows.clone(),
+        };
+        let answering = {
+            let (daemon, card, start) = (Arc::clone(&daemon), card.clone(), start());
+            tokio::spawn(async move {
+                daemon
+                    .answer(
+                        &card.request_id,
+                        &card.payload_hash,
+                        start,
+                        Some(uid),
+                        AnsweredOn::Mac,
+                    )
+                    .await
+            })
+        };
+        // While its hook runs, another run's turn ends: nothing of that waits on this Start.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let other = std::time::Instant::now();
+        crate::starts::close(
+            &daemon,
+            "01K1B3XQ8ZC0DE5FGH7JKMNA99",
+            crate::starts::TURN_ENDED,
+        )
+        .await;
+        assert!(
+            other.elapsed() < Duration::from_millis(500),
+            "another run's turn end waited {:?} on this Start's commit",
+            other.elapsed()
+        );
+        let first = answering.await.unwrap();
+        assert!(
+            matches!(&first, AnswerResult::Rejected { reason } if reason.contains("hook says no")),
+            "{first:?}"
+        );
+        assert_eq!(
+            git_in(&main, &["rev-list", "--count", "HEAD"]).trim(),
+            "2",
+            "nothing committed"
+        );
+        assert!(
+            git_in(&main, &["branch", "--list", "cc/settings-devices-pane"])
+                .trim()
+                .is_empty()
+        );
+
+        // The refusal closes the card, and the call hears git's line: nothing started.
+        assert!(
+            summary_of(&daemon, uid).await.blocked_on.is_empty(),
+            "the card closed"
+        );
+        let (said, refused) = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("the refusal answers the call")
+            .unwrap();
+        assert!(
+            refused && said.contains("git refused the commit: hook says no"),
+            "{said}"
+        );
+        std::fs::remove_file(&hook).unwrap();
+        // The person fixed the hook and the agent asks again: a fresh ask, its commit a fresh one.
+        let daemon_ = Arc::clone(&daemon);
+        let call = tokio::spawn(async move {
+            crate::starts::start_sessions(
+                &daemon_,
+                uid,
+                vec![protocol::ipc::SessionToStart {
+                    title: "Devices pane".into(),
+                    brief: "Build it.".into(),
+                }],
+                std::future::pending(),
+            )
+            .await
+        });
+        let card = start_card(&daemon, uid).await;
+        assert!(matches!(
+            daemon
+                .answer(
+                    &card.request_id,
+                    &card.payload_hash,
+                    start(),
+                    Some(uid),
+                    AnsweredOn::Mac
+                )
+                .await,
+            AnswerResult::Applied { .. }
+        ));
+        let (said, refused) = call.await.unwrap();
+        assert!(refused, "none started");
+        assert!(said.contains("“Devices pane” did not start"), "{said}");
+        let head = git_in(&main, &["rev-parse", "HEAD"]).trim().to_string();
+        assert_eq!(
+            git_in(&main, &["log", "-1", "--format=%s"]).trim(),
+            "cc-1",
+            "the Commit's message: its title"
+        );
+        assert_eq!(
+            git_in(&main, &["rev-parse", "cc/settings-devices-pane"]).trim(),
+            head,
+            "branched from the commit Start made"
+        );
+        let worktree = main.join(".claude/worktrees/cc+settings-devices-pane");
+        assert_eq!(
+            std::fs::read_to_string(worktree.join(".env")).unwrap(),
+            "SECRET=1\n"
+        );
+        assert!(
+            worktree.join("work.txt").exists(),
+            "the committed work is the session's"
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **Sessions a run in a worktree starts go on the folder answer of the project it was started from** (Release 3):
+    /// with no answer kept for the worktree, the repository's main checkout's is the one; with none there either, not
+    /// trusted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_in_a_worktree_starts_sessions_on_its_projects_folder_answer() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let main = asking_run(&daemon, "01K1B3XQ8ZC0DE5FGH7JKMNA92");
+        git_in(
+            &main,
+            &["worktree", "add", "-q", "-b", "cc/x", ".claude/worktrees/x"],
+        );
+        let worktree = main.join(".claude/worktrees/x");
+        let at = worktree.to_str().unwrap();
+        assert_eq!(
+            crate::starts::asking_trust(&daemon, at).await,
+            protocol::host::Trust::NotTrusted
+        );
+        daemon
+            .db
+            .set_folder_trust(
+                main.to_string_lossy().into_owned(),
+                protocol::host::Trust::Trusted,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::starts::asking_trust(&daemon, at).await,
+            protocol::host::Trust::Trusted
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// A running main session on `cc/settings` and the run it started, on `cc/settings-devices` in a worktree of its
+    /// own with one commit and a file not committed, whose turn has its brief and one reply: the two uids and the
+    /// main folder.
+    async fn reporting_runs(
+        daemon: &Arc<Daemon>,
+    ) -> (&'static str, &'static str, std::path::PathBuf) {
+        let (main_uid, child) = ("01K1B3XQ8ZC0DE5FGH7JKMR3B0", "01K1B3XQ8ZC0DE5FGH7JKMR3B1");
+        let main = std::env::temp_dir().join(format!(
+            "ccd-reports-{}-{}",
+            std::process::id(),
+            thread_tag()
+        ));
+        std::fs::create_dir_all(&main).unwrap();
+        for args in [
+            &["init", "-q", "-b", "cc/settings"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@example.com"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "cc/settings-devices",
+                ".claude/worktrees/devices",
+            ],
+        ] {
+            git_in(&main, args);
+        }
+        let main = main.canonicalize().unwrap();
+        let worktree = main.join(".claude/worktrees/devices");
+        std::fs::write(worktree.join("devices.txt"), "devices\n").unwrap();
+        git_in(&worktree, &["add", "devices.txt"]);
+        git_in(&worktree, &["commit", "-q", "-m", "devices"]);
+        std::fs::write(worktree.join("draft.txt"), "draft\n").unwrap();
+        let agent = protocol::agent::AgentKind::Claude;
+        // The main session is running, as mail takes messages only for a running session.
+        hosted_run(daemon, main_uid, main.to_str().unwrap());
+        daemon
+            .store
+            .note_mail_minor(main_uid, protocol::PROTOCOL_MINOR)
+            .unwrap();
+        seed_run_in(daemon, child, &worktree, agent, Lifecycle::Live);
+        daemon
+            .store
+            .keep_started_session(child, main_uid, "cc/settings-devices", "Devices pane")
+            .unwrap();
+        let said = |kind: EventKind, payload: serde_json::Value, id: &str| {
+            PendingEvent::new(
+                &SessionKey::new(child, "cc-1"),
+                kind,
+                payload,
+                Source::Daemon,
+            )
+            .with_source_event_id(id.to_string())
+        };
+        daemon
+            .ingest(said(
+                EventKind::UserMessage,
+                json!({"text": "Build it."}),
+                "u-1",
+            ))
+            .await
+            .unwrap();
+        daemon
+            .ingest(said(
+                EventKind::AgentMessage,
+                json!({"message": {"content": [{"type": "text", "text": "Done: the devices pane."}]}}),
+                "a-1",
+            ))
+            .await
+            .unwrap();
+        daemon
+            .ingest(said(EventKind::TurnComplete, json!({}), "t-1"))
+            .await
+            .unwrap();
+        (main_uid, child, main)
+    }
+
+    /// **A report reaches the starter's timeline even when its agent can no longer read mail** (Release 3, 53): the
+    /// starter ended first, as its End ends the sessions it started, so the mail is refused, and the `report` notice
+    /// still says how the started session ended.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_to_an_ended_starter_still_reaches_its_timeline() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        daemon
+            .store
+            .advance_lifecycle(main_uid, Lifecycle::Live, Lifecycle::Exited)
+            .unwrap();
+        crate::starts::report(&daemon, child, crate::starts::Ending::Ended, None).await;
+        let notices = daemon
+            .store
+            .events_after(main_uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.payload["notification_type"] == protocol::event::notice::REPORT)
+            .count();
+        assert_eq!(notices, 1);
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A report the mail refuses for a running starter keeps what is owed** (Release 3): past the hourly limit
+    /// between the two, no notice says it was reported, and its turn has not finished as far as reports go.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_refused_to_a_running_starter_keeps_what_is_owed() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        for n in 0..30 {
+            daemon
+                .send_agent_message(
+                    child,
+                    &format!("{main_uid}@this.computer"),
+                    &format!("note {n}"),
+                    None,
+                )
+                .await;
+        }
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        let notices = daemon
+            .store
+            .events_after(main_uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.payload["notification_type"] == protocol::event::notice::REPORT)
+            .count();
+        assert_eq!(notices, 0);
+        assert!(
+            !daemon
+                .store
+                .started_session(child)
+                .unwrap()
+                .unwrap()
+                .finished
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A report of a turn that failed says so** (Release 3, 51): "failed", and the run still owes a report, so
+    /// its process ending before a turn of it finished reports "failed" too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_of_a_turn_that_failed_says_so() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        let outcomes = |daemon: &Arc<Daemon>| {
+            daemon
+                .store
+                .events_after(main_uid, 0, 1000)
+                .unwrap()
+                .into_iter()
+                .filter(|event| {
+                    event.payload["notification_type"] == protocol::event::notice::REPORT
+                })
+                .map(|event| event.payload["outcome"].clone())
+                .collect::<Vec<_>>()
+        };
+        crate::starts::report(&daemon, child, crate::starts::Ending::Failed, None).await;
+        assert_eq!(outcomes(&daemon), ["failed"]);
+        let read = daemon
+            .store
+            .offer_mail(main_uid, "o-1", protocol::time::now_unix_ms())
+            .unwrap();
+        assert!(
+            read.messages[0].text.contains(" · failed · "),
+            "{}",
+            read.messages[0].text
+        );
+        assert!(
+            !daemon
+                .store
+                .started_session(child)
+                .unwrap()
+                .unwrap()
+                .finished
+        );
+        daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(child, "cc-1"),
+                    EventKind::SessionEnd,
+                    json!({"exit_code": 1, "reason": crate::claude_host::PROCESS_ENDED}),
+                    Source::Daemon,
+                )
+                .with_source_event_id("end-0".to_string()),
+            )
+            .await
+            .unwrap();
+        crate::starts::report_end(&daemon, child).await;
+        assert_eq!(outcomes(&daemon), ["failed", "failed"]);
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A report of a turn stopped at a usage limit says when the limit resets** (Release 3, 51): "at its 5-hour limit,
+    /// resets <h:mm AM/PM>" from its account's 5-hour window; and a turn that wrote nothing reports no older reply.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_at_a_limit_says_when_it_resets() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        let facts: protocol::ws::AccountFacts = serde_json::from_value(json!({
+            "windows": [{"used_percent": 100, "window_minutes": 300, "resets_at": 1_800_000_000}],
+            "read_at": "2026-11-28T12:00:00Z",
+        }))
+        .unwrap();
+        daemon.account_facts.read(
+            &crate::accounts::default_key(&protocol::agent::AgentKind::Claude),
+            Some(facts),
+        );
+        let at = protocol::time::now_rfc3339();
+        daemon
+            .store
+            .set_run_limit(
+                child,
+                Some(&protocol::event::RunLimit {
+                    which: protocol::event::LimitKind::FiveHour,
+                    at,
+                }),
+            )
+            .unwrap();
+        // A second turn that wrote nothing before the limit stopped it.
+        for (kind, id) in [
+            (EventKind::UserMessage, "u-2"),
+            (EventKind::TurnComplete, "t-2"),
+        ] {
+            daemon
+                .ingest(
+                    PendingEvent::new(
+                        &SessionKey::new(child, "cc-1"),
+                        kind,
+                        json!({"text": "again"}),
+                        Source::Daemon,
+                    )
+                    .with_source_event_id(id.to_string()),
+                )
+                .await
+                .unwrap();
+        }
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        let read = daemon
+            .store
+            .offer_mail(main_uid, "o-1", protocol::time::now_unix_ms())
+            .unwrap();
+        let text = &read.messages[0].text;
+        assert!(text.contains(" · at its 5-hour limit, resets "), "{text}");
+        assert!(text.contains("M · 1 commit"), "{text}");
+        assert!(
+            !text.contains("Done: the devices pane."),
+            "an older turn's reply: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A started run's turn reports to the session that started it** (Release 3, 51): its turn's end files mail
+    /// from it to that session, "“<title>” · finished · 1 commit on <branch>; uncommitted changes stay in its worktree"
+    /// then its last reply, which never expires, and a `report` notice on that session with the mail's words after its
+    /// header. After a finished turn, a turn reports again only when it read a message from that session; the person's
+    /// End always does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_started_runs_turn_reports_to_the_session_that_started_it() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        let said = |kind: EventKind, payload: serde_json::Value, id: &str| {
+            PendingEvent::new(
+                &SessionKey::new(child, "cc-1"),
+                kind,
+                payload,
+                Source::Daemon,
+            )
+            .with_source_event_id(id.to_string())
+        };
+        let reports = |daemon: &Arc<Daemon>| {
+            daemon
+                .store
+                .events_after(main_uid, 0, 1000)
+                .unwrap()
+                .into_iter()
+                .filter(|event| {
+                    event.payload["notification_type"] == protocol::event::notice::REPORT
+                })
+                .map(|event| event.payload)
+                .collect::<Vec<_>>()
+        };
+
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        // A day and more later it is still there: a report never expires.
+        let later = protocol::time::now_unix_ms() + 3 * 24 * 60 * 60 * 1000;
+        let read = daemon.store.offer_mail(main_uid, "o-1", later).unwrap();
+        assert_eq!(read.messages.len(), 1);
+        assert_eq!(
+            read.messages[0].text,
+            "“Devices pane” · finished · 1 commit on cc/settings-devices; uncommitted changes stay in its \
+             worktree\n\nDone: the devices pane."
+        );
+        assert_eq!(read.messages[0].from, format!("{child}@this.computer"));
+        let first = &reports(&daemon)[0];
+        assert_eq!(
+            first["text"], "Done: the devices pane.",
+            "the notice's words are the mail's, after its header"
+        );
+        assert_eq!(
+            read.messages[0].text,
+            format!(
+                "“Devices pane” · finished · 1 commit on cc/settings-devices; uncommitted changes stay in its \
+                 worktree\n\n{}",
+                first["text"].as_str().unwrap()
+            )
+        );
+        assert_eq!(
+            (
+                &first["from_uid"],
+                &first["outcome"],
+                &first["commits"],
+                &first["branch"],
+                &first["uncommitted"]
+            ),
+            (
+                &json!(child),
+                &json!("finished"),
+                &json!(1),
+                &json!("cc/settings-devices"),
+                &json!(true)
+            )
+        );
+        assert!(
+            daemon
+                .store
+                .started_session(child)
+                .unwrap()
+                .unwrap()
+                .finished
+        );
+
+        // The session that started it asks it something: the message names that session as where its answer goes.
+        daemon
+            .store
+            .note_mail_minor(child, protocol::PROTOCOL_MINOR)
+            .unwrap();
+        daemon
+            .send_agent_message(
+                main_uid,
+                &format!("{child}@this.computer"),
+                "Which pane next?",
+                None,
+            )
+            .await;
+        let asked = daemon
+            .store
+            .offer_mail(child, "o-2", protocol::time::now_unix_ms())
+            .unwrap();
+        assert_eq!(
+            asked.messages[0].answer_to.as_deref(),
+            Some(main_uid),
+            "the starter, by its title or name"
+        );
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        assert_eq!(
+            reports(&daemon).len(),
+            1,
+            "after a finished turn, a turn alone reports nothing"
+        );
+        crate::starts::owe_report(&daemon, child).await;
+        // Its next turn writes, then the person stops it: claude files its interrupt line before the turn's end.
+        for (kind, payload, id) in [
+            (
+                EventKind::AgentMessage,
+                json!({"message": {"content": [{"type": "text", "text": "Half the pane."}]}}),
+                "a-2",
+            ),
+            (
+                EventKind::AgentMessage,
+                json!({"message": {"content": [{"type": "tool_use", "name": "Bash", "input": {}}]}}),
+                "a-3",
+            ),
+            (
+                EventKind::UserMessage,
+                json!({"text": "[Request interrupted by user]"}),
+                "u-2",
+            ),
+            (EventKind::TurnComplete, json!({}), "t-2"),
+        ] {
+            daemon.ingest(said(kind, payload, id)).await.unwrap();
+        }
+        let stopped_end = daemon.store.max_seq(child).unwrap();
+        // The next turn is already done by the time the stopped one's report reads: it quotes its own turn.
+        for (kind, payload, id) in [
+            (
+                EventKind::AgentMessage,
+                json!({"message": {"content": [{"type": "text", "text": "The next turn."}]}}),
+                "a-4",
+            ),
+            (EventKind::TurnComplete, json!({}), "t-3"),
+        ] {
+            daemon.ingest(said(kind, payload, id)).await.unwrap();
+        }
+        crate::starts::report(
+            &daemon,
+            child,
+            crate::starts::Ending::Stopped,
+            Some(stopped_end),
+        )
+        .await;
+        let stopped = daemon
+            .store
+            .offer_mail(main_uid, "o-3", protocol::time::now_unix_ms())
+            .unwrap();
+        assert!(
+            stopped
+                .messages
+                .iter()
+                .any(|message| message.text.ends_with("\n\nHalf the pane.")),
+            "the stopped turn's own words: {stopped:?}"
+        );
+        assert_eq!(
+            reports(&daemon).len(),
+            2,
+            "a turn that read its starter's message reports"
+        );
+        assert_eq!(reports(&daemon)[1]["outcome"], "you stopped it");
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        assert_eq!(reports(&daemon).len(), 2, "and owes nothing more");
+        // It reads its starter's message, then its process ends on its own: a turn of it having finished, that is no
+        // failure, owed or not.
+        crate::starts::owe_report(&daemon, child).await;
+        daemon
+            .ingest(said(
+                EventKind::SessionEnd,
+                json!({"exit_code": 1, "reason": crate::claude_host::PROCESS_ENDED}),
+                "end-0",
+            ))
+            .await
+            .unwrap();
+        crate::starts::report_end(&daemon, child).await;
+        assert_eq!(
+            reports(&daemon).len(),
+            2,
+            "an end after a finished turn is not a failure"
+        );
+
+        daemon
+            .ingest(said(
+                EventKind::SessionEnd,
+                crate::claude_host::stopped_end(),
+                "end-1",
+            ))
+            .await
+            .unwrap();
+        crate::starts::report_end(&daemon, child).await;
+        assert_eq!(reports(&daemon).len(), 3, "the person's End reports");
+        assert_eq!(reports(&daemon)[2]["outcome"], "you ended it");
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    const R3_REPORT_WIRE: &str = include_str!("../../../fixtures/wire/r3-report.json");
+    const REGENERATE_R3_REPORT: &str =
+        "cargo test -p ccd --bin ccd -- --ignored regenerate_the_r3_report_fixture";
+
+    /// What ccd emits when a started run reports, each as an app or an agent reads it, with folder, times and ids
+    /// written as fixed values: the `report` notice on the session that started it, the report as that session's
+    /// msg_read gets it, and a message from that session as the started run's msg_read gets it (naming where its
+    /// answer goes).
+    async fn r3_report_wire() -> serde_json::Value {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        let notice = daemon
+            .store
+            .events_after(main_uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.payload["notification_type"] == protocol::event::notice::REPORT)
+            .map(|event| serde_json::to_value(event).unwrap())
+            .unwrap();
+        let report = daemon
+            .store
+            .offer_mail(main_uid, "o-1", protocol::time::now_unix_ms())
+            .unwrap();
+        daemon
+            .store
+            .note_mail_minor(child, protocol::PROTOCOL_MINOR)
+            .unwrap();
+        daemon
+            .send_agent_message(
+                main_uid,
+                &format!("{child}@this.computer"),
+                "Which pane next?",
+                None,
+            )
+            .await;
+        let asked = daemon
+            .store
+            .offer_mail(child, "o-2", protocol::time::now_unix_ms())
+            .unwrap();
+        let mut wire = json!({
+            "report_notice": notice,
+            "report_as_read": report.messages[0],
+            "message_from_starter_as_read": asked.messages[0],
+        });
+        let _ = std::fs::remove_dir_all(&main);
+        let folder = main.to_string_lossy().into_owned();
+        fn fix(value: &mut serde_json::Value, folder: &str) {
+            match value {
+                serde_json::Value::String(text) => {
+                    *text = text.replace(folder, "/tmp/r3/app");
+                    if let Some(name) = std::path::Path::new(folder).file_name() {
+                        *text = text.replace(&*name.to_string_lossy(), "app");
+                    }
+                    if text.len() >= 20 && protocol::time::unix_ms_from_rfc3339(text).is_some() {
+                        *text = "2026-11-28T12:00:00.000Z".into();
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter_mut().for_each(|item| fix(item, folder))
+                }
+                serde_json::Value::Object(fields) => {
+                    for (key, item) in fields.iter_mut() {
+                        if ["message_id", "context_id"].contains(&key.as_str()) {
+                            *item = json!("01K1B3XQ8ZC0DE5FGH7JKMR3M0");
+                        } else {
+                            fix(item, folder);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        fix(&mut wire, &folder);
+        wire
+    }
+
+    /// **A started run's report fixture is what this build emits** (Release 3), for the apps' decoders.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_r3_report_fixture_is_what_this_build_emits() {
+        let kept: serde_json::Value = serde_json::from_str(R3_REPORT_WIRE).unwrap();
+        assert_eq!(
+            r3_report_wire().await,
+            kept,
+            "regenerate with `{REGENERATE_R3_REPORT}`"
+        );
+    }
+
+    /// Rewrite `fixtures/wire/r3-report.json` with what this build emits.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "generator, not a gate"]
+    async fn regenerate_the_r3_report_fixture() {
+        let wire = serde_json::to_string_pretty(&r3_report_wire().await).unwrap();
+        std::fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/wire/r3-report.json"
+            ),
+            wire + "\n",
+        )
+        .unwrap();
+    }
+
+    const R3_ASK_WIRE: &str = include_str!("../../../fixtures/wire/r3-start-ask.json");
+    const REGENERATE_R3_ASK: &str =
+        "cargo test -p ccd --bin ccd -- --ignored regenerate_the_r3_start_ask_fixture";
+
+    /// What ccd emits for a `sessions_start` ask, each as an app reads it, with its folder, times and request ids
+    /// written as fixed values: the card with a commit trail and with a from trail; its resolution after Start, Keep
+    /// in This Session and words; a refused commit's answer and resolution; and a listing that names a started run's
+    /// starter.
+    async fn r3_start_ask_wire() -> serde_json::Value {
+        let _env = crate::ProcessEnvRead::take();
+        let config = Config {
+            claude_bin: Some("/nonexistent/ccd-test/claude".into()),
+            ..Config::default()
+        };
+        let daemon = daemon_on(shared_store(), config);
+        let (uid, child) = ("01K1B3XQ8ZC0DE5FGH7JKMR3A0", "01K1B3XQ8ZC0DE5FGH7JKMR3A1");
+        let main = asking_run(&daemon, uid);
+        let ask = |daemon: &Arc<Daemon>| {
+            let daemon = Arc::clone(daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![protocol::ipc::SessionToStart {
+                        title: "Devices pane".into(),
+                        brief: "Build the devices pane.".into(),
+                    }],
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+        let answer = |card: &protocol::ws::ApprovalCard, decision: AnswerDecision| {
+            let (daemon, card) = (Arc::clone(&daemon), card.clone());
+            async move {
+                daemon
+                    .answer(
+                        &card.request_id,
+                        &card.payload_hash,
+                        decision,
+                        Some(uid),
+                        AnsweredOn::Mac,
+                    )
+                    .await
+            }
+        };
+        let event = |kind: EventKind, request_id: &str| {
+            daemon
+                .store
+                .events_after(uid, 0, 1000)
+                .unwrap()
+                .into_iter()
+                .find(|event| {
+                    event.kind == kind
+                        && (event.payload["card"]["request_id"] == request_id
+                            || event.payload["request_id"] == request_id)
+                })
+                .map(|event| serde_json::to_value(event).unwrap())
+                .unwrap()
+        };
+        let start = |card: &protocol::ws::ApprovalCard| AnswerDecision::Start {
+            sessions: serde_json::from_value(card.tool_input["sessions"].clone()).unwrap(),
+        };
+
+        let call = ask(&daemon);
+        let denied = start_card(&daemon, uid).await;
+        answer(&denied, AnswerDecision::Deny).await;
+        call.await.unwrap();
+        let call = ask(&daemon);
+        let worded = start_card(&daemon, uid).await;
+        answer(
+            &worded,
+            AnswerDecision::Text {
+                text: "Do it yourself, smaller.".into(),
+            },
+        )
+        .await;
+        call.await.unwrap();
+        let hook = main.join(".git/hooks/pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let call = ask(&daemon);
+        let refused = start_card(&daemon, uid).await;
+        let refusal = answer(&refused, start(&refused)).await;
+        call.await.unwrap();
+        std::fs::remove_file(&hook).unwrap();
+        let call = ask(&daemon);
+        let started = start_card(&daemon, uid).await;
+        answer(&started, start(&started)).await;
+        call.await.unwrap();
+        // The work is committed now: the next ask branches from it.
+        let call = ask(&daemon);
+        let clean = start_card(&daemon, uid).await;
+        answer(&clean, AnswerDecision::Deny).await;
+        call.await.unwrap();
+        seed_run_in(
+            &daemon,
+            child,
+            &main,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Live,
+        );
+        daemon
+            .store
+            .keep_started_session(child, uid, "cc/settings-devices-pane", "Devices pane")
+            .unwrap();
+        let listed: Vec<serde_json::Value> = daemon
+            .sessions()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|summary| [uid, child].contains(&summary.session_uid.as_str()))
+            .map(|summary| serde_json::to_value(summary).unwrap())
+            .collect();
+        let mut wire = json!({
+            "card_with_commit_trail": event(EventKind::ApprovalRequest, &started.request_id),
+            "card_with_from_trail": event(EventKind::ApprovalRequest, &clean.request_id),
+            "resolved_after_start": event(EventKind::ApprovalResolved, &started.request_id),
+            "resolved_after_keep_in_this_session": event(EventKind::ApprovalResolved, &denied.request_id),
+            "resolved_after_words": event(EventKind::ApprovalResolved, &worded.request_id),
+            "refused_commit_answer": serde_json::to_value(refusal).unwrap(),
+            "refused_commit_resolved": event(EventKind::ApprovalResolved, &refused.request_id),
+            "sessions_with_started_by": listed,
+        });
+        let _ = std::fs::remove_dir_all(&main);
+        // Fixed values for what each run makes up: its folder, its times, its request ids.
+        let folder = main.to_string_lossy().into_owned();
+        let ids: Vec<String> = [&started, &clean, &denied, &worded, &refused]
+            .iter()
+            .map(|card| card.request_id.clone())
+            .collect();
+        fn fix(value: &mut serde_json::Value, folder: &str, ids: &[String]) {
+            match value {
+                serde_json::Value::String(text) => {
+                    for (n, id) in ids.iter().enumerate() {
+                        *text = text.replace(id, &format!("start-01K1B3XQ8ZC0DE5FGH7JKMR3R{n}"));
+                    }
+                    *text = text.replace(folder, "/tmp/r3/app");
+                    // Its project is named by its folder's last name.
+                    if let Some(name) = std::path::Path::new(folder).file_name() {
+                        *text = text.replace(&*name.to_string_lossy(), "app");
+                    }
+                    if text.len() >= 20 && protocol::time::unix_ms_from_rfc3339(text).is_some() {
+                        *text = "2026-11-28T12:00:00.000Z".into();
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter_mut().for_each(|item| fix(item, folder, ids))
+                }
+                serde_json::Value::Object(fields) => {
+                    fields.values_mut().for_each(|item| fix(item, folder, ids))
+                }
+                _ => {}
+            }
+        }
+        fix(&mut wire, &folder, &ids);
+        wire
+    }
+
+    /// **The `sessions_start` ask's wire fixture is what this build emits** (Release 3), for the apps' decoders.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_r3_start_ask_fixture_is_what_this_build_emits() {
+        let kept: serde_json::Value = serde_json::from_str(R3_ASK_WIRE).unwrap();
+        assert_eq!(
+            r3_start_ask_wire().await,
+            kept,
+            "regenerate with `{REGENERATE_R3_ASK}`"
+        );
+    }
+
+    /// Rewrite `fixtures/wire/r3-start-ask.json` with what this build emits.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "generator, not a gate"]
+    async fn regenerate_the_r3_start_ask_fixture() {
+        let wire = serde_json::to_string_pretty(&r3_start_ask_wire().await).unwrap();
+        std::fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/wire/r3-start-ask.json"
+            ),
+            wire + "\n",
+        )
+        .unwrap();
+    }
+
+    /// **Archiving a session archives the sessions it started that its branch has merged, and ends them with it**
+    /// (Release 3, 53): its End stops its started sessions still running; its Archive archives a started session whose
+    /// branch it has merged, by that session's own Archive, and leaves one with commits it has not; its own refusal
+    /// archives none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn archiving_a_session_archives_the_sessions_it_started_and_has_merged() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, merged, unmerged) = (
+            "01K1B3XQ8ZC0DE5FGH7JKMR4A0",
+            "01K1B3XQ8ZC0DE5FGH7JKMR4A1",
+            "01K1B3XQ8ZC0DE5FGH7JKMR4A2",
+        );
+        let repo = std::env::temp_dir().join(format!(
+            "ccd-archive-group-{}-{}",
+            std::process::id(),
+            thread_tag()
+        ));
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@example.com"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "file:///nonexistent/ccd-archive-group/origin.git",
+            ],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "cc/settings",
+                ".claude/worktrees/settings",
+            ],
+        ] {
+            git_in(&repo, args);
+        }
+        let repo = repo.canonicalize().unwrap();
+        let settings = repo.join(".claude/worktrees/settings");
+        let child = |name: &str, commits: usize| {
+            let folder = format!(".claude/worktrees/{name}");
+            git_in(
+                &settings,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    &format!("cc/settings-{name}"),
+                    &repo.join(&folder).to_string_lossy(),
+                ],
+            );
+            let at = repo.join(&folder);
+            for n in 0..commits {
+                std::fs::write(at.join(format!("{name}-{n}.txt")), "work\n").unwrap();
+                git_in(&at, &["add", "-A"]);
+                git_in(&at, &["commit", "-q", "-m", &format!("{name} {n}")]);
+            }
+            at
+        };
+        let (merged_at, unmerged_at) = (child("devices", 1), child("folders", 1));
+        // The main session merged one of them.
+        git_in(
+            &settings,
+            &["merge", "-q", "--ff-only", "cc/settings-devices"],
+        );
+        let agent = protocol::agent::AgentKind::Claude;
+        seed_run_in(
+            &daemon,
+            main_uid,
+            &settings,
+            agent.clone(),
+            Lifecycle::Exited,
+        );
+        seed_run_in(
+            &daemon,
+            merged,
+            &merged_at,
+            agent.clone(),
+            Lifecycle::Exited,
+        );
+        seed_run_in(&daemon, unmerged, &unmerged_at, agent, Lifecycle::Exited);
+        for (uid, branch) in [
+            (merged, "cc/settings-devices"),
+            (unmerged, "cc/settings-folders"),
+        ] {
+            daemon
+                .store
+                .keep_started_session(uid, main_uid, branch, branch)
+                .unwrap();
+        }
+        let head = git_in(&settings, &["rev-parse", "HEAD"]).trim().to_string();
+        // Its own branch is not on origin's main yet: its Archive is refused, and archives none of them.
+        assert!(matches!(
+            daemon
+                .git_action(main_uid, "g-0", &archive("cc/settings", &head))
+                .await,
+            protocol::ws::GitActionResult::Refused { .. }
+        ));
+        assert!(merged_at.exists(), "its own refusal archives none");
+        git_in(
+            &repo,
+            &["update-ref", "refs/remotes/origin/main", "cc/settings"],
+        );
+        // A claude still running in its worktree holds it: refused at its last check, it still archives none of them.
+        let reason = format!("claude session settings (pid {})", std::process::id());
+        git_in(
+            &repo,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                &reason,
+                &settings.to_string_lossy(),
+            ],
+        );
+        assert!(matches!(
+            daemon
+                .git_action(main_uid, "g-0b", &archive("cc/settings", &head))
+                .await,
+            protocol::ws::GitActionResult::Refused { ref code, .. } if code == protocol::ws::git_refusal::LOCKED
+        ));
+        assert!(
+            merged_at.exists(),
+            "a refusal at its last check archives none"
+        );
+        git_in(&repo, &["worktree", "unlock", &settings.to_string_lossy()]);
+        assert_eq!(
+            daemon
+                .git_action(main_uid, "g-1", &archive("cc/settings", &head))
+                .await,
+            protocol::ws::GitActionResult::Done {
+                sha: None,
+                pr: None
+            }
+        );
+        assert!(!merged_at.exists(), "the merged one's worktree went");
+        assert!(git_in(&repo, &["branch", "--list", "cc/settings-devices"])
+            .trim()
+            .is_empty());
+        assert_eq!(archived_notices(&daemon, merged), 1);
+        assert!(
+            unmerged_at.exists(),
+            "the one with commits the branch lacks stays"
+        );
+        assert!(!git_in(&repo, &["branch", "--list", "cc/settings-folders"])
+            .trim()
+            .is_empty());
+        assert_eq!(archived_notices(&daemon, unmerged), 0);
+        assert!(!settings.exists(), "and the session itself is archived");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// **A session's End ends the sessions it started that are still running** (Release 3, 53).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sessions_end_ends_the_sessions_it_started() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, ended) = (
+            "01K1B3XQ8ZC0DE5FGH7JKMR4B0",
+            "01K1B3XQ8ZC0DE5FGH7JKMR4B1",
+            "01K1B3XQ8ZC0DE5FGH7JKMR4B2",
+        );
+        let dir = std::env::temp_dir();
+        let agent = protocol::agent::AgentKind::Claude;
+        seed_run_in(&daemon, main_uid, &dir, agent.clone(), Lifecycle::Live);
+        seed_run_in(&daemon, child, &dir, agent.clone(), Lifecycle::Live);
+        seed_run_in(&daemon, ended, &dir, agent, Lifecycle::Exited);
+        for uid in [child, ended] {
+            daemon
+                .store
+                .keep_started_session(uid, main_uid, "cc/x", "X")
+                .unwrap();
+        }
+        daemon.stop_started(main_uid).await;
+        let lifecycle = |uid: &str| daemon.store.get_session(uid).unwrap().unwrap().lifecycle;
+        assert_ne!(
+            lifecycle(child),
+            Lifecycle::Live,
+            "the running one is ended"
+        );
+        assert_eq!(lifecycle(ended), Lifecycle::Exited);
     }
 
     /// **An ended run is archived when its branch has nothing to keep, and only once**: the

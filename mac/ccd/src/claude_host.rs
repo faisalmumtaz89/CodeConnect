@@ -128,6 +128,12 @@ pub(crate) struct Run<'a> {
     /// Uploads sent for the start, moved into the run's folder once it is named, before its
     /// first message: their paths are that message's last lines.
     pub attachments: crate::uploads::Pending<'a>,
+    /// The run may start sessions ([`protocol::ipc::mail_server_args`]): a Claude run that was not itself started.
+    /// Antigravity never does.
+    pub starts: bool,
+    /// The mode and effort the run starts in: a started run's approved ones; None, the agent's own.
+    pub permission_mode: Option<&'a str>,
+    pub effort: Option<&'a str>,
 }
 
 /// The run's folder: `<root>/runs/<uid>/`.
@@ -580,15 +586,15 @@ fn start_options(uid: &str, run: &Run<'_>) -> StartOptions {
         cwd: run.cwd.to_string(),
         claude_path: run.claude_path.to_string(),
         // The app chooses no mode at a start, so claude picks its own: the person's
-        // `defaultMode`, else its default.
-        permission_mode: None,
+        // `defaultMode`, else its default. A started run starts in its approved one.
+        permission_mode: run.permission_mode.map(str::to_string),
         trust: run.trust,
         resume: None,
         model: run
             .model
             .filter(|model| *model != "default")
             .map(str::to_string),
-        effort: None,
+        effort: run.effort.map(str::to_string),
         worktree: run.worktree.map(str::to_string),
         // Its own uploads folder and no other, so a file sent with a message is read without a
         // card ([`crate::uploads`]). Made now, so it is there for the run's whole life.
@@ -601,7 +607,11 @@ fn start_options(uid: &str, run: &Run<'_>) -> StartOptions {
         },
         mail: McpCommand {
             command: run.codeconnect.to_string_lossy().into_owned(),
-            args: protocol::ipc::mail_server_args(uid, &protocol::socket_path()),
+            args: protocol::ipc::mail_server_args(
+                uid,
+                &protocol::socket_path(),
+                run.starts && run.agent == AgentKind::Claude,
+            ),
         },
     }
 }
@@ -826,10 +836,16 @@ async fn apply_sdk(
     }
     let filed = |kind: EventKind| mapped.events.iter().any(|event| event.kind == kind);
     let stopped = text("terminal_reason").is_some_and(|reason| reason.starts_with("aborted"));
-    let (started, ended) = (
+    let (started, ended, turned) = (
         filed(EventKind::SessionStart),
         filed(EventKind::TurnComplete) && !stopped,
+        filed(EventKind::TurnComplete),
     );
+    // A turn that failed says so on its end ([`protocol::sdk_map`]'s `failed`), or ends in an error with no reason.
+    let mapped_failed = mapped.events.iter().any(|event| {
+        event.kind == EventKind::TurnComplete
+            && (!event.payload["failed"].is_null() || event.payload["is_error"] == true)
+    });
     let events = match daemon
         .ingest_host_message(uid, host, seq, mapped.events, notes)
         .await
@@ -843,6 +859,24 @@ async fn apply_sdk(
         Err(err) => return Err(format!("{err:#}")),
     };
     mark_turn(daemon, uid, turns, &events, started, ended).await;
+    // An open sessions_start ask closes with the turn that asked, stopped or not.
+    if turned {
+        crate::starts::close(daemon, uid, crate::starts::TURN_ENDED).await;
+        let failed = mapped_failed;
+        let ending = if stopped {
+            crate::starts::Ending::Stopped
+        } else if failed {
+            crate::starts::Ending::Failed
+        } else {
+            crate::starts::Ending::Finished
+        };
+        if let Some(end) = events
+            .iter()
+            .find(|event| event.kind == EventKind::TurnComplete)
+        {
+            crate::starts::report_later(daemon, uid, ending, end.seq);
+        }
+    }
     send(write, &ToHost::Ack { seq }).await
 }
 
@@ -1525,6 +1559,20 @@ async fn apply_acp(
         turns.acp = turn;
     }
     mark_turn(daemon, uid, turns, &filed, started, ended).await;
+    // An Antigravity run another session started reports its turn as any started run does.
+    if let Some(end) = filed
+        .iter()
+        .find(|event| event.kind == EventKind::TurnComplete)
+    {
+        let ending = if end.payload["stop_reason"] == "cancelled" {
+            crate::starts::Ending::Stopped
+        } else if !end.payload["failed"].is_null() {
+            crate::starts::Ending::Failed
+        } else {
+            crate::starts::Ending::Finished
+        };
+        crate::starts::report_later(daemon, uid, ending, end.seq);
+    }
     send(write, &ToHost::Ack { seq }).await
 }
 
@@ -1784,6 +1832,7 @@ fn relaunch_mode(kept: Option<String>, switched: bool) -> Option<String> {
 }
 
 /// An app's change of a hosted run's settings.
+#[derive(Clone)]
 pub(crate) enum Setting {
     /// A model, an effort, or both.
     Model {
@@ -2615,6 +2664,16 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, reason).await;
         }
     };
+    // A run started by another session starts none, relaunched too.
+    let starts = match daemon.db.started_sessions().await {
+        Ok(started) => !started.contains_key(uid),
+        Err(err) => {
+            crate::log_error!("{uid}: could not read whether it was started: {err:#}");
+            let reason = "This session could not start again (whether another session started it could not be \
+                          read); nothing was sent.";
+            return refuse_relaunch(daemon, uid, request_id, reason).await;
+        }
+    };
     let run = Run {
         agent: kept.agent.clone(),
         root,
@@ -2630,6 +2689,10 @@ async fn relaunch(
         environment: &environment,
         account: account.as_ref(),
         attachments: crate::uploads::Pending::default(),
+        starts,
+        // Set below, as the run was.
+        permission_mode: None,
+        effort: None,
     };
     let uuid = send_uuid(uid, request_id);
     let mut options = start_options(uid, &run);
@@ -3600,6 +3663,9 @@ mod tests {
             environment: &rig.environment,
             account: rig.account.as_ref(),
             attachments: crate::uploads::Pending::default(),
+            starts: true,
+            permission_mode: None,
+            effort: None,
         }
     }
 
@@ -5239,6 +5305,44 @@ mod tests {
             .unwrap();
         let (read, write) = stream.into_split();
         (restarted, BufReader::new(read).lines(), write)
+    }
+
+    /// **Only a Claude run that was not itself started is offered sessions_start** (Release 3): its mail server gets
+    /// `--starts`; a run another session started does not, and starts in the mode and effort the person approved;
+    /// an Antigravity run never does.
+    #[test]
+    fn only_a_claude_run_not_itself_started_starts_sessions() {
+        let rig = rig();
+        let host = rig.root.join("host");
+        let starts = |options: &StartOptions| options.mail.args.iter().any(|arg| arg == "--starts");
+        let main = start_options("u", &run(&rig, "r", "/tmp", &host));
+        assert!(starts(&main));
+        assert_eq!((main.permission_mode, main.effort), (None, None));
+        let started = start_options(
+            "u",
+            &Run {
+                starts: false,
+                permission_mode: Some("plan"),
+                effort: Some("high"),
+                ..run(&rig, "r", "/tmp", &host)
+            },
+        );
+        assert!(!starts(&started));
+        assert_eq!(
+            (
+                started.permission_mode.as_deref(),
+                started.effort.as_deref()
+            ),
+            (Some("plan"), Some("high"))
+        );
+        let agy = start_options(
+            "u",
+            &Run {
+                agent: AgentKind::Antigravity,
+                ..run(&rig, "r", "/tmp", &host)
+            },
+        );
+        assert!(!starts(&agy));
     }
 
     /// A run's row and its stored start, as a start answered `trust` writes them before
@@ -8483,7 +8587,7 @@ mod tests {
 
     /// The app's answer to the card `request_id` of the run `uid`, from an iPhone.
     async fn app_answers(
-        daemon: &Daemon,
+        daemon: &Arc<Daemon>,
         uid: &str,
         request_id: &str,
         decision: AnswerDecision,
@@ -9185,7 +9289,7 @@ mod tests {
 
     /// An app's `decision` on the question `request_id` of the run `uid`, from `on`.
     async fn app_answers_question(
-        daemon: &Daemon,
+        daemon: &Arc<Daemon>,
         uid: &str,
         request_id: &str,
         decision: AnswerDecision,
@@ -12777,6 +12881,9 @@ mod tests {
                 environment: &environment,
                 account: None,
                 attachments: crate::uploads::Pending::default(),
+                starts: true,
+                permission_mode: None,
+                effort: None,
             },
         )
         .await;
@@ -12875,6 +12982,9 @@ mod tests {
                     environment: &environment,
                     account: None,
                     attachments: crate::uploads::Pending::default(),
+                    starts: true,
+                    permission_mode: None,
+                    effort: None,
                 },
             )
             .await;
@@ -13118,6 +13228,9 @@ mod tests {
                 environment: &rig.environment,
                 account: None,
                 attachments: crate::uploads::Pending::default(),
+                starts: true,
+                permission_mode: None,
+                effort: None,
             },
         )
         .await;
@@ -13297,6 +13410,9 @@ mod tests {
                 environment: &rig.environment,
                 account: None,
                 attachments: crate::uploads::Pending::default(),
+                starts: true,
+                permission_mode: None,
+                effort: None,
             },
         )
         .await;

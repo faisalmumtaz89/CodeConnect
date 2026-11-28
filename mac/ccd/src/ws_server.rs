@@ -1372,6 +1372,10 @@ where
             request_id,
         } => {
             let result = daemon.stop_run(&session_id).await;
+            // The person's End of a session ends the sessions it started with it, unless its own End was refused.
+            if !matches!(result, protocol::ws::StopRunResult::Refused { .. }) {
+                daemon.stop_started(&session_id).await;
+            }
             send(
                 sink,
                 &ServerMessage::StopRunResult {
@@ -6315,6 +6319,7 @@ mod tests {
             archived: false,
             in_worktree: false,
             repo: None,
+            started_by: None,
         };
         serde_json::json!({
             "hello_ack_capabilities": ack["capabilities"],
@@ -6387,6 +6392,7 @@ mod tests {
                 archived: false,
                 in_worktree: false,
                 repo: None,
+                started_by: None,
             }
         };
         serde_json::json!({

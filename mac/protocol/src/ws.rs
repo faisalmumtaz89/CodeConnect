@@ -1475,8 +1475,8 @@ pub struct RunGit {
     pub head_oid: Option<String>,
     /// The branch this one is measured against: the default branch of the remote named
     /// `upstream` (a fork's parent), else of the upstream's remote, else of `origin`, else of
-    /// the only remote, as its `refs/remotes/<remote>/HEAD` names it. Absent when no such
-    /// remote HEAD is known.
+    /// the only remote, as its `refs/remotes/<remote>/HEAD` names it; for a started run (minor 73), the branch of the
+    /// session that started it, local. Absent when neither is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<RunGitBase>,
     /// The changed files, as [`ServerMessage::Diff`]'s `files` count them: every one, before
@@ -1785,7 +1785,8 @@ pub struct RunConflicts {
     /// The commit checked out, compared.
     pub head_oid: String,
     /// When ccd fetched `base_oid`. Absent: it is the base as last fetched before, and the
-    /// reply's `note` says why it was not fetched now.
+    /// reply's `note` says why it was not fetched now; or the base is a started run's local branch, which is never
+    /// fetched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetched_at: Option<String>,
     /// Git merges the two with no conflict. `false` with no `files` is a conflict git names no
@@ -1804,14 +1805,15 @@ pub struct ConflictHunk {
     pub theirs: String,
 }
 
-/// A [`RunGit`]'s base branch.
+/// A [`RunGit`]'s base branch: a remote's default branch, or for a started run (minor 73) the branch of the session
+/// that started it, local.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunGitBase {
-    /// The branch's name on its remote, e.g. `main`.
+    /// The branch's name on its remote, e.g. `main`; a started run's, its starting session's branch.
     pub name: String,
-    /// The remote, e.g. `origin`.
+    /// The remote, e.g. `origin`; empty for a started run's local base.
     pub remote: String,
-    /// Its full local ref, e.g. `refs/remotes/origin/main`.
+    /// Its full local ref, e.g. `refs/remotes/origin/main`, or `refs/heads/<branch>` for a started run.
     #[serde(rename = "ref")]
     pub reference: String,
 }
@@ -2125,6 +2127,31 @@ pub enum AnswerDecision {
     /// denied without one. A Codex question card declined is answered with no
     /// answers, and Codex's turn goes on.
     Decline,
+    /// Start the sessions a `sessions_start` card asks for (minor 73), as the person left them: the card's own rows,
+    /// in its order, any of title, agent, model, effort, mode and brief edited; `branch` as the card gave it.
+    Start {
+        sessions: Vec<StartRow>,
+    },
+}
+
+/// One session a `sessions_start` card offers to start (the card's `tool_input.sessions`), or that
+/// [`AnswerDecision::Start`] starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartRow {
+    pub title: String,
+    pub agent: crate::agent::AgentKind,
+    /// The model's value, as the start offer lists it; none, the agent's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The mode it starts in, as the agent names it; none, the agent's own start mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Its first message, whole, ending with ccd's line on where to commit and how it reports.
+    pub brief: String,
+    /// The branch it starts on, which ccd chose when it raised the card.
+    pub branch: String,
 }
 
 /// One question's answer on an `AskUserQuestion` card.
@@ -3099,7 +3126,7 @@ mod tests {
         );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 72);
+        assert_eq!(crate::PROTOCOL_MINOR, 73);
     }
 
     /// **The tags, pinned on this side too.**

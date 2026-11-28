@@ -392,6 +392,8 @@ public enum ChangesWords {
         guard let detail, !detail.isEmpty else { return reason }
         return "\(reason) \(detail)"
     }
+    /// Where Create PR would stand, for a session another session started, after that session's title in quotes.
+    public static let mergesThisBranch = "merges this branch"
     /// Why Create PR waits, before it is pressed, for what the computer would refuse it for.
     public static let pullRequestWaitsBase = "This is the base branch · a PR comes from another branch"
     public static let pullRequestWaitsSignIn = "gh isn’t signed in to GitHub on this computer · sign in to open a PR"
@@ -400,8 +402,9 @@ public enum ChangesWords {
     public static let actionUnknown = "It is not known whether it was done; the panel below shows what git and GitHub have now."
     /// A Changes panel's state line from its run's repository: an unresolved merge, the files changed (at least so
     /// many when the computer could not count them all), and the commits not on the base, pushed or not, or nothing
-    /// committed yet. Only what the computer read; nothing from an agent's words.
-    public static func state(_ git: RunGit, conflicts: RunConflicts? = nil) -> String {
+    /// committed yet. Only what the computer read; nothing from an agent's words. A session another session `started`
+    /// says nothing of pushing: that session merges its branch on the same computer.
+    public static func state(_ git: RunGit, conflicts: RunConflicts? = nil, started: Bool = false) -> String {
         var parts: [String] = []
         let conflicted = conflicting(git, conflicts)
         // A branch's pull request speaks for its commits and its push.
@@ -429,7 +432,7 @@ public enum ChangesWords {
         }
         if let ahead = git.ahead, ahead > 0 {
             parts.append(ahead == 1 ? "1 commit" : "\(ahead) commits")
-            if git.branch != nil { parts.append(git.pushed ? "pushed" : "not pushed") }
+            if git.branch != nil, !started { parts.append(git.pushed ? "pushed" : "not pushed") }
         } else if git.ahead == 0 || git.headOID == nil, changed > 0 {
             parts.append("nothing committed")
         }
