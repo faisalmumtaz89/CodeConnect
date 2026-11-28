@@ -20,6 +20,10 @@ struct ConversationTable: NSViewRepresentable {
     let gap: GapNotice?
     let tail: Tail
     let latest: Latest
+    /// What a row reads beyond its run, which a row's own hosting view does not inherit: the fleet (a started session's
+    /// rows) and the window's open-session action.
+    let machines: Machines
+    let openSession: OpenSession
 
     func makeCoordinator() -> ConversationColumn {
         ConversationColumn(model: model, key: key, tail: tail, latest: latest)
@@ -29,7 +33,8 @@ struct ConversationTable: NSViewRepresentable {
 
     func updateNSView(_ view: NSScrollView, context: Context) {
         noteFollow("UPDATE")
-        context.coordinator.show(items, drawnThrough: drawnThrough, gap: gap, model: model)
+        context.coordinator.show(
+            items, drawnThrough: drawnThrough, gap: gap, model: model, machines: machines, openSession: openSession)
     }
 
     static func dismantleNSView(_ view: NSScrollView, coordinator: ConversationColumn) { coordinator.detach() }
@@ -52,6 +57,8 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     private let table = ColumnTableView()
     private let ring = ColumnRing()
     private var model: AppModel
+    private var machines: Machines?
+    private var openSession = OpenSession { _ in }
     private let key: String
     private let tail: Tail
     /// The way back to the end: assigned from `away` and `arrived` when they change, never read here, so nothing this
@@ -156,8 +163,13 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     /// The published timeline, and its missed-events notice after the row the Kit places it by. New rows and rows
     /// whose item or notice changed are measured (once the column has a width), the rest keep their heights; then one
     /// `apply`: a page above, rows below, rows changed in place, or the rows set afresh.
-    func show(_ items: [TimelineItem], drawnThrough: UInt64, gap: GapNotice?, model: AppModel) {
+    func show(
+        _ items: [TimelineItem], drawnThrough: UInt64, gap: GapNotice?, model: AppModel, machines: Machines,
+        openSession: OpenSession
+    ) {
         self.model = model
+        self.machines = machines
+        self.openSession = openSession
         let items = Self.oneWaiting(items)
         // Rows that arrived while the reader was away from the end, as the iPhone counts them.
         if let end, !layout.following { arrived += TimelineEnd.rowsAfter(end, in: items) }
@@ -243,7 +255,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         openings[entry.place] = opened
         return AnyView(
             ConversationRow(item: item, model: model).padding(Self.insets).environment(\.conversationTail, tail)
-                .environment(opened))
+                .environment(opened).environment(machines).environment(\.openSession, openSession))
     }
 
     /// The row's height at the column's width: measured when the column has one and `fresh` (a row the published

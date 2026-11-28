@@ -3976,7 +3976,8 @@ public final class AppModel {
             resolvesCodexCards: daemonProfile.resolvesCodexCards,
             isQuestion: QuestionCard.isQuestionToolName(item.card.toolName),
             answersQuestions: daemonProfile.answersQuestions,
-            answersApprovalsByHook: daemonProfile.answersApprovalsByHook)
+            answersApprovalsByHook: daemonProfile.answersApprovalsByHook,
+            isStartAsk: item.card.toolName == StartAsk.toolName)
         {
             return .rejected(mismatch)
         }
@@ -4031,8 +4032,19 @@ public final class AppModel {
     static func decisionMismatch(
         decision: AnswerDecision, agent: AgentKind, resolvesCodexCards: Bool = true,
         isQuestion: Bool = false, answersQuestions: Bool = false,
-        answersApprovalsByHook: Bool = false
+        answersApprovalsByHook: Bool = false, isStartAsk: Bool = false
     ) -> String? {
+        // The ask to start sessions is ccd's own, the same on either agent: Start, Keep in This Session (deny) or
+        // words; and Start answers nothing else.
+        if isStartAsk {
+            switch decision {
+            case .start, .deny, .text: return nil
+            default:
+                return "An ask to start sessions is answered with Start, Keep in This Session or your words, "
+                    + "so nothing was sent."
+            }
+        }
+        if case .start = decision { return "Start answers only an ask to start sessions, so nothing was sent." }
         switch (agent, decision) {
         case (.claude, .answers), (.claude, .decline):
             guard isQuestion else {

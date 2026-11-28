@@ -91,6 +91,10 @@ public enum EngineNotice {
     public static let switchFailed = "switch_failed"
     /// A commit made from the run's Changes panel (minor 59): its `files` and `oid`.
     public static let committed = "committed"
+    /// A main's ask started sessions (Release 3): the commit they start from, when it was approved, and their uids.
+    public static let sessionsStarted = "sessions_started"
+    /// A started session's report on its main (Release 3): who, how its turn ended, when, and its words.
+    public static let report = "report"
     /// A run archived from its Changes panel (minor 67): its `worktree` removed and its local `branch` deleted.
     public static let archived = "archived"
     /// A run moved onto an account whose plan lacks its model, going on with that plan's default (`{from_model,
@@ -1277,6 +1281,8 @@ public enum AnswerDecision: Sendable, Hashable {
     /// interrupt, so the turn stops as Escape at its dialog does; a background
     /// agent's is denied without one.
     case decline
+    /// Start the ask's sessions (`sessions_start`), its rows in the card's order as edited.
+    case start([StartAsk.Row])
     /// A decision kind a newer daemon knows about and this build does not.
     /// Never sent — only received, inside a recorded outcome. Throwing here
     /// instead would make the *whole* `answer_result` frame undecodable, and the
@@ -1287,7 +1293,7 @@ public enum AnswerDecision: Sendable, Hashable {
 
 extension AnswerDecision: Codable {
     private enum CodingKeys: String, CodingKey {
-        case type, index, text, answers
+        case type, index, text, answers, sessions
         case optionId = "option_id"
     }
 
@@ -1301,6 +1307,7 @@ extension AnswerDecision: Codable {
         case "text": self = .text(try c.decode(String.self, forKey: .text))
         case "answers": self = .answers(try c.decode([QuestionAnswer].self, forKey: .answers))
         case "decline": self = .decline
+        case "start": self = .start(try c.decode([StartAsk.Row].self, forKey: .sessions))
         case let other: self = .unrecognised(other)
         }
     }
@@ -1326,6 +1333,9 @@ extension AnswerDecision: Codable {
             try c.encode(answers, forKey: .answers)
         case .decline:
             try c.encode("decline", forKey: .type)
+        case .start(let rows):
+            try c.encode("start", forKey: .type)
+            try c.encode(rows, forKey: .sessions)
         case .unrecognised(let raw):
             try c.encode(raw, forKey: .type)
         }
@@ -1344,6 +1354,7 @@ extension AnswerDecision: Codable {
         case .text: return "Denied with a reason"
         case .answers: return "Answered"
         case .decline: return "Declined"
+        case .start: return "Started"
         case .unrecognised(let raw): return "Answered (\(raw))"
         }
     }
@@ -1485,7 +1496,8 @@ public struct AnswerOutcome: Codable, Sendable, Hashable {
     /// daemon files a card nobody answered, closed when its run ended or its turn
     /// was stopped: its `deny` is nobody's decision, so it is "Closed".
     public var decisionLabel: String {
-        resolvedBy == .timeout ? "Closed" : decision.label
+        if case .start = decision, let detail { return StartAskWords.nothingStarted(detail) }
+        return resolvedBy == .timeout ? "Closed" : decision.label
     }
 
     /// The device a paired answer came from, by its kind, or nil where the

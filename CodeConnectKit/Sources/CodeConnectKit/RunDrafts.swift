@@ -28,6 +28,8 @@ public final class RunDrafts {
     public var reasons: [String: String] = [:]
     /// A question's picks and words, by request.
     public var answers: [String: QuestionDraft] = [:]
+    /// An ask's sessions as edited, by request.
+    public var starts: [String: StartAsk] = [:]
     /// The files going with the next message, in order (`AppModel.attach`).
     public internal(set) var files: [Attachment] = []
 
@@ -39,6 +41,9 @@ public final class RunDrafts {
         }
         if answers.keys.contains(where: { !waiting.contains($0) }) {
             answers = answers.filter { waiting.contains($0.key) }
+        }
+        if starts.keys.contains(where: { !waiting.contains($0) }) {
+            starts = starts.filter { waiting.contains($0.key) }
         }
     }
 }

@@ -430,6 +430,13 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(fields["action"]?.objectValue?["message"]?.stringValue, "Fix it")
         XCTAssertEqual(ChangesWords.committed(files: 1, sha: "abc123456789"), "You committed 1 file · abc1234")
         XCTAssertEqual(ChangesWords.committed(files: 2, sha: "abc1234"), "You committed 2 files · abc1234")
+        // With its message, as board 08 draws it: its first line.
+        XCTAssertEqual(
+            ChangesWords.committed(files: 1, sha: "3a332f1c18ea", message: "KIT-MAIN pass 3: start two sessions."),
+            "You committed 1 file · 3a332f1 KIT-MAIN pass 3: start two sessions.")
+        XCTAssertEqual(
+            ChangesWords.committed(files: 2, sha: "abc1234", message: "Fix the pane\n\nIt drew twice."),
+            "You committed 2 files · abc1234 Fix the pane")
 
         let model = AppModel(cache: EventCache())
         model.connection.simulateConnectedForTesting()

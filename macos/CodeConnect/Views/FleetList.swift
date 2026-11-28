@@ -104,7 +104,7 @@ struct FleetList: View {
         let found = layout.search.map { projects(held: nil, search: $0) }.flatMap { $0.found == nil ? nil : $0 }
         let shown = found ?? list
         // The sessions as the list shows them, for the arrows; a folded project's are not shown.
-        let rows = shown.projects.filter { !(found == nil ? layout.folded : searchFolded).contains($0.id) }.flatMap(\.rows)
+        let rows = shown.projects.filter { !(found == nil ? layout.folded : searchFolded).contains($0.id) }.flatMap(\.steps)
         let selectable = rows.filter(removable).map(\.id)
         let picked = selectable.filter(chosen.contains)
         VStack(spacing: 0) {
@@ -180,7 +180,7 @@ struct FleetList: View {
                                         // Narrowed, a session on another computer (one that needs you, or the open
                                         // one) names that computer by its mark.
                                         runRow(
-                                            row, elsewhere: computer != nil && row.machineID != computer,
+                                            row, in: project, elsewhere: computer != nil && row.machineID != computer,
                                             choosable: selectable.contains(row.id))
                                     }
                                     earlier(project)
@@ -319,7 +319,7 @@ struct FleetList: View {
             .task(id: rows.first?.id) {
                 guard let row = rows.first else { return }
                 switch RenderWindow.confirm {
-                case "endRun": ending = row
+                case "endRun": ending = opened.flatMap { key in rows.first { $0.id == key } } ?? row
                 case "endNote": endNote = "It is still starting; end it once it has started."
                 case "remove": removing = row
                 case "removeNote": removeNote = FleetWords.removalRefused(.stillRunning)
@@ -347,7 +347,7 @@ struct FleetList: View {
         // Ending a session cannot be undone: it asks once (the approved words), then says only what went wrong.
         .confirmation($ending) { row in
             Confirmation(
-                FleetWords.endAsk(row.title, agent: row.summary.agent.displayName, then: FleetWords.joinsEarlier),
+                endAsk(row),
                 cancelID: "endRun.cancel",
                 confirmID: "endRun.confirm"
             ) { endRun(row) }
@@ -474,7 +474,9 @@ struct FleetList: View {
         guard let key else { return }
         for (index, project) in drawn.projects.enumerated() {
             guard let at = project.rows.firstIndex(where: { $0.id == key }) else { continue }
-            layout.held = .init(session: key, projectIndex: index, rowIndex: at, ended: project.rows[at].status == .ended)
+            layout.held = .init(
+                session: key, projectIndex: index, rowIndex: at, ended: project.rows[at].status == .ended,
+                start: start(of: at, in: project))
             layout.folded.remove(project.id)
             return
         }
@@ -485,13 +487,22 @@ struct FleetList: View {
             let at = project.rows.firstIndex(where: { $0.id == key })
         else { return }
         let index = drawn.projects.firstIndex { $0.id == project.id } ?? drawn.projects.count
-        layout.held = .init(session: key, projectIndex: index, rowIndex: at, ended: project.rows[at].status == .ended)
+        layout.held = .init(
+            session: key, projectIndex: index, rowIndex: at, ended: project.rows[at].status == .ended,
+            start: start(of: at, in: project))
         layout.folded.remove(project.id)
+    }
+
+    /// Where the row at `at` begins its unit: at its main's row, for a session its main started; at itself otherwise.
+    private func start(of at: Int, in project: ProjectList.Project) -> Int {
+        project.rows[at].summary.startedBy.flatMap { main in project.rows[..<at].firstIndex { $0.id == main.sessionUID } } ?? at
     }
 
     /// One run's row: a click opens it (or, while choosing, chooses it), its "…" on hover or a right-click holds what
     /// can be done to it.
-    private func runRow(_ row: FleetRow, elsewhere: Bool, choosable: Bool, highlight: String? = nil) -> some View {
+    private func runRow(
+        _ row: FleetRow, in project: ProjectList.Project, elsewhere: Bool, choosable: Bool, highlight: String? = nil
+    ) -> some View {
         let selected = opened == row.id
         let model = machines.model(for: row.machineID)
         let endable = model?.canEndRun(row.summary) == true
@@ -520,7 +531,8 @@ struct FleetList: View {
                 elsewhere: elsewhere ? model?.machineOS ?? "" : nil, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
                 refusal: batchRefused[row.id], resets: model?.limitFoot(for: row.id, now: .now)?.resetsAt,
-                highlight: highlight)
+                highlight: highlight, guide: FleetLine.Guide(row, in: project.rows),
+                greyed: project.greyed.contains(row.id))
         }
         .buttonStyle(.hover(radius: 6, id: "fleet.row.\(row.id)"))
         .focusable(false)
@@ -582,7 +594,7 @@ struct FleetList: View {
                         if !folded {
                             ForEach(project.rows) { row in
                                 runRow(
-                                    row, elsewhere: computer != nil && row.machineID != computer,
+                                    row, in: project, elsewhere: computer != nil && row.machineID != computer,
                                     choosable: selectable.contains(row.id), highlight: layout.search)
                             }
                         }
@@ -610,7 +622,7 @@ struct FleetList: View {
     /// Search's field above the projects: the words, how many sessions match, and Esc, which clears it and brings the
     /// list back as it was. ↑ and ↓ move the open session through what it found; Return opens the first.
     private func searchRow(_ found: ProjectList?) -> some View {
-        let results = (found?.projects ?? []).filter { !searchFolded.contains($0.id) }.flatMap(\.rows).map(\.id)
+        let results = (found?.projects ?? []).filter { !searchFolded.contains($0.id) }.flatMap(\.steps).map(\.id)
         // Esc is search's while its field has the keyboard, or while nothing else in the window would take it.
         let escapes = covered != true && (searchFocused || opened == nil && !selecting)
         return HStack(spacing: 8) {
@@ -770,6 +782,21 @@ struct FleetList: View {
     private func keepListFocus() {
         listFocused = true
         DispatchQueue.main.async { listFocused = true }
+    }
+
+    /// The End card for `row` (board 53): a session another one started says that one gets its report and merges its
+    /// work; a session whose started sessions are still open says they end too; any other, the shipped card.
+    private func endAsk(_ row: FleetRow) -> AskWords {
+        let agent = row.summary.agent.displayName
+        let fleet = machines.fleet
+        if let by = row.summary.startedBy, let main = fleet.first(where: { $0.summary.sessionUID == by.sessionUID }) {
+            return StartedSessionWords.endAsk(row.title, agent: agent, main: main.title)
+        }
+        let open = fleet.filter {
+            $0.summary.startedBy?.sessionUID == row.summary.sessionUID && $0.summary.lifecycle != .exited
+                && !$0.summary.archived
+        }
+        return StartedSessionWords.endMainAsk(row.title, agent: agent, open: open.map(\.title))
     }
 
     private func endRun(_ row: FleetRow) {
@@ -1287,7 +1314,24 @@ private struct FleetLine: View {
     var resets: Date? = nil
     /// Search's words, lit where the title has them.
     var highlight: String? = nil
+    /// Started by the session above: on its guide line.
+    var guide: Guide? = nil
+    /// A main shown only for a session it started that Only these or Search keeps.
+    var greyed = false
     @State private var lastTick = Date()
+
+    /// Where a started session sits on its main's guide line: the line goes on below it, or ends at it.
+    enum Guide {
+        case middle, last
+
+        /// Nil for a row no session above it started.
+        init?(_ row: FleetRow, in rows: [FleetRow]) {
+            guard let main = row.summary.startedBy?.sessionUID, let at = rows.firstIndex(where: { $0.id == row.id }),
+                rows[..<at].contains(where: { $0.id == main })
+            else { return nil }
+            self = at + 1 < rows.count && rows[at + 1].summary.startedBy?.sessionUID == main ? .middle : .last
+        }
+    }
 
     private var since: Date { row.lastActive }
 
@@ -1329,8 +1373,23 @@ private struct FleetLine: View {
                 .frame(minWidth: RunMore.width, alignment: .trailing)
                 .opacity(roomForMore ? 0 : 1)
         }
-        .padding(.horizontal, 10)
+        .opacity(greyed ? 0.45 : 1)
+        .padding(.leading, guide == nil ? 10 : 28)
+        .padding(.trailing, 10)
         .frame(height: 30)
+        .overlay(alignment: .topLeading) {
+            if let guide {
+                // The guide line at 17 pt, in the row's own points: on from the row above and on to the next, or ending
+                // at the tick that goes to this row's mark.
+                Path { path in
+                    path.move(to: CGPoint(x: 17.5, y: -2))
+                    path.addLine(to: CGPoint(x: 17.5, y: guide == .middle ? 30 : 15))
+                    path.move(to: CGPoint(x: 17.5, y: 14.5))
+                    path.addLine(to: CGPoint(x: 25, y: 14.5))
+                }
+                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+            }
+        }
         .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
         // Its computer on hover, which tells apart two runs named alike on two computers.
         .help(row.machineName ?? "")

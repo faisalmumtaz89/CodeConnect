@@ -269,6 +269,61 @@ public enum CardWords {
     public static let approvesThoseToo = "Approving this approves those too. Review them at the computer."
 }
 
+/// The ask to start sessions (Release 3, 49), as the Mac words it.
+public enum StartAskWords {
+    public static func heading(_ count: Int) -> String { "Start \(count) session\(count == 1 ? "" : "s")?" }
+    public static func start(_ count: Int) -> String { "Start \(count) Session\(count == 1 ? "" : "s")" }
+    public static let keep = "Keep in This Session"
+    /// Beside this session's own row above the sessions it would start.
+    public static let thisSession = "this session"
+    /// A row's title and brief, for VoiceOver.
+    public static let title = "Title"
+    public static let brief = "Brief"
+    public static let sayInstead = "Or say what to do instead…"
+    /// The main's note of what its ask started (50).
+    public static func started(_ count: Int, sha: String, at: Date) -> String {
+        "Started \(count) session\(count == 1 ? "" : "s") from \(sha.prefix(7)) · you approved at \(at.formatted(.dateTime.hour().minute()))"
+    }
+    /// A started session's second line in the block: waiting on you (and on what), the tool it is on, else its own
+    /// sentence, else its status.
+    public static func doing(_ row: FleetRow) -> String {
+        let tool = row.activity.map { [$0.tool, $0.argument].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ") }
+        if row.status == .blocked { return [row.status.label, tool].compactMap { $0 }.joined(separator: " · ") }
+        return tool ?? (row.subtitle.isEmpty ? row.status.label : row.subtitle)
+    }
+    /// A started session's report on its main: who, how its turn ended, and when.
+    public static func report(from title: String?, outcome: String, at: Date?) -> String {
+        "From \(title.map { "“\($0)”" } ?? "a started session") · \(outcome)"
+            + (at.map { " · \($0.formatted(.dateTime.hour().minute()))" } ?? "")
+    }
+    /// A started session's row once it has reported: how its turn ended and what it left.
+    public static func left(_ report: NoticeItem.Report) -> String {
+        "\(report.outcome.prefix(1).uppercased())\(report.outcome.dropFirst()) · \(report.commits) commit\(report.commits == 1 ? "" : "s") on \(report.branch)"
+            + (report.uncommitted ? "; uncommitted changes stay in its worktree" : "")
+    }
+    /// Above the block of what the main's ask started.
+    public static let startedFrom = "Started from this session"
+    /// Beside Start until the last session has been on screen.
+    public static let scrollThrough = "Scroll through the sessions before starting."
+    /// Keep in This Session's place once words are typed: it sends them.
+    public static let sendInstead = "Send Instead"
+    /// Beside this session's own model in a row's model menu, in place of its description.
+    public static let thisSessionsModel = "This session’s model"
+    /// What Start does first.
+    public static func trail(_ trail: StartAsk.Trail) -> String {
+        switch trail {
+        case .commit(let files, let branch):
+            "Start commits \(files) changed file\(files == 1 ? "" : "s") on \(branch) first"
+        case .from(let branch): "Starts from \(branch)"
+        }
+    }
+    /// A closed ask that started nothing, in the trail's place, and why: git's first line, or one of the three below.
+    public static func nothingStarted(_ reason: String) -> String { "Nothing started · \(reason)" }
+    static let kept = "kept in this session"
+    static let repliedInstead = "you replied instead"
+    static let closedUnanswered = "closed unanswered"
+}
+
 /// A question card's answers, as both apps word them.
 public enum QuestionWords {
     public static let other = "Other"
@@ -308,8 +363,9 @@ public enum ChangesWords {
     public static func files(_ count: Int) -> String { count == 1 ? "1 file" : "\(count) files" }
     /// A commit made from the panel, as the run's conversation shows it (its `committed` notice): how many files and
     /// the commit's short sha.
-    public static func committed(files count: Int, sha: String) -> String {
-        "You committed \(files(count)) · \(sha.prefix(7))"
+    public static func committed(files count: Int, sha: String, message: String? = nil) -> String {
+        let subject = message?.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
+        return "You committed \(files(count)) · \(sha.prefix(7))" + (subject.isEmpty ? "" : " \(subject)")
     }
     /// The Changes panel's line under its state while it can commit, or why it cannot yet.
     public static let commitReady = "The session has stopped, so you can commit what it left"
@@ -800,4 +856,54 @@ public enum PeerWords {
             + (removedListed ? "It appears here by itself, unless you removed it: then it’s listed below." : "It appears here by itself.")
     }
     public static let add = "Add"
+}
+
+/// A session that started sessions, and a session another one started (board 53, r3-rules' "Ending and archiving"):
+/// the End and Archive cards that name them. Titles are whole, as every card's are.
+public enum StartedSessionWords {
+    /// Ending `name`, a session `main` started (board 53): `agent` stops, it moves to Ended (it stays under `main` in the
+    /// list, never among its project's earlier sessions), `main` gets its report, and its branch and worktree stay for
+    /// `main` to merge.
+    public static func endAsk(_ name: String, agent: String, main: String) -> AskWords {
+        AskWords(
+            title: "End “\(name)”?",
+            items: [
+                .init(mark: "stop", words: "\(agent) stops"),
+                .init(mark: "arrow.right", words: "The session moves to \(FleetStatus.ended.label)"),
+                .init(mark: "envelope", words: "“\(main)” gets its report"),
+            ],
+            note: "Its branch and worktree stay, uncommitted changes included. “\(main)” merges the work when it chooses.",
+            cancel: "Cancel", confirm: "End Session")
+    }
+
+    /// Ending `name`, whose started sessions `open` (their titles) have not ended: the shipped card, with a line that
+    /// they end too (the one End ends them).
+    public static func endMainAsk(_ name: String, agent: String, open: [String]) -> AskWords {
+        let shipped = FleetWords.endAsk(name, agent: agent, then: FleetWords.joinsEarlier)
+        guard !open.isEmpty else { return shipped }
+        let titles = open.map { "“\($0)”" }.joined(separator: ", ")
+        let line = open.count == 1 ? "Its started session ends too: \(titles)" : "Its started sessions end too: \(titles)"
+        return AskWords(
+            title: shipped.title, items: shipped.items + [.init(mark: "stop", words: line)], note: shipped.note,
+            cancel: shipped.cancel, confirm: shipped.confirm)
+    }
+
+    /// Archiving `name`, which started sessions: the shipped card, with a line when some go with it (those already
+    /// merged into `branch`), and under its note one line for each that stays (`plan.staying`).
+    public static func archiveMainAsk(_ name: String, agent: String, plan: StartedArchive, branch: String) -> AskWords {
+        let shipped = FleetWords.archiveAsk(name, agent: agent)
+        let going: [AskWords.Item] =
+            plan.goes ? [.init(mark: "archivebox", words: "Archives its started sessions already merged into \(branch)")] : []
+        return AskWords(
+            title: shipped.title, items: shipped.items + going, note: ([shipped.note] + plan.staying).joined(separator: "\n"),
+            cancel: shipped.cancel, confirm: shipped.confirm)
+    }
+
+    /// A started session that stays when its main is archived, and why.
+    public static func staysNotMerged(_ title: String, commits: Int) -> String {
+        "\(title) · \(commits == 1 ? "1 commit" : "\(commits) commits") not merged"
+    }
+    public static func staysUncommitted(_ title: String) -> String { "\(title) · has uncommitted changes" }
+    public static func staysWorking(_ title: String) -> String { "\(title) · is working" }
+    public static func staysUnread(_ title: String) -> String { "\(title) · couldn’t be read" }
 }

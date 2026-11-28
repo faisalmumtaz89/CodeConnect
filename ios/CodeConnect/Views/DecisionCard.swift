@@ -1564,7 +1564,7 @@ struct DecisionCardView: View {
         case .answers: sent = "your answers"
         case .decline: sent = "Decline"
         case .text: sent = "Deny with your reason"
-        case .unrecognised: sent = "this answer"
+        case .start, .unrecognised: sent = "this answer"
         }
         return "In a live session this would send \(sent) to your computer."
     }

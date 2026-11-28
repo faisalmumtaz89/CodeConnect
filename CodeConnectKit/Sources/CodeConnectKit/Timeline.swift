@@ -98,6 +98,24 @@ public struct NoticeItem: Sendable, Hashable {
     /// A turn end that closes a command's own turn (`local_command`). The item stays, for the fleet's status; the
     /// session screen draws no row for it (`TimelineBuilder.drawn`), as a terminal run files no turn end there.
     public var endsCommand = false
+    /// The sessions a main's ask started (`sessions_started`), by uid, in ccd's order: the block under its row.
+    public var started: [String] = []
+    /// The latest report from each of them on this timeline, by uid: what their block rows say once reported.
+    public var reports: [String: Report] = [:]
+    /// A started session's report on its main (`report`): drawn as who, how it ended and when, over its words.
+    public var report: Report?
+
+    public struct Report: Sendable, Hashable {
+        public let fromUID: String
+        /// How its turn ended, in ccd's words: the list's own.
+        public let outcome: String
+        public let at: Date
+        /// Its words, whole: its last reply, "" when the turn wrote none.
+        public let text: String
+        public var commits = 0
+        public var branch = ""
+        public var uncommitted = false
+    }
 
     init(kind: NoticeKind, symbol: String, title: String, detail: String?, severity: NoticeSeverity) {
         self.kind = kind
@@ -194,7 +212,7 @@ public enum TimelineBuilder {
     }
 
     /// **The rows the session screen draws: every item, less a "Turn complete"
-    /// that something on screen already ends.**
+    /// that something on screen already ends, and an ask to start sessions that started them.**
     ///
     /// A turn that ends on Claude's words needs no second line saying so, nor
     /// one that ends on "Interrupted", which says where the turn ended. A
@@ -205,6 +223,12 @@ public enum TimelineBuilder {
     /// status reads it.
     public static func drawn(_ items: [TimelineItem]) -> [TimelineItem] {
         items.enumerated().compactMap { index, item in
+            // An ask that started its sessions draws nothing: the started notice and its block stand there (50).
+            if case .approval(let ask) = item.content, ask.card.toolName == StartAsk.toolName, let outcome = ask.outcome,
+                case .start = outcome.decision, outcome.detail == nil
+            {
+                return nil
+            }
             guard case .notice(let notice) = item.content, notice.kind == .turnComplete, notice.severity != .failure
             else { return item }
             if notice.endsCommand { return nil }
@@ -642,6 +666,16 @@ public enum TimelineBuilder {
             if !observations.contains(event.kind) { atSessionTop = false }
         }
 
+        // A started notice's block reads each session's latest report, wherever on the timeline it came.
+        let reports = latestReports(items)
+        if !reports.isEmpty {
+            for index in items.indices {
+                guard case .notice(var notice) = items[index].content, !notice.started.isEmpty else { continue }
+                notice.reports = reports.filter { notice.started.contains($0.key) }
+                let item = items[index]
+                items[index] = TimelineItem(id: item.id, seq: item.seq, date: item.date, content: .notice(notice), notSent: item.notSent)
+            }
+        }
         return items
     }
 
@@ -752,14 +786,96 @@ public enum TimelineBuilder {
         }
         switch answer.decision {
         case .deny, .decline: return .denied
-        case .allow, .option, .optionId, .text, .answers, .unrecognised: return nil
+        case .allow, .option, .optionId, .text, .answers, .start, .unrecognised: return nil
         }
     }
 
     // MARK: Notices
 
+    /// A main's ask started sessions: from which commit, when it was approved, and the sessions, for the block under its
+    /// row (50); nil for one missing them, which is drawn as any other notice.
+    private static func startedNotice(_ event: Event) -> NoticeItem? {
+        guard let oid = event.payload["oid"]?.stringValue,
+            let at = event.payload["approved_at"]?.stringValue.flatMap(ISO8601.parse),
+            let uids = event.payload["session_uids"]?.arrayValue?.compactMap(\.stringValue), !uids.isEmpty
+        else { return nil }
+        var notice = NoticeItem(
+            kind: .other, symbol: "check-circle", title: StartAskWords.started(uids.count, sha: oid, at: at),
+            detail: nil, severity: .info)
+        notice.started = uids
+        return notice
+    }
+
+    /// A started session's report on its main (51): its title is the fleet's, so the row is named where it is drawn; the
+    /// notice's own title names no one. Nil for one missing its fields, which is drawn as any other notice.
+    private static func reportNotice(_ event: Event) -> NoticeItem? {
+        guard let uid = event.payload["from_uid"]?.stringValue, let outcome = event.payload["outcome"]?.stringValue,
+            let at = event.payload["at"]?.stringValue.flatMap(ISO8601.parse)
+        else { return nil }
+        var notice = NoticeItem(
+            kind: .other, symbol: "chat-text", title: StartAskWords.report(from: nil, outcome: outcome, at: nil),
+            detail: event.payload["text"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }, severity: .info)
+        notice.report = NoticeItem.Report(
+            fromUID: uid, outcome: outcome, at: at, text: event.payload["text"]?.stringValue ?? "",
+            commits: event.payload["commits"]?.intValue ?? 0, branch: event.payload["branch"]?.stringValue ?? "",
+            uncommitted: event.payload["uncommitted"]?.boolValue ?? false)
+        return notice
+    }
+
+    /// Each started session's latest report, by its uid.
+    public static func latestReports(_ items: [TimelineItem]) -> [String: NoticeItem.Report] {
+        var latest: [String: NoticeItem.Report] = [:]
+        for item in items {
+            if case .notice(let notice) = item.content, let report = notice.report { latest[report.fromUID] = report }
+        }
+        return latest
+    }
+
+    /// The Mac's rows, its report rows standing for their wakes (`reportWakes`). The iPhone, which draws no report row
+    /// of its own, keeps them.
+    public static func withoutReportWakes(_ items: [TimelineItem]) -> [TimelineItem] {
+        let hidden = reportWakes(items)
+        return items.enumerated().filter { !hidden.contains($0.offset) }.map(\.element)
+    }
+
+    /// The wakes that delivered reports (51): a msg_read row whose every message is a report still awaiting delivery (its
+    /// sender named by uid, "Message <id> from <uid>@…", as ccd's msg_read names it), and the mail nudge that led to
+    /// it. Each report is delivered once, by the read that holds it, hidden or not; any other mail keeps its rows.
+    static func reportWakes(_ items: [TimelineItem]) -> Set<Int> {
+        var hidden = Set<Int>()
+        var awaiting: [String: Int] = [:]
+        var nudge: Int?
+        for (index, item) in items.enumerated() {
+            switch item.content {
+            case .notice(let notice):
+                if let report = notice.report {
+                    awaiting[report.fromUID, default: 0] += 1
+                } else if notice.kind == .taskReport, notice.title == NoticeItem.mailWake.title {
+                    nudge = index
+                }
+            case .tool(let tool) where tool.name.hasSuffix("msg_read"):
+                let senders = (tool.output ?? "").matches(of: #/(?m)^Message \S+ from ([^@\s]+)@/#).map { String($0.1) }
+                var left = awaiting
+                var reportsOnly = !senders.isEmpty
+                for sender in senders {
+                    if let count = left[sender], count > 0 { left[sender] = count - 1 } else { reportsOnly = false }
+                }
+                for sender in senders where (awaiting[sender] ?? 0) > 0 { awaiting[sender]! -= 1 }
+                if reportsOnly {
+                    hidden.insert(index)
+                    if let nudge { hidden.insert(nudge) }
+                }
+                nudge = nil
+            default: break
+            }
+        }
+        return hidden
+    }
+
     private static func notice(for event: Event, accountName: (String?) -> String?) -> NoticeItem? {
         let type = event.notificationType ?? "notification"
+        if type == EngineNotice.sessionsStarted, let started = startedNotice(event) { return started }
+        if type == EngineNotice.report, let report = reportNotice(event) { return report }
         switch type {
         case EngineNotice.conversationCleared:
             // ccd's own notice that a hosted run's `/clear` reset the conversation: the row a terminal run's clear
@@ -802,7 +918,8 @@ public enum TimelineBuilder {
             return NoticeItem(
                 kind: .other, symbol: "check-circle",
                 title: ChangesWords.committed(
-                    files: event.payload["files"]?.intValue ?? 0, sha: event.payload["oid"]?.stringValue ?? ""),
+                    files: event.payload["files"]?.intValue ?? 0, sha: event.payload["oid"]?.stringValue ?? "",
+                    message: event.payload["message"]?.stringValue),
                 detail: nil, severity: .info)
         // The computer's note that the run was archived: its worktree and local branch are gone.
         case EngineNotice.archived:

@@ -14,14 +14,17 @@ import SwiftUI
 struct Conversation: View {
     let model: AppModel
     let key: String
+    @Environment(Machines.self) private var machines
+    @Environment(\.openSession) private var openSession
     @State private var tail = Tail()
     @State private var latest = Latest()
 
     var body: some View {
         let shown = model.shown(for: key)
         ConversationTable(
-            model: model, key: key, items: TimelineBuilder.drawn(shown?.timeline ?? []),
-            drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest)
+            model: model, key: key, items: TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(shown?.timeline ?? [])),
+            drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest, machines: machines,
+            openSession: openSession)
             .overlay {
                 if shown?.timeline.isEmpty ?? true { NothingRecorded(model: model, key: key) }
             }
@@ -150,7 +153,15 @@ struct ConversationRow: View {
         case .approval(let approval):
             RequestBlock(approval: approval, model: model)
         case .notice(let notice):
-            NoticeLine(notice: notice)
+            // One column, leading: a notice and the block of what it started.
+            VStack(alignment: .leading, spacing: 0) {
+                if let report = notice.report {
+                    ReportLine(report: report)
+                } else {
+                    NoticeLine(notice: notice)
+                }
+                if !notice.started.isEmpty { StartedBlock(sessions: notice.started, reports: notice.reports) }
+            }
         }
     }
 }

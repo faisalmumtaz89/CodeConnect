@@ -12,14 +12,15 @@ final class ProjectListTests: XCTestCase {
     private func row(
         _ id: String, _ status: FleetStatus, cwd: String = "/work/web", on machine: String = "m1", minutes: Double = 0,
         lifecycle: String = "running", limited: Bool = false, archived: Bool = false, name: String? = nil,
-        repo: String? = nil, title: String? = nil
+        repo: String? = nil, title: String? = nil, startedBy: String? = nil
     ) -> FleetRow {
         // In typed parts: one expression of them all is more than CI's compiler type-checks in reasonable time.
         let limit: String = limited ? #","limit":{"which":"five_hour","at":"2026-07-31T09:14:00.000Z"}"# : ""
         let archive: String = archived ? #","archived":true"# : ""
         let repoJSON: String = repo.map { #","repo":"# + $0 } ?? ""
         let titleJSON: String = title.map { #","title":""# + $0 + #"""# } ?? ""
-        let extra = limit + archive + repoJSON + titleJSON
+        let startedByJSON: String = startedBy.map { #","started_by":{"session_uid":""# + $0 + #""}"# } ?? ""
+        let extra = limit + archive + repoJSON + titleJSON + startedByJSON
         let json = """
             {"session_uid":"\(id)","session_id":"\(id)","cwd":"\(cwd)","lifecycle":"\(lifecycle)","link":"attached",\
             "last_seq":3,"created_at":"2026-07-31T09:14:00.000Z","updated_at":"2026-07-31T09:14:00.000Z"\(extra)}
@@ -334,5 +335,94 @@ final class ProjectListTests: XCTestCase {
         let narrowed = ProjectList(rows, computer: "m1", search: "  usage ")
         XCTAssertEqual(narrowed.projects.flatMap { ids($0.rows) }.sorted(), ["a", "b", "c"])
         XCTAssertNil(ProjectList(rows, search: " ").found)
+    }
+
+    // MARK: Started sessions
+
+    /// A session another started sits under it, the two placed as one by the more urgent: the main first, then what it
+    /// started by its own order, an ended one too rather than under "earlier".
+    func testStartedSessionsSitUnderTheirMain() {
+        let list = ProjectList([
+            row("main", .running),
+            row("card", .blocked, minutes: 1, startedBy: "main"),
+            row("done", .done, minutes: 2, startedBy: "main"),
+            row("gone", .ended, minutes: 3, lifecycle: "exited", startedBy: "main"),
+            row("idle", .idle, minutes: 4),
+        ])
+        XCTAssertEqual(list.projects.map { ids($0.rows) }, [["main", "card", "done", "gone", "idle"]])
+        XCTAssertEqual(list.projects[0].earlier, 0)
+        XCTAssertEqual(list.projects[0].greyed, [])
+        let endedMain = ProjectList([ended("main"), row("work", .running, minutes: 1, startedBy: "main")])
+        XCTAssertEqual(endedMain.projects.map { ids($0.rows) }, [["main", "work"]])
+    }
+
+    /// The open session holds its place, and its group stays whole around it.
+    func testAnOpenStartedSessionKeepsItsGroup() {
+        let before = ProjectList([
+            row("main", .running), row("card", .blocked, minutes: 1, startedBy: "main"),
+            row("done", .done, minutes: 2, startedBy: "main"), row("other", .running, minutes: 3),
+        ])
+        XCTAssertEqual(ids(before.projects[0].rows), ["main", "card", "done", "other"])
+        let held = ProjectList.Held(session: "card", projectIndex: 0, rowIndex: 1, start: 0)
+        let answered = ProjectList(
+            [
+                row("main", .running), row("card", .running, minutes: 1, startedBy: "main"),
+                row("done", .done, minutes: 2, startedBy: "main"), row("other", .blocked, minutes: 3),
+            ], held: held)
+        XCTAssertEqual(ids(answered.projects[0].rows), ["main", "card", "done", "other"])
+        // Its siblings re-sorting around it, it keeps its row, and its group stays where it was.
+        let sibling = ProjectList(
+            [
+                row("main", .running), row("card", .running, minutes: 1, startedBy: "main"),
+                row("done", .running, minutes: 2, startedBy: "main"), row("other", .running, minutes: 3),
+            ], held: held)
+        XCTAssertEqual(ids(sibling.projects[0].rows), ["main", "card", "done", "other"])
+        let last = ProjectList(
+            [
+                row("main", .running), row("card", .running, minutes: 5, startedBy: "main"),
+                row("done", .running, minutes: 10, startedBy: "main"), row("other", .done, minutes: 1),
+            ], held: ProjectList.Held(session: "done", projectIndex: 0, rowIndex: 2, start: 0))
+        XCTAssertEqual(ids(last.projects[0].rows), ["main", "card", "done", "other"])
+        // Opened below what needs you, nothing moves.
+        let rows = [
+            row("card", .blocked, minutes: 3), row("main", .running),
+            row("first", .running, minutes: 2, startedBy: "main"), row("second", .running, minutes: 1, startedBy: "main"),
+        ]
+        XCTAssertEqual(ids(ProjectList(rows).projects[0].rows), ["card", "main", "first", "second"])
+        let opened = ProjectList(rows, held: ProjectList.Held(session: "first", projectIndex: 0, rowIndex: 2, start: 1))
+        XCTAssertEqual(ids(opened.projects[0].rows), ["card", "main", "first", "second"])
+        // An open session after a group that grows goes below it, the nearest place it can keep.
+        let grown = ProjectList(
+            [
+                row("main", .running), row("a", .running, minutes: 1, startedBy: "main"),
+                row("b", .running, minutes: 2, startedBy: "main"), row("open", .done, minutes: 3),
+            ], held: ProjectList.Held(session: "open", projectIndex: 0, rowIndex: 2))
+        XCTAssertEqual(ids(grown.projects[0].rows), ["main", "b", "a", "open"])
+        // An open main keeps its row too.
+        let main = ProjectList(
+            [row("main", .running), row("a", .running, minutes: 1, startedBy: "main"), row("other", .done, minutes: 2)],
+            held: ProjectList.Held(session: "main", projectIndex: 0, rowIndex: 1))
+        XCTAssertEqual(ids(main.projects[0].rows), ["other", "main", "a"])
+    }
+
+    /// Only these and Search keep the main above what it started, greyed, and count it nowhere.
+    func testOnlyTheseAndSearchKeepTheMainGreyed() {
+        let rows = [
+            row("main", .running, title: "Settings"),
+            row("card", .blocked, minutes: 1, title: "Devices pane", startedBy: "main"),
+            row("work", .running, minutes: 2),
+        ]
+        let only = ProjectList(rows, onlyNeedsYou: true)
+        XCTAssertEqual(only.projects.map { ids($0.rows) }, [["main", "card"]])
+        XCTAssertEqual(only.projects[0].greyed, ["main"])
+        XCTAssertEqual(ids(only.projects[0].steps), ["card"], "arrows, Return and Select All pass a greyed main by")
+        XCTAssertEqual(only.needsYou, 1)
+        XCTAssertEqual(only.projects[0].needsYou, 1)
+        let found = ProjectList(rows, search: "devices")
+        XCTAssertEqual(found.projects.map { ids($0.rows) }, [["main", "card"]])
+        XCTAssertEqual(found.projects[0].greyed, ["main"])
+        XCTAssertEqual(ids(found.projects[0].steps), ["card"])
+        XCTAssertEqual(found.found, 1)
+        XCTAssertEqual(ProjectList(rows, search: "settings").projects.map { ids($0.rows) }, [["main"]])
     }
 }

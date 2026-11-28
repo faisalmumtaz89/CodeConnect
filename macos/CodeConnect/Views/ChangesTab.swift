@@ -594,7 +594,9 @@ private struct ConflictBlock: View {
 
 /// A finished run's row (artboard 11): the state line, and at its end Archive Session, which asks first on the one card
 /// (`FleetWords.archiveAsk`), then ends the run, removes its worktree and deletes its branch, only while the branch is
-/// at the commit the panel shows. What the computer said when it did not archive stays under it.
+/// at the commit the panel shows. What the computer said when it did not archive stays under it. A run that started
+/// sessions reads theirs afresh first: the card says those already merged into its branch go with it, and names the
+/// rest with why they stay (r3-rules).
 private struct ArchiveRow: View {
     let row: FleetRow
     let model: AppModel
@@ -603,18 +605,21 @@ private struct ArchiveRow: View {
     /// The run's agent is quiet.
     let quiet: Bool
     let line: StateLine
-    /// The run whose archiving is being asked about.
-    @State private var asking: FleetRow?
+    /// The run whose archiving is being asked about, with its started sessions' plan when it has some.
+    @State private var asking: (row: FleetRow, started: StartedArchive?)?
+    /// Its started sessions are being read before the card.
+    @State private var reading = false
     /// A confirmation or a sheet covers the window.
     @FocusedValue(\.windowCovered) private var covered
+    @Environment(Machines.self) private var machines
 
     var body: some View {
         let state = model.gitActionState(for: row.id)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 line
-                ActionButton(title: "Archive Session", key: nil, prominent: false, id: "changes.archive") { asking = row }
-                    .disabled(!quiet || state == .working || covered == true)
+                ActionButton(title: "Archive Session", key: nil, prominent: false, id: "changes.archive", action: ask)
+                    .disabled(!quiet || state == .working || covered == true || reading)
                     .padding(.trailing, 20)
             }
             if case .refused(let why, .archive) = state {
@@ -630,10 +635,33 @@ private struct ArchiveRow: View {
             }
         }
         .confirmation($asking) { asked in
-            Confirmation(
-                FleetWords.archiveAsk(asked.title, agent: asked.summary.agent.displayName),
+            let agent = asked.row.summary.agent.displayName
+            return Confirmation(
+                asked.started.map {
+                    StartedSessionWords.archiveMainAsk(asked.row.title, agent: agent, plan: $0, branch: branch)
+                } ?? FleetWords.archiveAsk(asked.row.title, agent: agent),
                 cancelID: "changes.archive.cancel", confirmID: "changes.archive.confirm"
-            ) { model.archiveRun(key: asked.id, branch: branch, headOID: headOID) }
+            ) { model.archiveRun(key: asked.row.id, branch: branch, headOID: headOID) }
+        }
+    }
+
+    /// Asks at once, or, for a run that started sessions, once each of theirs has been read on its computer.
+    private func ask() {
+        let started = machines.fleet.filter {
+            $0.summary.startedBy?.sessionUID == row.summary.sessionUID && !$0.summary.archived
+        }
+        guard !started.isEmpty else {
+            asking = (row, nil)
+            return
+        }
+        reading = true
+        Task {
+            var gits: [String: RunGit] = [:]
+            for child in started {
+                if let git = await model.readRunGit(key: child.id) { gits[child.id] = git }
+            }
+            reading = false
+            asking = (row, StartedArchive(started, gits: gits))
         }
     }
 }
