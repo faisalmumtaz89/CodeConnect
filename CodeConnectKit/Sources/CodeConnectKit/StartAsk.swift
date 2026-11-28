@@ -57,11 +57,33 @@ public struct StartAsk: Sendable, Hashable {
     }
 
     public static func chips(_ row: Row, session: SessionSummary) -> Chips {
-        Chips(model: nil, modelChanged: false, effort: nil, mode: nil, modeChanged: false, danger: false)
+        let menus = session.menus
+        let own = menus?.selectedModel ?? session.model?.value
+        let model = row.model ?? own
+        let entry = menus?.models.first { $0.value == model }
+        let effort = entry.flatMap { RunSettings.effortInForce(on: $0, fact: row.effort ?? session.effort?.value) }
+        let mode = row.mode ?? session.permissionMode?.value
+        let shownMode = menus?.modes.first { $0.value == mode }
+        return Chips(
+            model: model.map { RunSettings.modelName(confirmed: $0, menus: menus).text },
+            modelChanged: row.model != nil && row.model != own,
+            effort: effort.map(EffortConfirmation.label(for:)),
+            mode: shownMode?.label ?? mode,
+            modeChanged: row.mode != nil && row.mode != session.permissionMode?.value,
+            danger: shownMode?.confirm == true)
     }
 
     /// What an ask that started nothing says where its trail was, once closed; nil when it started its sessions.
-    public static func closedLine(_ outcome: AnswerOutcome) -> String? { nil }
+    public static func closedLine(_ outcome: AnswerOutcome) -> String? {
+        switch outcome.decision {
+        case .start: outcome.detail.map(StartAskWords.nothingStarted)
+        case .deny:
+            StartAskWords.nothingStarted(
+                outcome.resolvedBy == .timeout ? StartAskWords.closedUnanswered : StartAskWords.kept)
+        case .text: StartAskWords.nothingStarted(StartAskWords.repliedInstead)
+        default: nil
+        }
+    }
 
     public init?(card: ApprovalCard) {
         guard card.toolName == Self.toolName,

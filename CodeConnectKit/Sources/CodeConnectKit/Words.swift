@@ -283,8 +283,11 @@ public enum StartAskWords {
         case .from(let branch): "Starts from \(branch)"
         }
     }
-    /// A closed ask whose commit git refused, in the trail's place: git's first line.
+    /// A closed ask that started nothing, in the trail's place, and why: git's first line, or one of the three below.
     public static func nothingStarted(_ reason: String) -> String { "Nothing started · \(reason)" }
+    static let kept = "kept in this session"
+    static let repliedInstead = "you replied instead"
+    static let closedUnanswered = "closed unanswered"
 }
 
 /// A question card's answers, as both apps word them.
