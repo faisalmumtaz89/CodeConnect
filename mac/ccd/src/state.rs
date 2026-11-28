@@ -10641,6 +10641,194 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
+    const R3_ASK_WIRE: &str = include_str!("../../../fixtures/wire/r3-start-ask.json");
+    const REGENERATE_R3_ASK: &str =
+        "cargo test -p ccd --bin ccd -- --ignored regenerate_the_r3_start_ask_fixture";
+
+    /// What ccd emits for a `sessions_start` ask, each as an app reads it, with its folder, times and request ids
+    /// written as fixed values: the card with a commit trail and with a from trail; its resolution after Start, Keep
+    /// in This Session and words; a refused commit's answer and resolution; and a listing that names a started run's
+    /// starter.
+    async fn r3_start_ask_wire() -> serde_json::Value {
+        let _env = crate::ProcessEnvRead::take();
+        let config = Config {
+            claude_bin: Some("/nonexistent/ccd-test/claude".into()),
+            ..Config::default()
+        };
+        let daemon = daemon_on(shared_store(), config);
+        let (uid, child) = ("01K1B3XQ8ZC0DE5FGH7JKMR3A0", "01K1B3XQ8ZC0DE5FGH7JKMR3A1");
+        let main = asking_run(&daemon, uid);
+        let ask = |daemon: &Arc<Daemon>| {
+            let daemon = Arc::clone(daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![protocol::ipc::SessionToStart {
+                        title: "Devices pane".into(),
+                        brief: "Build the devices pane.".into(),
+                    }],
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+        let answer = |card: &protocol::ws::ApprovalCard, decision: AnswerDecision| {
+            let (daemon, card) = (Arc::clone(&daemon), card.clone());
+            async move {
+                daemon
+                    .answer(
+                        &card.request_id,
+                        &card.payload_hash,
+                        decision,
+                        Some(uid),
+                        AnsweredOn::Mac,
+                    )
+                    .await
+            }
+        };
+        let event = |kind: EventKind, request_id: &str| {
+            daemon
+                .store
+                .events_after(uid, 0, 1000)
+                .unwrap()
+                .into_iter()
+                .find(|event| {
+                    event.kind == kind
+                        && (event.payload["card"]["request_id"] == request_id
+                            || event.payload["request_id"] == request_id)
+                })
+                .map(|event| serde_json::to_value(event).unwrap())
+                .unwrap()
+        };
+        let start = |card: &protocol::ws::ApprovalCard| AnswerDecision::Start {
+            sessions: serde_json::from_value(card.tool_input["sessions"].clone()).unwrap(),
+        };
+
+        let call = ask(&daemon);
+        let denied = start_card(&daemon, uid).await;
+        answer(&denied, AnswerDecision::Deny).await;
+        call.await.unwrap();
+        let call = ask(&daemon);
+        let worded = start_card(&daemon, uid).await;
+        answer(
+            &worded,
+            AnswerDecision::Text {
+                text: "Do it yourself, smaller.".into(),
+            },
+        )
+        .await;
+        call.await.unwrap();
+        let hook = main.join(".git/hooks/pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let call = ask(&daemon);
+        let refused = start_card(&daemon, uid).await;
+        let refusal = answer(&refused, start(&refused)).await;
+        call.await.unwrap();
+        std::fs::remove_file(&hook).unwrap();
+        let call = ask(&daemon);
+        let started = start_card(&daemon, uid).await;
+        answer(&started, start(&started)).await;
+        call.await.unwrap();
+        // The work is committed now: the next ask branches from it.
+        let call = ask(&daemon);
+        let clean = start_card(&daemon, uid).await;
+        answer(&clean, AnswerDecision::Deny).await;
+        call.await.unwrap();
+        seed_run_in(
+            &daemon,
+            child,
+            &main,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Live,
+        );
+        daemon
+            .store
+            .keep_started_session(child, uid, "cc/settings-devices-pane", "Devices pane")
+            .unwrap();
+        let listed: Vec<serde_json::Value> = daemon
+            .sessions()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|summary| [uid, child].contains(&summary.session_uid.as_str()))
+            .map(|summary| serde_json::to_value(summary).unwrap())
+            .collect();
+        let mut wire = json!({
+            "card_with_commit_trail": event(EventKind::ApprovalRequest, &started.request_id),
+            "card_with_from_trail": event(EventKind::ApprovalRequest, &clean.request_id),
+            "resolved_after_start": event(EventKind::ApprovalResolved, &started.request_id),
+            "resolved_after_keep_in_this_session": event(EventKind::ApprovalResolved, &denied.request_id),
+            "resolved_after_words": event(EventKind::ApprovalResolved, &worded.request_id),
+            "refused_commit_answer": serde_json::to_value(refusal).unwrap(),
+            "refused_commit_resolved": event(EventKind::ApprovalResolved, &refused.request_id),
+            "sessions_with_started_by": listed,
+        });
+        let _ = std::fs::remove_dir_all(&main);
+        // Fixed values for what each run makes up: its folder, its times, its request ids.
+        let folder = main.to_string_lossy().into_owned();
+        let ids: Vec<String> = [&started, &clean, &denied, &worded, &refused]
+            .iter()
+            .map(|card| card.request_id.clone())
+            .collect();
+        fn fix(value: &mut serde_json::Value, folder: &str, ids: &[String]) {
+            match value {
+                serde_json::Value::String(text) => {
+                    for (n, id) in ids.iter().enumerate() {
+                        *text = text.replace(id, &format!("start-01K1B3XQ8ZC0DE5FGH7JKMR3R{n}"));
+                    }
+                    *text = text.replace(folder, "/tmp/r3/app");
+                    // Its project is named by its folder's last name.
+                    if let Some(name) = std::path::Path::new(folder).file_name() {
+                        *text = text.replace(&*name.to_string_lossy(), "app");
+                    }
+                    if text.len() >= 20 && protocol::time::unix_ms_from_rfc3339(text).is_some() {
+                        *text = "2026-11-28T12:00:00.000Z".into();
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter_mut().for_each(|item| fix(item, folder, ids))
+                }
+                serde_json::Value::Object(fields) => {
+                    fields.values_mut().for_each(|item| fix(item, folder, ids))
+                }
+                _ => {}
+            }
+        }
+        fix(&mut wire, &folder, &ids);
+        wire
+    }
+
+    /// **The `sessions_start` ask's wire fixture is what this build emits** (Release 3), for the apps' decoders.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_r3_start_ask_fixture_is_what_this_build_emits() {
+        let kept: serde_json::Value = serde_json::from_str(R3_ASK_WIRE).unwrap();
+        assert_eq!(
+            r3_start_ask_wire().await,
+            kept,
+            "regenerate with `{REGENERATE_R3_ASK}`"
+        );
+    }
+
+    /// Rewrite `fixtures/wire/r3-start-ask.json` with what this build emits.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "generator, not a gate"]
+    async fn regenerate_the_r3_start_ask_fixture() {
+        let wire = serde_json::to_string_pretty(&r3_start_ask_wire().await).unwrap();
+        std::fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/wire/r3-start-ask.json"
+            ),
+            wire + "\n",
+        )
+        .unwrap();
+    }
+
     /// **An ended run is archived when its branch has nothing to keep, and only once**: the
     /// worktree and the local branch go, ignored files with them, the remote is left, the run
     /// reads archived with one notice naming what went; Archive again answers done with no

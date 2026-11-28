@@ -1,0 +1,222 @@
+{
+  "card_with_commit_trail": {
+    "kind": "approval_request",
+    "payload": {
+      "card": {
+        "display_text": "sessions_start\n{\"sessions\":[{\"agent\":\"claude\",\"branch\":\"cc/settings-devices-pane\",\"brief\":\"Build the devices pane.\\n\\nCommit your work on cc/settings-devices-pane as you go; “cc-1” merges it from there. Your last message is your report.\",\"title\":\"Devices pane\"}],\"trail\":{\"commit\":{\"branch\":\"cc/settings\",\"files\":1}}}",
+        "generation": 0,
+        "identity_bound": true,
+        "payload_hash": "e2be5e8cda4b3974f2ad3de3a1fa2e52515979ede32f7ec11e3bc9191ce60408",
+        "request_id": "start-01K1B3XQ8ZC0DE5FGH7JKMR3R0",
+        "tool_input": {
+          "sessions": [
+            {
+              "agent": "claude",
+              "branch": "cc/settings-devices-pane",
+              "brief": "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane as you go; “cc-1” merges it from there. Your last message is your report.",
+              "title": "Devices pane"
+            }
+          ],
+          "trail": {
+            "commit": {
+              "branch": "cc/settings",
+              "files": 1
+            }
+          }
+        },
+        "tool_name": "sessions_start"
+      }
+    },
+    "seq": 7,
+    "session_id": "cc-1",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3A0",
+    "source": "daemon",
+    "source_event_id": "perm:start-01K1B3XQ8ZC0DE5FGH7JKMR3R0",
+    "ts": "2026-11-28T12:00:00.000Z"
+  },
+  "card_with_from_trail": {
+    "kind": "approval_request",
+    "payload": {
+      "card": {
+        "display_text": "sessions_start\n{\"sessions\":[{\"agent\":\"claude\",\"branch\":\"cc/settings-devices-pane-2\",\"brief\":\"Build the devices pane.\\n\\nCommit your work on cc/settings-devices-pane-2 as you go; “cc-1” merges it from there. Your last message is your report.\",\"title\":\"Devices pane\"}],\"trail\":{\"from\":\"cc/settings\"}}",
+        "generation": 0,
+        "identity_bound": true,
+        "payload_hash": "09a143f198db7ad88b6a2243cac11893d9eb2bf6578a7d80858171d36ba68b64",
+        "request_id": "start-01K1B3XQ8ZC0DE5FGH7JKMR3R1",
+        "tool_input": {
+          "sessions": [
+            {
+              "agent": "claude",
+              "branch": "cc/settings-devices-pane-2",
+              "brief": "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane-2 as you go; “cc-1” merges it from there. Your last message is your report.",
+              "title": "Devices pane"
+            }
+          ],
+          "trail": {
+            "from": "cc/settings"
+          }
+        },
+        "tool_name": "sessions_start"
+      }
+    },
+    "seq": 10,
+    "session_id": "cc-1",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3A0",
+    "source": "daemon",
+    "source_event_id": "perm:start-01K1B3XQ8ZC0DE5FGH7JKMR3R1",
+    "ts": "2026-11-28T12:00:00.000Z"
+  },
+  "refused_commit_answer": {
+    "reason": "hook says no",
+    "status": "rejected"
+  },
+  "refused_commit_resolved": {
+    "kind": "approval_resolved",
+    "payload": {
+      "answered_on": "mac",
+      "applied_via": "hook_return",
+      "decision": {
+        "sessions": [
+          {
+            "agent": "claude",
+            "branch": "cc/settings-devices-pane",
+            "brief": "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane as you go; “cc-1” merges it from there. Your last message is your report.",
+            "title": "Devices pane"
+          }
+        ],
+        "type": "start"
+      },
+      "detail": "hook says no",
+      "request_id": "start-01K1B3XQ8ZC0DE5FGH7JKMR3R4",
+      "resolved_at": "2026-11-28T12:00:00.000Z",
+      "resolved_by": "phone",
+      "session_id": "01K1B3XQ8ZC0DE5FGH7JKMR3A0"
+    },
+    "seq": 6,
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMR3A0",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3A0",
+    "source": "daemon",
+    "source_event_id": "resolved:start-01K1B3XQ8ZC0DE5FGH7JKMR3R4",
+    "ts": "2026-11-28T12:00:00.000Z"
+  },
+  "resolved_after_keep_in_this_session": {
+    "kind": "approval_resolved",
+    "payload": {
+      "answered_on": "mac",
+      "applied_via": "hook_return",
+      "decision": {
+        "type": "deny"
+      },
+      "request_id": "start-01K1B3XQ8ZC0DE5FGH7JKMR3R2",
+      "resolved_at": "2026-11-28T12:00:00.000Z",
+      "resolved_by": "phone",
+      "session_id": "01K1B3XQ8ZC0DE5FGH7JKMR3A0"
+    },
+    "seq": 2,
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMR3A0",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3A0",
+    "source": "daemon",
+    "source_event_id": "resolved:start-01K1B3XQ8ZC0DE5FGH7JKMR3R2",
+    "ts": "2026-11-28T12:00:00.000Z"
+  },
+  "resolved_after_start": {
+    "kind": "approval_resolved",
+    "payload": {
+      "answered_on": "mac",
+      "applied_via": "hook_return",
+      "decision": {
+        "sessions": [
+          {
+            "agent": "claude",
+            "branch": "cc/settings-devices-pane",
+            "brief": "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane as you go; “cc-1” merges it from there. Your last message is your report.",
+            "title": "Devices pane"
+          }
+        ],
+        "type": "start"
+      },
+      "request_id": "start-01K1B3XQ8ZC0DE5FGH7JKMR3R0",
+      "resolved_at": "2026-11-28T12:00:00.000Z",
+      "resolved_by": "phone",
+      "session_id": "01K1B3XQ8ZC0DE5FGH7JKMR3A0"
+    },
+    "seq": 9,
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMR3A0",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3A0",
+    "source": "daemon",
+    "source_event_id": "resolved:start-01K1B3XQ8ZC0DE5FGH7JKMR3R0",
+    "ts": "2026-11-28T12:00:00.000Z"
+  },
+  "resolved_after_words": {
+    "kind": "approval_resolved",
+    "payload": {
+      "answered_on": "mac",
+      "applied_via": "hook_return",
+      "decision": {
+        "text": "Do it yourself, smaller.",
+        "type": "text"
+      },
+      "request_id": "start-01K1B3XQ8ZC0DE5FGH7JKMR3R3",
+      "resolved_at": "2026-11-28T12:00:00.000Z",
+      "resolved_by": "phone",
+      "session_id": "01K1B3XQ8ZC0DE5FGH7JKMR3A0"
+    },
+    "seq": 4,
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMR3A0",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3A0",
+    "source": "daemon",
+    "source_event_id": "resolved:start-01K1B3XQ8ZC0DE5FGH7JKMR3R3",
+    "ts": "2026-11-28T12:00:00.000Z"
+  },
+  "sessions_with_started_by": [
+    {
+      "account": {
+        "id": null,
+        "label": "Default"
+      },
+      "agent": "claude",
+      "blocked_on": [],
+      "codex_link": "none",
+      "created_at": "2026-11-28T12:00:00.000Z",
+      "cwd": "/tmp/r3/app",
+      "diff_stat": {
+        "added": 0,
+        "removed": 0
+      },
+      "git_branch": "cc/settings",
+      "last_seq": 11,
+      "lifecycle": "live",
+      "link": "detached",
+      "project_label": "app",
+      "repo": {
+        "main_path": "/tmp/r3/app",
+        "name": "app"
+      },
+      "session_id": "cc-1",
+      "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3A0",
+      "updated_at": "2026-11-28T12:00:00.000Z"
+    },
+    {
+      "account": {
+        "id": null,
+        "label": "Default"
+      },
+      "agent": "claude",
+      "blocked_on": [],
+      "codex_link": "none",
+      "created_at": "2026-11-28T12:00:00.000Z",
+      "cwd": "/tmp/r3/app",
+      "last_seq": 0,
+      "lifecycle": "live",
+      "link": "detached",
+      "project_label": "app",
+      "session_id": "cc-1",
+      "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3A1",
+      "started_by": {
+        "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3A0"
+      },
+      "title": "Devices pane",
+      "updated_at": "2026-11-28T12:00:00.000Z"
+    }
+  ]
+}
