@@ -809,6 +809,9 @@ public enum TimelineBuilder {
 
     /// While a report is on the timeline, the wake that delivered it draws no rows (51): the mail nudge after it, and
     /// the msg_read whose result holds it (named by its sender's uid). Another mail's wake keeps its rows.
+    /// The Mac's rows, its report rows standing for their wakes (`reportWakes`).
+    public static func withoutReportWakes(_ items: [TimelineItem]) -> [TimelineItem] { items }
+
     static func reportWakes(_ items: [TimelineItem]) -> Set<Int> {
         var hidden = Set<Int>()
         var awaited = 0

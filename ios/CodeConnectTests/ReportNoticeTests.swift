@@ -30,14 +30,88 @@ final class ReportNoticeTests: XCTestCase {
             "From “Devices pane” · finished · \(report.at.formatted(.dateTime.hour().minute()))")
     }
 
-    /// The report's own wake (its nudge and the msg_read holding it) draws no rows; another mail's keeps its rows.
+    // MARK: A report's wake
+
+    /// The recording's events, by seq (`r3-report-wake.json`).
+    private func recorded() throws -> [UInt64: JSONValue] {
+        let events = try XCTUnwrap(try json("r3-report-wake")["events"]?.arrayValue)
+        return Dictionary(uniqueKeysWithValues: try events.map { (UInt64(try XCTUnwrap($0["seq"]?.intValue)), $0) })
+    }
+
+    /// A msg_read result's text, and the same result holding `text` instead (with its seq): the recording's own shape.
+    private func resultText(_ event: JSONValue) -> String { event["payload"]?["message"]?["content"]?[0]?["content"]?[0]?["text"]?.stringValue ?? "" }
+    private func result(_ event: JSONValue, text: String, seq: Int64) throws -> JSONValue {
+        var e = try XCTUnwrap(event.objectValue)
+        var payload = try XCTUnwrap(e["payload"]?.objectValue), message = try XCTUnwrap(payload["message"]?.objectValue)
+        var blocks = try XCTUnwrap(message["content"]?.arrayValue), block = try XCTUnwrap(blocks[0].objectValue)
+        var inner = try XCTUnwrap(block["content"]?.arrayValue), part = try XCTUnwrap(inner[0].objectValue)
+        part["text"] = .string(text); inner[0] = .object(part); block["content"] = .array(inner); blocks[0] = .object(block)
+        message["content"] = .array(blocks); payload["message"] = .object(message); e["payload"] = .object(payload)
+        e["seq"] = .int(seq)
+        return .object(e)
+    }
+    private func renumbered(_ event: JSONValue, seq: Int64) throws -> JSONValue {
+        var e = try XCTUnwrap(event.objectValue); e["seq"] = .int(seq); return .object(e)
+    }
+
+    /// The rows the Mac draws, and how many nudges and msg_reads are among them.
+    private func shown(_ values: [JSONValue]) throws -> (nudges: Int, reads: Int) {
+        let rows = TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(TimelineBuilder.build(try values.map(event))))
+        let nudges = rows.filter { if case .notice(let n) = $0.content { n.title == NoticeItem.mailWake.title } else { false } }
+        let reads = rows.filter { if case .tool(let t) = $0.content { t.name.hasSuffix("msg_read") } else { false } }
+        return (nudges.count, reads.count)
+    }
+
+    private static let alpha = "01M8GQJ69BJPSD6RMNCQWXKV8N", beta = "01M8GQJ6TPKCF2Y098Q8K0M4XS"
+
+    /// The report's own wake (its nudge and the msg_read holding it) draws no rows on the Mac; another mail's keeps its
+    /// rows; the iPhone, which draws no report row of its own, keeps them all.
     func testAReportsWakeDrawsNoRowsAnotherMailsDoes() throws {
-        let events = try XCTUnwrap(try json("r3-report-wake")["events"]?.arrayValue).map(event)
-        let drawn = TimelineBuilder.drawn(TimelineBuilder.build(events))
-        let nudges = drawn.filter { if case .notice(let n) = $0.content { n.title == NoticeItem.mailWake.title } else { false } }
-        let reads = drawn.filter { if case .tool(let t) = $0.content { t.name.hasSuffix("msg_read") } else { false } }
-        XCTAssertEqual(nudges.count, 1, "beta's nudge stays; alpha's goes")
-        XCTAssertEqual(reads.count, 1, "beta's msg_read stays; alpha's goes")
-        XCTAssertTrue(reads.allSatisfy { if case .tool(let t) = $0.content { !(t.output ?? "").contains("01M8GQJ69BJPSD6RMNCQWXKV8N@") } else { false } })
+        let e = try recorded()
+        let all = [10, 16, 20, 21, 26, 28, 29].compactMap { e[$0] }
+        let mac = try shown(all)
+        XCTAssertEqual(mac.nudges, 1, "beta's nudge stays; alpha's goes")
+        XCTAssertEqual(mac.reads, 1, "beta's msg_read stays; alpha's goes")
+        let phone = TimelineBuilder.drawn(TimelineBuilder.build(try all.map(event)))
+        XCTAssertEqual(phone.filter { if case .tool(let t) = $0.content { t.name.hasSuffix("msg_read") } else { false } }.count, 2)
+    }
+
+    /// One read holding alpha's report and beta's ordinary mail keeps its row, beta's words with it.
+    func testAReadHoldingOtherMailStays() throws {
+        let e = try recorded()
+        let both = resultText(try XCTUnwrap(e[21])) + "\n\n" + resultText(try XCTUnwrap(e[29]))
+        XCTAssertEqual(try shown([e[10]!, e[16]!, e[20]!, try result(e[21]!, text: both, seq: 21)]).reads, 1)
+    }
+
+    /// Once alpha's report is delivered, a later ordinary mail from alpha keeps its rows.
+    func testAReportersLaterMailStays() throws {
+        let e = try recorded()
+        let later = resultText(try XCTUnwrap(e[29])).replacingOccurrences(of: Self.beta, with: Self.alpha)
+        let shown = try shown([e[10]!, e[16]!, e[20]!, e[21]!, e[26]!, e[28]!, try result(e[29]!, text: later, seq: 29)])
+        XCTAssertEqual(shown.nudges, 1)
+        XCTAssertEqual(shown.reads, 1)
+    }
+
+    /// Two reports delivered under one wake hide that wake's nudge and read, and a later ordinary wake keeps its rows.
+    func testTwoReportsUnderOneWake() throws {
+        let e = try recorded()
+        var betaReport = try XCTUnwrap(e[10]?.objectValue)
+        var payload = try XCTUnwrap(betaReport["payload"]?.objectValue)
+        payload["from_uid"] = .string(Self.beta); betaReport["payload"] = .object(payload); betaReport["seq"] = .int(11)
+        let both = resultText(try XCTUnwrap(e[21])) + "\n\n" + resultText(try XCTUnwrap(e[29]))
+        let later = resultText(try XCTUnwrap(e[29])).replacingOccurrences(of: Self.beta, with: Self.alpha)
+        let shown = try shown([
+            e[10]!, .object(betaReport), e[16]!, e[20]!, try result(e[21]!, text: both, seq: 21),
+            e[26]!, e[28]!, try result(e[29]!, text: later, seq: 29),
+        ])
+        XCTAssertEqual(shown.nudges, 1, "the later wake's nudge stays")
+        XCTAssertEqual(shown.reads, 1, "the later wake's read stays")
+    }
+
+    /// The iPhone's notice row shows the report's words as its detail.
+    func testTheReportsWordsAreItsDetail() throws {
+        let item = try XCTUnwrap(TimelineBuilder.build([try event(try XCTUnwrap(try json("r3-report")["report_notice"]))]).first)
+        guard case .notice(let notice) = item.content else { return XCTFail("not a notice") }
+        XCTAssertEqual(notice.detail, "Done: the devices pane.")
     }
 }
