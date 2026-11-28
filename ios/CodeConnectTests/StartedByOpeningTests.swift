@@ -43,4 +43,17 @@ final class StartedByOpeningTests: XCTestCase {
         XCTAssertEqual(StartAskWords.briefFrom("Rebuild Settings"), "From “Rebuild Settings”")
         XCTAssertEqual(StartAskWords.startedByHeader("Rebuild Settings"), "Started by “Rebuild Settings”")
     }
+
+    /// A child opened past its first page (its brief not loaded, its started_by loaded): a later message is not the
+    /// brief, so nothing is marked as the main's.
+    func testALaterMessageIsNeverTheBrief() throws {
+        let opening = try events("claude_child_first_events")
+        var later = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(opening[1])).objectValue)
+        later["seq"] = .int(10)
+        later["payload"] = .object(["text": .string("Which pane next?")])
+        let loaded = opening.filter { $0.seq >= 3 }
+            + [try JSONDecoder().decode(Event.self, from: Data(JSONValue.object(later).canonicalJSONString.utf8))]
+        XCTAssertTrue(TimelineBuilder.build(loaded).allSatisfy { $0.briefFrom == nil })
+    }
 }
+
