@@ -527,6 +527,7 @@ pub async fn answer(
                         account.as_ref(),
                         trust,
                         attachments,
+                        None,
                     );
                     daemon.starts.once(&request_id, start).await
                 }
@@ -544,6 +545,7 @@ pub async fn answer(
                         account.as_ref(),
                         trust,
                         attachments,
+                        None,
                     );
                     daemon.starts.once(&request_id, start).await
                 }
@@ -562,6 +564,7 @@ pub async fn answer(
                         account.as_ref(),
                         trust,
                         attachments,
+                        None,
                     );
                     daemon.starts.once(&request_id, start).await
                 }
@@ -813,6 +816,7 @@ async fn codex_start(
     account: Option<&crate::accounts::AccountEnv>,
     trust: Option<Trust>,
     attachments: crate::uploads::Pending<'_>,
+    started: Option<Started<'_>>,
 ) -> StartSessionResult {
     if let Some(answer) = existing_run(&daemon.db, request_id).await {
         return answer;
@@ -892,6 +896,8 @@ async fn codex_start(
             account,
             trust,
             attachments,
+            starts: started.is_none(),
+            settings: started.map(Started::settings).unwrap_or_default(),
         },
     )
     .await
@@ -1019,6 +1025,7 @@ async fn hosted_start(
     account: Option<&crate::accounts::AccountEnv>,
     trust: Option<Trust>,
     attachments: crate::uploads::Pending<'_>,
+    started: Option<Started<'_>>,
 ) -> StartSessionResult {
     if let Some(answer) = existing_run(&daemon.db, request_id).await {
         return answer;
@@ -1139,6 +1146,9 @@ async fn hosted_start(
             environment,
             account,
             attachments,
+            starts: started.is_none(),
+            permission_mode: started.as_ref().and_then(|started| started.mode),
+            effort: started.as_ref().and_then(|started| started.effort),
         },
     )
     .await
@@ -1397,6 +1407,138 @@ fn check_worktree_name(name: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What a run another session started starts with beyond any start ([`crate::starts`]): the mode and effort the
+/// person approved. Such a run starts no sessions itself.
+pub(crate) struct Started<'a> {
+    pub mode: Option<&'a str>,
+    pub effort: Option<&'a str>,
+}
+
+impl Started<'_> {
+    /// As Codex takes them: settings its thread is given before its first message.
+    fn settings(self) -> Vec<crate::claude_host::Setting> {
+        let mut settings = Vec::new();
+        if let Some(mode) = self.mode {
+            settings.push(crate::claude_host::Setting::Mode {
+                mode: mode.to_string(),
+                confirmed: true,
+            });
+        }
+        if let Some(effort) = self.effort {
+            settings.push(crate::claude_host::Setting::Model {
+                model: None,
+                effort: Some(effort.to_string()),
+            });
+        }
+        settings
+    }
+}
+
+/// Start the run another session started ([`crate::starts`]) on `agent` in its worktree `folder`, with its `brief`
+/// as its first message: the start an app's Start makes, on that session's computer, with the approved settings and
+/// the main session's folder answer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn start_started(
+    daemon: &Arc<Daemon>,
+    agent: AgentKind,
+    request_id: &str,
+    folder: &str,
+    brief: &str,
+    model: Option<&str>,
+    trust: Option<Trust>,
+    started: Started<'_>,
+) -> StartSessionResult {
+    let root = protocol::root_dir();
+    let environment = phone_environment();
+    let account = match crate::accounts::AccountEnv::active(&daemon.store, &root, &agent) {
+        Ok(account) => account,
+        Err(err) => {
+            return failed(
+                StartFailure::LaunchFailed,
+                format!("could not read {}'s account: {err:#}", agent.as_str()),
+            )
+        }
+    };
+    let attachments = crate::uploads::Pending::default();
+    match agent {
+        AgentKind::Codex => {
+            codex_start(
+                daemon,
+                crate::state::codex_launcher(),
+                &root,
+                request_id,
+                folder,
+                brief,
+                None,
+                model,
+                &environment,
+                account.as_ref(),
+                trust,
+                attachments,
+                Some(started),
+            )
+            .await
+        }
+        AgentKind::Claude | AgentKind::Antigravity => {
+            hosted_start(
+                agent,
+                daemon,
+                crate::state::codex_launcher(),
+                &root,
+                request_id,
+                folder,
+                brief,
+                None,
+                model,
+                &environment,
+                account.as_ref(),
+                trust,
+                attachments,
+                Some(started),
+            )
+            .await
+        }
+        AgentKind::Unsupported(name) => failed(
+            StartFailure::LaunchFailed,
+            format!("{name} cannot be started"),
+        ),
+    }
+}
+
+/// A worktree for a run another session started: `branch`, new, at the commit `oid`, in the main checkout of the
+/// repository `cwd` is in, as Start's New worktree makes one ([`worktree_folder`]). Its folder, or git's line.
+pub(crate) async fn add_started_worktree(
+    environment: &HashMap<OsString, OsString>,
+    git_bin: Option<&str>,
+    cwd: &str,
+    branch: &str,
+    oid: &str,
+    hooks: bool,
+) -> Result<String, String> {
+    let entries = crate::git::worktrees(cwd, git_bin, GIT_READ_TIMEOUT)
+        .await
+        .ok_or_else(|| format!("{cwd} is not in a git repository"))?;
+    let main = entries
+        .first()
+        .map(|entry| entry.path.clone())
+        .ok_or_else(|| format!("git listed no worktrees for {cwd}"))?;
+    let folder = worktree_folder(&main, branch);
+    add_worktree(
+        environment,
+        cwd,
+        hooks,
+        &[
+            OsStr::new("-b"),
+            OsStr::new(branch),
+            OsStr::new("--"),
+            folder.as_os_str(),
+            OsStr::new(oid),
+        ],
+    )
+    .await?;
+    Ok(folder.display().to_string())
 }
 
 /// `git worktree add <args>` in `path`, through the user's login shell as the
@@ -3136,6 +3278,7 @@ mod tests {
                         None,
                         trust,
                         crate::uploads::Pending::default(),
+                        None,
                     )
                     .await
                 }
@@ -3154,6 +3297,7 @@ mod tests {
                         None,
                         trust,
                         crate::uploads::Pending::default(),
+                        None,
                     )
                     .await
                 }
@@ -3587,6 +3731,7 @@ mod tests {
             None,
             Some(Trust::Trusted),
             crate::uploads::Pending::default(),
+            None,
         )
         .await;
         let run = daemon
@@ -3650,6 +3795,7 @@ mod tests {
                     None,
                     trust,
                     crate::uploads::Pending::default(),
+                    None,
                 )
                 .await;
                 let run = daemon
@@ -3872,6 +4018,7 @@ mod tests {
             None,
             Some(trust),
             crate::uploads::Pending::default(),
+            None,
         )
         .await;
         let StartSessionResult::Started { session_uid, .. } = &started else {
@@ -4081,6 +4228,7 @@ mod tests {
             None,
             Some(Trust::Trusted),
             crate::uploads::Pending::default(),
+            None,
         )
         .await;
         let row = daemon
@@ -4134,6 +4282,7 @@ mod tests {
                 None,
                 trust,
                 crate::uploads::Pending::default(),
+                None,
             )
         };
         let asked = start("req-ask", None).await;
@@ -4195,6 +4344,7 @@ mod tests {
             None,
             Some(Trust::Trusted),
             crate::uploads::Pending::default(),
+            None,
         )
         .await;
         let worktrees = git(&project, &["worktree", "list", "--porcelain"]);
@@ -4248,6 +4398,7 @@ mod tests {
             None,
             Some(Trust::Trusted),
             crate::uploads::Pending::default(),
+            None,
         )
         .await;
         let run = daemon
@@ -4772,6 +4923,7 @@ mod tests {
             None,
             Some(Trust::Trusted),
             crate::uploads::Pending::default(),
+            None,
         )
         .await;
         assert_eq!(

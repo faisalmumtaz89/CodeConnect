@@ -73,12 +73,10 @@ final class StartAskWireTests: XCTestCase {
         XCTAssertEqual(outcome.detail, "hook says no")
     }
 
-    func testAStartedSessionNamesTheSessionThatStartedIt() throws {
+    /// The cache writes the summaries and reads them back at launch: who started a session survives it.
+    func testWhoStartedASessionSurvivesTheCache() throws {
         let summaries = try decoded([SessionSummary].self, "sessions_with_started_by")
-        XCTAssertEqual(summaries.map(\.startedBy), [nil, "01K1B3XQ8ZC0DE5FGH7JKMR3A0"])
-        XCTAssertEqual(summaries[0].sessionUID, "01K1B3XQ8ZC0DE5FGH7JKMR3A0")
-        // As the cache writes it and reads it back at launch.
         let cached = try JSONDecoder().decode([SessionSummary].self, from: JSONEncoder().encode(summaries))
-        XCTAssertEqual(cached.map(\.startedBy), [nil, "01K1B3XQ8ZC0DE5FGH7JKMR3A0"])
+        XCTAssertEqual(cached.map(\.startedBy?.sessionUID), [nil, "01K1B3XQ8ZC0DE5FGH7JKMR3A0"])
     }
 }

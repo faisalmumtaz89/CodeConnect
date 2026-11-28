@@ -684,11 +684,9 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// The repository `cwd` is in (minor 71), kept for the run once read. `nil` outside a repository, before the first
     /// read, and from an older daemon.
     public let repo: RepoFact?
-    /// The session whose ask started this one; `nil` for a session nothing started, and from an older daemon. Kept in
-    /// the daemon's shape, so the cache writes it as it was read.
-    let startedByFact: StartedBy?
-    /// The uid of the session whose ask started this one.
-    public var startedBy: String? { startedByFact?.sessionUID }
+    /// The session that started this one (minor 73), while that session is listed and not archived; its branch is then
+    /// this run's base. `nil` for every other run, and from an older daemon.
+    public let startedBy: StartedBy?
 
     enum CodingKeys: String, CodingKey {
         case sessionUID = "session_uid"
@@ -722,7 +720,7 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         case archived
         case inWorktree = "in_worktree"
         case repo
-        case startedByFact = "started_by"
+        case startedBy = "started_by"
     }
 
     public init(from decoder: Decoder) throws {
@@ -758,20 +756,12 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         title = try c.decodeIfPresent(String.self, forKey: .title)
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         repo = try c.decodeIfPresent(RepoFact.self, forKey: .repo)
-        startedByFact = try c.decodeIfPresent(StartedBy.self, forKey: .startedByFact)
+        startedBy = try c.decodeIfPresent(StartedBy.self, forKey: .startedBy)
     }
 
     /// Whether the Codex vocabulary applies here. The one place the question is
     /// asked, so a future agent cannot accidentally inherit it.
     public var isCodex: Bool { agent == .codex }
-
-    struct StartedBy: Codable, Sendable, Hashable {
-        let sessionUID: String
-
-        enum CodingKeys: String, CodingKey {
-            case sessionUID = "session_uid"
-        }
-    }
 
     /// **The daemon says the next message relaunches this ended run** (decision 210): its agent's
     /// process died without anyone stopping it, so a message brings it back and continues the
@@ -843,6 +833,16 @@ public struct RepoFact: Codable, Sendable, Hashable {
         case name
         case remote
         case mainPath = "main_path"
+    }
+}
+
+/// The session a run was started by (`SessionSummary.startedBy`, minor 73).
+public struct StartedBy: Codable, Sendable, Hashable {
+    /// That session's own `SessionSummary.sessionUID`.
+    public let sessionUID: String
+
+    enum CodingKeys: String, CodingKey {
+        case sessionUID = "session_uid"
     }
 }
 

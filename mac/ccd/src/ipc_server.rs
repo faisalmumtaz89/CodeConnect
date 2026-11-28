@@ -410,6 +410,11 @@ async fn read_loop(
                         continue;
                     }
                 };
+                // A message from the session that started this one asks for an answer in its report.
+                let answers_its_starter = batch
+                    .messages
+                    .iter()
+                    .any(|message| message.answer_to.is_some());
                 let _ = tx
                     .send(DaemonFrame::AgentMessages {
                         offer: offer.clone(),
@@ -429,10 +434,25 @@ async fn read_loop(
                 );
                 if confirmed {
                     daemon.read_offered_mail(&offer).await;
+                    if answers_its_starter {
+                        crate::starts::owe_report(daemon, &from_uid).await;
+                    }
                     let _ = tx.send(DaemonFrame::Ack).await;
                 } else {
                     daemon.release_offered_mail(&offer).await;
                 }
+                return Ok(());
+            }
+            ClientFrame::StartSessions { from_uid, sessions } => {
+                // The ask lasts while this connection does: the call's end closes it.
+                let closed = async {
+                    let _ = read_line_limited(reader, MAX_FRAME_BYTES).await;
+                };
+                let (text, refused) =
+                    crate::starts::start_sessions(daemon, &from_uid, sessions, closed).await;
+                let _ = tx
+                    .send(DaemonFrame::SessionsStarted { text, refused })
+                    .await;
                 return Ok(());
             }
             ClientFrame::MailRead { .. } => {

@@ -1047,7 +1047,17 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     committed and uncommitted, counted as `changed` is, which keeps counting against `HEAD`.
 ///     [`ws::ClientMessage::GetDiff`] with `from_base` answers the diff against that same merge-base. A daemon below
 ///     72 sends no `from_base`, and a client asks for that diff only of one that did.
-pub const PROTOCOL_MINOR: u32 = 72;
+///   * `73` — **The session a session was started by.**
+///
+///     [`event::SessionSummary::started_by`] ([`event::StartedBy`]): the uid of the session that started this one,
+///     while that session is listed and not archived. Meanwhile the run's [`ws::RunGit`] base is that session's
+///     branch, local (`remote` empty, `reference` `refs/heads/<branch>`), never fetched. A Claude Code or Codex run
+///     may ask to start sessions: its `approval_request` card has `tool_name` `sessions_start` and `tool_input`
+///     `{sessions: [`[`ws::StartRow`]`], trail}`, answered with [`ws::AnswerDecision::Start`], `deny` (keep the work in
+///     this session) or `text`; the notices `sessions_started` and `started_by` say what Start did. A started run's turn
+///     reports to its starter: the notice `report`, and a message whose [`ipc::MailEnvelope::answer_to`] names the
+///     starter on the started run's side. A daemon below 73 sends none of these.
+pub const PROTOCOL_MINOR: u32 = 73;
 
 #[cfg(test)]
 mod ledger_tests {

@@ -40,8 +40,11 @@ pub fn request_waiting(frame: &ClientFrame) -> Result<DaemonFrame> {
     request_waiting_at(&protocol::socket_path(), frame)
 }
 
-#[cfg(target_os = "macos")]
-fn request_waiting_at(socket: &std::path::Path, frame: &ClientFrame) -> Result<DaemonFrame> {
+/// The same, to the daemon at `socket`: also `start_sessions`, answered once the person answers its ask.
+pub(crate) fn request_waiting_at(
+    socket: &std::path::Path,
+    frame: &ClientFrame,
+) -> Result<DaemonFrame> {
     let mut link = DaemonLink::connect(socket, TIMEOUT)?;
     link.stream.get_ref().set_read_timeout(None)?;
     link.request(frame)

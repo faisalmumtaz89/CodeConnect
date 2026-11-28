@@ -1039,8 +1039,11 @@ own task then sends the first message on that connection:
   - the same folder list, at the same level;
   - for a folder answered `not_trusted`, every repository-scope skill `skills/list`
     reported, disabled;
-  - CodeConnect's MCP server (`codeconnect mcp`) with the run's uid in its `env`;
+  - CodeConnect's MCP server (`codeconnect mcp`) with the run's uid in its `env`; for a run
+    no other session started, with `--starts`, `tools.sessions_start.approval_mode: "approve"`
+    (Codex then runs it without its own prompt: ccd's ask is the one) and `tool_timeout_sec: 86400`;
 - the thread recorded on the run's row;
+- for a run another session started, its approved mode and effort, by `thread/settings/update`;
 - `turn/start` with the first message under the start's own uuid as its
   `clientUserMessageId`, when the start has one.
 
@@ -1225,7 +1228,8 @@ own folder), its last folder name, and its `origin` on github.com as
 host). It is read with the branch, also when a run starts and when its agent
 moves it to another folder, and kept in the store with the folder it was read
 in, so an ended run keeps it across a restart; a run is listed with it only
-while it is still in that folder. It also answers `get_machine_stats` (the `machine_stats`
+while it is still in that folder. `>= 73` adds `started_by {session_uid}` to a run
+another session started, while that session is listed and not archived. It also answers `get_machine_stats` (the `machine_stats`
 capability, offered to every connection) with one `machine_stats {cpu?,
 memory_used?, memory_total?, disk_used?, disk_total?, captured_at}`, taken when
 asked and never stored: `cpu` is the share of all cores busy over half a
@@ -1384,9 +1388,14 @@ to probe credentials.
   uncommitted, untracked ones included, counted as `changed` is, which still
   counts against `HEAD` (what a commit would take). Absent without a head, a
   base or a merge-base.
+  From `>= 73`, a run with `started_by` has as its `base` the branch of the session that
+  started it, local (`remote` empty, `ref` `refs/heads/<branch>`), and `ahead`,
+  `from_base`, `get_diff`'s `from_base`, `get_conflicts` and Archive all compare with
+  it; it is never fetched.
 * **`get_conflicts{session_id}`** (`>= 66`, `conflicts`, paired devices only) →
   `conflicts{session_id, conflicts?, note?}`: the commit checked out and `run_git`'s
-  `base` (both read first, so a commit made meanwhile is not what is compared), the
+  `base` (both read first, so a commit made meanwhile is not what is compared; a
+  started run's local base is compared as it stands, never fetched), the
   base fetched (`git -c credential.interactive=false fetch --no-tags
   --no-write-fetch-head --recurse-submodules=no -- <remote>
   +refs/heads/<name>:<ref>` through the login shell, with `GIT_ASKPASS` set empty and
@@ -1786,6 +1795,41 @@ shared `/tmp` is not yours to change.
   try again, so the run stays live with no connection: an answer, a Stop and a message are
   refused, and a message wake already on its way stays outstanding, so a new message does not
   wake the run. It has been seen only with Codex's closing delay set to two seconds.
+* **A Claude Code or Codex run no other session started may ask to start sessions** (`>= 73`):
+  its `codeconnect mcp` gets `--starts`, which adds the `sessions_start` tool (`{sessions:
+  [{title, brief}]}`) and opens the server's instructions with when to use it. The call raises
+  an `approval_request` card on the run (`tool_name` `sessions_start`, `tool_input {sessions:
+  [StartRow], trail}`; `trail` is `{commit: {files, branch}}` or `{from: branch}`), each row
+  on the run's own agent, model, effort and mode, its brief ending with ccd's line on where to
+  commit and how it reports, on a branch `<run's branch>-<title's slug>`. `answer` with `start
+  {sessions}` (the card's rows, edited) commits the run's work as the Changes panel's Commit
+  does when the trail says so (a refusal answers `rejected` with git's line, closes the card with that
+  line as its `approval_resolved` detail and tells the call; the agent may ask again),
+  makes each row's branch at that commit in a worktree of its own (`.claude/worktrees/`), copies
+  the files git ignores that the repository's `.worktreeinclude` names, and starts each on its
+  agent in its approved mode and effort, its brief its first message, as a run that cannot
+  start sessions; the run gets `sessions_started {oid, approved_at, session_uids}` and each
+  started run `started_by {main_uid, approved_at}`. `deny` keeps the work in the asking run and
+  `text` answers it with the person's words; both start nothing. `allow` is refused. The card
+  closes when the call or the run's turn ends, and the call is told what became of it.
+* **A started run reports to the session that started it** (`>= 73`): when its turn ends, ccd
+  sends that session a message from it, "“<title>” · <how it ended> · <n> commits on <branch>"
+  (with "; uncommitted changes stay in its worktree" when there are any), then its last reply,
+  the whole at most 8 KB (cut, saying so), and files a `report` notice there `{from_uid,
+  outcome, at, commits, branch, uncommitted}`; the message wakes it as any message does. How it
+  ended is `finished`, `you stopped it`, `failed`, `at its <5-hour, weekly…> limit`, or `you
+  ended it`, a limit's with ", resets <h:mm AM/PM>" when its account's window says when. The reply is
+  the turn's newest agent message with words. Turns report until one finishes; after that only the person's End does, and a turn
+  that read a message from the session that started it, which `msg_read` hands over with
+  "Answer in your last message; it goes back to “<title>”" (the mail switch on). A report never
+  expires. An account switch's end files none, and archiving a live started run files one as the
+  person's End (an accepted miss).
+* **Ending or archiving a session takes the sessions it started with it** (`>= 73`): its
+  `stop_run` also stops the sessions it started that are still running (only the person's End
+  does; Archive's own stop of a session stops that session alone). Its `archive`, once its own
+  checks hold, archives each session it started whose branch its branch has merged, by that
+  session's own Archive, so one that is working or has changes stays; one with commits its
+  branch lacks stays too. A refusal of its own archives none.
 * **On a Codex run started from an app, Codex asks before each `msg_send`** until its
   card is answered "Allow for this session"; `msg_sessions` and `msg_read`, marked as
   only reading, run without a card (codex 0.170.0).

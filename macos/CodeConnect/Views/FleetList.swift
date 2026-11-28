@@ -495,7 +495,7 @@ struct FleetList: View {
 
     /// Where the row at `at` begins its unit: at its main's row, for a session its main started; at itself otherwise.
     private func start(of at: Int, in project: ProjectList.Project) -> Int {
-        project.rows[at].summary.startedBy.flatMap { main in project.rows[..<at].firstIndex { $0.id == main } } ?? at
+        project.rows[at].summary.startedBy.flatMap { main in project.rows[..<at].firstIndex { $0.id == main.sessionUID } } ?? at
     }
 
     /// One run's row: a click opens it (or, while choosing, chooses it), its "…" on hover or a right-click holds what
@@ -1311,10 +1311,10 @@ private struct FleetLine: View {
 
         /// Nil for a row no session above it started.
         init?(_ row: FleetRow, in rows: [FleetRow]) {
-            guard let main = row.summary.startedBy, let at = rows.firstIndex(where: { $0.id == row.id }),
+            guard let main = row.summary.startedBy?.sessionUID, let at = rows.firstIndex(where: { $0.id == row.id }),
                 rows[..<at].contains(where: { $0.id == main })
             else { return nil }
-            self = at + 1 < rows.count && rows[at + 1].summary.startedBy == main ? .middle : .last
+            self = at + 1 < rows.count && rows[at + 1].summary.startedBy?.sessionUID == main ? .middle : .last
         }
     }
 

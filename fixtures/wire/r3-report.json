@@ -1,0 +1,38 @@
+{
+  "message_from_starter_as_read": {
+    "agent": "Claude",
+    "answer_to": "01K1B3XQ8ZC0DE5FGH7JKMR3B0",
+    "context_id": "01K1B3XQ8ZC0DE5FGH7JKMR3M0",
+    "from": "01K1B3XQ8ZC0DE5FGH7JKMR3B0@this.computer",
+    "label": "01K1B3XQ8ZC0DE5FGH7JKMR3B0@this.computer",
+    "message_id": "01K1B3XQ8ZC0DE5FGH7JKMR3M0",
+    "project": "app",
+    "text": "Which pane next?"
+  },
+  "report_as_read": {
+    "agent": "Claude",
+    "context_id": "01K1B3XQ8ZC0DE5FGH7JKMR3M0",
+    "from": "01K1B3XQ8ZC0DE5FGH7JKMR3B1@this.computer",
+    "label": "cc-1@this.computer",
+    "message_id": "01K1B3XQ8ZC0DE5FGH7JKMR3M0",
+    "project": "devices",
+    "text": "“Devices pane” · finished · 1 commit on cc/settings-devices; uncommitted changes stay in its worktree\n\nDone: the devices pane."
+  },
+  "report_notice": {
+    "kind": "notification",
+    "payload": {
+      "at": "2026-11-28T12:00:00.000Z",
+      "branch": "cc/settings-devices",
+      "commits": 1,
+      "from_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3B1",
+      "notification_type": "report",
+      "outcome": "finished",
+      "uncommitted": true
+    },
+    "seq": 1,
+    "session_id": "01K1B3XQ8ZC0DE5FGH7JKMR3B0",
+    "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3B0",
+    "source": "daemon",
+    "ts": "2026-11-28T12:00:00.000Z"
+  }
+}

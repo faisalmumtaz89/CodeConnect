@@ -538,6 +538,17 @@ impl Facts {
         false
     }
 
+    /// `key`'s usage windows, as last held; none when nothing is held for it.
+    pub(crate) fn windows(&self, key: &str) -> Vec<protocol::ws::UsageWindow> {
+        self.known
+            .lock()
+            .unwrap()
+            .get(key)
+            .and_then(|(facts, _)| facts.as_ref())
+            .map(|facts| facts.windows.clone())
+            .unwrap_or_default()
+    }
+
     /// What is held for `key` is as old as [`FACTS_FRESH`], so the next refresh reads it again.
     pub(crate) fn age(&self, key: &str) {
         if let Some((_, at)) = self.known.lock().unwrap().get_mut(key) {

@@ -158,7 +158,7 @@ public struct ProjectList: Sendable, Equatable {
             var units: [(main: String, best: FleetRow, rows: [FleetRow])] = []
             var unitOf: [String: Int] = [:]
             for row in kept.sorted(by: Self.before) {
-                let main = row.summary.startedBy.flatMap { project[$0] == key ? $0 : nil } ?? row.id
+                let main = row.summary.startedBy.flatMap { project[$0.sessionUID] == key ? $0.sessionUID : nil } ?? row.id
                 if let at = unitOf[main] {
                     units[at].rows.append(row)
                 } else {

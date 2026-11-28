@@ -12,9 +12,9 @@
 // person, given to the query in the order ccd sent it, with its outcome `done` once the SDK has taken it; one the run
 // cannot take (before the start, or once its input has ended) is `refused`. A `wake` is ccd's line waking the agent
 // for its mail, queued and answered as a `say` is, marked as a background notification rather than the person's
-// words (start.ts `userMessage`). claude's permission requests are held for
-// ccd's `answer` (permissions.ts), each answer told back once the SDK has written it into claude's input; the state
-// message lists those still open. `set_model` and `set_mode` change the run's model, effort or permission mode
+// words (start.ts `userMessage`). claude's permission requests, but a session start's, are held for ccd's `answer`
+// (permissions.ts), each answer told back once the SDK has written it into claude's input; the state message lists
+// those still open. `set_model` and `set_mode` change the run's model, effort or permission mode
 // through the SDK's own calls, one line at a time in the order ccd sent them: a model with `setModel`, an effort alone
 // with `applyFlagSettings` (never `setModel`, which with no model resets it), a mode with `setPermissionMode`; each
 // is `done` once claude has taken it, or `refused` with claude's reason. `stop` ends the run (H5): the query is

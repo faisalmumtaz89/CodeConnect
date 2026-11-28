@@ -142,6 +142,15 @@ pub mod notice {
     /// branch deleted; minor 67, [`crate::ws::GitAction::Archive`]). The app draws "Archived · worktree and branch
     /// removed".
     pub const ARCHIVED: &str = "archived";
+    /// The person started sessions this run asked for (`{oid, approved_at, session_uids}`, minor 73): the commit they
+    /// branch from and the sessions started, in the card's order.
+    pub const SESSIONS_STARTED: &str = "sessions_started";
+    /// This run was started by another (`{main_uid, approved_at}`, minor 73): its first user message is that session's
+    /// brief, as the person approved it.
+    pub const STARTED_BY: &str = "started_by";
+    /// A run this one started reported (`{from_uid, outcome, at, commits, branch, uncommitted}`, minor 73): how its turn
+    /// or it ended, its commits on its branch, and whether it left changes uncommitted. Its reply came as mail.
+    pub const REPORT: &str = "report";
 }
 
 /// Item kinds, following the thread -> turn -> item model.
@@ -597,6 +606,18 @@ pub struct SessionSummary {
     /// the first read, and from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<RepoFact>,
+    /// The session that started this one (minor 73), while that session is still listed and not archived. Its
+    /// `RunGit` then compares with that session's branch, local, not with a remote's default branch. Absent for every
+    /// other run, and from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<StartedBy>,
+}
+
+/// The session a run was started by ([`SessionSummary::started_by`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartedBy {
+    /// That session's uid, as its own [`SessionSummary::session_uid`].
+    pub session_uid: String,
 }
 
 /// The repository a run works in ([`SessionSummary::repo`]): what an app groups runs into one project by.
@@ -927,6 +948,7 @@ mod tests {
             archived: false,
             in_worktree: false,
             repo: None,
+            started_by: None,
         };
         let dead = summary("01K1B3XQ8ZC0DE5FGH7JKMNPQR", Lifecycle::Exited);
         let live = summary("01K1B3XZZZC0DE5FGH7JKMNPQR", Lifecycle::Live);
