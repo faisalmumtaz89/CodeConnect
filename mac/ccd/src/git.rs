@@ -83,15 +83,16 @@ fn shim_has_git() -> bool {
 
 /// Collect `git diff HEAD`, or with `from_base` the diff against the merge-base of `HEAD` and
 /// the run's base ([`protocol::ws::RunGit::from_base`]), plus the untracked files, capped at
-/// `max_bytes`.
+/// `max_bytes`. `started` is a started run's base ([`started_base`]), taken in place of the remotes'.
 pub async fn collect(
     cwd: &str,
     configured_bin: Option<&str>,
     from_base: bool,
+    started: Option<&protocol::ws::RunGitBase>,
     max_bytes: usize,
     timeout: Duration,
 ) -> Diff {
-    match collect_inner(cwd, configured_bin, from_base, max_bytes, timeout).await {
+    match collect_inner(cwd, configured_bin, from_base, started, max_bytes, timeout).await {
         Ok(diff) => diff,
         // A diff that cannot be produced is a note, not a protocol error: the
         // phone should say why and carry on, not show a failed request.
@@ -114,6 +115,21 @@ pub async fn branch(cwd: &str, configured_bin: Option<&str>, timeout: Duration) 
     .ok()?;
     let name = out.stdout.trim();
     (out.ok && !name.is_empty()).then(|| name.to_string())
+}
+
+/// The base of a run started by the session working in `main_cwd`: that session's branch, local, with no remote (it
+/// is never fetched). `None` when that session's folder has no branch checked out.
+pub async fn started_base(
+    main_cwd: &str,
+    configured_bin: Option<&str>,
+    timeout: Duration,
+) -> Option<protocol::ws::RunGitBase> {
+    let name = branch(main_cwd, configured_bin, timeout).await?;
+    Some(protocol::ws::RunGitBase {
+        reference: format!("refs/heads/{name}"),
+        name,
+        remote: String::new(),
+    })
 }
 
 /// The top folder of the work tree `cwd` is in, as git names it; `None` outside a
@@ -249,15 +265,17 @@ const RUN_GIT_DEADLINE: Duration = Duration::from_secs(20);
 /// [`RUN_GIT_DEADLINE`], with the diff's switches: no fsmonitor, external diff or textconv
 /// program runs. A filter the repository's attributes name (Git LFS) still runs, and the
 /// diff listing may refresh the index, as any `git status` or `git diff` does. `changed`
-/// counts every file listed, before the row and frame limits of a `diff` reply.
+/// counts every file listed, before the row and frame limits of a `diff` reply. `started` is a
+/// started run's base ([`started_base`]), taken in place of the remotes'.
 pub async fn run_git(
     cwd: &str,
     configured_bin: Option<&str>,
+    started: Option<&protocol::ws::RunGitBase>,
     timeout: Duration,
 ) -> Result<protocol::ws::RunGit, String> {
     tokio::time::timeout(
         RUN_GIT_DEADLINE,
-        run_git_inner(cwd, configured_bin, timeout),
+        run_git_inner(cwd, configured_bin, started, timeout),
     )
     .await
     .unwrap_or_else(|_| {
@@ -271,6 +289,7 @@ pub async fn run_git(
 async fn run_git_inner(
     cwd: &str,
     configured_bin: Option<&str>,
+    started: Option<&protocol::ws::RunGitBase>,
     timeout: Duration,
 ) -> Result<protocol::ws::RunGit, String> {
     if cwd.is_empty() || !Path::new(cwd).is_dir() {
@@ -311,6 +330,7 @@ async fn run_git_inner(
         timeout,
     )
     .await;
+    let base = started.cloned().or(base);
     // Counted from the commit status read, so a commit made during the read cannot make
     // `ahead` disagree with `head_oid`.
     let ahead = match (&head.oid, &base) {
@@ -500,10 +520,12 @@ pub struct ConflictEnds {
 }
 
 /// [`ConflictEnds`] at `cwd`, read before anything is fetched so a commit made meanwhile is not
-/// what is compared. `Err` is the note saying why there are none.
+/// what is compared. `Err` is the note saying why there are none. `started` is a started run's
+/// base ([`started_base`]), taken in place of the remotes'.
 pub async fn conflict_ends(
     cwd: &str,
     configured_bin: Option<&str>,
+    started: Option<&protocol::ws::RunGitBase>,
     timeout: Duration,
 ) -> std::result::Result<ConflictEnds, String> {
     let git = git_bin(configured_bin).ok_or("git is not installed at a known location")?;
@@ -522,11 +544,16 @@ pub async fn conflict_ends(
     let head_oid = commit_oid(&git, cwd, "HEAD", timeout)
         .await
         .ok_or("no commit is checked out")?;
-    let branch = branch(cwd, configured_bin, timeout).await;
-    let base = remotes(&git, cwd, branch.as_deref(), Some(&head_oid), timeout)
-        .await
-        .base
-        .ok_or("no base branch is known: no remote names its default branch")?;
+    let base = match started {
+        Some(started) => started.clone(),
+        None => {
+            let branch = branch(cwd, configured_bin, timeout).await;
+            remotes(&git, cwd, branch.as_deref(), Some(&head_oid), timeout)
+                .await
+                .base
+                .ok_or("no base branch is known: no remote names its default branch")?
+        }
+    };
     Ok(ConflictEnds {
         head_oid,
         base,
@@ -1721,6 +1748,7 @@ async fn collect_inner(
     cwd: &str,
     configured_bin: Option<&str>,
     from_base: bool,
+    started: Option<&protocol::ws::RunGitBase>,
     max_bytes: usize,
     timeout: Duration,
 ) -> Result<Diff> {
@@ -1765,10 +1793,15 @@ async fn collect_inner(
     let mut note = None;
     let mut against = has_head.then(|| "HEAD".to_string());
     if from_base && has_head {
-        let branch = branch(cwd, configured_bin, timeout).await;
-        let base = remotes(&git, cwd, branch.as_deref(), None, timeout)
-            .await
-            .base;
+        let base = match started {
+            Some(started) => Some(started.clone()),
+            None => {
+                let branch = branch(cwd, configured_bin, timeout).await;
+                remotes(&git, cwd, branch.as_deref(), None, timeout)
+                    .await
+                    .base
+            }
+        };
         let merged = match &base {
             Some(base) => merge_base(&git, cwd, "HEAD", &base.reference, timeout).await,
             None => None,
@@ -2243,6 +2276,7 @@ mod tests {
             dir.to_str().unwrap(),
             None,
             false,
+            None,
             max,
             Duration::from_secs(30),
         )
@@ -2265,6 +2299,7 @@ mod tests {
             "/nonexistent/codeconnect/test",
             None,
             false,
+            None,
             1024,
             Duration::from_secs(5),
         )
@@ -2634,7 +2669,7 @@ mod tests {
     }
 
     async fn run_git_of(dir: &Path) -> Result<protocol::ws::RunGit, String> {
-        run_git(dir.to_str().unwrap(), None, Duration::from_secs(30)).await
+        run_git(dir.to_str().unwrap(), None, None, Duration::from_secs(30)).await
     }
 
     /// A repository on `main` with one commit, pushed to a bare `origin` whose `HEAD` is
@@ -2966,6 +3001,7 @@ mod tests {
         let read = run_git(
             dir.to_str().unwrap(),
             Some(racing.to_str().unwrap()),
+            None,
             Duration::from_secs(30),
         )
         .await
@@ -3100,7 +3136,7 @@ mod tests {
         std::fs::write(dir.join("gone.txt"), "x\nmine\n").unwrap();
         git_sync(&dir, &["commit", "-qam", "feat"]);
 
-        let ends = conflict_ends(cwd, None, timeout).await.unwrap();
+        let ends = conflict_ends(cwd, None, None, timeout).await.unwrap();
         assert_eq!(ends.head_oid, head_of(&dir));
         assert_eq!(ends.base.reference, "refs/remotes/origin/main");
         assert!(ends.common_dir.ends_with(".git"), "{}", ends.common_dir);
@@ -3327,7 +3363,9 @@ mod tests {
             ],
         );
         let cwd = dir.to_str().unwrap();
-        let read = run_git(cwd, None, Duration::from_secs(10)).await.unwrap();
+        let read = run_git(cwd, None, None, Duration::from_secs(10))
+            .await
+            .unwrap();
         assert_eq!(read.changed.files, 0, "{:?}", read.changed);
         assert!(matches!(
             commit_in(&dir, "nothing").await,
@@ -3339,7 +3377,7 @@ mod tests {
 
         std::fs::write(dir.join("a.txt"), "2\n").unwrap();
         assert_eq!(
-            run_git(cwd, None, Duration::from_secs(10))
+            run_git(cwd, None, None, Duration::from_secs(10))
                 .await
                 .unwrap()
                 .changed
@@ -3355,7 +3393,7 @@ mod tests {
 
         // The run's diff names its untracked files, not the worktree.
         std::fs::write(dir.join("new.txt"), "n\n").unwrap();
-        let diff = collect(cwd, None, false, 512 * 1024, Duration::from_secs(10)).await;
+        let diff = collect(cwd, None, false, None, 512 * 1024, Duration::from_secs(10)).await;
         assert!(diff.unified.contains("new.txt"), "{}", diff.unified);
         assert!(
             !diff.unified.contains(".claude/worktrees"),
@@ -4302,6 +4340,7 @@ lint-only-in-bashrc
             dir.to_str().unwrap(),
             None,
             true,
+            None,
             512 * 1024,
             Duration::from_secs(30),
         )
@@ -4328,6 +4367,7 @@ lint-only-in-bashrc
             dir.to_str().unwrap(),
             None,
             true,
+            None,
             512 * 1024,
             Duration::from_secs(30),
         )
@@ -4357,6 +4397,7 @@ lint-only-in-bashrc
             alone.to_str().unwrap(),
             None,
             true,
+            None,
             512 * 1024,
             Duration::from_secs(30),
         )

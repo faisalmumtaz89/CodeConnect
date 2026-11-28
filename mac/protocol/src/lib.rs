@@ -1047,7 +1047,12 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     committed and uncommitted, counted as `changed` is, which keeps counting against `HEAD`.
 ///     [`ws::ClientMessage::GetDiff`] with `from_base` answers the diff against that same merge-base. A daemon below
 ///     72 sends no `from_base`, and a client asks for that diff only of one that did.
-pub const PROTOCOL_MINOR: u32 = 72;
+///   * `73` — **The session a session was started by.**
+///
+///     [`event::SessionSummary::started_by`] ([`event::StartedBy`]): the uid of the session that started this one,
+///     while that session is listed and not archived. Meanwhile the run's [`ws::RunGit`] base is that session's
+///     branch, local (`remote` empty, `reference` `refs/heads/<branch>`), never fetched. A daemon below 73 sends none.
+pub const PROTOCOL_MINOR: u32 = 73;
 
 #[cfg(test)]
 mod ledger_tests {

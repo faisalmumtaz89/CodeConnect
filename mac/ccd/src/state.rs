@@ -3749,6 +3749,7 @@ impl Daemon {
         let titles = self.db.run_titles().await?;
         let archived = self.db.archived_runs().await?;
         let repos = self.db.run_repos().await?;
+        let started = self.db.started_sessions().await?;
         // And the request event of every open card, one query per card on the
         // dedup index: the seq its pending ref names, and a Codex card's turn. The
         // cards are snapshotted first, so one raised after the snapshot is listed in
@@ -3893,6 +3894,7 @@ impl Daemon {
             &titles,
             &archived,
             &repos,
+            &started,
         );
         for session in &mut sessions {
             if let (Some(fact), Some(id)) =
@@ -4997,7 +4999,10 @@ impl Daemon {
         titles: &HashMap<String, String>,
         archived: &HashSet<String>,
         repos: &HashMap<String, (String, protocol::event::RepoFact)>,
+        started: &HashMap<String, String>,
     ) -> Vec<SessionSummary> {
+        // A started run names the session that started it while that session is listed and not archived.
+        let listed: HashSet<String> = rows.iter().map(|row| row.session_uid.clone()).collect();
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             // A hosted run's link is its connection to its agent host or app-server,
@@ -5116,6 +5121,12 @@ impl Daemon {
                 limit: None,
                 archived: archived.contains(&row.session_uid),
                 repo,
+                started_by: started
+                    .get(&row.session_uid)
+                    .filter(|main| listed.contains(*main) && !archived.contains(*main))
+                    .map(|main| protocol::event::StartedBy {
+                        session_uid: main.clone(),
+                    }),
             });
         }
         out
@@ -5248,6 +5259,28 @@ impl Daemon {
 
     // ------------------------------------------------------------ diff
 
+    /// The base the run `row` compares with while the session that started it is listed and not archived: that
+    /// session's branch, local ([`crate::git::started_base`]). `None` for every other run, which compares with its
+    /// remotes' default branch.
+    async fn started_base(&self, row: &SessionRow) -> Option<protocol::ws::RunGitBase> {
+        let main_uid = self
+            .db
+            .started_sessions()
+            .await
+            .ok()?
+            .remove(&row.session_uid)?;
+        if self.db.archived_runs().await.ok()?.contains(&main_uid) {
+            return None;
+        }
+        let main = self.db.get_session(main_uid).await.ok()??;
+        crate::git::started_base(
+            &main.cwd,
+            self.config.git_bin.as_deref(),
+            Duration::from_millis(self.config.diff_timeout_ms),
+        )
+        .await
+    }
+
     /// `git diff HEAD` for a session's working directory, or against its base's merge-base
     /// ([`crate::git::collect`]).
     ///
@@ -5256,12 +5289,14 @@ impl Daemon {
     /// filesystem.
     pub async fn diff(&self, session_ref: &str, from_base: bool) -> Result<crate::git::Diff> {
         let row = self.resolve(session_ref).await?;
+        let started = self.started_base(&row).await;
         let gate = self.git_gate(&row.cwd).await;
         let _one_at_a_time = gate.lock().await;
         Ok(crate::git::collect(
             &row.cwd,
             self.config.git_bin.as_deref(),
             from_base,
+            started.as_ref(),
             self.config.diff_max_bytes,
             Duration::from_millis(self.config.diff_timeout_ms),
         )
@@ -5279,10 +5314,12 @@ impl Daemon {
         let row = self.resolve(session_ref).await?;
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let git_bin = self.config.git_bin.as_deref();
-        let ends = match crate::git::conflict_ends(&row.cwd, git_bin, timeout).await {
-            Ok(ends) => ends,
-            Err(note) => return Ok((None, Some(note))),
-        };
+        let started = self.started_base(&row).await;
+        let ends =
+            match crate::git::conflict_ends(&row.cwd, git_bin, started.as_ref(), timeout).await {
+                Ok(ends) => ends,
+                Err(note) => return Ok((None, Some(note))),
+            };
         let (base_oid, fetched_at, note) = self.fetched_base(&row.cwd, &ends).await;
         let Some(base_oid) = base_oid else {
             return Ok((None, note));
@@ -5317,6 +5354,11 @@ impl Daemon {
     ) -> (Option<String>, Option<String>, Option<String>) {
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let git_bin = self.config.git_bin.as_deref();
+        // A started run's base is a local branch: compared as it stands, with nothing to fetch.
+        if ends.base.remote.is_empty() {
+            let oid = crate::git::ref_oid(cwd, git_bin, &ends.base.reference, timeout).await;
+            return (oid, None, None);
+        }
         let key = (
             ends.common_dir.clone(),
             ends.base.remote.clone(),
@@ -5400,10 +5442,11 @@ impl Daemon {
         let row = self.resolve(session_ref).await?;
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let git_bin = self.config.git_bin.as_deref();
+        let started = self.started_base(&row).await;
         let (read, urls) = {
             let gate = self.git_gate(&row.cwd).await;
             let _one_at_a_time = gate.lock().await;
-            let read = crate::git::run_git(&row.cwd, git_bin, timeout).await;
+            let read = crate::git::run_git(&row.cwd, git_bin, started.as_ref(), timeout).await;
             let urls = match &read {
                 Ok(git) => match &git.branch {
                     Some(branch) => {
@@ -5847,7 +5890,8 @@ impl Daemon {
         if let Err(refused) = still(self).await {
             return refused;
         }
-        let ends = match crate::git::conflict_ends(&top, git_bin, timeout).await {
+        let started = self.started_base(row).await;
+        let ends = match crate::git::conflict_ends(&top, git_bin, started.as_ref(), timeout).await {
             Ok(ends) => ends,
             Err(_) => return ActionOutcome::Refused(code::BASE_UNKNOWN, None),
         };
@@ -5997,7 +6041,8 @@ impl Daemon {
         use protocol::ws::{git_refusal as code, PrState};
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let gh_bin = self.config.gh_bin.as_deref();
-        let git = match crate::git::run_git(&row.cwd, self.config.git_bin.as_deref(), timeout).await
+        let git = match crate::git::run_git(&row.cwd, self.config.git_bin.as_deref(), None, timeout)
+            .await
         {
             Ok(git) => git,
             Err(note) => return ActionOutcome::Refused(code::NOT_A_REPOSITORY, Some(note)),
@@ -6101,7 +6146,7 @@ impl Daemon {
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let git_bin = self.config.git_bin.as_deref();
         let gh_bin = self.config.gh_bin.as_deref();
-        let git = match crate::git::run_git(&row.cwd, git_bin, timeout).await {
+        let git = match crate::git::run_git(&row.cwd, git_bin, None, timeout).await {
             Ok(git) => git,
             Err(note) => return ActionOutcome::Refused(code::NOT_A_REPOSITORY, Some(note)),
         };
@@ -9864,6 +9909,163 @@ mod tests {
             .iter()
             .filter(|event| event.payload["notification_type"] == protocol::event::notice::ARCHIVED)
             .count()
+    }
+
+    /// **A started run compares with the branch of the session that started it, local, while that session is listed
+    /// and not archived** (Release 3): the listing names that session; its Changes read, diff and conflicts take that
+    /// branch as their base, never fetched, so a commit the main session made before
+    /// the start (and origin's default branch has not got) is not the started run's; Archive takes it once the main
+    /// session's branch has it. Once the main session is archived, the run is any other run again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_started_run_compares_with_its_main_sessions_branch() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, started_uid) = ("01K1B3XQ8ZC0DE5FGH7JKMNA80", "01K1B3XQ8ZC0DE5FGH7JKMNA81");
+        let main = std::env::temp_dir().join(format!(
+            "ccd-started-{}-{}",
+            std::process::id(),
+            protocol::time::now_unix_ms()
+        ));
+        std::fs::create_dir_all(&main).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@example.com"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+            // A remote nothing can be fetched from: a fetch of the base would fail and say so.
+            &[
+                "remote",
+                "add",
+                "origin",
+                "file:///nonexistent/ccd-started/origin.git",
+            ],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+            &["checkout", "-q", "-b", "cc/settings"],
+        ] {
+            git_in(&main, args);
+        }
+        // The main session's own work, committed before the start; origin's main has not got it.
+        std::fs::write(main.join("main-only.txt"), "main\n").unwrap();
+        git_in(&main, &["add", "main-only.txt"]);
+        git_in(&main, &["commit", "-q", "-m", "main's work"]);
+        git_in(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "cc/settings-devices",
+                ".claude/worktrees/devices",
+            ],
+        );
+        let main = main.canonicalize().unwrap();
+        let started = main.join(".claude/worktrees/devices");
+        std::fs::write(started.join("devices.txt"), "devices\n").unwrap();
+        git_in(&started, &["add", "devices.txt"]);
+        git_in(&started, &["commit", "-q", "-m", "devices"]);
+        let head = git_in(&started, &["rev-parse", "HEAD"]).trim().to_string();
+        let agent = protocol::agent::AgentKind::Claude;
+        seed_run_in(&daemon, main_uid, &main, agent.clone(), Lifecycle::Live);
+        seed_run_in(&daemon, started_uid, &started, agent, Lifecycle::Exited);
+        daemon
+            .store
+            .keep_started_session(started_uid, main_uid, "cc/settings-devices")
+            .unwrap();
+
+        assert_eq!(
+            summary_of(&daemon, started_uid).await.started_by,
+            Some(protocol::event::StartedBy {
+                session_uid: main_uid.into()
+            })
+        );
+        assert_eq!(summary_of(&daemon, main_uid).await.started_by, None);
+
+        let git = daemon.run_git(started_uid).await.unwrap().unwrap();
+        assert_eq!(
+            git.base,
+            Some(protocol::ws::RunGitBase {
+                name: "cc/settings".into(),
+                remote: String::new(),
+                reference: "refs/heads/cc/settings".into(),
+            })
+        );
+        assert_eq!(
+            git.ahead,
+            Some(1),
+            "devices only, not the main session's work"
+        );
+        assert_eq!(
+            git.from_base.as_ref().map(|from| from.changed.files),
+            Some(1),
+            "devices.txt only, not main-only.txt"
+        );
+        let diff = daemon.diff(started_uid, true).await.unwrap();
+        assert_eq!(
+            diff.files
+                .unwrap()
+                .iter()
+                .map(|file| file.path.clone())
+                .collect::<Vec<_>>(),
+            ["devices.txt"]
+        );
+        let (conflicts, note) = daemon.conflicts(started_uid).await.unwrap();
+        assert_eq!(
+            note, None,
+            "nothing was fetched, so no failed fetch is told"
+        );
+        let conflicts = conflicts.expect("compared with the local branch");
+        assert_eq!(
+            (conflicts.clean, conflicts.fetched_at),
+            (true, None),
+            "clean, and never fetched"
+        );
+
+        assert!(matches!(
+            daemon
+                .git_action(started_uid, "s-1", &archive("cc/settings-devices", &head))
+                .await,
+            protocol::ws::GitActionResult::Refused { ref code, .. }
+                if code == protocol::ws::git_refusal::BRANCH_HAS_COMMITS
+        ));
+        // The main session merges the branch.
+        git_in(&main, &["merge", "-q", "--ff-only", "cc/settings-devices"]);
+        assert_eq!(
+            daemon.run_git(started_uid).await.unwrap().unwrap().ahead,
+            Some(0)
+        );
+        assert_eq!(
+            daemon
+                .git_action(started_uid, "s-2", &archive("cc/settings-devices", &head))
+                .await,
+            protocol::ws::GitActionResult::Done {
+                sha: None,
+                pr: None
+            }
+        );
+
+        // The main session archived: the run is any other run again.
+        daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(main_uid, main_uid),
+                    EventKind::Notification,
+                    json!({"notification_type": protocol::event::notice::ARCHIVED}),
+                    Source::Daemon,
+                )
+                .with_source_event_id("archived-main".to_string()),
+            )
+            .await
+            .unwrap()
+            .expect("a new notice");
+        assert_eq!(summary_of(&daemon, started_uid).await.started_by, None);
+        let _ = std::fs::remove_dir_all(&main);
     }
 
     /// **An ended run is archived when its branch has nothing to keep, and only once**: the

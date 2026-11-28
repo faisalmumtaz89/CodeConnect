@@ -118,6 +118,8 @@ db_ops! {
     fn keep_run_repo(session_uid: String, cwd: String, repo: protocol::event::RepoFact) -> ();
     /// Each run's repository ([`Store::run_repos`]).
     fn run_repos() -> std::collections::HashMap<String, (String, protocol::event::RepoFact)>;
+    /// The session each started run was started by ([`Store::started_sessions`]).
+    fn started_sessions() -> std::collections::HashMap<String, String>;
     fn filed_event(session_uid: String, source: Source, source_event_id: String) -> Option<(u64, Option<String>)>;
     fn session_facts(session_uid: String) -> protocol::facts::SessionFacts;
     /// The settings Codex last named for a Codex run's thread, as filed.

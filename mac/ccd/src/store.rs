@@ -819,6 +819,7 @@ const SESSION_SCOPED_TABLES: &[&str] = &[
     "run_hosts",
     "run_titles",
     "run_repos",
+    "started_sessions",
     "archived_runs",
 ];
 
@@ -1796,6 +1797,34 @@ impl Store {
             params![session_uid, cwd, repo.name, repo.remote, repo.main_path],
         )?;
         Ok(())
+    }
+
+    /// Keep the run `session_uid` as started by the session `main_uid`, on its own branch `branch`.
+    #[cfg(test)]
+    pub fn keep_started_session(
+        &self,
+        session_uid: &str,
+        main_uid: &str,
+        branch: &str,
+    ) -> Result<()> {
+        let conn = self.write();
+        conn.execute(
+            "INSERT INTO started_sessions(session_uid, main_uid, branch) VALUES(?1, ?2, ?3)",
+            params![session_uid, main_uid, branch],
+        )?;
+        Ok(())
+    }
+
+    /// The session each started run was started by ([`Store::keep_started_session`]), by the run's uid.
+    pub fn started_sessions(&self) -> Result<std::collections::HashMap<String, String>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached("SELECT session_uid, main_uid FROM started_sessions")?;
+        let started = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(started)
     }
 
     /// Each run's repository ([`Store::keep_run_repo`]), by its uid, with the folder it was read in.
@@ -6841,6 +6870,14 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             name        TEXT NOT NULL,
             remote      TEXT,
             main_path   TEXT NOT NULL
+        );
+
+        -- A run started by another session (`SessionSummary::started_by`), with the branch it was started on: written
+        -- with its session row, and removed with it.
+        CREATE TABLE IF NOT EXISTS started_sessions(
+            session_uid TEXT PRIMARY KEY,
+            main_uid    TEXT NOT NULL,
+            branch      TEXT NOT NULL
         );
 
         -- A run archived (`notice::ARCHIVED`): kept with that notice, in its transaction, so an archived run is never

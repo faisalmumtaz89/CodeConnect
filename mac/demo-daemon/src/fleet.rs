@@ -686,6 +686,7 @@ impl Run {
             archived: false,
             in_worktree: false,
             repo: None,
+            started_by: None,
         }
     }
 

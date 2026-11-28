@@ -6315,6 +6315,7 @@ mod tests {
             archived: false,
             in_worktree: false,
             repo: None,
+            started_by: None,
         };
         serde_json::json!({
             "hello_ack_capabilities": ack["capabilities"],
@@ -6387,6 +6388,7 @@ mod tests {
                 archived: false,
                 in_worktree: false,
                 repo: None,
+                started_by: None,
             }
         };
         serde_json::json!({

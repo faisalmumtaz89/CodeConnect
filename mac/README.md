@@ -1225,7 +1225,8 @@ own folder), its last folder name, and its `origin` on github.com as
 host). It is read with the branch, also when a run starts and when its agent
 moves it to another folder, and kept in the store with the folder it was read
 in, so an ended run keeps it across a restart; a run is listed with it only
-while it is still in that folder. It also answers `get_machine_stats` (the `machine_stats`
+while it is still in that folder. `>= 73` adds `started_by {session_uid}` to a run
+another session started, while that session is listed and not archived. It also answers `get_machine_stats` (the `machine_stats`
 capability, offered to every connection) with one `machine_stats {cpu?,
 memory_used?, memory_total?, disk_used?, disk_total?, captured_at}`, taken when
 asked and never stored: `cpu` is the share of all cores busy over half a
@@ -1384,6 +1385,10 @@ to probe credentials.
   uncommitted, untracked ones included, counted as `changed` is, which still
   counts against `HEAD` (what a commit would take). Absent without a head, a
   base or a merge-base.
+  From `>= 73`, a run with `started_by` has as its `base` the branch of the session that
+  started it, local (`remote` empty, `ref` `refs/heads/<branch>`), and `ahead`,
+  `from_base`, `get_diff`'s `from_base`, `get_conflicts` and Archive all compare with
+  it; it is never fetched.
 * **`get_conflicts{session_id}`** (`>= 66`, `conflicts`, paired devices only) →
   `conflicts{session_id, conflicts?, note?}`: the commit checked out and `run_git`'s
   `base` (both read first, so a commit made meanwhile is not what is compared), the

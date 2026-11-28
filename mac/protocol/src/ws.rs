@@ -1804,14 +1804,15 @@ pub struct ConflictHunk {
     pub theirs: String,
 }
 
-/// A [`RunGit`]'s base branch.
+/// A [`RunGit`]'s base branch: a remote's default branch, or for a started run (minor 73) the branch of the session
+/// that started it, local.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunGitBase {
-    /// The branch's name on its remote, e.g. `main`.
+    /// The branch's name on its remote, e.g. `main`; a started run's, its starting session's branch.
     pub name: String,
-    /// The remote, e.g. `origin`.
+    /// The remote, e.g. `origin`; empty for a started run's local base.
     pub remote: String,
-    /// Its full local ref, e.g. `refs/remotes/origin/main`.
+    /// Its full local ref, e.g. `refs/remotes/origin/main`, or `refs/heads/<branch>` for a started run.
     #[serde(rename = "ref")]
     pub reference: String,
 }
@@ -3099,7 +3100,7 @@ mod tests {
         );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 72);
+        assert_eq!(crate::PROTOCOL_MINOR, 73);
     }
 
     /// **The tags, pinned on this side too.**
