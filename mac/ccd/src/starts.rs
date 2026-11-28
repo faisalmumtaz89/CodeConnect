@@ -500,6 +500,8 @@ pub(crate) enum Ending {
     Failed,
     /// The person ended the run.
     Ended,
+    /// The run ended any other way: a failure, when no turn of it had finished.
+    Died,
 }
 
 /// [`report`], off the path that filed the turn's end: a run's host or app-server is not held while git is read and
@@ -530,7 +532,9 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await else {
         return;
     };
-    if ending != Ending::Ended && started.finished && !started.owed {
+    if ending != Ending::Ended && started.finished && !started.owed
+        || ending == Ending::Died && started.finished
+    {
         return;
     }
     let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
@@ -557,7 +561,7 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
         },
         (Ending::Finished, None) => "finished".into(),
         (Ending::Stopped, None) => "you stopped it".into(),
-        (Ending::Failed, None) => "failed".into(),
+        (Ending::Failed | Ending::Died, None) => "failed".into(),
     };
     let base = daemon.started_base(&row).await;
     let git = crate::git::run_git(
@@ -633,15 +637,13 @@ pub(crate) async fn report_end(daemon: &Arc<Daemon>, uid: &str) {
     if !end.payload[protocol::event::SWITCHED_TO].is_null() {
         return;
     }
-    if end.payload[protocol::event::ENDED_BY] == protocol::event::ENDED_BY_PERSON {
-        report(daemon, uid, Ending::Ended, None).await;
-        return;
-    }
-    if let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await {
-        if !started.finished {
-            report(daemon, uid, Ending::Failed, None).await;
-        }
-    }
+    // Read back from this end, so a relaunch's turn done meanwhile is not quoted.
+    let ending = if end.payload[protocol::event::ENDED_BY] == protocol::event::ENDED_BY_PERSON {
+        Ending::Ended
+    } else {
+        Ending::Died
+    };
+    report(daemon, uid, ending, Some(end.seq)).await;
 }
 
 /// The started run `uid` read a message from the session that started it: with the computer's mail switch on, its
