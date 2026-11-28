@@ -6,7 +6,7 @@ import Foundation
 /// A project is one repository: the one GitHub remote, on every computer; without one, its main checkout on one
 /// computer. Without the daemon's repository fact (an older ccd, or before it was read) it is the session's folder, or
 /// for a session in a worktree of its own (`<folder>/.claude/worktrees/<name>`) the folder the worktree belongs to.
-/// Its name is that folder's.
+/// Its name is that folder's. A session another started (`started_by`) sits under it, the two placed as one.
 public struct ProjectList: Sendable, Equatable {
     /// Where the open session stood when it was opened: it stays there, and its project too, while it is open,
     /// whatever its state becomes and whatever the list narrows to.
@@ -16,12 +16,15 @@ public struct ProjectList: Sendable, Equatable {
         public let rowIndex: Int
         /// It had ended when it was opened: it keeps its place among the ended sessions shown.
         public let ended: Bool
+        /// The row its unit began at: its main's, for a started session; its own otherwise.
+        public let start: Int
 
-        public init(session: String, projectIndex: Int, rowIndex: Int, ended: Bool = false) {
+        public init(session: String, projectIndex: Int, rowIndex: Int, ended: Bool = false, start: Int? = nil) {
             self.session = session
             self.projectIndex = projectIndex
             self.rowIndex = rowIndex
             self.ended = ended
+            self.start = start ?? rowIndex
         }
     }
 
@@ -47,6 +50,12 @@ public struct ProjectList: Sendable, Equatable {
         /// computer of its latest session, and the project's folder on that computer.
         public let machineID: String?
         public let folder: String
+        /// The mains shown only because Only these or Search keeps a session they started: drawn greyed, counted
+        /// nowhere.
+        public let greyed: Set<String>
+
+        /// The rows the arrows, Return and Select All take: all but a greyed main.
+        public var steps: [FleetRow] { rows.filter { !greyed.contains($0.id) } }
     }
 
     /// What needs the person, on every computer, whatever else the list does: the list's first answer.
@@ -93,6 +102,7 @@ public struct ProjectList: Sendable, Equatable {
             ? rows.filter { (computer == nil || $0.machineID == computer) && $0.title.localizedStandardContains(query) }
             : listed.filter { Self.needsYou($0) || computer == nil || $0.machineID == computer || $0.id == open }
         found = searching ? shown.count : nil
+        let every = Dictionary((searching ? rows : listed).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var place: [String: Int] = [:]
         for (index, key) in deck.enumerated() where place[key] == nil { place[key] = index }
 
@@ -124,6 +134,7 @@ public struct ProjectList: Sendable, Equatable {
             var earlier: Int
             var archivable: [FleetRow]
             var hidden: Bool
+            var greyed: Set<String>
             var quiet: Bool
             /// The most urgent rank among what needs you; within it a card's place in the Deck (cards not yet in it
             /// after those that are), then the oldest activity.
@@ -141,27 +152,61 @@ public struct ProjectList: Sendable, Equatable {
             let kept = all.filter {
                 (only || isHidden && need == 0) ? Self.needsYou($0) || $0.id == open : true
             }
-            let sorted = kept.sorted(by: Self.before)
-            let live = sorted.filter { Self.rank($0) < Self.endedRank }
-            let ended = sorted.filter { Self.rank($0) == Self.endedRank }
+            // A session another started sits under it: the two are one unit, placed by its most urgent member, the
+            // main first and the rest in their own order. Where Only these or Search keeps a started session and not
+            // its main, the main stays above it, greyed.
+            var units: [(main: String, best: FleetRow, rows: [FleetRow])] = []
+            var unitOf: [String: Int] = [:]
+            for row in kept.sorted(by: Self.before) {
+                let main = row.summary.startedBy.flatMap { project[$0] == key ? $0 : nil } ?? row.id
+                if let at = unitOf[main] {
+                    units[at].rows.append(row)
+                } else {
+                    unitOf[main] = units.count
+                    units.append((main, row, [row]))
+                }
+            }
+            var greyed: Set<String> = []
+            for index in units.indices {
+                let unit = units[index]
+                if let at = unit.rows.firstIndex(where: { $0.id == unit.main }) {
+                    units[index].rows.insert(units[index].rows.remove(at: at), at: 0)
+                } else if let main = every[unit.main] {
+                    greyed.insert(unit.main)
+                    units[index].rows.insert(main, at: 0)
+                }
+            }
+            let live = units.filter { Self.rank($0.best) < Self.endedRank }.map(\.rows)
+            let ended = units.filter { Self.rank($0.best) == Self.endedRank }.map(\.rows)
+            let holdsOpen = { (unit: [FleetRow]) in unit.contains { $0.id == open } }
             let reveals = revealed[key] ?? 0
             let reveal = searching ? ended.count : min(ended.count, (live.isEmpty ? 1 + reveals : reveals) * Self.page)
-            var rows = live + ended.prefix(reveal)
-            var earlier = ended.count - reveal
+            var shownUnits = live + ended.prefix(reveal)
+            var earlier = ended.dropFirst(reveal).joined().count
             // A session that ended while it was open stays shown, after what is revealed, and takes no place in a reveal;
             // one opened ended keeps its place, and stays shown should a reveal fold back over it.
-            if let opened = ended.first(where: { $0.id == open }),
-                held?.ended == false || !rows.contains(where: { $0.id == open })
-            {
-                let others = ended.filter { $0.id != open }
+            if let opened = ended.first(where: holdsOpen), held?.ended == false || !shownUnits.contains(where: holdsOpen) {
+                let others = ended.filter { !holdsOpen($0) }
                 let page = min(others.count, reveal)
-                rows = live + others.prefix(page) + [opened]
-                earlier = others.count - page
+                shownUnits = live + others.prefix(page) + [opened]
+                earlier = others.dropFirst(page).joined().count
             }
-            if let held, let at = rows.firstIndex(where: { $0.id == held.session }) {
-                let row = rows.remove(at: at)
-                rows.insert(row, at: min(held.rowIndex, rows.count))
+            // The open session keeps its place: its unit, whole, where it began, and inside it the open session as far
+            // from its main as it was.
+            if let held, let at = shownUnits.firstIndex(where: holdsOpen) {
+                var unit = shownUnits.remove(at: at)
+                var index = 0, start = 0
+                while index < shownUnits.count, start < held.start {
+                    start += shownUnits[index].count
+                    index += 1
+                }
+                if let from = unit.firstIndex(where: { $0.id == held.session }), from > 0, held.rowIndex > held.start {
+                    let row = unit.remove(at: from)
+                    unit.insert(row, at: min(held.rowIndex - held.start, unit.count))
+                }
+                shownUnits.insert(unit, at: index)
             }
+            let rows = Array(shownUnits.joined())
             let waiting = all.filter(Self.needsYou)
             let best = waiting.map(Self.rank).min() ?? Int.max
             let tier = waiting.filter { Self.rank($0) == best }
@@ -174,7 +219,7 @@ public struct ProjectList: Sendable, Equatable {
                 key: key, first: all.first!, start: start, rows: rows, need: need, sessions: whole[key]!.sessions,
                 earlier: earlier,
                 archivable: all.filter { $0.status == .ended && !Self.needsYou($0) && $0.summary.inWorktree && !$0.summary.archived },
-                hidden: isHidden, quiet: rows.isEmpty, urgency: urgency, latest: whole[key]!.latest))
+                hidden: isHidden, greyed: greyed, quiet: rows.isEmpty, urgency: urgency, latest: whole[key]!.latest))
         }
 
         let names = Self.names(built.map { ($0.key, $0.first) })
@@ -191,7 +236,7 @@ public struct ProjectList: Sendable, Equatable {
             Project(
                 id: entry.key, name: names[entry.key]!, needsYou: entry.need, sessions: entry.sessions,
                 rows: entry.rows, earlier: entry.earlier, archivable: entry.archivable, pinned: pins[entry.key] != nil, hidden: entry.hidden,
-                machineID: entry.start.machineID, folder: Self.home(entry.start))
+                machineID: entry.start.machineID, folder: Self.home(entry.start), greyed: entry.greyed)
         }
         if let held, let at = projects.firstIndex(where: { $0.rows.contains { $0.id == held.session } }) {
             let project = projects.remove(at: at)
