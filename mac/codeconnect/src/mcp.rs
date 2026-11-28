@@ -41,16 +41,7 @@ pub fn run(args: &[String]) -> Result<()> {
             continue;
         }
         let mut link = None;
-        let ask = |frame: &ClientFrame| {
-            // Its answer waits on the person, as long as they take: no read timeout.
-            if matches!(frame, ClientFrame::StartSessions { .. }) {
-                return crate::daemon::request_waiting_at(&socket, frame);
-            }
-            let mut daemon = crate::daemon::DaemonLink::connect(&socket, DAEMON_TIMEOUT)?;
-            let reply = daemon.request(frame);
-            link = Some(daemon);
-            reply
-        };
+        let ask = |frame: &ClientFrame| ask_daemon(&socket, frame, &mut link);
         // Read at every call, so a changed answer reaches agents already running.
         let acts = protocol::ipc::mail_acts(socket.parent().unwrap_or(&socket));
         if let Some(Answer { reply, offer }) = answer(&line, &session_uid, acts, starts, ask) {
@@ -65,6 +56,22 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The daemon's answer to `frame`, its link kept in `link` for what is said after on it. A session start's answer
+/// waits on the person, as long as they take: no read timeout.
+fn ask_daemon(
+    socket: &std::path::Path,
+    frame: &ClientFrame,
+    link: &mut Option<crate::daemon::DaemonLink>,
+) -> Result<DaemonFrame> {
+    if matches!(frame, ClientFrame::StartSessions { .. }) {
+        return crate::daemon::request_waiting_at(socket, frame);
+    }
+    let mut daemon = crate::daemon::DaemonLink::connect(socket, DAEMON_TIMEOUT)?;
+    let reply = daemon.request(frame);
+    *link = Some(daemon);
+    reply
 }
 
 /// The session this server speaks for, the daemon's socket, and whether it offers `sessions_start` (`--starts`).
@@ -1067,6 +1074,64 @@ mod tests {
         assert_eq!(
             without["result"]["content"][0]["text"],
             "no such tool: sessions_start"
+        );
+    }
+
+    /// **A session start waits on the person past the daemon's round-trip bound** (Release 3, 49): a daemon that
+    /// answers after DAEMON_TIMEOUT still answers `sessions_start`, while any other request gives up.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_start_outlives_the_daemons_round_trip_bound() {
+        use std::io::{BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        let slow_daemon = |tag: &str, reply: &'static str| {
+            let path = std::env::temp_dir().join(format!(
+                "cc-mcp-{tag}-{}-{}.sock",
+                std::process::id(),
+                protocol::time::now_unix_ms()
+            ));
+            let listener = UnixListener::bind(&path).expect("bind");
+            let daemon = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().expect("accept");
+                let mut out = stream.try_clone().expect("clone");
+                let _ = BufReader::new(stream).read_line(&mut String::new());
+                std::thread::sleep(DAEMON_TIMEOUT + Duration::from_secs(2));
+                let _ = writeln!(out, "{reply}");
+            });
+            (path, daemon)
+        };
+        let (start_path, start_daemon) = slow_daemon(
+            "start",
+            r#"{"type":"sessions_started","text":"Started Devices pane.","refused":false}"#,
+        );
+        let (other_path, other_daemon) = slow_daemon("other", r#"{"type":"agents","agents":[]}"#);
+        let start = std::thread::spawn(move || {
+            let frame = ClientFrame::StartSessions {
+                from_uid: "u".into(),
+                sessions: vec![protocol::ipc::SessionToStart {
+                    title: "Devices pane".into(),
+                    brief: "Build it.".into(),
+                }],
+            };
+            ask_daemon(&start_path, &frame, &mut None).map(|reply| (reply, start_path))
+        });
+        let other = ask_daemon(
+            &other_path,
+            &ClientFrame::ListAgents {
+                from_uid: "u".into(),
+            },
+            &mut None,
+        );
+        assert!(other.is_err(), "an ordinary request gives up: {other:?}");
+        let (reply, start_path) = start.join().unwrap().expect("the start's answer");
+        assert!(
+            matches!(reply, DaemonFrame::SessionsStarted { ref text, .. } if text == "Started Devices pane."),
+            "{reply:?}"
+        );
+        let _ = (start_daemon.join(), other_daemon.join());
+        let _ = (
+            std::fs::remove_file(&start_path),
+            std::fs::remove_file(&other_path),
         );
     }
 
