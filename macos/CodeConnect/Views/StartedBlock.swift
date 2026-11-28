@@ -6,6 +6,8 @@ import SwiftUI
 struct StartedBlock: View {
     /// Their uids, in ccd's order.
     let sessions: [String]
+    /// The latest report from each, by uid: a reported session's row says how its turn ended and what it left.
+    let reports: [String: NoticeItem.Report]
     @Environment(Machines.self) private var machines
     @Environment(\.openSession) private var openSession
 
@@ -29,10 +31,13 @@ struct StartedBlock: View {
 
     private func line(_ row: FleetRow) -> some View {
         HStack(spacing: 10) {
-            StateIcon(status: row.status, limited: row.summary.atLimit)
+            StateIcon(
+                status: row.status, offline: machines.model(for: row.machineID)?.linkHealth.level == .offline,
+                limited: row.summary.atLimit)
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text).lineLimit(1)
-                Text(StartAskWords.doing(row)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineLimit(1)
+                Text(reports[row.summary.sessionUID].map(StartAskWords.left) ?? StartAskWords.doing(row))
+                    .font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 5) {

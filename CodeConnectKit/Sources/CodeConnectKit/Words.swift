@@ -292,11 +292,15 @@ public enum StartAskWords {
         return tool ?? (row.subtitle.isEmpty ? row.status.label : row.subtitle)
     }
     /// A started session's report on its main: who, how its turn ended, and when.
-    public static func report(from title: String?, outcome: String, at: Date) -> String {
-        "From \(title.map { "“\($0)”" } ?? "a started session") · \(outcome) · \(at.formatted(.dateTime.hour().minute()))"
+    public static func report(from title: String?, outcome: String, at: Date?) -> String {
+        "From \(title.map { "“\($0)”" } ?? "a started session") · \(outcome)"
+            + (at.map { " · \($0.formatted(.dateTime.hour().minute()))" } ?? "")
     }
     /// A started session's row once it has reported: how its turn ended and what it left.
-    public static func left(_ report: NoticeItem.Report) -> String { "" }
+    public static func left(_ report: NoticeItem.Report) -> String {
+        "\(report.outcome.prefix(1).uppercased())\(report.outcome.dropFirst()) · \(report.commits) commit\(report.commits == 1 ? "" : "s") on \(report.branch)"
+            + (report.uncommitted ? "; uncommitted changes stay in its worktree" : "")
+    }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
     /// Beside Start until the last session has been on screen.
@@ -360,7 +364,8 @@ public enum ChangesWords {
     /// A commit made from the panel, as the run's conversation shows it (its `committed` notice): how many files and
     /// the commit's short sha.
     public static func committed(files count: Int, sha: String, message: String? = nil) -> String {
-        "You committed \(files(count)) · \(sha.prefix(7))"
+        let subject = message?.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
+        return "You committed \(files(count)) · \(sha.prefix(7))" + (subject.isEmpty ? "" : " \(subject)")
     }
     /// The Changes panel's line under its state while it can commit, or why it cannot yet.
     public static let commitReady = "The session has stopped, so you can commit what it left"

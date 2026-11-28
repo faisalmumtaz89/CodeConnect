@@ -100,6 +100,8 @@ public struct NoticeItem: Sendable, Hashable {
     public var endsCommand = false
     /// The sessions a main's ask started (`sessions_started`), by uid, in ccd's order: the block under its row.
     public var started: [String] = []
+    /// The latest report from each of them on this timeline, by uid: what their block rows say once reported.
+    public var reports: [String: Report] = [:]
     /// A started session's report on its main (`report`): drawn as who, how it ended and when, over its words.
     public var report: Report?
 
@@ -664,6 +666,16 @@ public enum TimelineBuilder {
             if !observations.contains(event.kind) { atSessionTop = false }
         }
 
+        // A started notice's block reads each session's latest report, wherever on the timeline it came.
+        let reports = latestReports(items)
+        if !reports.isEmpty {
+            for index in items.indices {
+                guard case .notice(var notice) = items[index].content, !notice.started.isEmpty else { continue }
+                notice.reports = reports.filter { notice.started.contains($0.key) }
+                let item = items[index]
+                items[index] = TimelineItem(id: item.id, seq: item.seq, date: item.date, content: .notice(notice), notSent: item.notSent)
+            }
+        }
         return items
     }
 
@@ -801,15 +813,23 @@ public enum TimelineBuilder {
             let at = event.payload["at"]?.stringValue.flatMap(ISO8601.parse)
         else { return nil }
         var notice = NoticeItem(
-            kind: .other, symbol: "chat-text", title: StartAskWords.report(from: nil, outcome: outcome, at: at),
+            kind: .other, symbol: "chat-text", title: StartAskWords.report(from: nil, outcome: outcome, at: nil),
             detail: event.payload["text"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }, severity: .info)
         notice.report = NoticeItem.Report(
-            fromUID: uid, outcome: outcome, at: at, text: event.payload["text"]?.stringValue ?? "")
+            fromUID: uid, outcome: outcome, at: at, text: event.payload["text"]?.stringValue ?? "",
+            commits: event.payload["commits"]?.intValue ?? 0, branch: event.payload["branch"]?.stringValue ?? "",
+            uncommitted: event.payload["uncommitted"]?.boolValue ?? false)
         return notice
     }
 
     /// Each started session's latest report, by its uid.
-    public static func latestReports(_ items: [TimelineItem]) -> [String: NoticeItem.Report] { [:] }
+    public static func latestReports(_ items: [TimelineItem]) -> [String: NoticeItem.Report] {
+        var latest: [String: NoticeItem.Report] = [:]
+        for item in items {
+            if case .notice(let notice) = item.content, let report = notice.report { latest[report.fromUID] = report }
+        }
+        return latest
+    }
 
     /// The Mac's rows, its report rows standing for their wakes (`reportWakes`). The iPhone, which draws no report row
     /// of its own, keeps them.
@@ -898,7 +918,8 @@ public enum TimelineBuilder {
             return NoticeItem(
                 kind: .other, symbol: "check-circle",
                 title: ChangesWords.committed(
-                    files: event.payload["files"]?.intValue ?? 0, sha: event.payload["oid"]?.stringValue ?? ""),
+                    files: event.payload["files"]?.intValue ?? 0, sha: event.payload["oid"]?.stringValue ?? "",
+                    message: event.payload["message"]?.stringValue),
                 detail: nil, severity: .info)
         // The computer's note that the run was archived: its worktree and local branch are gone.
         case EngineNotice.archived:
