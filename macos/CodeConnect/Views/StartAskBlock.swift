@@ -163,7 +163,9 @@ struct StartAskBlock: View {
     /// them its brief, whole, exactly as it will be sent.
     private func row(_ index: Int, last: Bool) -> some View {
         let row = ask.rows[index]
-        let chips = session.map { StartAsk.chips(row, session: $0, offered: context.modelChoices) }
+        let chips = session.map {
+            StartAsk.chips(row, session: $0, offered: context.modelChoices, raised: raised.rows[index])
+        }
         let modes = row.agent == session?.agent ? session?.menus?.modes ?? [] : []
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
@@ -265,7 +267,8 @@ struct StartAskBlock: View {
     // MARK: A row's menus
 
     /// `which`'s menu, above its chip with its leading edge on the chip's, clear of it by the panels' one gap, inside
-    /// the block's sides.
+    /// the block's sides: its bottom on the foot of a clear frame from the block's top to there. As tall as its entries,
+    /// up to what fits above the chip in the window; longer, it scrolls.
     private func rowMenu(_ which: Chip, session: SessionSummary, chip: CGRect) -> some View {
         let widest: CGFloat =
             switch which {
@@ -274,40 +277,47 @@ struct StartAskBlock: View {
             }
         let placed = PanelPlace.place(
             widest: widest, leading: chip.minX - frame.minX, box: CGRect(origin: .zero, size: frame.size))
-        return Group {
-            switch which {
-            case .model(let index): modelMenu(index, session: session)
-            case .mode(let index): modeMenu(index, session: session)
+        let room = min(360, chip.minY - Theme.panelGap - PanelPlace.margin)
+        return Color.clear
+            .frame(width: frame.width, height: max(0, chip.minY - frame.minY - Theme.panelGap))
+            .overlay(alignment: .bottomLeading) {
+                Group {
+                    switch which {
+                    case .model(let index): modelMenu(index, session: session, room: room)
+                    case .mode(let index): modeMenu(index, session: session)
+                    }
+                }
+                // Another row's menu is another panel: its rows, and the keys' light, are its own.
+                .id(which)
+                .frame(width: placed.width - 2 * MenuMetrics.inset)
+                .fixedSize(horizontal: false, vertical: true)
+                .menuCard()
+                // The card takes every click inside it: one on a header or a gap does nothing, rather than reaching
+                // the conversation under it.
+                .contentShape(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius))
+                .onTapGesture {}
+                .openPanel()
+                .offset(x: placed.x)
             }
-        }
-        .frame(width: placed.width - 2 * MenuMetrics.inset)
-        .fixedSize(horizontal: false, vertical: true)
-        .menuCard()
-        // The card takes every click inside it: one on a header or a gap does nothing, rather than reaching the
-        // conversation under it.
-        .contentShape(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius))
-        .onTapGesture {}
-        .openPanel()
-        .alignmentGuide(.top) { $0[.bottom] }
-        .offset(x: placed.x, y: chip.minY - frame.minY - Theme.panelGap)
     }
 
     /// The Start pane's models, this session's labelled so, the row's checked; then its model's efforts, as the reply
     /// bar offers them.
-    private func modelMenu(_ index: Int, session: SessionSummary) -> some View {
+    private func modelMenu(_ index: Int, session: SessionSummary, room: CGFloat) -> some View {
         let row = ask.rows[index]
+        let asRaised = raised.rows[index]
         let sections = StartModelSections(
-            context: context, chosen: { StartAsk.chosen($0, row: row, session: session) },
+            context: context, chosen: { StartAsk.chosen($0, row: row, raised: asRaised, session: session) },
             detail: { StartAsk.sessions($0, session: session) ? StartAskWords.thisSessionsModel : $0.detail },
             id: { "\(id).row.\(index).model.\($0.agent.rawValue).\($0.model ?? "default")" }
         ) { choice in
-            ask.rows[index] = StartAsk.choose(choice, row: ask.rows[index], raised: raised.rows[index], session: session)
+            ask.rows[index] = StartAsk.choose(choice, row: ask.rows[index], raised: asRaised, session: session)
             menu = nil
         }
         return PanelScroll {
             VStack(alignment: .leading, spacing: 0) {
                 sections
-                if let efforts = StartAsk.efforts(row, session: session) {
+                if let efforts = StartAsk.efforts(row, raised: asRaised, session: session) {
                     MenuDivider().padding(.vertical, 5)
                     MenuHeader(text: "Effort")
                     SegmentedTrack(
@@ -329,7 +339,7 @@ struct StartAskBlock: View {
                 }
             }
         }
-        .frame(maxHeight: 360)
+        .frame(maxHeight: room)
     }
 
     /// This session's modes, the row's checked; one that asks for confirmation red, as the reply bar draws it, and
