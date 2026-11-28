@@ -3636,7 +3636,7 @@ impl Daemon {
         commit: tokio::sync::OwnedMutexGuard<()>,
     ) {
         crate::starts::close(self, &session.uid, crate::starts::TURN_ENDED).await;
-        crate::starts::report_end(self, &session.uid).await;
+        crate::starts::report_end_later(self, &session.uid);
         // Nobody is left to answer this run's cards, whichever agent asked them.
         // They are read under the gate the end was recorded under, and closed
         // after it is released, so an answer in flight on one finishes first.
@@ -10656,7 +10656,7 @@ mod tests {
         let main = std::env::temp_dir().join(format!(
             "ccd-reports-{}-{}",
             std::process::id(),
-            protocol::time::now_unix_ms()
+            thread_tag()
         ));
         std::fs::create_dir_all(&main).unwrap();
         for args in [
@@ -10718,7 +10718,72 @@ mod tests {
             ))
             .await
             .unwrap();
+        daemon
+            .ingest(said(EventKind::TurnComplete, json!({}), "t-1"))
+            .await
+            .unwrap();
         (main_uid, child, main)
+    }
+
+    /// **A report of a turn stopped at a usage limit says when the limit resets** (Release 3, 51): "at its 5-hour limit,
+    /// resets <h:mm AM/PM>" from its account's 5-hour window; and a turn that wrote nothing reports no older reply.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_at_a_limit_says_when_it_resets() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        let facts: protocol::ws::AccountFacts = serde_json::from_value(json!({
+            "windows": [{"used_percent": 100, "window_minutes": 300, "resets_at": 1_800_000_000}],
+            "read_at": "2026-11-28T12:00:00Z",
+        }))
+        .unwrap();
+        daemon.account_facts.read(
+            &crate::accounts::default_key(&protocol::agent::AgentKind::Claude),
+            Some(facts),
+        );
+        let at = protocol::time::now_rfc3339();
+        daemon
+            .store
+            .set_run_limit(
+                child,
+                Some(&protocol::event::RunLimit {
+                    which: protocol::event::LimitKind::FiveHour,
+                    at,
+                }),
+            )
+            .unwrap();
+        // A second turn that wrote nothing before the limit stopped it.
+        for (kind, id) in [
+            (EventKind::UserMessage, "u-2"),
+            (EventKind::TurnComplete, "t-2"),
+        ] {
+            daemon
+                .ingest(
+                    PendingEvent::new(
+                        &SessionKey::new(child, "cc-1"),
+                        kind,
+                        json!({"text": "again"}),
+                        Source::Daemon,
+                    )
+                    .with_source_event_id(id.to_string()),
+                )
+                .await
+                .unwrap();
+        }
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished).await;
+        let read = daemon
+            .store
+            .offer_mail(main_uid, "o-1", protocol::time::now_unix_ms())
+            .unwrap();
+        let text = &read.messages[0].text;
+        assert!(text.contains(" · at its 5-hour limit, resets "), "{text}");
+        assert!(text.contains("M · 1 commit"), "{text}");
+        assert!(
+            !text.contains("Done: the devices pane."),
+            "an older turn's reply: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&main);
     }
 
     /// **A started run's turn reports to the session that started it** (Release 3, 51): its turn's end files mail
@@ -10819,7 +10884,34 @@ mod tests {
             "after a finished turn, a turn alone reports nothing"
         );
         crate::starts::owe_report(&daemon, child).await;
+        // Its next turn writes, then the person stops it: claude files its interrupt line before the turn's end.
+        for (kind, payload, id) in [
+            (
+                EventKind::AgentMessage,
+                json!({"message": {"content": [{"type": "text", "text": "Half the pane."}]}}),
+                "a-2",
+            ),
+            (
+                EventKind::UserMessage,
+                json!({"text": "[Request interrupted by user]"}),
+                "u-2",
+            ),
+            (EventKind::TurnComplete, json!({}), "t-2"),
+        ] {
+            daemon.ingest(said(kind, payload, id)).await.unwrap();
+        }
         crate::starts::report(&daemon, child, crate::starts::Ending::Stopped).await;
+        let stopped = daemon
+            .store
+            .offer_mail(main_uid, "o-3", protocol::time::now_unix_ms())
+            .unwrap();
+        assert!(
+            stopped
+                .messages
+                .iter()
+                .any(|message| message.text.ends_with("\n\nHalf the pane.")),
+            "the stopped turn's own words: {stopped:?}"
+        );
         assert_eq!(
             reports(&daemon).len(),
             2,

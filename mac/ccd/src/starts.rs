@@ -502,6 +502,19 @@ pub(crate) enum Ending {
     Ended,
 }
 
+/// [`report`], off the path that filed the turn's end: a run's host or app-server is not held while git is read and
+/// the mail is sent.
+pub(crate) fn report_later(daemon: &Arc<Daemon>, uid: &str, ending: Ending) {
+    let (daemon, uid) = (Arc::clone(daemon), uid.to_string());
+    tokio::spawn(async move { report(&daemon, &uid, ending).await });
+}
+
+/// [`report_end`], off the path that filed the run's end.
+pub(crate) fn report_end_later(daemon: &Arc<Daemon>, uid: &str) {
+    let (daemon, uid) = (Arc::clone(daemon), uid.to_string());
+    tokio::spawn(async move { report_end(&daemon, &uid).await });
+}
+
 /// A report's text, whole, is at most this: the mail a session reads.
 const REPORT_BYTES: usize = protocol::ipc::MAIL_TEXT_BYTES;
 
@@ -532,7 +545,10 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending) {
         .map(|(_, limit)| limit.which);
     let outcome = match (ending, limit) {
         (Ending::Ended, _) => "you ended it".to_string(),
-        (_, Some(which)) => format!("at its {} limit", limit_name(which)),
+        (_, Some(which)) => match resets_at(daemon, uid, &row.agent, which).await {
+            Some(at) => format!("at its {} limit, resets {}", limit_name(which), clock(at)),
+            None => format!("at its {} limit", limit_name(which)),
+        },
         (Ending::Finished, None) => "finished".into(),
         (Ending::Stopped, None) => "you stopped it".into(),
         (Ending::Failed, None) => "failed".into(),
@@ -566,6 +582,7 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending) {
             started.main_uid,
             status.reason
         );
+        return;
     }
     notice(
         daemon,
@@ -638,6 +655,56 @@ pub(crate) async fn owe_report(daemon: &Daemon, uid: &str) {
     }
 }
 
+/// When the usage window of the limit `which` that the run `uid` stopped at resets (Unix seconds), as its account's
+/// facts last said; none for a limit with no window, or a window not read.
+async fn resets_at(
+    daemon: &Daemon,
+    uid: &str,
+    agent: &protocol::agent::AgentKind,
+    which: protocol::event::LimitKind,
+) -> Option<i64> {
+    use protocol::event::LimitKind;
+    let minutes = match which {
+        LimitKind::FiveHour => 300,
+        LimitKind::Weekly | LimitKind::WeeklyOpus | LimitKind::WeeklySonnet => 10080,
+        _ => return None,
+    };
+    let account = daemon
+        .db
+        .run_accounts()
+        .await
+        .ok()?
+        .into_iter()
+        .find(|(run, _)| run == uid)
+        .and_then(|(_, account)| account);
+    let key = match account {
+        Some((id, _)) => id,
+        None => crate::accounts::default_key(agent),
+    };
+    daemon
+        .account_facts
+        .windows(&key)
+        .into_iter()
+        .find(|window| window.window_minutes == minutes && window.resets_at > 0)
+        .map(|window| window.resets_at)
+}
+
+/// `at` (Unix seconds) as this computer's clock shows it, "6:00 PM".
+fn clock(at: i64) -> String {
+    let time = at as libc::time_t;
+    // SAFETY: localtime_r reads `time` and writes only into `tm`, which it is given whole.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
+        return String::new();
+    }
+    let hour = match tm.tm_hour % 12 {
+        0 => 12,
+        hour => hour,
+    };
+    let half = if tm.tm_hour < 12 { "AM" } else { "PM" };
+    format!("{hour}:{:02} {half}", tm.tm_min)
+}
+
 /// A usage limit as a report names it.
 fn limit_name(which: protocol::event::LimitKind) -> &'static str {
     use protocol::event::LimitKind;
@@ -679,8 +746,9 @@ fn report_text(header: &str, reply: &str) -> String {
     format!("{}{CUT}", &whole[..end])
 }
 
-/// The last reply of the run `uid`'s latest turn: its newest agent message (a Codex plan included) after its newest
-/// user message; empty when it gave none.
+/// The last reply of the run `uid`'s latest turn: its newest agent message with words (a Codex plan included) since the
+/// turn before it ended; empty when it gave none. A user message inside the turn (claude's own interrupt line) does
+/// not end it.
 async fn last_reply(daemon: &Daemon, uid: &str) -> String {
     let Ok(newest) = daemon.db.max_seq(uid.to_string()).await else {
         return String::new();
@@ -689,15 +757,20 @@ async fn last_reply(daemon: &Daemon, uid: &str) -> String {
         .store
         .events_before(uid, newest + 1, 500)
         .unwrap_or_default();
-    events
+    let mut newest_first = events
         .iter()
         .rev()
-        .take_while(|event| event.kind != EventKind::UserMessage)
-        .find_map(|event| match &event.kind {
+        .skip_while(|event| event.kind != EventKind::TurnComplete);
+    // The turn's own end, then back to the end of the turn before it.
+    newest_first.next();
+    newest_first
+        .take_while(|event| event.kind != EventKind::TurnComplete)
+        .filter_map(|event| match &event.kind {
             EventKind::AgentMessage => Some(reply_text(&event.payload)),
             EventKind::Other(kind) if kind == "codex_plan" => Some(reply_text(&event.payload)),
             _ => None,
         })
+        .find(|text| !text.trim().is_empty())
         .unwrap_or_default()
 }
 

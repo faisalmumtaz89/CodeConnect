@@ -841,11 +841,11 @@ async fn apply_sdk(
         filed(EventKind::TurnComplete) && !stopped,
         filed(EventKind::TurnComplete),
     );
-    // A turn that failed says so on its end ([`protocol::sdk_map`]'s `failed`).
-    let mapped_failed = mapped
-        .events
-        .iter()
-        .any(|event| event.kind == EventKind::TurnComplete && !event.payload["failed"].is_null());
+    // A turn that failed says so on its end ([`protocol::sdk_map`]'s `failed`), or ends in an error with no reason.
+    let mapped_failed = mapped.events.iter().any(|event| {
+        event.kind == EventKind::TurnComplete
+            && (!event.payload["failed"].is_null() || event.payload["is_error"] == true)
+    });
     let events = match daemon
         .ingest_host_message(uid, host, seq, mapped.events, notes)
         .await
@@ -870,7 +870,7 @@ async fn apply_sdk(
         } else {
             crate::starts::Ending::Finished
         };
-        crate::starts::report(daemon, uid, ending).await;
+        crate::starts::report_later(daemon, uid, ending);
     }
     send(write, &ToHost::Ack { seq }).await
 }
@@ -1561,10 +1561,12 @@ async fn apply_acp(
     {
         let ending = if end.payload["stop_reason"] == "cancelled" {
             crate::starts::Ending::Stopped
+        } else if !end.payload["failed"].is_null() {
+            crate::starts::Ending::Failed
         } else {
             crate::starts::Ending::Finished
         };
-        crate::starts::report(daemon, uid, ending).await;
+        crate::starts::report_later(daemon, uid, ending);
     }
     send(write, &ToHost::Ack { seq }).await
 }

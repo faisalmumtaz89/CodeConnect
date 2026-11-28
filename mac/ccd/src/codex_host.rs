@@ -870,15 +870,6 @@ async fn link(
                     _ => {}
                 }
                 settle(&daemon, &session, &mut cards, &frame).await;
-                // A Codex run another session started reports its turn.
-                if frame["method"] == "turn/completed" {
-                    let ending = match frame["params"]["turn"]["status"].as_str() {
-                        Some("interrupted") => crate::starts::Ending::Stopped,
-                        Some("failed") => crate::starts::Ending::Failed,
-                        _ => crate::starts::Ending::Finished,
-                    };
-                    crate::starts::report(&daemon, &uid, ending).await;
-                }
                 let ended = (frame["method"] == "turn/completed")
                     .then(|| frame["params"]["turn"]["id"].as_str().map(str::to_string))
                     .flatten();
@@ -893,6 +884,16 @@ async fn link(
                     event.kind == EventKind::TurnComplete && event.payload["status"] == "completed"
                 }) {
                     daemon.push_turn_complete(&session, end).await;
+                }
+                // A Codex run another session started reports its turn, once its reply, a stopped turn's words
+                // included, is filed.
+                if let Some(end) = filed.iter().find(|event| event.kind == EventKind::TurnComplete) {
+                    let ending = match end.payload["status"].as_str() {
+                        Some("interrupted") => crate::starts::Ending::Stopped,
+                        Some("failed") => crate::starts::Ending::Failed,
+                        _ => crate::starts::Ending::Finished,
+                    };
+                    crate::starts::report_later(&daemon, &uid, ending);
                 }
                 heard(&daemon, &uid, &mut sends, &frame).await;
                 let Some(due) =
