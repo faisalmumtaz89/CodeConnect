@@ -5381,6 +5381,61 @@ impl Daemon {
 
     // ------------------------------------------------------------ diff
 
+    /// Stop the runs the session `session_ref` started that are still running, as its End stops it.
+    pub async fn stop_started(self: &Arc<Self>, session_ref: &str) {
+        let Ok(main) = self.resolve(session_ref).await else {
+            return;
+        };
+        for uid in self
+            .db
+            .started_from(main.session_uid)
+            .await
+            .unwrap_or_default()
+        {
+            if let Ok(Some(row)) = self.db.get_session(uid.clone()).await {
+                if matches!(row.lifecycle, Lifecycle::Starting | Lifecycle::Live) {
+                    let _ = self.stop_run(&uid).await;
+                }
+            }
+        }
+    }
+
+    /// Archive each run `main` started whose branch its own branch has ([`Self::archive`]); a run that is working, has
+    /// changes, or has commits its starter's branch lacks stays as it is.
+    async fn archive_started(self: &Arc<Self>, request_id: &str, main: &SessionRow) {
+        let started = self
+            .db
+            .started_from(main.session_uid.clone())
+            .await
+            .unwrap_or_default();
+        let archived = self.db.archived_runs().await.unwrap_or_default();
+        for uid in started.into_iter().filter(|uid| !archived.contains(uid)) {
+            let Ok(Some(row)) = self.db.get_session(uid.clone()).await else {
+                continue;
+            };
+            let base = self.started_base(&row).await;
+            let timeout = Duration::from_millis(self.config.diff_timeout_ms);
+            let Ok(git) = crate::git::run_git(
+                &row.cwd,
+                self.config.git_bin.as_deref(),
+                base.as_ref(),
+                timeout,
+            )
+            .await
+            else {
+                continue;
+            };
+            let (Some(branch), Some(head_oid), Some(0)) = (git.branch, git.head_oid, git.ahead)
+            else {
+                continue;
+            };
+            let archive = protocol::ws::GitAction::Archive { branch, head_oid };
+            let _ = self
+                .git_action(&uid, &format!("{request_id}:{uid}"), &archive)
+                .await;
+        }
+    }
+
     /// The base the run `row` compares with while the session that started it is listed and not archived: that
     /// session's branch, local ([`crate::git::started_base`]). `None` for every other run, which compares with its
     /// remotes' default branch.
@@ -6065,6 +6120,9 @@ impl Daemon {
                 Err(why) => return unavailable(why),
             }
         }
+        // The sessions this run started go with it when its branch has their work, each by its own Archive, which keeps
+        // one that is working or has changes; the app's card names the ones that stay.
+        Box::pin(self.archive_started(request_id, row)).await;
         if matches!(
             row.lifecycle,
             Lifecycle::Starting | Lifecycle::Live | Lifecycle::Stopping
@@ -11232,6 +11290,179 @@ mod tests {
             wire + "\n",
         )
         .unwrap();
+    }
+
+    /// **Archiving a session archives the sessions it started that its branch has merged, and ends them with it**
+    /// (Release 3, 53): its End stops its started sessions still running; its Archive archives a started session whose
+    /// branch it has merged, by that session's own Archive, and leaves one with commits it has not; its own refusal
+    /// archives none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn archiving_a_session_archives_the_sessions_it_started_and_has_merged() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, merged, unmerged) = (
+            "01K1B3XQ8ZC0DE5FGH7JKMR4A0",
+            "01K1B3XQ8ZC0DE5FGH7JKMR4A1",
+            "01K1B3XQ8ZC0DE5FGH7JKMR4A2",
+        );
+        let repo = std::env::temp_dir().join(format!(
+            "ccd-archive-group-{}-{}",
+            std::process::id(),
+            thread_tag()
+        ));
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@example.com"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "file:///nonexistent/ccd-archive-group/origin.git",
+            ],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "cc/settings",
+                ".claude/worktrees/settings",
+            ],
+        ] {
+            git_in(&repo, args);
+        }
+        let repo = repo.canonicalize().unwrap();
+        let settings = repo.join(".claude/worktrees/settings");
+        let child = |name: &str, commits: usize| {
+            let folder = format!(".claude/worktrees/{name}");
+            git_in(
+                &settings,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    &format!("cc/settings-{name}"),
+                    &repo.join(&folder).to_string_lossy(),
+                ],
+            );
+            let at = repo.join(&folder);
+            for n in 0..commits {
+                std::fs::write(at.join(format!("{name}-{n}.txt")), "work\n").unwrap();
+                git_in(&at, &["add", "-A"]);
+                git_in(&at, &["commit", "-q", "-m", &format!("{name} {n}")]);
+            }
+            at
+        };
+        let (merged_at, unmerged_at) = (child("devices", 1), child("folders", 1));
+        // The main session merged one of them.
+        git_in(
+            &settings,
+            &["merge", "-q", "--ff-only", "cc/settings-devices"],
+        );
+        let agent = protocol::agent::AgentKind::Claude;
+        seed_run_in(
+            &daemon,
+            main_uid,
+            &settings,
+            agent.clone(),
+            Lifecycle::Exited,
+        );
+        seed_run_in(
+            &daemon,
+            merged,
+            &merged_at,
+            agent.clone(),
+            Lifecycle::Exited,
+        );
+        seed_run_in(&daemon, unmerged, &unmerged_at, agent, Lifecycle::Exited);
+        for (uid, branch) in [
+            (merged, "cc/settings-devices"),
+            (unmerged, "cc/settings-folders"),
+        ] {
+            daemon
+                .store
+                .keep_started_session(uid, main_uid, branch, branch)
+                .unwrap();
+        }
+        let head = git_in(&settings, &["rev-parse", "HEAD"]).trim().to_string();
+        // Its own branch is not on origin's main yet: its Archive is refused, and archives none of them.
+        assert!(matches!(
+            daemon
+                .git_action(main_uid, "g-0", &archive("cc/settings", &head))
+                .await,
+            protocol::ws::GitActionResult::Refused { .. }
+        ));
+        assert!(merged_at.exists(), "its own refusal archives none");
+        git_in(
+            &repo,
+            &["update-ref", "refs/remotes/origin/main", "cc/settings"],
+        );
+        assert_eq!(
+            daemon
+                .git_action(main_uid, "g-1", &archive("cc/settings", &head))
+                .await,
+            protocol::ws::GitActionResult::Done {
+                sha: None,
+                pr: None
+            }
+        );
+        assert!(!merged_at.exists(), "the merged one's worktree went");
+        assert!(git_in(&repo, &["branch", "--list", "cc/settings-devices"])
+            .trim()
+            .is_empty());
+        assert_eq!(archived_notices(&daemon, merged), 1);
+        assert!(
+            unmerged_at.exists(),
+            "the one with commits the branch lacks stays"
+        );
+        assert!(!git_in(&repo, &["branch", "--list", "cc/settings-folders"])
+            .trim()
+            .is_empty());
+        assert_eq!(archived_notices(&daemon, unmerged), 0);
+        assert!(!settings.exists(), "and the session itself is archived");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// **A session's End ends the sessions it started that are still running** (Release 3, 53).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sessions_end_ends_the_sessions_it_started() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, ended) = (
+            "01K1B3XQ8ZC0DE5FGH7JKMR4B0",
+            "01K1B3XQ8ZC0DE5FGH7JKMR4B1",
+            "01K1B3XQ8ZC0DE5FGH7JKMR4B2",
+        );
+        let dir = std::env::temp_dir();
+        let agent = protocol::agent::AgentKind::Claude;
+        seed_run_in(&daemon, main_uid, &dir, agent.clone(), Lifecycle::Live);
+        seed_run_in(&daemon, child, &dir, agent.clone(), Lifecycle::Live);
+        seed_run_in(&daemon, ended, &dir, agent, Lifecycle::Exited);
+        for uid in [child, ended] {
+            daemon
+                .store
+                .keep_started_session(uid, main_uid, "cc/x", "X")
+                .unwrap();
+        }
+        daemon.stop_started(main_uid).await;
+        let lifecycle = |uid: &str| daemon.store.get_session(uid).unwrap().unwrap().lifecycle;
+        assert_ne!(
+            lifecycle(child),
+            Lifecycle::Live,
+            "the running one is ended"
+        );
+        assert_eq!(lifecycle(ended), Lifecycle::Exited);
     }
 
     /// **An ended run is archived when its branch has nothing to keep, and only once**: the

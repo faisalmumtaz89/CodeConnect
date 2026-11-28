@@ -1824,6 +1824,12 @@ shared `/tmp` is not yours to change.
   "Answer in your last message; it goes back to “<title>”" (the mail switch on). A report never
   expires. An account switch's end files none, and archiving a live started run files one as the
   person's End (an accepted miss).
+* **Ending or archiving a session takes the sessions it started with it** (`>= 73`): its
+  `stop_run` also stops the sessions it started that are still running (only the person's End
+  does; Archive's own stop of a session stops that session alone). Its `archive`, once its own
+  checks hold, archives each session it started whose branch its branch has merged, by that
+  session's own Archive, so one that is working or has changes stays; one with commits its
+  branch lacks stays too. A refusal of its own archives none.
 * **On a Codex run started from an app, Codex asks before each `msg_send`** until its
   card is answered "Allow for this session"; `msg_sessions` and `msg_read`, marked as
   only reading, run without a card (codex 0.170.0).

@@ -1861,6 +1861,18 @@ impl Store {
         Ok(())
     }
 
+    /// The runs the session `main_uid` started ([`Store::keep_started_session`]), oldest first.
+    pub fn started_from(&self, main_uid: &str) -> Result<Vec<String>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT session_uid FROM started_sessions WHERE main_uid = ?1 ORDER BY rowid",
+        )?;
+        let started = stmt
+            .query_map(params![main_uid], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(started)
+    }
+
     /// The session each started run was started by ([`Store::keep_started_session`]), by the run's uid.
     pub fn started_sessions(&self) -> Result<std::collections::HashMap<String, String>> {
         let conn = self.read();

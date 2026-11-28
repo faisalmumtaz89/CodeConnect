@@ -1372,6 +1372,8 @@ where
             request_id,
         } => {
             let result = daemon.stop_run(&session_id).await;
+            // The person's End of a session ends the sessions it started with it.
+            daemon.stop_started(&session_id).await;
             send(
                 sink,
                 &ServerMessage::StopRunResult {
