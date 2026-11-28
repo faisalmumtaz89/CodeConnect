@@ -284,6 +284,9 @@ public enum StartAskWords {
     public static func started(_ count: Int, sha: String, at: Date) -> String {
         "Started \(count) session\(count == 1 ? "" : "s") from \(sha.prefix(7)) · you approved at \(at.formatted(.dateTime.hour().minute()))"
     }
+    /// A started session's second line in the block: waiting on you (and on what), the tool it is on, else its own
+    /// sentence, else its status.
+    public static func doing(_ row: FleetRow) -> String { "" }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
     /// Beside Start until the last session has been on screen.

@@ -39,4 +39,22 @@ final class StartedNoticeTests: XCTestCase {
             StartAskWords.started(1, sha: "dff7bab49f", at: at),
             "Started 1 session from dff7bab · you approved at \(at.formatted(.dateTime.hour().minute()))")
     }
+
+    /// What a started session's row in the block says it is doing: waiting on you, the tool it is on, else its own
+    /// sentence, else its status.
+    func testABlockRowSaysWhatItIsDoing() throws {
+        let json = #"{"session_uid":"c","session_id":"c","cwd":"/w","lifecycle":"live","link":"attached","last_seq":1,"created_at":"2026-11-28T12:00:00.000Z","updated_at":"2026-11-28T12:00:00.000Z"}"#
+        let summary = try JSONDecoder().decode(SessionSummary.self, from: Data(json.utf8))
+        func row(_ status: FleetStatus, _ subtitle: String, _ activity: FleetActivity?) -> FleetRow {
+            FleetRow(
+                summary: summary, status: status, subtitle: subtitle, activity: activity,
+                label: RunLabel(project: "w", qualifier: nil), capability: .control, blockedCount: 1, lastActivityAt: nil,
+                cachedAt: nil, machineID: nil, machineName: nil)
+        }
+        XCTAssertEqual(StartAskWords.doing(row(.blocked, "", FleetActivity(tool: "Bash", argument: "xcodebuild"))), "Waiting for you · Bash xcodebuild")
+        XCTAssertEqual(StartAskWords.doing(row(.running, "", FleetActivity(tool: "Edit", argument: "DevicesPane.swift"))), "Edit DevicesPane.swift")
+        XCTAssertEqual(StartAskWords.doing(row(.running, "Reading the panes", nil)), "Reading the panes")
+        XCTAssertEqual(StartAskWords.doing(row(.done, "", nil)), "Done")
+    }
 }
+
