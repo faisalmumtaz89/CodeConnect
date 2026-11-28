@@ -73,10 +73,12 @@ struct ReportLine: View {
                     .foregroundStyle(Theme.text)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                    // The prompt's own frame, on the board's fainter fill: words handed to this session, not typed.
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
             }
         }
         .accessibilityElement(children: .combine)
