@@ -80,7 +80,7 @@ public struct StartAsk: Sendable, Hashable {
         // As the reply bar names it: none on a model that offers none, "Default" on one where none is chosen.
         let effort = entry.map { entry in
             entry.efforts.isEmpty
-                ? nil : RunSettings.effortInForce(on: entry, fact: row.effort ?? session.effort?.value)
+                ? nil : RunSettings.effortInForce(on: entry, fact: startEffort(of: row, raised: raised, session: session))
                     .map(EffortConfirmation.label(for:)) ?? "Default"
         } ?? row.effort.map(EffortConfirmation.label(for:))
         let mode = row.mode ?? session.permissionMode?.value
@@ -122,6 +122,13 @@ public struct StartAsk: Sendable, Hashable {
         row.model ?? (row.agent == session.agent && raised?.model == nil ? ownModel(session) : nil)
     }
 
+    /// The effort a row starts at, as far as the app knows it: the one it names; naming none, its model's default, which
+    /// is this session's own only on a row the ask raised naming none (ccd names the session's effort whenever it knows
+    /// it).
+    static func startEffort(of row: Row, raised: Row?, session: SessionSummary) -> String? {
+        row.effort ?? (raised?.effort == nil ? session.effort?.value : nil)
+    }
+
     /// Whether `choice` is the row's model in its menu: the row's agent and model.
     public static func chosen(_ choice: StartModelChoice, row: Row, raised: Row? = nil, session: SessionSummary) -> Bool {
         AgentKind(choice.agent) == row.agent
@@ -146,7 +153,7 @@ public struct StartAsk: Sendable, Hashable {
 
     /// The row once `choice` is chosen from its model menu. A model of another agent than this session's starts that
     /// agent in its plain mode at its default effort; back on this session's agent, the row's mode and effort are as
-    /// the ask raised them. An effort the chosen model doesn't offer is let go, as ccd would send it to the agent.
+    /// the ask raised them. An effort the chosen model isn't known to offer is let go, as ccd would send it to the agent.
     public static func choose(_ choice: StartModelChoice, row: Row, raised: Row, session: SessionSummary) -> Row {
         var picked = row
         let agent = AgentKind(choice.agent)
@@ -161,9 +168,9 @@ public struct StartAsk: Sendable, Hashable {
                 picked.effort = nil
             }
         }
-        if let effort = picked.effort,
-            let entry = menuEntry(model(of: picked, raised: raised, session: session), menus: session.menus),
-            agent == session.agent, !entry.efforts.contains(effort)
+        if let effort = picked.effort, agent == session.agent,
+            menuEntry(model(of: picked, raised: raised, session: session), menus: session.menus)?.efforts
+                .contains(effort) != true
         {
             picked.effort = nil
         }
@@ -182,7 +189,7 @@ public struct StartAsk: Sendable, Hashable {
         let choice = { EffortChoice(value: $0, label: EffortConfirmation.label(for: $0)) }
         return (
             entry.efforts.map(choice),
-            RunSettings.effortInForce(on: entry, fact: row.effort ?? session.effort?.value).map(choice)
+            RunSettings.effortInForce(on: entry, fact: startEffort(of: row, raised: raised, session: session)).map(choice)
         )
     }
 
