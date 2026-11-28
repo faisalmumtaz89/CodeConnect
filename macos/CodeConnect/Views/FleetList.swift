@@ -1364,11 +1364,15 @@ private struct FleetLine: View {
         .frame(height: 30)
         .overlay(alignment: .topLeading) {
             if let guide {
-                // The guide line at 17 pt, on from the row above and on to the next, or ending in the tick to this
-                // row's mark.
-                let line = Color.white.opacity(0.12)
-                line.frame(width: 1, height: guide == .middle ? 32 : 17).offset(x: 17, y: -2)
-                line.frame(width: 8, height: 1).offset(x: 17, y: 14)
+                // The guide line at 17 pt, in the row's own points: on from the row above and on to the next, or ending
+                // at the tick that goes to this row's mark.
+                Path { path in
+                    path.move(to: CGPoint(x: 17.5, y: -2))
+                    path.addLine(to: CGPoint(x: 17.5, y: guide == .middle ? 30 : 15))
+                    path.move(to: CGPoint(x: 17.5, y: 14.5))
+                    path.addLine(to: CGPoint(x: 25, y: 14.5))
+                }
+                .stroke(Color.white.opacity(0.12), lineWidth: 1)
             }
         }
         .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
