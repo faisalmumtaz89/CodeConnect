@@ -10394,6 +10394,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
+    /// **The ask lasts while its call is open** (Release 3, 49): the call's end closes the card, and nothing starts.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_calls_end_closes_its_ask() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA92";
+        let main = asking_run(&daemon, uid);
+        let (end_call, call_ended) = tokio::sync::oneshot::channel::<()>();
+        let call = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![protocol::ipc::SessionToStart {
+                        title: "Devices pane".into(),
+                        brief: "Build the devices pane.".into(),
+                    }],
+                    async {
+                        let _ = call_ended.await;
+                    },
+                )
+                .await
+            })
+        };
+        let card = start_card(&daemon, uid).await;
+        assert_eq!(summary_of(&daemon, uid).await.blocked_on, [card.request_id]);
+        end_call.send(()).unwrap();
+        let (said, refused) = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("the call is answered")
+            .unwrap();
+        assert!(refused);
+        assert!(said.contains("nothing was started"), "{said}");
+        assert!(
+            summary_of(&daemon, uid).await.blocked_on.is_empty(),
+            "the card closed"
+        );
+        assert!(daemon.start_asks.lock().await.is_empty());
+        assert!(
+            git_in(&main, &["branch", "--list", "cc/settings-devices-pane"])
+                .trim()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
     /// **sessions_start asks the person, and only their answer starts anything** (Release 3, 49): the call raises a
     /// card on the asking run, listed with its cards, whose rows are the run's own agent, model and mode, each brief
     /// ending with ccd's line and on a branch off the run's; the trail says Start commits the changed file first.
