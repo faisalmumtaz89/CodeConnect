@@ -132,8 +132,9 @@ pub async fn started_base(
     })
 }
 
-/// The untracked files of the work tree at `top` that git ignores and the patterns in `patterns` (gitignore syntax)
-/// name, relative to `top`; none under `.claude/worktrees/`. `None` when git cannot list them.
+/// The untracked files of the work tree at `top` that the patterns in `patterns` (gitignore syntax) name and git
+/// ignores, relative to `top`; none under `.claude/worktrees/`. Only the named files are asked about, so a large ignored
+/// folder the patterns do not name is never listed. `None` when git cannot list them.
 pub async fn ignored_matching(
     top: &str,
     configured_bin: Option<&str>,
@@ -161,31 +162,33 @@ pub async fn ignored_matching(
     .await
     .ok()
     .filter(|out| out.ok)?;
-    let ignored = run(
-        &git,
-        top,
-        &[
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--",
-            ":/",
-            ":(exclude,top).claude/worktrees/",
-        ],
-        timeout,
-        LISTING_CAP,
-    )
-    .await
-    .ok()
-    .filter(|out| out.ok)?;
-    let ignored: std::collections::HashSet<&str> = ignored.stdout.split('\0').collect();
+    let named: Vec<String> = named
+        .stdout
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(|path| format!(":(literal){path}"))
+        .collect();
+    if named.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut args = vec![
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--",
+    ];
+    args.extend(named.iter().map(String::as_str));
+    let ignored = run(&git, top, &args, timeout, LISTING_CAP)
+        .await
+        .ok()
+        .filter(|out| out.ok)?;
     Some(
-        named
+        ignored
             .stdout
             .split('\0')
-            .filter(|path| !path.is_empty() && ignored.contains(path))
+            .filter(|path| !path.is_empty())
             .map(str::to_string)
             .collect(),
     )

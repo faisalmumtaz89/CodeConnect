@@ -993,6 +993,19 @@ mod tests {
             session reports to you as a message: read it with msg_read, answer with msg_send, never SendMessage. A \
             started session cannot start sessions.";
         assert_eq!(instructions(true), format!("{paragraph} {INSTRUCTIONS}"));
+        let init = answer(
+            r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+            "u",
+            true,
+            true,
+            no_daemon,
+        )
+        .unwrap()
+        .reply;
+        assert_eq!(
+            init["result"]["instructions"],
+            format!("{paragraph} {INSTRUCTIONS}")
+        );
         assert!(
             paragraph.len() <= 512,
             "Codex reads the first 512 characters"

@@ -4631,7 +4631,7 @@ impl Daemon {
     /// Hold `card`, a `sessions_start` ask ccd raised for the run `session` ([`crate::starts`]): listed with the run's
     /// other cards and filed as its `approval_request`, with no agent host or app-server behind it.
     pub(crate) async fn hold_start_card(
-        &self,
+        self: &Arc<Self>,
         session: &SessionKey,
         agent: protocol::agent::AgentKind,
         card: ApprovalCard,
@@ -4646,7 +4646,7 @@ impl Daemon {
         )
         .with_source_event_id(format!("perm:{}", card.request_id));
         self.inner.lock().await.pending.insert(
-            id,
+            id.clone(),
             PendingApproval {
                 card,
                 session: session.clone(),
@@ -4660,7 +4660,26 @@ impl Daemon {
                 question: false,
             },
         );
-        self.ingest(pending).await?;
+        let request_id = id.1.clone();
+        let filed = match self.ingest(pending).await {
+            Ok(filed) => filed,
+            Err(err) => {
+                self.inner.lock().await.pending.remove(&id);
+                return Err(err);
+            }
+        };
+        // It rings the phones as any card does.
+        if let Some(event) = filed {
+            if let Some(ticket) = self.push_gate.admit_decision(&session.uid, &request_id) {
+                self.dispatch_push(
+                    session.uid.clone(),
+                    event.seq,
+                    ticket,
+                    false,
+                    Some(CardKey(request_id)),
+                );
+            }
+        }
         Ok(())
     }
 
@@ -6987,7 +7006,10 @@ const DENIAL_WITH_REASON: &str = "The user doesn't want to proceed with this too
 /// Accepted miss: that card's request event was filed by the daemon, so it is not found
 /// under `Hook` and the fleet lists the card in `blocked_on` without a ref.
 fn request_event_source(entry: &PendingApproval) -> Source {
-    if entry.link || matches!(entry.agent, protocol::agent::AgentKind::Codex) {
+    if entry.link
+        || matches!(entry.agent, protocol::agent::AgentKind::Codex)
+        || entry.card.tool_name == crate::starts::TOOL
+    {
         Source::Daemon
     } else {
         Source::Hook
@@ -10429,7 +10451,11 @@ mod tests {
         let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA91";
         let main = asking_run(&daemon, uid);
         let hook = main.join(".git/hooks/pre-commit");
-        std::fs::write(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n").unwrap();
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\nsleep 2\necho 'hook says no' >&2\nexit 1\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
         let daemon_ = Arc::clone(&daemon);
@@ -10451,15 +10477,35 @@ mod tests {
         let start = || AnswerDecision::Start {
             sessions: rows.clone(),
         };
-        let first = daemon
-            .answer(
-                &card.request_id,
-                &card.payload_hash,
-                start(),
-                Some(uid),
-                AnsweredOn::Mac,
-            )
-            .await;
+        let answering = {
+            let (daemon, card, start) = (Arc::clone(&daemon), card.clone(), start());
+            tokio::spawn(async move {
+                daemon
+                    .answer(
+                        &card.request_id,
+                        &card.payload_hash,
+                        start,
+                        Some(uid),
+                        AnsweredOn::Mac,
+                    )
+                    .await
+            })
+        };
+        // While its hook runs, another run's turn ends: nothing of that waits on this Start.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let other = std::time::Instant::now();
+        crate::starts::close(
+            &daemon,
+            "01K1B3XQ8ZC0DE5FGH7JKMNA99",
+            crate::starts::TURN_ENDED,
+        )
+        .await;
+        assert!(
+            other.elapsed() < Duration::from_millis(500),
+            "another run's turn end waited {:?} on this Start's commit",
+            other.elapsed()
+        );
+        let first = answering.await.unwrap();
         assert!(
             matches!(&first, AnswerResult::Rejected { reason } if reason.contains("hook says no")),
             "{first:?}"
@@ -10506,7 +10552,7 @@ mod tests {
             AnswerResult::Applied { .. }
         ));
         let (said, refused) = call.await.unwrap();
-        assert!(!refused);
+        assert!(refused, "none started");
         assert!(said.contains("“Devices pane” did not start"), "{said}");
         let head = git_in(&main, &["rev-parse", "HEAD"]).trim().to_string();
         assert_eq!(
@@ -10527,6 +10573,40 @@ mod tests {
         assert!(
             worktree.join("work.txt").exists(),
             "the committed work is the session's"
+        );
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **Sessions a run in a worktree starts go on the folder answer of the project it was started from** (Release 3):
+    /// with no answer kept for the worktree, the repository's main checkout's is the one; with none there either, not
+    /// trusted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_in_a_worktree_starts_sessions_on_its_projects_folder_answer() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let main = asking_run(&daemon, "01K1B3XQ8ZC0DE5FGH7JKMNA92");
+        git_in(
+            &main,
+            &["worktree", "add", "-q", "-b", "cc/x", ".claude/worktrees/x"],
+        );
+        let worktree = main.join(".claude/worktrees/x");
+        let at = worktree.to_str().unwrap();
+        assert_eq!(
+            crate::starts::asking_trust(&daemon, at).await,
+            protocol::host::Trust::NotTrusted
+        );
+        daemon
+            .db
+            .set_folder_trust(
+                main.to_string_lossy().into_owned(),
+                protocol::host::Trust::Trusted,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::starts::asking_trust(&daemon, at).await,
+            protocol::host::Trust::Trusted
         );
         let _ = std::fs::remove_dir_all(&main);
     }

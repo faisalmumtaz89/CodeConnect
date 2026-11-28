@@ -1042,8 +1042,8 @@ own task then sends the first message on that connection:
   - CodeConnect's MCP server (`codeconnect mcp`) with the run's uid in its `env`; for a run
     no other session started, with `--starts`, `tools.sessions_start.approval_mode: "approve"`
     (Codex then runs it without its own prompt: ccd's ask is the one) and `tool_timeout_sec: 86400`;
-- for a run another session started, its approved mode and effort, by `thread/settings/update`;
 - the thread recorded on the run's row;
+- for a run another session started, its approved mode and effort, by `thread/settings/update`;
 - `turn/start` with the first message under the start's own uuid as its
   `clientUserMessageId`, when the start has one.
 

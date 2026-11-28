@@ -66,18 +66,13 @@ pub(crate) async fn start_sessions(
         .await
         .unwrap_or_default();
     let fact = |fact: Option<protocol::event::Fact>| fact.map(|fact| fact.value);
-    let (model, mode, effort) = (
-        fact(facts.model),
-        fact(facts.permission_mode),
-        fact(facts.effort),
-    );
-    let title = daemon
-        .db
-        .run_titles()
-        .await
-        .ok()
-        .and_then(|mut titles| titles.remove(from_uid))
-        .unwrap_or_else(|| row.session_id.clone());
+    // A Claude run's model as its menu names it, never claude's receipt of it (`sonnet (claude-sonnet-5-5)`).
+    let model = match row.agent {
+        protocol::agent::AgentKind::Claude => daemon.selected_model(from_uid).await.ok().flatten(),
+        _ => fact(facts.model),
+    };
+    let (mode, effort) = (fact(facts.permission_mode), fact(facts.effort));
+    let title = title_of(daemon, from_uid, &row.session_id).await;
     let mut taken = crate::git::local_branches(&row.cwd, git_bin, GIT_TIMEOUT)
         .await
         .unwrap_or_default();
@@ -101,10 +96,14 @@ pub(crate) async fn start_sessions(
             }
         })
         .collect();
-    let changed = crate::git::run_git(&row.cwd, git_bin, None, GIT_TIMEOUT)
-        .await
-        .map(|git| git.changed.files)
-        .unwrap_or(0);
+    let changed = match crate::git::run_git(&row.cwd, git_bin, None, GIT_TIMEOUT).await {
+        Ok(git) => git.changed.files,
+        Err(why) => {
+            return refused(&format!(
+                "This session's changes could not be read ({why}); nothing was started."
+            ))
+        }
+    };
     let trail = if changed > 0 {
         json!({"commit": {"files": changed, "branch": branch}})
     } else {
@@ -159,21 +158,23 @@ pub(crate) async fn start_sessions(
     tokio::select! {
         told = waiting => told.unwrap_or_else(|_| refused("The ask closed before the person answered; nothing was started.")),
         () = closed => {
-            close(daemon, from_uid, "The call ended before the person answered; nothing was started.").await;
-            refused("The call ended before the person answered; nothing was started.")
+            let why = "The call ended before the person answered; nothing was started.";
+            close_where(daemon, |asked| *asked == id, why).await;
+            refused(why)
         }
     }
 }
 
-/// Close the run `uid`'s open ask, if it has one, its call told `why`: its turn ended, or its call did.
+/// Close the run `uid`'s open ask, if it has one, its call told `why`: its turn ended, or the run did.
 pub(crate) async fn close(daemon: &Daemon, uid: &str, why: &str) {
+    close_where(daemon, |(owner, _)| owner == uid, why).await;
+}
+
+/// Close the open asks `which` picks, each one's call told `why`.
+async fn close_where(daemon: &Daemon, which: impl Fn(&(String, String)) -> bool, why: &str) {
     let open: Vec<_> = {
         let mut asks = daemon.start_asks.lock().await;
-        let ids: Vec<_> = asks
-            .keys()
-            .filter(|(owner, _)| owner == uid)
-            .cloned()
-            .collect();
+        let ids: Vec<_> = asks.keys().filter(|id| which(id)).cloned().collect();
         ids.into_iter()
             .filter_map(|id| asks.remove(&id).map(|ask| (id, ask)))
             .collect()
@@ -194,7 +195,9 @@ pub(crate) async fn close(daemon: &Daemon, uid: &str, why: &str) {
     }
 }
 
-/// The answer to the card `request_id` of the run `uid`, when it is an open ask; `None` for every other card.
+/// The answer to the card `request_id` of the run `uid`, when it is an open ask; `None` for every other card. The ask
+/// is taken out of the open asks before anything slow, so no other card or turn waits on it; a refused commit puts it
+/// back, the card staying. Start answers once its commit is made, and the sessions start after, the call told then.
 pub(crate) async fn answer(
     daemon: &Arc<Daemon>,
     uid: &str,
@@ -204,47 +207,40 @@ pub(crate) async fn answer(
     answered_on: AnsweredOn,
 ) -> Option<AnswerResult> {
     let id = (uid.to_string(), request_id.to_string());
-    let mut asks = daemon.start_asks.lock().await;
-    let ask = asks.get(&id)?;
-    if ask.payload_hash != payload_hash {
-        return Some(AnswerResult::Rejected {
-            reason: "stale payload_hash: the card you answered is out of date".into(),
-        });
-    }
-    let told = match &decision {
-        AnswerDecision::Deny => (
-            "The person chose Keep in This Session: do this work yourself, in this session. Nothing was started."
-                .to_string(),
-            true,
-        ),
-        AnswerDecision::Text { text } => (
-            format!("The person answered with their own words instead of starting sessions; nothing was started:\n{text}"),
-            true,
-        ),
-        AnswerDecision::Start { sessions } => {
-            if sessions.len() != ask.rows.len()
-                || sessions.iter().zip(&ask.rows).any(|(row, asked)| row.branch != asked.branch)
-            {
-                return Some(AnswerResult::Rejected {
-                    reason: "the sessions answered are not the ones this card asks to start".into(),
-                });
-            }
-            match carry_out(daemon, uid, request_id, ask, sessions).await {
-                Ok(text) => (text, false),
-                Err(reason) => return Some(AnswerResult::Rejected { reason }),
-            }
-        }
-        _ => {
-            return Some(AnswerResult::Rejected {
-                reason: "this card is answered with Start, Keep in This Session, or words".into(),
-            })
-        }
+    let rejected = |reason: &str| {
+        Some(AnswerResult::Rejected {
+            reason: reason.into(),
+        })
     };
-    let ask = asks.remove(&id).expect("held under the lock");
-    drop(asks);
+    let ask = {
+        let mut asks = daemon.start_asks.lock().await;
+        let ask = asks.get(&id)?;
+        if ask.payload_hash != payload_hash {
+            return rejected("stale payload_hash: the card you answered is out of date");
+        }
+        match &decision {
+            AnswerDecision::Deny | AnswerDecision::Text { .. } => {}
+            AnswerDecision::Start { sessions } => {
+                if sessions.len() != ask.rows.len()
+                    || sessions
+                        .iter()
+                        .zip(&ask.rows)
+                        .any(|(row, asked)| row.branch != asked.branch)
+                {
+                    return rejected(
+                        "the sessions answered are not the ones this card asks to start",
+                    );
+                }
+            }
+            _ => {
+                return rejected("this card is answered with Start, Keep in This Session, or words")
+            }
+        }
+        asks.remove(&id).expect("held under the lock")
+    };
     let session = SessionKey::new(uid, uid);
-    let outcome = daemon
-        .close_start_card(
+    let close = |decision: AnswerDecision| {
+        daemon.close_start_card(
             &session,
             request_id,
             decision,
@@ -252,22 +248,53 @@ pub(crate) async fn answer(
             Some(answered_on),
             None,
         )
-        .await;
-    let _ = ask.reply.send(told);
-    Some(AnswerResult::Applied { outcome })
+    };
+    match decision.clone() {
+        AnswerDecision::Start { sessions } => {
+            let oid = match commit(daemon, uid, request_id, &ask).await {
+                Ok(oid) => oid,
+                Err(reason) => {
+                    daemon.start_asks.lock().await.insert(id, ask);
+                    return Some(AnswerResult::Rejected { reason });
+                }
+            };
+            let outcome = close(decision).await;
+            let (daemon, uid, request_id) =
+                (Arc::clone(daemon), uid.to_string(), request_id.to_string());
+            tokio::spawn(async move {
+                let told = launch(&daemon, &uid, &request_id, &ask.branch, &oid, &sessions).await;
+                let _ = ask.reply.send(told);
+            });
+            Some(AnswerResult::Applied { outcome })
+        }
+        AnswerDecision::Text { text } => {
+            let outcome = close(decision).await;
+            let _ = ask.reply.send((
+                format!("The person answered with their own words instead of starting sessions; nothing was started:\n{text}"),
+                true,
+            ));
+            Some(AnswerResult::Applied { outcome })
+        }
+        _ => {
+            let outcome = close(decision).await;
+            let _ = ask.reply.send((
+                "The person chose Keep in This Session: do this work yourself, in this session. Nothing was started."
+                    .into(),
+                true,
+            ));
+            Some(AnswerResult::Applied { outcome })
+        }
+    }
 }
 
-/// Start: the asking run's work committed with the Changes panel's Commit when the card said it would be, then each
-/// session in a worktree of its own branched from that commit. `Err` is why nothing was started, the card staying
-/// open; `Ok`, what the call is told, a session that failed to start among the rest.
-async fn carry_out(
+/// Start's commit: the asking run's work committed with the Changes panel's Commit when the card said it would be, and
+/// the commit the sessions branch from. `Err` is why nothing was started.
+async fn commit(
     daemon: &Arc<Daemon>,
     uid: &str,
     request_id: &str,
     ask: &StartAsk,
-    sessions: &[StartRow],
 ) -> Result<String, String> {
-    let git_bin = daemon.config.git_bin.as_deref();
     let row = daemon
         .db
         .get_session(uid.to_string())
@@ -276,41 +303,59 @@ async fn carry_out(
         .flatten()
         .ok_or("this session is gone")?;
     if ask.trail_commits {
-        let title = daemon
-            .db
-            .run_titles()
-            .await
-            .ok()
-            .and_then(|mut titles| titles.remove(uid))
-            .unwrap_or_else(|| row.session_id.clone());
-        let commit = protocol::ws::GitAction::Commit { message: title };
+        let message = title_of(daemon, uid, &row.session_id).await;
+        let commit = protocol::ws::GitAction::Commit { message };
         match daemon
             .git_action_as(uid, &format!("{request_id}:commit"), &commit, true)
             .await
         {
-            protocol::ws::GitActionResult::Done { .. } => {}
+            protocol::ws::GitActionResult::Done { sha: Some(sha), .. } => return Ok(sha),
+            protocol::ws::GitActionResult::Done { sha: None, .. } => {}
+            // The person committed meanwhile: Start branches from that commit.
             protocol::ws::GitActionResult::Refused { code, .. }
                 if code == protocol::ws::git_refusal::NOTHING_TO_COMMIT => {}
             protocol::ws::GitActionResult::Refused { code, detail } => {
-                return Err(detail.unwrap_or(code));
+                return Err(detail.unwrap_or(code))
             }
         }
     }
-    let oid = crate::git::ref_oid(&row.cwd, git_bin, "HEAD", GIT_TIMEOUT)
-        .await
-        .ok_or("no commit is checked out")?;
-    let approved_at = protocol::time::now_rfc3339();
-    let folder = std::fs::canonicalize(&row.cwd)
-        .map(|folder| folder.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| row.cwd.clone());
-    // The asking run's folder answer; none kept, the started sessions go as not trusted.
-    let trust = daemon
+    crate::git::ref_oid(
+        &row.cwd,
+        daemon.config.git_bin.as_deref(),
+        "HEAD",
+        GIT_TIMEOUT,
+    )
+    .await
+    .ok_or_else(|| "no commit is checked out".into())
+}
+
+/// The run `uid`'s title as the list shows it: its own, else its name.
+async fn title_of(daemon: &Daemon, uid: &str, name: &str) -> String {
+    daemon
         .db
-        .folder_trust(folder)
+        .run_titles()
         .await
         .ok()
-        .flatten()
-        .unwrap_or(protocol::host::Trust::NotTrusted);
+        .and_then(|mut titles| titles.remove(uid))
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// Each session in a worktree of its own, branched from `oid`, started on its agent: what the asking run's call is
+/// told, and whether none started.
+async fn launch(
+    daemon: &Arc<Daemon>,
+    uid: &str,
+    request_id: &str,
+    branch: &str,
+    oid: &str,
+    sessions: &[StartRow],
+) -> (String, bool) {
+    let git_bin = daemon.config.git_bin.as_deref();
+    let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
+        return ("This session is gone; nothing was started.".into(), true);
+    };
+    let approved_at = protocol::time::now_rfc3339();
+    let trust = asking_trust(daemon, &row.cwd).await;
     let environment = crate::start_session::phone_environment();
     let mut started = Vec::new();
     let mut lines = Vec::new();
@@ -320,7 +365,7 @@ async fn carry_out(
             git_bin,
             &row.cwd,
             &session.branch,
-            &oid,
+            oid,
             trust == protocol::host::Trust::Trusted,
         )
         .await;
@@ -395,13 +440,37 @@ async fn carry_out(
         )
         .await;
     }
-    let short = oid.get(..7).unwrap_or(&oid);
-    Ok(format!(
-        "The person approved. From {short} on {}:\n{}\nEach started session reports to you as a message when its turn \
-         ends; read it with msg_read. You merge their branches.",
-        ask.branch,
-        lines.join("\n")
-    ))
+    let short = oid.get(..7).unwrap_or(oid);
+    (
+        format!(
+            "The person approved. From {short} on {branch}:\n{}\nYou merge their branches.",
+            lines.join("\n")
+        ),
+        started.is_empty(),
+    )
+}
+
+/// The folder answer the asking run in `cwd` goes on: its folder's, else its repository's main checkout's (a run in a
+/// worktree started from a project the person answered), else not trusted.
+pub(crate) async fn asking_trust(daemon: &Daemon, cwd: &str) -> protocol::host::Trust {
+    let answer = |folder: String| async move {
+        let folder = std::fs::canonicalize(&folder)
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .unwrap_or(folder);
+        daemon.db.folder_trust(folder).await.ok().flatten()
+    };
+    if let Some(trust) = answer(cwd.to_string()).await {
+        return trust;
+    }
+    let main = crate::git::worktrees(cwd, daemon.config.git_bin.as_deref(), GIT_TIMEOUT)
+        .await
+        .and_then(|entries| entries.first().map(|entry| entry.path.clone()));
+    match main {
+        Some(main) => answer(main)
+            .await
+            .unwrap_or(protocol::host::Trust::NotTrusted),
+        None => protocol::host::Trust::NotTrusted,
+    }
 }
 
 /// File the notice `kind` with `payload` on the run `uid`.
