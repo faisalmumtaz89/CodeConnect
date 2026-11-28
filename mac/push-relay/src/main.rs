@@ -27,10 +27,18 @@ use hyper_util::service::TowerToHyperService;
 use push_core::ApnsEnvironment;
 use push_relay::api::{router, Relay};
 use push_relay::config::RelayConfig;
-use push_relay::{backup, db, logging};
+use push_relay::{backup, db, logging, ratelimit};
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .max_blocking_threads(16)
+        .enable_all()
+        .build()
+        .context("building Tokio runtime")?;
+    runtime.block_on(async_main())
+}
+
+async fn async_main() -> Result<()> {
     logging::init()?;
     let config = RelayConfig::from_env()?;
 
@@ -96,8 +104,13 @@ async fn main() -> Result<()> {
     // The retention maxima, made maxima: every other sweep in the relay runs
     // only because somebody else made a request.
     db::spawn_sweeps(&relay);
+    // Decouple daily abuse counter durability into batched background flushes while
+    // keeping `PRAGMA synchronous = FULL` for all credential/challenge mutations.
+    ratelimit::spawn_flusher(&relay);
 
-    serve(listener, router(relay), shutdown()).await
+    let served = serve(listener, router(relay.clone()), shutdown()).await;
+    relay.flush_rate_buckets();
+    served
 }
 
 /// The largest header block the relay will read before refusing the request.
@@ -168,7 +181,10 @@ async fn serve(
     loop {
         let stream = tokio::select! {
             accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => stream,
+                Ok((stream, _)) => {
+                    let _ = stream.set_nodelay(true);
+                    stream
+                }
                 // One connection that could not be accepted is not a reason to
                 // stop serving the rest: a momentary descriptor limit would
                 // otherwise end the process instead of the connection.

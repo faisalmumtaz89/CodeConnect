@@ -24,15 +24,18 @@
 //! count is in SQLite, because a restart handing every caller a fresh five
 //! hundred is exactly what an attacker would arrange.
 
+use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
 const MINUTE_MS: f64 = 60_000.0;
@@ -46,6 +49,23 @@ const PRUNE_INTERVAL_MS: i64 = 60_000;
 /// minutes is long enough that a returning caller does not get a free burst it
 /// had already spent, since the bucket refills completely in one.
 const IDLE_WINDOW_MS: i64 = 5 * 60_000;
+
+/// Soft cap for cached daily rate buckets in write-behind mode (triggers clean eviction).
+const MAX_CACHED_DAILY: usize = 1_024;
+
+/// Hard cap for cached daily rate buckets even if all entries are dirty/flushing
+/// (e.g., sustained DB failure under flood) so memory stays strictly bounded.
+const HARD_MAX_CACHED_DAILY: usize = 4_096;
+
+/// Soft and hard caps for in-memory burst windows to bound RSS under unique-IP floods.
+const MAX_CACHED_WINDOWS: usize = 16_384;
+const HARD_MAX_WINDOWS: usize = 32_768;
+
+/// Flush cadence for opt-in write-behind daily rate buckets.
+const FLUSH_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Dirty-bucket threshold that wakes the background flusher immediately.
+const FLUSH_DIRTY_THRESHOLD: usize = 256;
 
 /// One rule: how many at once, how many a minute, and how many a day.
 ///
@@ -193,10 +213,43 @@ struct Window {
     updated_ms: i64,
 }
 
+struct DailyEntry {
+    day_start_ms: i64,
+    total: i64,
+    dirty_delta: i64,
+    flushing_delta: i64,
+    last_seen_ms: i64,
+}
+
+struct DailyCache {
+    map: HashMap<Arc<str>, DailyEntry>,
+    /// Incremented whenever clean/expired entries are evicted so a concurrent
+    /// cold-miss reader never overwrites a freshly flushed-and-evicted key with
+    /// a stale pre-flush count.
+    eviction_epoch: u64,
+    /// Number of entries with `dirty_delta == 0 && flushing_delta == 0`.
+    clean_count: usize,
+}
+
+impl DailyCache {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            eviction_epoch: 0,
+            clean_count: 0,
+        }
+    }
+}
+
 pub struct Limiter {
     pepper: hmac::Key,
     pepper_source: &'static str,
-    windows: Mutex<HashMap<String, Window>>,
+    window_hashers: (RandomState, RandomState),
+    windows: Mutex<HashMap<(u64, u64), Window>>,
+    daily: Mutex<DailyCache>,
+    dirty_keys: AtomicUsize,
+    write_behind: AtomicBool,
+    dirty_notify: Arc<tokio::sync::Notify>,
     windows_swept_ms: AtomicI64,
     buckets_swept_ms: AtomicI64,
 }
@@ -222,14 +275,76 @@ impl Limiter {
         Limiter {
             pepper: hmac::Key::new(hmac::HMAC_SHA256, &material),
             pepper_source: source,
+            window_hashers: (RandomState::new(), RandomState::new()),
             windows: Mutex::new(HashMap::new()),
+            daily: Mutex::new(DailyCache::new()),
+            dirty_keys: AtomicUsize::new(0),
+            write_behind: AtomicBool::new(false),
+            dirty_notify: Arc::new(tokio::sync::Notify::new()),
             windows_swept_ms: AtomicI64::new(i64::MIN),
             buckets_swept_ms: AtomicI64::new(i64::MIN),
         }
     }
 
+    fn window_key(&self, key: &str) -> (u64, u64) {
+        (
+            self.window_hashers.0.hash_one(key),
+            self.window_hashers.1.hash_one(key),
+        )
+    }
+
     pub fn pepper_source(&self) -> &'static str {
         self.pepper_source
+    }
+
+    /// Enable opt-in write-behind buffering for daily `rate_buckets` counts.
+    ///
+    /// Synchronous write-through remains the default so direct unit tests that
+    /// inspect SQLite `rate_buckets` immediately after `check()` observe rows
+    /// without running a background flusher.
+    pub fn enable_write_behind(&self) {
+        self.write_behind.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_write_behind(&self) -> bool {
+        self.write_behind.load(Ordering::Acquire)
+    }
+
+    /// Pre-load today's daily buckets from SQLite into the write-behind cache.
+    #[cfg(test)]
+    pub fn seed_today(&self, conn: &Connection, now_ms: i64) -> Result<usize> {
+        let day_start = now_ms - now_ms.rem_euclid(DAY_MS);
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT bucket_key, day_count FROM rate_buckets WHERE day_start_ms = ?1 LIMIT ?2",
+            )
+            .context("preparing daily rate bucket seed")?;
+        let rows = stmt
+            .query_map(rusqlite::params![day_start, MAX_CACHED_DAILY as i64], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
+            .context("seeding today's rate buckets")?;
+        let mut cache = self
+            .daily
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut loaded = 0usize;
+        for row in rows {
+            let (key, count) = row.context("reading seeded rate bucket")?;
+            let key_arc: Arc<str> = Arc::from(key);
+            if let std::collections::hash_map::Entry::Vacant(slot) = cache.map.entry(key_arc) {
+                slot.insert(DailyEntry {
+                    day_start_ms: day_start,
+                    total: count,
+                    dirty_delta: 0,
+                    flushing_delta: 0,
+                    last_seen_ms: now_ms,
+                });
+                cache.clean_count += 1;
+            }
+            loaded += 1;
+        }
+        Ok(loaded)
     }
 
     /// The bucket for one address on one day, under one purpose.
@@ -243,15 +358,23 @@ impl Limiter {
     /// deployment's proxy the header is always set; locally it is not, and the
     /// shared bucket is the fail-closed answer.
     pub fn ip_key(&self, purpose: &'static str, ip: Option<&str>, now_ms: i64) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
         let day = now_ms.div_euclid(DAY_MS);
         let address = ip.unwrap_or("unknown");
-        let tag = hmac::sign(&self.pepper, format!("{day}\u{0}{address}").as_bytes());
-        let mut hex = String::with_capacity(32);
-        for byte in &tag.as_ref()[..16] {
-            use std::fmt::Write;
-            let _ = write!(hex, "{byte:02x}");
+        let mut ctx = hmac::Context::with_key(&self.pepper);
+        let mut day_buf = [0u8; 24];
+        ctx.update(format_i64_ascii(day, &mut day_buf));
+        ctx.update(b"\0");
+        ctx.update(address.as_bytes());
+        let tag = ctx.sign();
+        let mut out = String::with_capacity(purpose.len() + 1 + 32);
+        out.push_str(purpose);
+        out.push(':');
+        for &byte in &tag.as_ref()[..16] {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
         }
-        format!("{purpose}:{hex}")
+        out
     }
 
     /// Spend one unit of `key`'s budget, or say when to come back.
@@ -274,7 +397,159 @@ impl Limiter {
         if limit.per_day == 0 {
             return Ok(burst);
         }
+        if self.is_write_behind() {
+            return self.daily_write_behind(conn, key, limit, now_ms);
+        }
         self.daily(conn, key, limit, now_ms)
+    }
+
+    /// Transactional rate-limit check for routes that already hold a `BEGIN IMMEDIATE`
+    /// SQLite transaction (`enroll`, `assert`). Rides on the caller's existing transaction
+    /// (zero extra `fsync`s) so any subsequent refusal that rolls back `tx` never
+    /// permanently deducts from `key`'s daily budget. Call [`Self::note_committed_daily`]
+    /// only after `tx.commit()` succeeds to keep the write-behind cache coherent.
+    pub(crate) fn check_transactional(
+        &self,
+        tx: &Transaction<'_>,
+        key: &str,
+        limit: Limit,
+        now_ms: i64,
+    ) -> Result<Decision> {
+        let burst = self.take(key, limit, now_ms);
+        if !burst.is_allowed() || limit.per_day == 0 {
+            return Ok(burst);
+        }
+        let day_start = now_ms - now_ms.rem_euclid(DAY_MS);
+        let sql_count = self.daily_upsert(tx, key, day_start, now_ms)?;
+        let pending_delta = if self.is_write_behind() {
+            let cache = self
+                .daily
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache
+                .map
+                .get(key)
+                .filter(|e| e.day_start_ms == day_start)
+                .map_or(0, |e| e.dirty_delta + e.flushing_delta)
+        } else {
+            0
+        };
+        if sql_count + pending_delta > i64::from(limit.per_day) {
+            let remaining_ms = (day_start + DAY_MS - now_ms).max(1_000);
+            return Ok(Decision::Limited {
+                retry_after_seconds: (remaining_ms / 1_000) as u64,
+            });
+        }
+        Ok(Decision::Allowed)
+    }
+
+    /// Reconcile an already-committed transactional daily increment into the
+    /// write-behind memory cache (without marking `dirty_delta`, since SQLite
+    /// already holds the `+1`).
+    pub(crate) fn note_committed_daily(&self, key: &str, now_ms: i64) {
+        if !self.is_write_behind() {
+            return;
+        }
+        let day_start = now_ms - now_ms.rem_euclid(DAY_MS);
+        let mut cache = self
+            .daily
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cache.map.get_mut(key) {
+            if entry.day_start_ms == day_start {
+                entry.total += 1;
+                entry.last_seen_ms = now_ms;
+            }
+        }
+    }
+
+    /// Memory-only check for whether the burst window for `key` is already empty.
+    pub(crate) fn is_burst_spent(&self, key: &str, limit: Limit, now_ms: i64) -> bool {
+        self.available(key, limit, now_ms) < 1.0
+    }
+
+    /// Fast inline rate-limit check when write-behind is active (or `per_day == 0`)
+    /// and the key is already cached in memory — zero SQLite calls. Returns `None`
+    /// on cold cache miss (caller must then invoke [`Self::finish_daily_after_take`]
+    /// with a DB connection).
+    pub(crate) fn try_check_fast(&self, key: &str, limit: Limit, now_ms: i64) -> Option<Decision> {
+        let burst = self.take(key, limit, now_ms);
+        if !burst.is_allowed() || limit.per_day == 0 {
+            return Some(burst);
+        }
+        if !self.is_write_behind() {
+            return None;
+        }
+        let day_start = now_ms - now_ms.rem_euclid(DAY_MS);
+        let cap = i64::from(limit.per_day);
+        let mut wake_flusher = false;
+        let count = {
+            let mut cache = self
+                .daily
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = cache.map.get_mut(key)?;
+            entry.last_seen_ms = now_ms;
+            if entry.day_start_ms > day_start {
+                // Backward clock step or midnight-straddling request: fail closed against cap.
+                return Some(if entry.total >= cap {
+                    let remaining_ms = (entry.day_start_ms + DAY_MS - now_ms).max(1_000);
+                    Decision::Limited {
+                        retry_after_seconds: (remaining_ms / 1_000) as u64,
+                    }
+                } else {
+                    Decision::Allowed
+                });
+            }
+            let was_clean_entry = entry.dirty_delta == 0 && entry.flushing_delta == 0;
+            let became_dirty = entry.dirty_delta == 0;
+            let count = if entry.day_start_ms == day_start {
+                entry.total += 1;
+                entry.dirty_delta += 1;
+                entry.total
+            } else {
+                entry.day_start_ms = day_start;
+                entry.total = 1;
+                entry.dirty_delta = 1;
+                entry.flushing_delta = 0;
+                1
+            };
+            if was_clean_entry {
+                cache.clean_count = cache.clean_count.saturating_sub(1);
+            }
+            if became_dirty
+                && self.dirty_keys.fetch_add(1, Ordering::Relaxed) + 1 >= FLUSH_DIRTY_THRESHOLD
+            {
+                wake_flusher = true;
+            }
+            count
+        };
+        if wake_flusher {
+            self.dirty_notify.notify_one();
+        }
+        if count > cap {
+            let remaining_ms = (day_start + DAY_MS - now_ms).max(1_000);
+            return Some(Decision::Limited {
+                retry_after_seconds: (remaining_ms / 1_000) as u64,
+            });
+        }
+        Some(Decision::Allowed)
+    }
+
+    /// Complete the daily portion after `try_check_fast` already spent the memory token
+    /// and returned `None` (either write-through mode or cold write-behind cache miss).
+    pub(crate) fn finish_daily_after_take(
+        &self,
+        conn: &Connection,
+        key: &str,
+        limit: Limit,
+        now_ms: i64,
+    ) -> Result<Decision> {
+        if self.is_write_behind() {
+            self.daily_write_behind(conn, key, limit, now_ms)
+        } else {
+            self.daily(conn, key, limit, now_ms)
+        }
     }
 
     /// Whether `key` has nothing left, asked without spending anything.
@@ -298,23 +573,67 @@ impl Limiter {
             return false;
         }
         let day_start = now_ms - now_ms.rem_euclid(DAY_MS);
-        let count: i64 = conn
-            .query_row(
-                "SELECT day_count FROM rate_buckets WHERE bucket_key = ?1 AND day_start_ms = ?2",
-                rusqlite::params![key, day_start],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        count >= i64::from(limit.per_day)
+        let cap = i64::from(limit.per_day);
+        if self.is_write_behind() {
+            let epoch_before = {
+                let cache = self
+                    .daily
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(entry) = cache.map.get(key) {
+                    if entry.day_start_ms >= day_start {
+                        return entry.total >= cap;
+                    }
+                    return false;
+                }
+                cache.eviction_epoch
+            };
+            let db_count = read_daily_count(conn, key, day_start).unwrap_or(0);
+            let mut cache = self
+                .daily
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = cache.map.get(key) {
+                if entry.day_start_ms >= day_start {
+                    return entry.total >= cap;
+                }
+                return db_count >= cap;
+            }
+            if cache.eviction_epoch != epoch_before {
+                // Eviction raced with our read: return a fresh answer without caching stale state.
+                drop(cache);
+                return read_daily_count(conn, key, day_start).unwrap_or(db_count) >= cap;
+            }
+            if cache.map.len() >= MAX_CACHED_DAILY {
+                evict_clean_entries(&mut cache, day_start);
+            }
+            if cache.map.len() < HARD_MAX_CACHED_DAILY {
+                cache.map.insert(
+                    Arc::from(key),
+                    DailyEntry {
+                        day_start_ms: day_start,
+                        total: db_count,
+                        dirty_delta: 0,
+                        flushing_delta: 0,
+                        last_seen_ms: now_ms,
+                    },
+                );
+                cache.clean_count += 1;
+            }
+            return db_count >= cap;
+        }
+        let count = read_daily_count(conn, key, day_start).unwrap_or(0);
+        count >= cap
     }
 
     /// The tokens `key` would have if it were spending now, without spending.
     fn available(&self, key: &str, limit: Limit, now_ms: i64) -> f64 {
+        let wkey = self.window_key(key);
         let windows = self
             .windows
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match windows.get(key) {
+        match windows.get(&wkey) {
             None => f64::from(limit.burst),
             Some(window) => {
                 let elapsed = now_ms.saturating_sub(window.updated_ms).max(0) as f64;
@@ -325,6 +644,7 @@ impl Limiter {
     }
 
     fn take(&self, key: &str, limit: Limit, now_ms: i64) -> Decision {
+        let wkey = self.window_key(key);
         let mut windows = self
             .windows
             .lock()
@@ -336,7 +656,29 @@ impl Limiter {
             windows.retain(|_, window| now_ms.saturating_sub(window.updated_ms) <= IDLE_WINDOW_MS);
         }
 
-        let window = windows.entry(key.to_string()).or_insert(Window {
+        if !windows.contains_key(&wkey) && windows.len() >= MAX_CACHED_WINDOWS {
+            windows.retain(|_, window| now_ms.saturating_sub(window.updated_ms) <= IDLE_WINDOW_MS);
+            if windows.len() >= MAX_CACHED_WINDOWS {
+                // Every relay rule refills completely within one minute, so idle entries
+                // older than 60s are semantically indistinguishable from absent entries.
+                windows.retain(|_, window| {
+                    now_ms.saturating_sub(window.updated_ms) <= MINUTE_MS as i64
+                });
+            }
+            if windows.len() >= HARD_MAX_WINDOWS {
+                // Under extreme unique-key flood faster than 32k/min, drop entries with
+                // full refill capacity left or oldest idle keys to bound RSS strictly.
+                let mut oldest: Vec<((u64, u64), i64)> =
+                    windows.iter().map(|(k, w)| (*k, w.updated_ms)).collect();
+                oldest.sort_unstable_by_key(|(_, ts)| *ts);
+                let drop_n = oldest.len() / 2;
+                for (k, _) in oldest.into_iter().take(drop_n) {
+                    windows.remove(&k);
+                }
+            }
+        }
+
+        let window = windows.entry(wkey).or_insert(Window {
             tokens: f64::from(limit.burst),
             updated_ms: now_ms,
         });
@@ -355,28 +697,275 @@ impl Limiter {
         }
     }
 
+    /// Write-behind daily budget accounting: zero SQLite writes on hot path; cold cache
+    /// misses read persisted state lock-free from `conn` (which may be a read-only WAL
+    /// connection) and merge safely under the mutex using `eviction_epoch` validation.
+    fn daily_write_behind(
+        &self,
+        conn: &Connection,
+        key: &str,
+        limit: Limit,
+        now_ms: i64,
+    ) -> Result<Decision> {
+        let day_start = now_ms - now_ms.rem_euclid(DAY_MS);
+        let cap = i64::from(limit.per_day);
+        let mut wake_flusher = false;
+
+        let mut epoch_before = {
+            let mut cache = self
+                .daily
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = cache.map.get_mut(key) {
+                entry.last_seen_ms = now_ms;
+                if entry.day_start_ms > day_start {
+                    return Ok(if entry.total >= cap {
+                        let remaining_ms = (entry.day_start_ms + DAY_MS - now_ms).max(1_000);
+                        Decision::Limited {
+                            retry_after_seconds: (remaining_ms / 1_000) as u64,
+                        }
+                    } else {
+                        Decision::Allowed
+                    });
+                }
+                let was_clean_entry = entry.dirty_delta == 0 && entry.flushing_delta == 0;
+                let became_dirty = entry.dirty_delta == 0;
+                let count = if entry.day_start_ms == day_start {
+                    entry.total += 1;
+                    entry.dirty_delta += 1;
+                    entry.total
+                } else {
+                    entry.day_start_ms = day_start;
+                    entry.total = 1;
+                    entry.dirty_delta = 1;
+                    entry.flushing_delta = 0;
+                    1
+                };
+                if was_clean_entry {
+                    cache.clean_count = cache.clean_count.saturating_sub(1);
+                }
+                if became_dirty
+                    && self.dirty_keys.fetch_add(1, Ordering::Relaxed) + 1 >= FLUSH_DIRTY_THRESHOLD
+                {
+                    wake_flusher = true;
+                }
+                drop(cache);
+                if wake_flusher {
+                    self.dirty_notify.notify_one();
+                }
+                if count > cap {
+                    let remaining_ms = (day_start + DAY_MS - now_ms).max(1_000);
+                    return Ok(Decision::Limited {
+                        retry_after_seconds: (remaining_ms / 1_000) as u64,
+                    });
+                }
+                return Ok(Decision::Allowed);
+            }
+            cache.eviction_epoch
+        };
+
+        let mut db_count = read_daily_count(conn, key, day_start)
+            .context("reading a request's persisted daily budget")?;
+
+        let count = {
+            let mut retries = 0u8;
+            loop {
+                let mut cache = self
+                    .daily
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if cache.map.len() >= MAX_CACHED_DAILY && !cache.map.contains_key(key) {
+                    evict_clean_entries(&mut cache, day_start);
+                }
+                if let Some(entry) = cache.map.get_mut(key) {
+                    if entry.day_start_ms > day_start {
+                        return Ok(if entry.total >= cap {
+                            let remaining_ms = (entry.day_start_ms + DAY_MS - now_ms).max(1_000);
+                            Decision::Limited {
+                                retry_after_seconds: (remaining_ms / 1_000) as u64,
+                            }
+                        } else {
+                            Decision::Allowed
+                        });
+                    }
+                    let was_clean_entry = entry.dirty_delta == 0 && entry.flushing_delta == 0;
+                    let became_dirty = entry.dirty_delta == 0;
+                    let count = if entry.day_start_ms == day_start {
+                        entry.total += 1;
+                        entry.dirty_delta += 1;
+                        entry.last_seen_ms = now_ms;
+                        entry.total
+                    } else {
+                        entry.day_start_ms = day_start;
+                        entry.total = db_count + 1;
+                        entry.dirty_delta = 1;
+                        entry.flushing_delta = 0;
+                        entry.last_seen_ms = now_ms;
+                        entry.total
+                    };
+                    if was_clean_entry {
+                        cache.clean_count = cache.clean_count.saturating_sub(1);
+                    }
+                    if became_dirty
+                        && self.dirty_keys.fetch_add(1, Ordering::Relaxed) + 1
+                            >= FLUSH_DIRTY_THRESHOLD
+                    {
+                        wake_flusher = true;
+                    }
+                    break count;
+                }
+
+                // If an eviction occurred while we were reading SQLite, re-read once
+                // so a recently flushed-and-evicted key cannot be overwritten with a
+                // stale pre-flush count.
+                if cache.eviction_epoch != epoch_before && retries < 2 {
+                    epoch_before = cache.eviction_epoch;
+                    retries += 1;
+                    drop(cache);
+                    db_count = read_daily_count(conn, key, day_start)
+                        .context("re-reading a request's persisted daily budget after eviction")?;
+                    continue;
+                }
+
+                let total = db_count + 1;
+                if cache.map.len() < HARD_MAX_CACHED_DAILY {
+                    cache.map.insert(
+                        Arc::from(key),
+                        DailyEntry {
+                            day_start_ms: day_start,
+                            total,
+                            dirty_delta: 1,
+                            flushing_delta: 0,
+                            last_seen_ms: now_ms,
+                        },
+                    );
+                    if self.dirty_keys.fetch_add(1, Ordering::Relaxed) + 1 >= FLUSH_DIRTY_THRESHOLD
+                    {
+                        wake_flusher = true;
+                    }
+                } else {
+                    // Hard cap reached (all entries dirty/flushing under DB stall or flood):
+                    // wake flusher and enforce cap without growing the map unboundedly.
+                    wake_flusher = true;
+                }
+                break total;
+            }
+        };
+
+        if wake_flusher {
+            self.dirty_notify.notify_one();
+        }
+        if count > cap {
+            let remaining_ms = (day_start + DAY_MS - now_ms).max(1_000);
+            return Ok(Decision::Limited {
+                retry_after_seconds: (remaining_ms / 1_000) as u64,
+            });
+        }
+        Ok(Decision::Allowed)
+    }
+
+    /// Persist all dirty write-behind daily deltas in a single `BEGIN IMMEDIATE` transaction.
+    /// On SQLite error, deltas are restored to `dirty_delta` so the next tick retries without
+    /// losing or double-counting increments.
+    pub fn flush(&self, conn: &Connection, now_ms: i64) -> Result<usize> {
+        let current_day_start = now_ms - now_ms.rem_euclid(DAY_MS);
+        let batch: Vec<(Arc<str>, i64, i64)> = {
+            let mut cache = self
+                .daily
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut out = Vec::new();
+            for (key, entry) in cache.map.iter_mut() {
+                if entry.dirty_delta > 0 && entry.day_start_ms >= current_day_start {
+                    let delta = entry.dirty_delta;
+                    entry.dirty_delta = 0;
+                    entry.flushing_delta += delta;
+                    out.push((Arc::clone(key), entry.day_start_ms, delta));
+                }
+            }
+            self.dirty_keys.store(0, Ordering::Relaxed);
+            out
+        };
+        if batch.is_empty() {
+            return Ok(0);
+        }
+
+        let commit_res: Result<()> = (|| {
+            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+                .context("beginning rate bucket flush transaction")?;
+            {
+                let mut stmt = tx
+                    .prepare_cached(
+                        "INSERT INTO rate_buckets (bucket_key, day_start_ms, day_count)
+                         VALUES (?1, ?2, ?3)
+                         ON CONFLICT (bucket_key) DO UPDATE SET
+                             day_count = CASE
+                                 WHEN rate_buckets.day_start_ms = excluded.day_start_ms
+                                     THEN rate_buckets.day_count + excluded.day_count
+                                 WHEN rate_buckets.day_start_ms < excluded.day_start_ms
+                                     THEN excluded.day_count
+                                 ELSE rate_buckets.day_count
+                             END,
+                             day_start_ms = MAX(rate_buckets.day_start_ms, excluded.day_start_ms)",
+                    )
+                    .context("preparing rate bucket flush upsert")?;
+                for (key, day_start_ms, delta) in &batch {
+                    stmt.execute(rusqlite::params![key.as_ref(), day_start_ms, delta])
+                        .context("flushing daily rate bucket delta")?;
+                }
+            }
+            tx.commit().context("committing rate bucket flush")
+        })();
+
+        let mut cache = self
+            .daily
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match commit_res {
+            Ok(()) => {
+                for (key, day_start_ms, delta) in &batch {
+                    if let Some(entry) = cache.map.get_mut(key.as_ref()) {
+                        if entry.day_start_ms == *day_start_ms {
+                            let was_clean = entry.dirty_delta == 0 && entry.flushing_delta == 0;
+                            entry.flushing_delta = (entry.flushing_delta - *delta).max(0);
+                            if !was_clean && entry.dirty_delta == 0 && entry.flushing_delta == 0 {
+                                cache.clean_count += 1;
+                            }
+                        }
+                    }
+                }
+                if cache.map.len() > MAX_CACHED_DAILY {
+                    evict_clean_entries(&mut cache, current_day_start);
+                }
+                Ok(batch.len())
+            }
+            Err(err) => {
+                let mut restored = 0usize;
+                for (key, day_start_ms, delta) in &batch {
+                    if let Some(entry) = cache.map.get_mut(key.as_ref()) {
+                        if entry.day_start_ms == *day_start_ms {
+                            let was_clean_dirty = entry.dirty_delta == 0;
+                            entry.flushing_delta = (entry.flushing_delta - *delta).max(0);
+                            entry.dirty_delta += *delta;
+                            if was_clean_dirty {
+                                restored += 1;
+                            }
+                        }
+                    }
+                }
+                if restored > 0 {
+                    self.dirty_keys.fetch_add(restored, Ordering::Relaxed);
+                }
+                Err(err)
+            }
+        }
+    }
+
     /// The count that survives a restart, and the sweep that keeps the table
     /// from becoming a list of every address that ever called.
     fn daily(&self, conn: &Connection, key: &str, limit: Limit, now_ms: i64) -> Result<Decision> {
         let day_start = now_ms - now_ms.rem_euclid(DAY_MS);
-        self.sweep_if_due(conn, now_ms)?;
-
-        // One statement, so two callers on one key cannot both read the same
-        // count and both write it back incremented by one.
-        let count: i64 = conn
-            .query_row(
-                "INSERT INTO rate_buckets (bucket_key, day_start_ms, day_count) VALUES (?1, ?2, 1)
-                 ON CONFLICT (bucket_key) DO UPDATE SET
-                     day_count = CASE WHEN rate_buckets.day_start_ms = excluded.day_start_ms
-                                      THEN rate_buckets.day_count + 1
-                                      ELSE 1 END,
-                     day_start_ms = excluded.day_start_ms
-                 RETURNING day_count",
-                rusqlite::params![key, day_start],
-                |row| row.get(0),
-            )
-            .context("counting a request against its daily budget")?;
-
+        let count = self.daily_upsert(conn, key, day_start, now_ms)?;
         if count > i64::from(limit.per_day) {
             let remaining_ms = (day_start + DAY_MS - now_ms).max(1_000);
             return Ok(Decision::Limited {
@@ -384,6 +973,32 @@ impl Limiter {
             });
         }
         Ok(Decision::Allowed)
+    }
+
+    fn daily_upsert(
+        &self,
+        conn: &Connection,
+        key: &str,
+        day_start: i64,
+        now_ms: i64,
+    ) -> Result<i64> {
+        self.sweep_if_due(conn, now_ms)?;
+
+        // One statement, so two callers on one key cannot both read the same
+        // count and both write it back incremented by one.
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO rate_buckets (bucket_key, day_start_ms, day_count) VALUES (?1, ?2, 1)
+                 ON CONFLICT (bucket_key) DO UPDATE SET
+                     day_count = CASE WHEN rate_buckets.day_start_ms = excluded.day_start_ms
+                                      THEN rate_buckets.day_count + 1
+                                      ELSE 1 END,
+                     day_start_ms = excluded.day_start_ms
+                 RETURNING day_count",
+            )
+            .context("preparing daily rate bucket upsert")?;
+        stmt.query_row(rusqlite::params![key, day_start], |row| row.get(0))
+            .context("counting a request against its daily budget")
     }
 
     /// Delete every bucket from a day that has ended, and answer how many.
@@ -402,16 +1017,35 @@ impl Limiter {
     /// to wait for a day to end would be a test that waits for a day to end.
     pub fn sweep(&self, conn: &Connection, now_ms: i64) -> Result<usize> {
         let day_start = now_ms - now_ms.rem_euclid(DAY_MS);
-        let removed = conn
-            .execute(
-                "DELETE FROM rate_buckets WHERE day_start_ms < ?1",
-                [day_start],
-            )
-            .context("sweeping expired rate buckets")?;
+        let removed = {
+            let mut stmt = conn
+                .prepare_cached("DELETE FROM rate_buckets WHERE day_start_ms < ?1")
+                .context("preparing rate bucket sweep")?;
+            stmt.execute([day_start])
+                .context("sweeping expired rate buckets")?
+        };
         self.windows
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|_, window| now_ms.saturating_sub(window.updated_ms) <= IDLE_WINDOW_MS);
+        {
+            let mut cache = self
+                .daily
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let before = cache.map.len();
+            cache.map.retain(|_, entry| entry.day_start_ms >= day_start);
+            if cache.map.len() < before {
+                cache.eviction_epoch = cache.eviction_epoch.wrapping_add(1);
+            }
+            cache.clean_count = cache
+                .map
+                .values()
+                .filter(|e| e.dirty_delta == 0 && e.flushing_delta == 0)
+                .count();
+            let remaining_dirty = cache.map.values().filter(|e| e.dirty_delta > 0).count();
+            self.dirty_keys.store(remaining_dirty, Ordering::Relaxed);
+        }
         Ok(removed)
     }
 
@@ -426,6 +1060,15 @@ impl Limiter {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn daily_cache_len(&self) -> usize {
+        self.daily
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map
+            .len()
+    }
+
     /// How many memory windows are being held, for the test that the sweep
     /// releases the ones nobody is spending from.
     #[cfg(test)]
@@ -435,6 +1078,113 @@ impl Limiter {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
     }
+}
+
+/// Enable write-behind daily `rate_buckets` accounting on `relay` and spawn
+/// the periodic background flush task. Active buckets fault in lazily from
+/// SQLite via lock-free WAL readers on first access after restart.
+pub fn spawn_flusher(relay: &crate::api::Relay) {
+    relay.limiter.enable_write_behind();
+
+    let relay = relay.clone();
+    let notify = Arc::clone(&relay.limiter.dirty_notify);
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Skip immediate first tick since nothing is dirty at startup.
+        ticker.tick().await;
+        let mut backoff = false;
+        loop {
+            if backoff {
+                // After a SQLite write fault, wait for the next interval tick rather
+                // than tight-spinning on `dirty_notify`.
+                ticker.tick().await;
+            } else {
+                tokio::select! {
+                    _ = ticker.tick() => {}
+                    _ = notify.notified() => {}
+                }
+            }
+            let now = crate::enroll::now_ms();
+            let limiter = Arc::clone(&relay.limiter);
+            let res = relay.write_db(move |conn| limiter.flush(conn, now)).await;
+            match res {
+                Ok(_) => backoff = false,
+                Err(e) => {
+                    backoff = true;
+                    relay
+                        .metrics
+                        .internal_errors
+                        .fetch_add(1, Ordering::Relaxed);
+                    tracing::error!(error = %format!("{e:#}"), "flushing rate buckets failed");
+                }
+            }
+        }
+    });
+}
+
+fn read_daily_count(conn: &Connection, key: &str, day_start: i64) -> rusqlite::Result<i64> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT day_count FROM rate_buckets WHERE bucket_key = ?1 AND day_start_ms = ?2",
+    )?;
+    let count: Option<i64> = stmt
+        .query_row(rusqlite::params![key, day_start], |row| row.get(0))
+        .optional()?;
+    Ok(count.unwrap_or(0))
+}
+
+fn evict_clean_entries(cache: &mut DailyCache, day_start: i64) {
+    // Drop expired previous-day buckets unconditionally (flush never writes them).
+    let before = cache.map.len();
+    cache.map.retain(|_, entry| entry.day_start_ms >= day_start);
+    if cache.map.len() < before {
+        cache.eviction_epoch = cache.eviction_epoch.wrapping_add(1);
+        cache.clean_count = cache
+            .map
+            .values()
+            .filter(|e| e.dirty_delta == 0 && e.flushing_delta == 0)
+            .count();
+    }
+    if cache.map.len() < MAX_CACHED_DAILY || cache.clean_count == 0 {
+        return;
+    }
+    let mut clean: Vec<(Arc<str>, i64)> = cache
+        .map
+        .iter()
+        .filter(|(_, e)| e.dirty_delta == 0 && e.flushing_delta == 0)
+        .map(|(k, e)| (Arc::clone(k), e.last_seen_ms))
+        .collect();
+    if clean.is_empty() {
+        cache.clean_count = 0;
+        return;
+    }
+    clean.sort_unstable_by_key(|(_, ts)| *ts);
+    let drop_n = (clean.len() / 2).max(1);
+    for (k, _) in clean.into_iter().take(drop_n) {
+        if cache.map.remove(k.as_ref()).is_some() {
+            cache.clean_count = cache.clean_count.saturating_sub(1);
+        }
+    }
+    cache.eviction_epoch = cache.eviction_epoch.wrapping_add(1);
+}
+
+fn format_i64_ascii(value: i64, buf: &mut [u8; 24]) -> &[u8] {
+    let neg = value < 0;
+    let mut mag = value.unsigned_abs();
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (mag % 10) as u8;
+        mag /= 10;
+        if mag == 0 {
+            break;
+        }
+    }
+    if neg {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    &buf[pos..]
 }
 
 /// Whether a sweep is due, claiming the interval as it answers.
@@ -769,5 +1519,183 @@ mod tests {
         assert_eq!(Limiter::new(&pepper).pepper_source(), PEPPER_EPHEMERAL);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_behind_enforces_daily_cap_survives_flush_failure_and_restarts() {
+        let dir = std::env::temp_dir().join(format!("push-relay-wb-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("relay.sqlite");
+
+        let conn = crate::db::open(&db_path).unwrap();
+        let rule = Limit {
+            burst: 100,
+            per_minute: 100,
+            per_day: 5,
+        };
+        let key = "binding:write-behind-cap";
+
+        // Pre-seed persisted count = 2 to exercise cold-miss merge from SQLite.
+        let day_start = NOW - NOW.rem_euclid(DAY_MS);
+        conn.execute(
+            "INSERT INTO rate_buckets (bucket_key, day_start_ms, day_count) VALUES (?1, ?2, 2)",
+            rusqlite::params![key, day_start],
+        )
+        .unwrap();
+
+        let first = Arc::new(limiter());
+        first.enable_write_behind();
+
+        // Two concurrent cold-miss threads reading persisted count 2 must land at exactly 4
+        // (no lost update and no double-counting of the persisted seed).
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let lim = Arc::clone(&first);
+            let bar = Arc::clone(&barrier);
+            let path = db_path.clone();
+            handles.push(std::thread::spawn(move || {
+                let ro = crate::db::open_reader(&path).unwrap();
+                bar.wait();
+                lim.check(&ro, key, rule, NOW).unwrap()
+            }));
+        }
+        for handle in handles {
+            assert_eq!(handle.join().unwrap(), Decision::Allowed);
+        }
+
+        // 5th total unit allowed via zero-hop fast path; 6th refused.
+        assert_eq!(
+            first.try_check_fast(key, rule, NOW),
+            Some(Decision::Allowed)
+        );
+        assert!(matches!(
+            first.try_check_fast(key, rule, NOW),
+            Some(Decision::Limited { .. })
+        ));
+
+        // Simulate transient read-only failure during flush: dirty deltas must roll back cleanly.
+        conn.execute_batch("PRAGMA query_only = ON").unwrap();
+        assert!(first.flush(&conn, NOW).is_err());
+        conn.execute_batch("PRAGMA query_only = OFF").unwrap();
+
+        // Next flush retries exact deltas (3 allowed + 1 over-cap = +4 on top of seeded 2 -> 6).
+        assert_eq!(first.flush(&conn, NOW).unwrap(), 1);
+        let persisted: i64 = conn
+            .query_row(
+                "SELECT day_count FROM rate_buckets WHERE bucket_key = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(persisted, 6);
+
+        // Fresh process seeds from SQLite and immediately sees the day as spent.
+        let restarted = limiter();
+        restarted.seed_today(&conn, NOW).unwrap();
+        restarted.enable_write_behind();
+        assert!(restarted.spent(&conn, key, rule, NOW));
+        assert!(matches!(
+            restarted.try_check_fast(key, rule, NOW),
+            Some(Decision::Limited { .. })
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_behind_sweep_evicts_expired_memory_buckets_without_resurrection() {
+        let conn = database();
+        let lim = limiter();
+        lim.enable_write_behind();
+        let rule = Limit {
+            burst: 10,
+            per_minute: 10,
+            per_day: 50,
+        };
+        assert_eq!(
+            lim.check(&conn, "ip:yesterday", rule, NOW).unwrap(),
+            Decision::Allowed
+        );
+        assert_eq!(lim.flush(&conn, NOW).unwrap(), 1);
+        // Leave an unflushed delta from yesterday too so we prove sweep + flush never resurrect it.
+        assert_eq!(
+            lim.check(&conn, "ip:yesterday", rule, NOW).unwrap(),
+            Decision::Allowed
+        );
+        assert_eq!(lim.daily_cache_len(), 1);
+
+        let tomorrow = NOW + DAY_MS;
+        let removed = lim.sweep(&conn, tomorrow).unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(lim.daily_cache_len(), 0);
+
+        // A flush on the new day must write nothing for the swept key.
+        assert_eq!(lim.flush(&conn, tomorrow).unwrap(), 0);
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM rate_buckets", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+
+    #[test]
+    fn write_behind_bounds_dirty_cache_fails_closed_on_clock_skew_and_rolls_back_tx_checks() {
+        let mut conn = database();
+        let lim = limiter();
+        lim.enable_write_behind();
+        let rule = Limit {
+            burst: 10,
+            per_minute: 10,
+            per_day: 2,
+        };
+
+        // 1. Backward clock step across midnight must fail closed when cap is already spent.
+        assert_eq!(
+            lim.check(&conn, "binding:skew", rule, NOW).unwrap(),
+            Decision::Allowed
+        );
+        assert_eq!(
+            lim.check(&conn, "binding:skew", rule, NOW).unwrap(),
+            Decision::Allowed
+        );
+        assert!(matches!(
+            lim.try_check_fast("binding:skew", rule, NOW - DAY_MS),
+            Some(Decision::Limited { .. })
+        ));
+
+        // 2. Transactional check rolls back cleanly when `tx` aborts and does not
+        // permanently charge the daily budget in SQLite or memory.
+        {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            assert_eq!(
+                lim.check_transactional(&tx, "binding:rollback", rule, NOW)
+                    .unwrap(),
+                Decision::Allowed
+            );
+            // Drop `tx` without commit -> must roll back SQLite row.
+        }
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM rate_buckets WHERE bucket_key = 'binding:rollback'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+
+        // 3. Hard cap bounds memory even when >HARD_MAX_CACHED_DAILY dirty keys arrive
+        // without any flush succeeding.
+        for i in 0..(HARD_MAX_CACHED_DAILY + 200) {
+            let k = format!("flood:{i}");
+            let _ = lim.check(&conn, &k, rule, NOW).unwrap();
+        }
+        assert!(
+            lim.daily_cache_len() <= HARD_MAX_CACHED_DAILY,
+            "daily cache exceeded hard cap: {}",
+            lim.daily_cache_len()
+        );
     }
 }

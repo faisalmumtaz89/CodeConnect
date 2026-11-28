@@ -462,6 +462,7 @@ pub(crate) fn limited(route: &'static str, seconds: u64, binding_hash: Option<&s
 /// **Called before the document is parsed** on the address rules, because the
 /// traffic an address limit exists to stop is traffic that never parses. The
 /// binding rule cannot be: its key is the token, and the token is in the body.
+#[cfg(test)]
 pub(crate) fn check_limits(
     relay: &Relay,
     conn: &Connection,
@@ -487,27 +488,75 @@ pub(crate) fn check_limits(
     None
 }
 
+/// Async rate-limit helper: uses the zero-hop inline fast path when write-behind
+/// is active and the key is cached (or `per_day == 0`), otherwise runs the cold
+/// daily lookup on lock-free WAL `read_db` (or write-through on `write_db`). Keeps
+/// all `tracing` / `RequestLog` emissions strictly on the calling async task thread.
+pub(crate) async fn check_limits_async(
+    relay: &Relay,
+    route: &'static str,
+    binding_hash: Option<&str>,
+    rules: &[(&str, ratelimit::Limit)],
+    now: i64,
+) -> Option<Reply> {
+    for (key, limit) in rules {
+        let decision = if let Some(fast) = relay.limiter.try_check_fast(key, *limit, now) {
+            Ok(fast)
+        } else {
+            let key_owned = (*key).to_string();
+            let limit_val = *limit;
+            let limiter = std::sync::Arc::clone(&relay.limiter);
+            if limiter.is_write_behind() {
+                relay
+                    .read_db(move |conn| {
+                        limiter.finish_daily_after_take(conn, &key_owned, limit_val, now)
+                    })
+                    .await
+            } else {
+                relay
+                    .write_db(move |conn| {
+                        limiter.finish_daily_after_take(conn, &key_owned, limit_val, now)
+                    })
+                    .await
+            }
+        };
+        match decision {
+            Ok(Decision::Allowed) => {}
+            Ok(Decision::Limited {
+                retry_after_seconds,
+            }) => {
+                relay.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
+                return Some(limited(route, retry_after_seconds, binding_hash));
+            }
+            Err(e) => {
+                return Some(internal(relay, route, binding_hash, format!("{e:#}")));
+            }
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // Routes.
 // ---------------------------------------------------------------------------
 
 async fn challenge_route(State(relay): State<Relay>, headers: HeaderMap, body: Bytes) -> Reply {
-    issue_challenge(&relay, &body, client_address(&headers), now_ms())
+    issue_challenge_async(&relay, &body, client_address(&headers), now_ms()).await
 }
 
 async fn enroll_route(State(relay): State<Relay>, headers: HeaderMap, body: Bytes) -> Reply {
-    enroll(&relay, &body, client_address(&headers), now_ms())
+    enroll_async(&relay, &body, client_address(&headers), now_ms()).await
 }
 
 async fn assert_route(State(relay): State<Relay>, headers: HeaderMap, body: Bytes) -> Reply {
-    lifecycle(&relay, &body, client_address(&headers), now_ms())
+    lifecycle_async(&relay, &body, client_address(&headers), now_ms()).await
 }
 
 async fn status_route(State(relay): State<Relay>, headers: HeaderMap) -> Reply {
     let authorization = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
-    credential_status(&relay, authorization, client_address(&headers), now_ms())
+    credential_status_async(&relay, authorization, client_address(&headers), now_ms()).await
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -550,6 +599,111 @@ pub(crate) fn client_address(headers: &HeaderMap) -> Option<&str> {
 // The challenge.
 // ---------------------------------------------------------------------------
 
+async fn issue_challenge_async(relay: &Relay, body: &[u8], ip: Option<&str>, now: i64) -> Reply {
+    const ROUTE: &str = "/v1/attest/challenge";
+
+    let address = relay.limiter.ip_key("challenge", ip, now);
+    if let Some(reply) = check_limits_async(
+        relay,
+        ROUTE,
+        None,
+        &[
+            (address.as_str(), ratelimit::CHALLENGE_IP),
+            (ratelimit::CHALLENGE_GLOBAL_KEY, ratelimit::CHALLENGE_GLOBAL),
+        ],
+        now,
+    )
+    .await
+    {
+        return reply;
+    }
+
+    let request: ChallengeRequest = match serde_json::from_slice(body) {
+        Ok(request) => request,
+        Err(_) => return refuse(ROUTE, Refusal::Malformed, None),
+    };
+    if request.schema != SCHEMA {
+        return refuse(ROUTE, Refusal::Schema, None);
+    }
+
+    let (issued, hash) = match challenge::generate() {
+        Ok(pair) => pair,
+        Err(e) => return internal(relay, ROUTE, None, format!("{e:#}")),
+    };
+
+    // Zero-linger leader-follower group commit: a lone caller acquires
+    // `writer_gate` immediately with zero wait, while callers that arrive during
+    // an in-flight `PRAGMA synchronous = FULL` WAL commit coalesce into the very
+    // next `BEGIN IMMEDIATE` transaction.
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    {
+        let mut queue = relay
+            .challenge_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        queue.push_back(challenge::PendingChallenge {
+            hash,
+            now_ms: now,
+            reply: tx,
+        });
+    }
+
+    let writer_gate = std::sync::Arc::clone(&relay.writer_gate);
+    let commit_res = tokio::select! {
+        biased;
+        res = &mut rx => match res {
+            Ok(outcome) => outcome,
+            Err(_) => Err(anyhow::anyhow!("challenge commit batch dropped")),
+        },
+        permit = writer_gate.acquire_owned() => {
+            let permit = permit.expect("writer_gate semaphore closed");
+            let batch: Vec<challenge::PendingChallenge> = {
+                let mut queue = relay
+                    .challenge_queue
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                queue.drain(..).collect()
+            };
+            if !batch.is_empty() {
+                let db = std::sync::Arc::clone(&relay.db);
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+                    challenge::commit_batch(&conn, batch);
+                })
+                .await
+                .expect("challenge commit_batch task panicked");
+            } else {
+                drop(permit);
+            }
+            match rx.await {
+                Ok(outcome) => outcome,
+                Err(_) => Err(anyhow::anyhow!("challenge commit batch dropped")),
+            }
+        }
+    };
+
+    match commit_res {
+        Ok(()) => {
+            relay
+                .metrics
+                .challenges_issued
+                .fetch_add(1, Ordering::Relaxed);
+            answer(
+                ROUTE,
+                "issued",
+                None,
+                serde_json::json!({
+                    "challenge": issued.challenge.expose(),
+                    "expires_in_seconds": issued.expires_in_seconds,
+                }),
+            )
+        }
+        Err(e) => internal(relay, ROUTE, None, format!("{e:#}")),
+    }
+}
+
+#[cfg(test)]
 fn issue_challenge(relay: &Relay, body: &[u8], ip: Option<&str>, now: i64) -> Reply {
     const ROUTE: &str = "/v1/attest/challenge";
 
@@ -601,6 +755,303 @@ fn issue_challenge(relay: &Relay, body: &[u8], ip: Option<&str>, now: i64) -> Re
 // Enrollment.
 // ---------------------------------------------------------------------------
 
+enum CommitOutcome<T> {
+    Committed(T),
+    Refused(Refusal),
+    Limited(u64),
+    Internal(String),
+}
+
+struct ParsedEnroll {
+    challenge: String,
+    token_hash: String,
+    environment: ApnsEnvironment,
+    key_id: Vec<u8>,
+    attestation: Vec<u8>,
+    bundle_version: Option<String>,
+}
+
+fn parse_enroll_body(relay: &Relay, body: &[u8]) -> Result<ParsedEnroll, Refusal> {
+    let request: EnrollRequest = serde_json::from_slice(body).map_err(|_| Refusal::Malformed)?;
+    if request.schema != SCHEMA {
+        return Err(Refusal::Schema);
+    }
+    if request.key_id.len() > MAX_KEY_ID_CHARS || request.attestation.len() > MAX_ATTESTATION_CHARS
+    {
+        return Err(Refusal::Malformed);
+    }
+    if request.token.len() > MAX_TOKEN_CHARS || request.environment.len() > MAX_ENVIRONMENT_CHARS {
+        return Err(Refusal::Malformed);
+    }
+    let token = normalize_device_token(&request.token).map_err(|_| Refusal::Token)?;
+    let environment = bindable(&request.environment, relay.config.attest_environment)
+        .ok_or(Refusal::Environment)?;
+    let key_id = decode_base64(&request.key_id).ok_or(Refusal::KeyId)?;
+    let attestation = decode_base64(&request.attestation).ok_or(Refusal::Malformed)?;
+    if let Some(claimed) = request.bundle_version.as_deref() {
+        if !is_version(claimed) {
+            return Err(Refusal::BundleVersion);
+        }
+    }
+    Ok(ParsedEnroll {
+        challenge: request.challenge,
+        token_hash: token_hash(&token),
+        environment,
+        key_id,
+        attestation,
+        bundle_version: request.bundle_version,
+    })
+}
+
+fn verify_enroll_phase2(
+    relay: &Relay,
+    parsed: &ParsedEnroll,
+    client_data: &[u8],
+    app_id: &str,
+    accepted: &[u32],
+    now: i64,
+) -> Result<VerifiedAttestation, Refusal> {
+    let expected_aaguid = match relay.config.attest_environment {
+        AttestEnvironment::Development => Aaguid::DEVELOPMENT,
+        AttestEnvironment::Production => Aaguid::PRODUCTION,
+    };
+    let verified = attest::verify_attestation(
+        &parsed.attestation,
+        client_data,
+        app_id,
+        expected_aaguid,
+        &parsed.key_id,
+        unix_time(now),
+    )
+    .map_err(|_| Refusal::Attestation)?;
+    if let Some(refusal) = distribution_policy(
+        relay,
+        accepted,
+        verified.validation_category,
+        verified.bundle_version.as_deref(),
+    ) {
+        return Err(refusal);
+    }
+    // What the app believes it is has to be what the device attested, or one of
+    // the two is describing a build that is not running.
+    if let Some(claimed) = parsed.bundle_version.as_deref() {
+        if verified.bundle_version.as_deref() != Some(claimed) {
+            return Err(Refusal::BundleVersion);
+        }
+    }
+    Ok(verified)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_enroll_phase3(
+    conn: &mut Connection,
+    limiter: &ratelimit::Limiter,
+    attest_environment: AttestEnvironment,
+    challenge: &str,
+    verified: &VerifiedAttestation,
+    key_id_hash: &str,
+    token_hash: &str,
+    environment: ApnsEnvironment,
+    generation: i64,
+    now: i64,
+) -> CommitOutcome<crate::secret::Secret> {
+    let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+        Ok(tx) => tx,
+        Err(e) => return CommitOutcome::Internal(e.to_string()),
+    };
+
+    // **In the same transaction as the enrollment it authorises.** Consumed in
+    // one and enrolled in another, a crash between them either burns a challenge
+    // a phone still needs or leaves one spendable after the credential it paid
+    // for already exists.
+    match challenge::consume(&tx, challenge, now) {
+        Ok(_) => {}
+        Err(ChallengeError::Database(why)) => return CommitOutcome::Internal(why),
+        Err(e) => return CommitOutcome::Refused(Refusal::from(e)),
+    }
+
+    // **And now the token's own budget**, because the attestation has just made
+    // this caller the installation it claimed to be — and checked inside
+    // `BEGIN IMMEDIATE` after `challenge::consume` so a raced/replayed challenge
+    // cannot charge the phone's budget. §3's rule is untouched: the key is still
+    // the token hash, so the credential this is about to mint cannot be rotated
+    // into a fresh five hundred.
+    let bucket = ratelimit::binding_key(token_hash);
+    match limiter.check_transactional(&tx, &bucket, ratelimit::BINDING, now) {
+        Ok(Decision::Allowed) => {}
+        Ok(Decision::Limited {
+            retry_after_seconds,
+        }) => return CommitOutcome::Limited(retry_after_seconds),
+        Err(e) => return CommitOutcome::Internal(format!("{e:#}")),
+    }
+
+    // §7: a token Apple has reported as unregistered is not reissued a
+    // credential. The phone gets a new token from APNs and enrols that instead.
+    match token_is_unregistered(&tx, token_hash) {
+        Ok(true) => return CommitOutcome::Refused(Refusal::TokenUnregistered),
+        Ok(false) => {}
+        Err(e) => return CommitOutcome::Internal(e.to_string()),
+    }
+
+    let Ok(bearer) = new_bearer() else {
+        return CommitOutcome::Internal("the system random number generator refused".into());
+    };
+    if let Err(e) = record_enrollment(
+        &tx,
+        &Enrollment {
+            verified,
+            key_id_hash,
+            attest_environment,
+            token_hash,
+            environment,
+            bearer_hash: &bearer_hash(&bearer),
+            generation,
+        },
+        now,
+    ) {
+        return CommitOutcome::Internal(e.to_string());
+    }
+    if let Err(e) = tx.commit() {
+        return CommitOutcome::Internal(e.to_string());
+    }
+    limiter.note_committed_daily(&bucket, now);
+    CommitOutcome::Committed(bearer)
+}
+
+async fn enroll_async(relay: &Relay, body: &[u8], ip: Option<&str>, now: i64) -> Reply {
+    enroll_accepting_async(
+        relay,
+        body,
+        ip,
+        now,
+        accepted_categories(relay.config.attest_environment),
+    )
+    .await
+}
+
+async fn enroll_accepting_async(
+    relay: &Relay,
+    body: &[u8],
+    ip: Option<&str>,
+    now: i64,
+    accepted: &[u32],
+) -> Reply {
+    const ROUTE: &str = "/v1/attest/enroll";
+
+    // The kill switch is checked before anything is parsed, so that turning
+    // enrollment off costs an attacker a refusal rather than a verification.
+    if !relay.config.enrollment_enabled {
+        return refuse(ROUTE, Refusal::EnrollmentDisabled, None);
+    }
+    let Some(app_id) = relay.config.app_id.as_deref() else {
+        return refuse(ROUTE, Refusal::AttestUnconfigured, None);
+    };
+
+    let address = relay.limiter.ip_key("enroll", ip, now);
+    if let Some(reply) = check_limits_async(
+        relay,
+        ROUTE,
+        None,
+        &[
+            (address.as_str(), ratelimit::ENROLL_IP),
+            (ratelimit::ENROLL_GLOBAL_KEY, ratelimit::ENROLL_GLOBAL),
+        ],
+        now,
+    )
+    .await
+    {
+        return reply;
+    }
+
+    let parsed = match parse_enroll_body(relay, body) {
+        Ok(parsed) => parsed,
+        Err(refusal) => return refuse(ROUTE, refusal, None),
+    };
+    let binding = Some(parsed.token_hash.as_str());
+
+    // **The bucket for a caller that has proved nothing yet.**
+    let unverified = ratelimit::unverified_key(&parsed.token_hash);
+    if let Some(reply) = check_limits_async(
+        relay,
+        ROUTE,
+        binding,
+        &[(unverified.as_str(), ratelimit::UNVERIFIED_TOKEN)],
+        now,
+    )
+    .await
+    {
+        return reply;
+    }
+
+    let generation = match generation_floor(relay) {
+        Ok(generation) => generation,
+        Err(e) => return internal(relay, ROUTE, binding, format!("{e:#}")),
+    };
+
+    // Phase 1: read-only challenge pre-check off the writer connection.
+    let challenge_for_precheck = parsed.challenge.clone();
+    let client_data = match relay
+        .read_db(move |db| challenge::precheck(db, &challenge_for_precheck, now))
+        .await
+    {
+        Ok(bytes) => bytes,
+        Err(ChallengeError::Database(why)) => return internal(relay, ROUTE, binding, why),
+        Err(e) => return refuse(ROUTE, Refusal::from(e), binding),
+    };
+
+    // Phase 2: lock-free attestation verification and distribution policy checks.
+    let verified = match verify_enroll_phase2(relay, &parsed, &client_data, app_id, accepted, now) {
+        Ok(verified) => verified,
+        Err(refusal) => return refuse(ROUTE, refusal, binding),
+    };
+    let key_id_hash = sha256_hex(&parsed.key_id);
+
+    // Phase 3: short atomic `BEGIN IMMEDIATE` commit on the writer connection.
+    let limiter = std::sync::Arc::clone(&relay.limiter);
+    let attest_environment = relay.config.attest_environment;
+    let challenge_for_commit = parsed.challenge.clone();
+    let token_hash_for_commit = parsed.token_hash.clone();
+    let environment = parsed.environment;
+    let outcome = relay
+        .write_db(move |conn| {
+            commit_enroll_phase3(
+                conn,
+                &limiter,
+                attest_environment,
+                &challenge_for_commit,
+                &verified,
+                &key_id_hash,
+                &token_hash_for_commit,
+                environment,
+                generation,
+                now,
+            )
+        })
+        .await;
+
+    match outcome {
+        CommitOutcome::Committed(bearer) => {
+            relay
+                .metrics
+                .credentials_issued
+                .fetch_add(1, Ordering::Relaxed);
+            answer(
+                ROUTE,
+                "enrolled",
+                binding,
+                credential_body(&bearer, environment, generation),
+            )
+        }
+        CommitOutcome::Refused(refusal) => refuse(ROUTE, refusal, binding),
+        CommitOutcome::Limited(seconds) => {
+            relay.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
+            limited(ROUTE, seconds, binding)
+        }
+        CommitOutcome::Internal(why) => internal(relay, ROUTE, binding, why),
+    }
+}
+
+#[cfg(test)]
 fn enroll(relay: &Relay, body: &[u8], ip: Option<&str>, now: i64) -> Reply {
     enroll_accepting(
         relay,
@@ -621,6 +1072,7 @@ fn enroll(relay: &Relay, body: &[u8], ip: Option<&str>, now: i64) -> Reply {
 /// directly against every category in Apple's table, and the tests that need
 /// Apple's object to reach the far side of enrollment pass the category it was
 /// made with.
+#[cfg(test)]
 fn enroll_accepting(
     relay: &Relay,
     body: &[u8],
@@ -630,8 +1082,6 @@ fn enroll_accepting(
 ) -> Reply {
     const ROUTE: &str = "/v1/attest/enroll";
 
-    // The kill switch is checked before anything is parsed, so that turning
-    // enrollment off costs an attacker a refusal rather than a verification.
     if !relay.config.enrollment_enabled {
         return refuse(ROUTE, Refusal::EnrollmentDisabled, None);
     }
@@ -639,189 +1089,104 @@ fn enroll_accepting(
         return refuse(ROUTE, Refusal::AttestUnconfigured, None);
     };
 
-    let mut guard = relay.db.lock().unwrap_or_else(|e| e.into_inner());
     let address = relay.limiter.ip_key("enroll", ip, now);
-    if let Some(reply) = check_limits(
-        relay,
-        &guard,
-        ROUTE,
-        None,
-        &[
-            (address.as_str(), ratelimit::ENROLL_IP),
-            (ratelimit::ENROLL_GLOBAL_KEY, ratelimit::ENROLL_GLOBAL),
-        ],
-        now,
-    ) {
-        return reply;
-    }
-
-    let request: EnrollRequest = match serde_json::from_slice(body) {
-        Ok(request) => request,
-        Err(_) => return refuse(ROUTE, Refusal::Malformed, None),
-    };
-    if request.schema != SCHEMA {
-        return refuse(ROUTE, Refusal::Schema, None);
-    }
-    if request.key_id.len() > MAX_KEY_ID_CHARS || request.attestation.len() > MAX_ATTESTATION_CHARS
     {
-        return refuse(ROUTE, Refusal::Malformed, None);
-    }
-    if request.token.len() > MAX_TOKEN_CHARS || request.environment.len() > MAX_ENVIRONMENT_CHARS {
-        return refuse(ROUTE, Refusal::Malformed, None);
-    }
-    let Ok(token) = normalize_device_token(&request.token) else {
-        return refuse(ROUTE, Refusal::Token, None);
-    };
-    let Some(environment) = bindable(&request.environment, relay.config.attest_environment) else {
-        return refuse(ROUTE, Refusal::Environment, None);
-    };
-    let Some(key_id) = decode_base64(&request.key_id) else {
-        return refuse(ROUTE, Refusal::KeyId, None);
-    };
-    let Some(attestation) = decode_base64(&request.attestation) else {
-        return refuse(ROUTE, Refusal::Malformed, None);
-    };
-    if let Some(claimed) = request.bundle_version.as_deref() {
-        if !is_version(claimed) {
-            return refuse(ROUTE, Refusal::BundleVersion, None);
+        let guard = relay.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(reply) = check_limits(
+            relay,
+            &guard,
+            ROUTE,
+            None,
+            &[
+                (address.as_str(), ratelimit::ENROLL_IP),
+                (ratelimit::ENROLL_GLOBAL_KEY, ratelimit::ENROLL_GLOBAL),
+            ],
+            now,
+        ) {
+            return reply;
         }
     }
 
-    let token_hash = token_hash(&token);
-    let binding = Some(token_hash.as_str());
+    let parsed = match parse_enroll_body(relay, body) {
+        Ok(parsed) => parsed,
+        Err(refusal) => return refuse(ROUTE, refusal, None),
+    };
+    let binding = Some(parsed.token_hash.as_str());
 
-    // **The bucket for a caller that has proved nothing yet.** The token here is
-    // a name in a body: anybody can write somebody else's, and until the chain
-    // verifies there is no reason to believe this caller is that phone. Charging
-    // the phone's own five hundred would let a stolen APNs token — which §5 says
-    // alone cannot use the relay — silence it for a day. The expensive path is
-    // still not free, because this rule is the address rule's size and the
-    // address rule has already been spent above.
-    let unverified = ratelimit::unverified_key(&token_hash);
-    if let Some(reply) = check_limits(
-        relay,
-        &guard,
-        ROUTE,
-        binding,
-        &[(unverified.as_str(), ratelimit::UNVERIFIED_TOKEN)],
-        now,
-    ) {
-        return reply;
+    let unverified = ratelimit::unverified_key(&parsed.token_hash);
+    {
+        let guard = relay.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(reply) = check_limits(
+            relay,
+            &guard,
+            ROUTE,
+            binding,
+            &[(unverified.as_str(), ratelimit::UNVERIFIED_TOKEN)],
+            now,
+        ) {
+            return reply;
+        }
     }
 
     let generation = match generation_floor(relay) {
         Ok(generation) => generation,
         Err(e) => return internal(relay, ROUTE, binding, format!("{e:#}")),
     };
-    let expected_aaguid = match relay.config.attest_environment {
-        AttestEnvironment::Development => Aaguid::DEVELOPMENT,
-        AttestEnvironment::Production => Aaguid::PRODUCTION,
-    };
 
-    let tx = match guard.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(tx) => tx,
-        Err(e) => return internal(relay, ROUTE, binding, e),
-    };
-
-    // **In the same transaction as the enrollment it authorises.** Consumed in
-    // one and enrolled in another, a crash between them either burns a challenge
-    // a phone still needs or leaves one spendable after the credential it paid
-    // for already exists.
-    let client_data = match challenge::consume(&tx, &request.challenge, now) {
-        Ok(bytes) => bytes,
-        Err(ChallengeError::Database(why)) => return internal(relay, ROUTE, binding, why),
-        Err(e) => return refuse(ROUTE, Refusal::from(e), binding),
-    };
-
-    let verified = match attest::verify_attestation(
-        &attestation,
-        &client_data,
-        app_id,
-        expected_aaguid,
-        &key_id,
-        unix_time(now),
-    ) {
-        Ok(verified) => verified,
-        Err(_) => return refuse(ROUTE, Refusal::Attestation, binding),
-    };
-    if let Some(refusal) = distribution_policy(
-        relay,
-        accepted,
-        verified.validation_category,
-        verified.bundle_version.as_deref(),
-    ) {
-        return refuse(ROUTE, refusal, binding);
-    }
-    // What the app believes it is has to be what the device attested, or one of
-    // the two is describing a build that is not running.
-    if let Some(claimed) = request.bundle_version.as_deref() {
-        if verified.bundle_version.as_deref() != Some(claimed) {
-            return refuse(ROUTE, Refusal::BundleVersion, binding);
+    // Phase 1: pre-check without holding the lock across verification.
+    let client_data = {
+        let guard = relay.db.lock().unwrap_or_else(|e| e.into_inner());
+        match challenge::precheck(&guard, &parsed.challenge, now) {
+            Ok(bytes) => bytes,
+            Err(ChallengeError::Database(why)) => return internal(relay, ROUTE, binding, why),
+            Err(e) => return refuse(ROUTE, Refusal::from(e), binding),
         }
-    }
-
-    // **And now the token's own budget**, because the attestation has just made
-    // this caller the installation it claimed to be. §3's rule is untouched: the
-    // key is still the token hash, so the credential this is about to mint
-    // cannot be rotated into a fresh five hundred.
-    let bucket = ratelimit::binding_key(&token_hash);
-    if let Some(reply) = check_limits(
-        relay,
-        &tx,
-        ROUTE,
-        binding,
-        &[(bucket.as_str(), ratelimit::BINDING)],
-        now,
-    ) {
-        return reply;
-    }
-
-    // §7: a token Apple has reported as unregistered is not reissued a
-    // credential. The phone gets a new token from APNs and enrols that instead.
-    match token_is_unregistered(&tx, &token_hash) {
-        Ok(true) => return refuse(ROUTE, Refusal::TokenUnregistered, binding),
-        Ok(false) => {}
-        Err(e) => return internal(relay, ROUTE, binding, e),
-    }
-
-    let Ok(bearer) = new_bearer() else {
-        return internal(
-            relay,
-            ROUTE,
-            binding,
-            "the system random number generator refused",
-        );
     };
-    let key_id_hash = sha256_hex(&key_id);
-    if let Err(e) = record_enrollment(
-        &tx,
-        &Enrollment {
-            verified: &verified,
-            key_id_hash: &key_id_hash,
-            attest_environment: relay.config.attest_environment,
-            token_hash: &token_hash,
-            environment,
-            bearer_hash: &bearer_hash(&bearer),
-            generation,
-        },
-        now,
-    ) {
-        return internal(relay, ROUTE, binding, e);
-    }
-    if let Err(e) = tx.commit() {
-        return internal(relay, ROUTE, binding, e);
-    }
 
-    relay
-        .metrics
-        .credentials_issued
-        .fetch_add(1, Ordering::Relaxed);
-    answer(
-        ROUTE,
-        "enrolled",
-        binding,
-        credential_body(&bearer, environment, generation),
-    )
+    // Phase 2: lock-free verification.
+    let verified = match verify_enroll_phase2(relay, &parsed, &client_data, app_id, accepted, now) {
+        Ok(verified) => verified,
+        Err(refusal) => return refuse(ROUTE, refusal, binding),
+    };
+    let key_id_hash = sha256_hex(&parsed.key_id);
+
+    // Phase 3: atomic commit.
+    let outcome = {
+        let mut guard = relay.db.lock().unwrap_or_else(|e| e.into_inner());
+        commit_enroll_phase3(
+            &mut guard,
+            &relay.limiter,
+            relay.config.attest_environment,
+            &parsed.challenge,
+            &verified,
+            &key_id_hash,
+            &parsed.token_hash,
+            parsed.environment,
+            generation,
+            now,
+        )
+    };
+
+    match outcome {
+        CommitOutcome::Committed(bearer) => {
+            relay
+                .metrics
+                .credentials_issued
+                .fetch_add(1, Ordering::Relaxed);
+            answer(
+                ROUTE,
+                "enrolled",
+                binding,
+                credential_body(&bearer, parsed.environment, generation),
+            )
+        }
+        CommitOutcome::Refused(refusal) => refuse(ROUTE, refusal, binding),
+        CommitOutcome::Limited(seconds) => {
+            relay.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
+            limited(ROUTE, seconds, binding)
+        }
+        CommitOutcome::Internal(why) => internal(relay, ROUTE, binding, why),
+    }
 }
 
 fn credential_body(
@@ -852,12 +1217,26 @@ fn distribution_policy(
     category: Option<u32>,
     version: Option<&str>,
 ) -> Option<Refusal> {
+    distribution_policy_for(
+        relay.config.min_bundle_version.as_deref(),
+        accepted,
+        category,
+        version,
+    )
+}
+
+fn distribution_policy_for(
+    min_bundle_version: Option<&str>,
+    accepted: &[u32],
+    category: Option<u32>,
+    version: Option<&str>,
+) -> Option<Refusal> {
     if let Some(category) = category {
         if !accepted.contains(&category) {
             return Some(Refusal::Attestation);
         }
     }
-    if let Some(minimum) = relay.config.min_bundle_version.as_deref() {
+    if let Some(minimum) = min_bundle_version {
         match version {
             Some(found) if version_is_at_least(found, minimum) => {}
             // An absent version cannot be shown to meet a minimum, and a
@@ -872,18 +1251,253 @@ fn distribution_policy(
 // Assertion-authorised lifecycle.
 // ---------------------------------------------------------------------------
 
-fn lifecycle(relay: &Relay, body: &[u8], ip: Option<&str>, now: i64) -> Reply {
+struct ParsedAssert {
+    operation: Operation,
+    challenge: String,
+    token: String,
+    token_hash: String,
+    environment: ApnsEnvironment,
+    key_id_hash: String,
+    assertion: Vec<u8>,
+}
+
+fn parse_assert_body(relay: &Relay, body: &[u8]) -> Result<ParsedAssert, Refusal> {
+    let request: AssertRequest = serde_json::from_slice(body).map_err(|_| Refusal::Malformed)?;
+    if request.schema != SCHEMA {
+        return Err(Refusal::Schema);
+    }
+    // **Deletion survives the kill switch.** Enrollment and rotation mint
+    // credentials and are what the switch is for; refusing a revocation would
+    // keep a credential alive during the incident that turned the switch off.
+    if request.operation != Operation::Delete && !relay.config.enrollment_enabled {
+        return Err(Refusal::EnrollmentDisabled);
+    }
+    if request.key_id.len() > MAX_KEY_ID_CHARS || request.assertion.len() > MAX_ASSERTION_CHARS {
+        return Err(Refusal::Malformed);
+    }
+    if request.token.len() > MAX_TOKEN_CHARS || request.environment.len() > MAX_ENVIRONMENT_CHARS {
+        return Err(Refusal::Malformed);
+    }
+    let token = normalize_device_token(&request.token).map_err(|_| Refusal::Token)?;
+    let environment = bindable(&request.environment, relay.config.attest_environment)
+        .ok_or(Refusal::Environment)?;
+    let key_id = decode_base64(&request.key_id).ok_or(Refusal::KeyId)?;
+    let assertion = decode_base64(&request.assertion).ok_or(Refusal::Malformed)?;
+    Ok(ParsedAssert {
+        operation: request.operation,
+        challenge: request.challenge,
+        token_hash: token_hash(&token),
+        token,
+        environment,
+        key_id_hash: sha256_hex(&key_id),
+        assertion,
+    })
+}
+
+enum PrecheckAssertError {
+    Refused(Refusal),
+    Internal(String),
+}
+
+fn precheck_assert_phase1(
+    conn: &Connection,
+    challenge: &str,
+    key_id_hash: &str,
+    attest_environment: AttestEnvironment,
+    now: i64,
+) -> Result<(Vec<u8>, Installation), PrecheckAssertError> {
+    let challenge_bytes = match challenge::precheck(conn, challenge, now) {
+        Ok(bytes) => bytes,
+        Err(ChallengeError::Database(why)) => return Err(PrecheckAssertError::Internal(why)),
+        Err(e) => return Err(PrecheckAssertError::Refused(Refusal::from(e))),
+    };
+    let installation = match find_installation(conn, key_id_hash, attest_environment) {
+        Ok(Some(installation)) => installation,
+        Ok(None) => return Err(PrecheckAssertError::Refused(Refusal::Installation)),
+        Err(e) => return Err(PrecheckAssertError::Internal(e.to_string())),
+    };
+    Ok((challenge_bytes, installation))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_assert_phase3(
+    conn: &mut Connection,
+    limiter: &ratelimit::Limiter,
+    attest_environment: AttestEnvironment,
+    min_bundle_version: Option<&str>,
+    parsed: &ParsedAssert,
+    pre_installation: &Installation,
+    asserted: &crate::attest::VerifiedAssertion,
+    floor: i64,
+    now: i64,
+) -> CommitOutcome<Applied> {
+    let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+        Ok(tx) => tx,
+        Err(e) => return CommitOutcome::Internal(e.to_string()),
+    };
+
+    match challenge::consume(&tx, &parsed.challenge, now) {
+        Ok(_) => {}
+        Err(ChallengeError::Database(why)) => return CommitOutcome::Internal(why),
+        Err(e) => return CommitOutcome::Refused(Refusal::from(e)),
+    }
+
+    // **Mandatory TOCTOU re-read inside `BEGIN IMMEDIATE`.** Because Phase 2
+    // verified the signature outside the writer lock, another concurrent
+    // assertion or re-enrollment may have advanced `counter`, flipped
+    // `counter_trusted`, rotated `public_key`, or pruned the installation.
+    let current = match find_installation(&tx, &parsed.key_id_hash, attest_environment) {
+        Ok(Some(installation)) => installation,
+        Ok(None) => return CommitOutcome::Refused(Refusal::Installation),
+        Err(e) => return CommitOutcome::Internal(e.to_string()),
+    };
+    if current.id != pre_installation.id || current.public_key != pre_installation.public_key {
+        return CommitOutcome::Refused(Refusal::Assertion);
+    }
+    // §7: a restored backup's counters describe a moment that has passed, so
+    // they are untrusted until one successful assertion re-establishes them.
+    // Measuring against zero accepts the next assertion whatever its counter and
+    // then holds every later one to it.
+    let current_stored_counter = if current.counter_trusted {
+        current.counter
+    } else {
+        0
+    };
+    if asserted.counter <= current_stored_counter {
+        return CommitOutcome::Refused(Refusal::Assertion);
+    }
+
+    // **The assertion's own account of the build, when it has one, outranks the
+    // attestation's.** From iOS 27 a device appends the distribution extensions
+    // to every assertion, and those describe the build running now rather than
+    // the one that enrolled — so a phone that has been updated can meet a raised
+    // minimum with the key it already holds instead of being sent through an
+    // attestation it does not need. Every earlier iOS appends nothing, and what
+    // it enrolled with is then all there is. Computed against the freshly
+    // re-read `current` row.
+    let category = asserted.validation_category.or(current.validation_category);
+    let version = asserted
+        .bundle_version
+        .clone()
+        .or_else(|| current.bundle_version.clone());
+    match record_assertion(
+        &tx,
+        current.id,
+        asserted.counter,
+        category,
+        version.as_deref(),
+        now,
+    ) {
+        Ok(1) => {}
+        Ok(_) => return CommitOutcome::Refused(Refusal::Assertion),
+        Err(e) => return CommitOutcome::Internal(e.to_string()),
+    }
+
+    // **And now the token's own budget**, because the signature has just proved
+    // the caller is the installation that holds this token — checked
+    // transactionally inside `BEGIN IMMEDIATE` after `challenge::consume` and
+    // counter verification so a raced/replayed or rolled-back request cannot
+    // permanently charge the phone's daily budget. §3's rule is untouched: the
+    // key is still the token hash, so the replacement credential this may mint
+    // cannot buy a fresh five hundred.
+    let bucket = ratelimit::binding_key(&parsed.token_hash);
+    match limiter.check_transactional(&tx, &bucket, ratelimit::BINDING, now) {
+        Ok(Decision::Allowed) => {}
+        Ok(Decision::Limited {
+            retry_after_seconds,
+        }) => return CommitOutcome::Limited(retry_after_seconds),
+        Err(e) => return CommitOutcome::Internal(format!("{e:#}")),
+    }
+
+    // **A phone may always give up its credential.** §7 has a lost Mac answered
+    // by rotating the shared bearer and an incident answered by revoking it, and
+    // a distribution rule that stood in the way of a revocation would leave the
+    // credential the operator is trying to retire alive for as long as the phone
+    // sits below the policy. Everything that mints one is held to it.
+    if parsed.operation != Operation::Delete {
+        if let Some(refusal) = distribution_policy_for(
+            min_bundle_version,
+            accepted_categories(attest_environment),
+            category,
+            version.as_deref(),
+        ) {
+            return CommitOutcome::Refused(refusal);
+        }
+    }
+
+    let outcome = match apply(
+        &tx,
+        parsed.operation,
+        &current,
+        &parsed.token_hash,
+        parsed.environment,
+        floor,
+        now,
+    ) {
+        Ok(outcome) => outcome,
+        Err(Fault::Refused(refusal)) => return CommitOutcome::Refused(refusal),
+        Err(Fault::Internal(why)) => return CommitOutcome::Internal(why),
+    };
+    if let Err(e) = tx.commit() {
+        return CommitOutcome::Internal(e.to_string());
+    }
+    limiter.note_committed_daily(&bucket, now);
+    CommitOutcome::Committed(outcome)
+}
+
+fn finish_lifecycle(
+    relay: &Relay,
+    route: &'static str,
+    operation: Operation,
+    binding: Option<&str>,
+    environment: ApnsEnvironment,
+    floor: i64,
+    outcome: CommitOutcome<Applied>,
+) -> Reply {
+    match outcome {
+        CommitOutcome::Committed(Applied::Credential(bearer)) => {
+            relay
+                .metrics
+                .credentials_issued
+                .fetch_add(1, Ordering::Relaxed);
+            answer(
+                route,
+                operation.as_str(),
+                binding,
+                credential_body(&bearer, environment, floor),
+            )
+        }
+        CommitOutcome::Committed(Applied::Deleted) => {
+            relay
+                .metrics
+                .credentials_revoked
+                .fetch_add(1, Ordering::Relaxed);
+            answer(
+                route,
+                operation.as_str(),
+                binding,
+                serde_json::json!({ "status": "deleted" }),
+            )
+        }
+        CommitOutcome::Refused(refusal) => refuse(route, refusal, binding),
+        CommitOutcome::Limited(seconds) => {
+            relay.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
+            limited(route, seconds, binding)
+        }
+        CommitOutcome::Internal(why) => internal(relay, route, binding, why),
+    }
+}
+
+async fn lifecycle_async(relay: &Relay, body: &[u8], ip: Option<&str>, now: i64) -> Reply {
     const ROUTE: &str = "/v1/attest/assert";
 
     let Some(app_id) = relay.config.app_id.as_deref() else {
         return refuse(ROUTE, Refusal::AttestUnconfigured, None);
     };
 
-    let mut guard = relay.db.lock().unwrap_or_else(|e| e.into_inner());
     let address = relay.limiter.ip_key("enroll", ip, now);
-    if let Some(reply) = check_limits(
+    if let Some(reply) = check_limits_async(
         relay,
-        &guard,
         ROUTE,
         None,
         &[
@@ -891,57 +1505,28 @@ fn lifecycle(relay: &Relay, body: &[u8], ip: Option<&str>, now: i64) -> Reply {
             (ratelimit::ENROLL_GLOBAL_KEY, ratelimit::ENROLL_GLOBAL),
         ],
         now,
-    ) {
+    )
+    .await
+    {
         return reply;
     }
 
-    let request: AssertRequest = match serde_json::from_slice(body) {
-        Ok(request) => request,
-        Err(_) => return refuse(ROUTE, Refusal::Malformed, None),
+    let parsed = match parse_assert_body(relay, body) {
+        Ok(parsed) => parsed,
+        Err(refusal) => return refuse(ROUTE, refusal, None),
     };
-    if request.schema != SCHEMA {
-        return refuse(ROUTE, Refusal::Schema, None);
-    }
-    // **Deletion survives the kill switch.** Enrollment and rotation mint
-    // credentials and are what the switch is for; refusing a revocation would
-    // keep a credential alive during the incident that turned the switch off.
-    if request.operation != Operation::Delete && !relay.config.enrollment_enabled {
-        return refuse(ROUTE, Refusal::EnrollmentDisabled, None);
-    }
-    if request.key_id.len() > MAX_KEY_ID_CHARS || request.assertion.len() > MAX_ASSERTION_CHARS {
-        return refuse(ROUTE, Refusal::Malformed, None);
-    }
-    if request.token.len() > MAX_TOKEN_CHARS || request.environment.len() > MAX_ENVIRONMENT_CHARS {
-        return refuse(ROUTE, Refusal::Malformed, None);
-    }
-    let Ok(token) = normalize_device_token(&request.token) else {
-        return refuse(ROUTE, Refusal::Token, None);
-    };
-    let Some(environment) = bindable(&request.environment, relay.config.attest_environment) else {
-        return refuse(ROUTE, Refusal::Environment, None);
-    };
-    let Some(key_id) = decode_base64(&request.key_id) else {
-        return refuse(ROUTE, Refusal::KeyId, None);
-    };
-    let Some(assertion) = decode_base64(&request.assertion) else {
-        return refuse(ROUTE, Refusal::Malformed, None);
-    };
+    let binding = Some(parsed.token_hash.as_str());
 
-    let token_hash = token_hash(&token);
-    let binding = Some(token_hash.as_str());
-
-    // The bucket a caller spends from while the token in its body is still only
-    // a claim. The signature has not been checked yet, so anyone can name
-    // anyone's token here, and the phone's own budget is not what pays for that.
-    let unverified = ratelimit::unverified_key(&token_hash);
-    if let Some(reply) = check_limits(
+    let unverified = ratelimit::unverified_key(&parsed.token_hash);
+    if let Some(reply) = check_limits_async(
         relay,
-        &guard,
         ROUTE,
         binding,
         &[(unverified.as_str(), ratelimit::UNVERIFIED_TOKEN)],
         now,
-    ) {
+    )
+    .await
+    {
         return reply;
     }
 
@@ -950,44 +1535,38 @@ fn lifecycle(relay: &Relay, body: &[u8], ip: Option<&str>, now: i64) -> Reply {
         Err(e) => return internal(relay, ROUTE, binding, format!("{e:#}")),
     };
 
-    let tx = match guard.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(tx) => tx,
-        Err(e) => return internal(relay, ROUTE, binding, e),
+    // Phase 1: read-only challenge and installation pre-check on reader pool.
+    let challenge_for_pre = parsed.challenge.clone();
+    let key_id_for_pre = parsed.key_id_hash.clone();
+    let attest_env = relay.config.attest_environment;
+    let (challenge_bytes, pre_installation) = match relay
+        .read_db(move |db| {
+            precheck_assert_phase1(db, &challenge_for_pre, &key_id_for_pre, attest_env, now)
+        })
+        .await
+    {
+        Ok(pair) => pair,
+        Err(PrecheckAssertError::Refused(refusal)) => return refuse(ROUTE, refusal, binding),
+        Err(PrecheckAssertError::Internal(why)) => return internal(relay, ROUTE, binding, why),
     };
 
-    let challenge_bytes = match challenge::consume(&tx, &request.challenge, now) {
-        Ok(bytes) => bytes,
-        Err(ChallengeError::Database(why)) => return internal(relay, ROUTE, binding, why),
-        Err(e) => return refuse(ROUTE, Refusal::from(e), binding),
-    };
-
-    let key_id_hash = sha256_hex(&key_id);
-    let installation = match find_installation(&tx, &key_id_hash, relay.config.attest_environment) {
-        Ok(Some(installation)) => installation,
-        Ok(None) => return refuse(ROUTE, Refusal::Installation, binding),
-        Err(e) => return internal(relay, ROUTE, binding, e),
-    };
-
-    // §7: a restored backup's counters describe a moment that has passed, so
-    // they are untrusted until one successful assertion re-establishes them.
-    // Measuring against zero accepts the next assertion whatever its counter and
-    // then holds every later one to it.
-    let stored_counter = if installation.counter_trusted {
-        installation.counter
+    // Phase 2: lock-free ECDSA assertion verification.
+    let stored_counter = if pre_installation.counter_trusted {
+        pre_installation.counter
     } else {
         0
     };
     let client_data = assertion_client_data(
-        request.operation,
-        &request.challenge,
+        parsed.operation,
+        &parsed.challenge,
         challenge_bytes.as_slice(),
-        &token,
-        environment,
+        &parsed.token,
+        parsed.environment,
     );
     let asserted = match attest::verify_assertion(
-        &assertion,
+        &parsed.assertion,
         &client_data,
-        &installation.public_key,
+        &pre_installation.public_key,
         app_id,
         stored_counter,
     ) {
@@ -995,106 +1574,156 @@ fn lifecycle(relay: &Relay, body: &[u8], ip: Option<&str>, now: i64) -> Reply {
         Err(_) => return refuse(ROUTE, Refusal::Assertion, binding),
     };
 
-    // **The assertion's own account of the build, when it has one, outranks the
-    // attestation's.** From iOS 27 a device appends the distribution extensions
-    // to every assertion, and those describe the build running now rather than
-    // the one that enrolled — so a phone that has been updated can meet a raised
-    // minimum with the key it already holds instead of being sent through an
-    // attestation it does not need. Every earlier iOS appends nothing, and what
-    // it enrolled with is then all there is.
-    let category = asserted
-        .validation_category
-        .or(installation.validation_category);
-    let version = asserted
-        .bundle_version
-        .clone()
-        .or_else(|| installation.bundle_version.clone());
-    if let Err(e) = record_assertion(
-        &tx,
-        installation.id,
-        asserted.counter,
-        category,
-        version.as_deref(),
-        now,
-    ) {
-        return internal(relay, ROUTE, binding, e);
-    }
+    // Phase 3: atomic `BEGIN IMMEDIATE` commit with mandatory TOCTOU re-read.
+    let operation = parsed.operation;
+    let environment = parsed.environment;
+    let token_hash_for_reply = parsed.token_hash.clone();
+    let limiter = std::sync::Arc::clone(&relay.limiter);
+    let min_bundle_version = relay.config.min_bundle_version.clone();
+    let outcome = relay
+        .write_db(move |conn| {
+            commit_assert_phase3(
+                conn,
+                &limiter,
+                attest_env,
+                min_bundle_version.as_deref(),
+                &parsed,
+                &pre_installation,
+                &asserted,
+                floor,
+                now,
+            )
+        })
+        .await;
 
-    // **And now the token's own budget**, because the signature has just proved
-    // the caller is the installation that holds this token. §3's rule is
-    // untouched: the key is still the token hash, so the replacement credential
-    // this may mint cannot buy a fresh five hundred.
-    let bucket = ratelimit::binding_key(&token_hash);
-    if let Some(reply) = check_limits(
+    finish_lifecycle(
         relay,
-        &tx,
         ROUTE,
-        binding,
-        &[(bucket.as_str(), ratelimit::BINDING)],
-        now,
-    ) {
-        return reply;
-    }
-
-    // **A phone may always give up its credential.** §7 has a lost Mac answered
-    // by rotating the shared bearer and an incident answered by revoking it, and
-    // a distribution rule that stood in the way of a revocation would leave the
-    // credential the operator is trying to retire alive for as long as the phone
-    // sits below the policy. Everything that mints one is held to it.
-    if request.operation != Operation::Delete {
-        if let Some(refusal) = distribution_policy(
-            relay,
-            accepted_categories(relay.config.attest_environment),
-            category,
-            version.as_deref(),
-        ) {
-            return refuse(ROUTE, refusal, binding);
-        }
-    }
-
-    let outcome = match apply(
-        &tx,
-        request.operation,
-        &installation,
-        &token_hash,
+        operation,
+        Some(&token_hash_for_reply),
         environment,
         floor,
-        now,
-    ) {
-        Ok(outcome) => outcome,
-        Err(Fault::Refused(refusal)) => return refuse(ROUTE, refusal, binding),
-        Err(Fault::Internal(why)) => return internal(relay, ROUTE, binding, why),
+        outcome,
+    )
+}
+
+#[cfg(test)]
+fn lifecycle(relay: &Relay, body: &[u8], ip: Option<&str>, now: i64) -> Reply {
+    const ROUTE: &str = "/v1/attest/assert";
+
+    let Some(app_id) = relay.config.app_id.as_deref() else {
+        return refuse(ROUTE, Refusal::AttestUnconfigured, None);
     };
-    if let Err(e) = tx.commit() {
-        return internal(relay, ROUTE, binding, e);
+
+    let address = relay.limiter.ip_key("enroll", ip, now);
+    {
+        let guard = relay.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(reply) = check_limits(
+            relay,
+            &guard,
+            ROUTE,
+            None,
+            &[
+                (address.as_str(), ratelimit::ENROLL_IP),
+                (ratelimit::ENROLL_GLOBAL_KEY, ratelimit::ENROLL_GLOBAL),
+            ],
+            now,
+        ) {
+            return reply;
+        }
     }
 
-    match outcome {
-        Applied::Credential(bearer) => {
-            relay
-                .metrics
-                .credentials_issued
-                .fetch_add(1, Ordering::Relaxed);
-            answer(
-                ROUTE,
-                request.operation.as_str(),
-                binding,
-                credential_body(&bearer, environment, floor),
-            )
-        }
-        Applied::Deleted => {
-            relay
-                .metrics
-                .credentials_revoked
-                .fetch_add(1, Ordering::Relaxed);
-            answer(
-                ROUTE,
-                request.operation.as_str(),
-                binding,
-                serde_json::json!({ "status": "deleted" }),
-            )
+    let parsed = match parse_assert_body(relay, body) {
+        Ok(parsed) => parsed,
+        Err(refusal) => return refuse(ROUTE, refusal, None),
+    };
+    let binding = Some(parsed.token_hash.as_str());
+
+    let unverified = ratelimit::unverified_key(&parsed.token_hash);
+    {
+        let guard = relay.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(reply) = check_limits(
+            relay,
+            &guard,
+            ROUTE,
+            binding,
+            &[(unverified.as_str(), ratelimit::UNVERIFIED_TOKEN)],
+            now,
+        ) {
+            return reply;
         }
     }
+
+    let floor = match generation_floor(relay) {
+        Ok(floor) => floor,
+        Err(e) => return internal(relay, ROUTE, binding, format!("{e:#}")),
+    };
+
+    // Phase 1: pre-check without holding the lock across verification.
+    let (challenge_bytes, pre_installation) = {
+        let guard = relay.db.lock().unwrap_or_else(|e| e.into_inner());
+        match precheck_assert_phase1(
+            &guard,
+            &parsed.challenge,
+            &parsed.key_id_hash,
+            relay.config.attest_environment,
+            now,
+        ) {
+            Ok(pair) => pair,
+            Err(PrecheckAssertError::Refused(refusal)) => return refuse(ROUTE, refusal, binding),
+            Err(PrecheckAssertError::Internal(why)) => return internal(relay, ROUTE, binding, why),
+        }
+    };
+
+    // Phase 2: lock-free ECDSA assertion verification.
+    let stored_counter = if pre_installation.counter_trusted {
+        pre_installation.counter
+    } else {
+        0
+    };
+    let client_data = assertion_client_data(
+        parsed.operation,
+        &parsed.challenge,
+        challenge_bytes.as_slice(),
+        &parsed.token,
+        parsed.environment,
+    );
+    let asserted = match attest::verify_assertion(
+        &parsed.assertion,
+        &client_data,
+        &pre_installation.public_key,
+        app_id,
+        stored_counter,
+    ) {
+        Ok(asserted) => asserted,
+        Err(_) => return refuse(ROUTE, Refusal::Assertion, binding),
+    };
+
+    // Phase 3: atomic `BEGIN IMMEDIATE` commit with mandatory TOCTOU re-read.
+    let outcome = {
+        let mut guard = relay.db.lock().unwrap_or_else(|e| e.into_inner());
+        commit_assert_phase3(
+            &mut guard,
+            &relay.limiter,
+            relay.config.attest_environment,
+            relay.config.min_bundle_version.as_deref(),
+            &parsed,
+            &pre_installation,
+            &asserted,
+            floor,
+            now,
+        )
+    };
+
+    finish_lifecycle(
+        relay,
+        ROUTE,
+        parsed.operation,
+        binding,
+        parsed.environment,
+        floor,
+        outcome,
+    )
 }
 
 enum Applied {
@@ -1240,6 +1869,57 @@ fn assertion_client_data(
 // Status.
 // ---------------------------------------------------------------------------
 
+async fn credential_status_async(
+    relay: &Relay,
+    authorization: Option<&str>,
+    ip: Option<&str>,
+    now: i64,
+) -> Reply {
+    const ROUTE: &str = "/v1/credential/status";
+
+    let Some(bearer) = bearer_from(authorization) else {
+        return refuse(ROUTE, Refusal::Unauthorized, None);
+    };
+    let hash = bearer_hash(&bearer);
+
+    let found = match relay.read_db(move |db| binding_for_bearer(db, &hash)).await {
+        Ok(found) => found,
+        Err(e) => return internal(relay, ROUTE, None, e),
+    };
+    let found = found.filter(|binding| {
+        binding.attest_environment == relay.config.attest_environment.as_str()
+            && strict_environment(&binding.environment)
+                .is_some_and(|environment| permits(relay.config.attest_environment, environment))
+    });
+
+    let (key, limit, binding) = match &found {
+        Some(binding) => (
+            ratelimit::binding_key(&binding.token_hash),
+            ratelimit::BINDING,
+            Some(binding.token_hash.clone()),
+        ),
+        None => (
+            relay.limiter.ip_key("auth", ip, now),
+            ratelimit::INVALID_AUTH_IP,
+            None,
+        ),
+    };
+    if let Some(reply) = check_limits_async(
+        relay,
+        ROUTE,
+        binding.as_deref(),
+        &[(key.as_str(), limit)],
+        now,
+    )
+    .await
+    {
+        return reply;
+    }
+
+    finish_credential_status(relay, ROUTE, found, binding)
+}
+
+#[cfg(test)]
 fn credential_status(
     relay: &Relay,
     authorization: Option<&str>,
@@ -1253,10 +1933,12 @@ fn credential_status(
     };
     let hash = bearer_hash(&bearer);
 
-    let db = relay.db.lock().unwrap_or_else(|e| e.into_inner());
-    let found = match binding_for_bearer(&db, &hash) {
-        Ok(found) => found,
-        Err(e) => return internal(relay, ROUTE, None, e),
+    let found = {
+        let db = relay.db.lock().unwrap_or_else(|e| e.into_inner());
+        match binding_for_bearer(&db, &hash) {
+            Ok(found) => found,
+            Err(e) => return internal(relay, ROUTE, None, e),
+        }
     };
     // A binding from the other App Attest namespace is not this relay's to
     // answer for, and is not found rather than answered about: the phone is told
@@ -1287,20 +1969,32 @@ fn credential_status(
             None,
         ),
     };
-    if let Some(reply) = check_limits(
-        relay,
-        &db,
-        ROUTE,
-        binding.as_deref(),
-        &[(key.as_str(), limit)],
-        now,
-    ) {
-        return reply;
+    {
+        let db = relay.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(reply) = check_limits(
+            relay,
+            &db,
+            ROUTE,
+            binding.as_deref(),
+            &[(key.as_str(), limit)],
+            now,
+        ) {
+            return reply;
+        }
     }
 
+    finish_credential_status(relay, ROUTE, found, binding)
+}
+
+fn finish_credential_status(
+    relay: &Relay,
+    route: &'static str,
+    found: Option<BindingRow>,
+    binding: Option<String>,
+) -> Reply {
     let floor = match generation_floor(relay) {
         Ok(floor) => floor,
-        Err(e) => return internal(relay, ROUTE, binding.as_deref(), format!("{e:#}")),
+        Err(e) => return internal(relay, route, binding.as_deref(), format!("{e:#}")),
     };
 
     // The four states of Decision 5, and every path to each of them.
@@ -1331,7 +2025,7 @@ fn credential_status(
     if let Some(environment) = environment {
         body["environment"] = serde_json::Value::String(environment);
     }
-    answer(ROUTE, state, binding.as_deref(), body)
+    answer(route, state, binding.as_deref(), body)
 }
 
 /// The credential out of an `Authorization` header, or nothing.
@@ -1381,6 +2075,18 @@ pub(crate) struct BindingRow {
     pub(crate) attest_environment: String,
 }
 
+const SQL_ACTIVE_BINDING: &str =
+    "SELECT b.installation_id, b.token_hash, b.environment, b.generation, b.status,
+            b.terminal_reason, i.attest_environment
+     FROM bindings b JOIN installations i ON i.id = b.installation_id
+     WHERE b.token_hash = ?1 AND b.status = 'active'";
+
+const SQL_BINDING_FOR_BEARER: &str =
+    "SELECT b.installation_id, b.token_hash, b.environment, b.generation, b.status,
+            b.terminal_reason, i.attest_environment
+     FROM bindings b JOIN installations i ON i.id = b.installation_id
+     WHERE b.bearer_hash = ?1";
+
 /// The installation a key id names **in this namespace**.
 ///
 /// **The namespace is part of the identity and not a startup switch.** A key id
@@ -1394,9 +2100,11 @@ fn find_installation(
     key_id_hash: &str,
     attest_environment: AttestEnvironment,
 ) -> rusqlite::Result<Option<Installation>> {
-    conn.query_row(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, public_key, counter, counter_trusted, validation_category, bundle_version
          FROM installations WHERE key_id_hash = ?1 AND attest_environment = ?2",
+    )?;
+    stmt.query_row(
         rusqlite::params![key_id_hash, attest_environment.as_str()],
         |row| {
             Ok(Installation {
@@ -1419,33 +2127,16 @@ fn find_installation(
 /// holding is answered `forbidden` rather than looking free and then colliding
 /// with `bindings_one_active_per_token` as a five hundred.
 fn active_binding(conn: &Connection, token_hash: &str) -> rusqlite::Result<Option<BindingRow>> {
-    conn.query_row(
-        &binding_query("b.token_hash = ?1 AND b.status = 'active'"),
-        [token_hash],
-        read_binding,
-    )
-    .optional()
+    let mut stmt = conn.prepare_cached(SQL_ACTIVE_BINDING)?;
+    stmt.query_row([token_hash], read_binding).optional()
 }
 
 pub(crate) fn binding_for_bearer(
     conn: &Connection,
     bearer_hash: &str,
 ) -> rusqlite::Result<Option<BindingRow>> {
-    conn.query_row(
-        &binding_query("b.bearer_hash = ?1"),
-        [bearer_hash],
-        read_binding,
-    )
-    .optional()
-}
-
-fn binding_query(predicate: &str) -> String {
-    format!(
-        "SELECT b.installation_id, b.token_hash, b.environment, b.generation, b.status,
-                b.terminal_reason, i.attest_environment
-         FROM bindings b JOIN installations i ON i.id = b.installation_id
-         WHERE {predicate}"
-    )
+    let mut stmt = conn.prepare_cached(SQL_BINDING_FOR_BEARER)?;
+    stmt.query_row([bearer_hash], read_binding).optional()
 }
 
 fn read_binding(row: &rusqlite::Row<'_>) -> rusqlite::Result<BindingRow> {
@@ -1467,23 +2158,21 @@ fn holds_a_credential_below(
     installation_id: i64,
     floor: i64,
 ) -> rusqlite::Result<bool> {
-    let count: i64 = conn.query_row(
+    let mut stmt = conn.prepare_cached(
         "SELECT COUNT(*) FROM bindings
          WHERE installation_id = ?1 AND status = 'active' AND generation < ?2",
-        rusqlite::params![installation_id, floor],
-        |row| row.get(0),
     )?;
+    let count: i64 = stmt.query_row(rusqlite::params![installation_id, floor], |row| row.get(0))?;
     Ok(count > 0)
 }
 
 /// Whether Apple has told the relay this token is gone.
 fn token_is_unregistered(conn: &Connection, token_hash: &str) -> rusqlite::Result<bool> {
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM bindings WHERE token_hash = ?1 AND terminal_reason = 'unregistered'",
-        [token_hash],
-        |row| row.get(0),
+    let mut stmt = conn.prepare_cached(
+        "SELECT 1 FROM bindings WHERE token_hash = ?1 AND terminal_reason = 'unregistered' LIMIT 1",
     )?;
-    Ok(count > 0)
+    let found: Option<i64> = stmt.query_row([token_hash], |row| row.get(0)).optional()?;
+    Ok(found.is_some())
 }
 
 fn revoke_active_for_token(
@@ -1492,11 +2181,11 @@ fn revoke_active_for_token(
     reason: &str,
     now: i64,
 ) -> rusqlite::Result<usize> {
-    tx.execute(
+    let mut stmt = tx.prepare_cached(
         "UPDATE bindings SET status = 'revoked', terminal_reason = ?2, updated_ms = ?3
          WHERE token_hash = ?1 AND status = 'active'",
-        rusqlite::params![token_hash, reason, now],
-    )
+    )?;
+    stmt.execute(rusqlite::params![token_hash, reason, now])
 }
 
 fn revoke_active_for_installation(
@@ -1505,11 +2194,11 @@ fn revoke_active_for_installation(
     reason: &str,
     now: i64,
 ) -> rusqlite::Result<usize> {
-    tx.execute(
+    let mut stmt = tx.prepare_cached(
         "UPDATE bindings SET status = 'revoked', terminal_reason = ?2, updated_ms = ?3
          WHERE installation_id = ?1 AND status = 'active'",
-        rusqlite::params![installation_id, reason, now],
-    )
+    )?;
+    stmt.execute(rusqlite::params![installation_id, reason, now])
 }
 
 fn revoke_installation_token(
@@ -1519,11 +2208,11 @@ fn revoke_installation_token(
     reason: &str,
     now: i64,
 ) -> rusqlite::Result<usize> {
-    tx.execute(
+    let mut stmt = tx.prepare_cached(
         "UPDATE bindings SET status = 'revoked', terminal_reason = ?3, updated_ms = ?4
          WHERE installation_id = ?1 AND token_hash = ?2 AND status = 'active'",
-        rusqlite::params![installation_id, token_hash, reason, now],
-    )
+    )?;
+    stmt.execute(rusqlite::params![installation_id, token_hash, reason, now])
 }
 
 fn insert_binding(
@@ -1542,25 +2231,29 @@ fn insert_binding(
     // touched a statement ago, which is what keeps the same sweep from taking it
     // for an orphan.
     crate::db::prune_terminal_records(tx, now)?;
-    tx.execute(
+    let mut stmt = tx.prepare_cached(
         "INSERT INTO bindings
             (installation_id, token_hash, environment, bearer_hash, generation,
              status, terminal_reason, created_ms, updated_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, 'active', NULL, ?6, ?6)",
-        rusqlite::params![
-            installation_id,
-            token_hash,
-            environment.as_str(),
-            bearer_hash,
-            generation,
-            now
-        ],
     )?;
+    stmt.execute(rusqlite::params![
+        installation_id,
+        token_hash,
+        environment.as_str(),
+        bearer_hash,
+        generation,
+        now
+    ])?;
     Ok(())
 }
 
 /// Everything one accepted assertion changes about its installation: the
 /// counter it reached, and what it said the build is.
+///
+/// The `WHERE` predicate repeats the counter monotonicity check inside SQLite so
+/// concurrent assertions verified outside `BEGIN IMMEDIATE` can never regress
+/// the stored counter.
 fn record_assertion(
     tx: &Transaction<'_>,
     installation_id: i64,
@@ -1569,19 +2262,19 @@ fn record_assertion(
     bundle_version: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<usize> {
-    tx.execute(
+    let mut stmt = tx.prepare_cached(
         "UPDATE installations
             SET counter = ?2, counter_trusted = 1, validation_category = ?3,
                 bundle_version = ?4, updated_ms = ?5
-          WHERE id = ?1",
-        rusqlite::params![
-            installation_id,
-            i64::from(counter),
-            validation_category.map(i64::from),
-            bundle_version,
-            now
-        ],
-    )
+          WHERE id = ?1 AND (counter_trusted = 0 OR counter < ?2)",
+    )?;
+    stmt.execute(rusqlite::params![
+        installation_id,
+        i64::from(counter),
+        validation_category.map(i64::from),
+        bundle_version,
+        now
+    ])
 }
 
 /// Record an installation and the credential its attestation authorised.
@@ -1617,20 +2310,22 @@ fn record_enrollment(
     // **The counter is never lowered.** A fresh attestation carries counter
     // zero, and writing that over a key whose assertions have already reached
     // forty would re-admit every assertion in between.
-    tx.execute(
-        "INSERT INTO installations
-            (key_id_hash, public_key, receipt, attest_environment, counter, counter_trusted,
-             bundle_version, validation_category, created_ms, updated_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?8)
-         ON CONFLICT (key_id_hash) DO UPDATE SET
-             public_key = excluded.public_key,
-             receipt = excluded.receipt,
-             attest_environment = excluded.attest_environment,
-             counter_trusted = 1,
-             bundle_version = excluded.bundle_version,
-             validation_category = excluded.validation_category,
-             updated_ms = excluded.updated_ms",
-        rusqlite::params![
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO installations
+                (key_id_hash, public_key, receipt, attest_environment, counter, counter_trusted,
+                 bundle_version, validation_category, created_ms, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?8)
+             ON CONFLICT (key_id_hash) DO UPDATE SET
+                 public_key = excluded.public_key,
+                 receipt = excluded.receipt,
+                 attest_environment = excluded.attest_environment,
+                 counter_trusted = 1,
+                 bundle_version = excluded.bundle_version,
+                 validation_category = excluded.validation_category,
+                 updated_ms = excluded.updated_ms",
+        )?;
+        stmt.execute(rusqlite::params![
             key_id_hash,
             verified.public_key,
             verified.receipt,
@@ -1639,13 +2334,12 @@ fn record_enrollment(
             verified.bundle_version,
             verified.validation_category.map(i64::from),
             now
-        ],
-    )?;
-    let installation_id: i64 = tx.query_row(
-        "SELECT id FROM installations WHERE key_id_hash = ?1",
-        [key_id_hash],
-        |row| row.get(0),
-    )?;
+        ])?;
+    }
+    let installation_id: i64 = {
+        let mut stmt = tx.prepare_cached("SELECT id FROM installations WHERE key_id_hash = ?1")?;
+        stmt.query_row([key_id_hash], |row| row.get(0))?
+    };
 
     revoke_active_for_token(tx, token_hash, "superseded", now)?;
     insert_binding(
@@ -3975,5 +4669,135 @@ mod tests {
             "a line about a binding must be identifiable: {logged}"
         );
         assert!(!logged.contains(&token_hash(TOKEN)), "{logged}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_lifecycle_assertions_preserve_counter_monotonicity_and_single_use_challenge(
+    ) {
+        let dir = scratch("concurrent-lifecycle");
+        let db_path = dir.join("relay.sqlite");
+        let conn = crate::db::open(&db_path).unwrap();
+        let relay = Relay::new(
+            config(&[
+                ("RELAY_APP_ID", REAL_APP_ID),
+                ("RELAY_ATTEST_ENVIRONMENT", "production"),
+                ("RELAY_DB_PATH", db_path.to_str().unwrap()),
+            ]),
+            conn,
+        );
+        let phone = Phone::new();
+        let _initial = enrolled(&relay, &phone, TOKEN, NOW);
+
+        // 1. Two concurrent assertions sharing the same challenge (different valid counters)
+        // must result in exactly one commit and one refusal.
+        let shared_challenge = issued_challenge(&relay, NOW);
+        let body_a = assert_body(&phone, Operation::Rotate, &shared_challenge, TOKEN, 1);
+        let body_b = assert_body(&phone, Operation::Rotate, &shared_challenge, TOKEN, 2);
+        let r1 = relay.clone();
+        let r2 = relay.clone();
+        let (res_a, res_b) = tokio::join!(
+            tokio::spawn(async move {
+                lifecycle_async(&r1, body_a.as_bytes(), Some("198.51.100.1"), NOW).await
+            }),
+            tokio::spawn(async move {
+                lifecycle_async(&r2, body_b.as_bytes(), Some("198.51.100.2"), NOW).await
+            }),
+        );
+        let (res_a, res_b) = (res_a.unwrap(), res_b.unwrap());
+        let ok_count = [res_a.status, res_b.status]
+            .into_iter()
+            .filter(|s| *s == StatusCode::OK)
+            .count();
+        assert_eq!(ok_count, 1, "a={:?} b={:?}", res_a.body, res_b.body);
+
+        // 2. Two concurrent assertions with distinct challenges but the SAME next counter
+        // (verified concurrently outside BEGIN IMMEDIATE) must allow only one and refuse the other.
+        let c1 = issued_challenge(&relay, NOW);
+        let c2 = issued_challenge(&relay, NOW);
+        let dup_a = assert_body(&phone, Operation::Rotate, &c1, TOKEN, 10);
+        let dup_b = assert_body(&phone, Operation::Rotate, &c2, TOKEN, 10);
+        let r1 = relay.clone();
+        let r2 = relay.clone();
+        let (res_a, res_b) = tokio::join!(
+            tokio::spawn(async move {
+                lifecycle_async(&r1, dup_a.as_bytes(), Some("198.51.100.3"), NOW).await
+            }),
+            tokio::spawn(async move {
+                lifecycle_async(&r2, dup_b.as_bytes(), Some("198.51.100.4"), NOW).await
+            }),
+        );
+        let (res_a, res_b) = (res_a.unwrap(), res_b.unwrap());
+        let statuses = [res_a.status, res_b.status];
+        assert_eq!(
+            statuses.iter().filter(|s| **s == StatusCode::OK).count(),
+            1,
+            "duplicate counter must commit exactly once: a={:?} b={:?}",
+            res_a.body,
+            res_b.body
+        );
+        let refused_body = if res_a.status != StatusCode::OK {
+            &res_a.body
+        } else {
+            &res_b.body
+        };
+        assert_eq!(refused_body["error"], "assertion");
+
+        // Stored counter must equal 10 and never regress on a subsequent lower counter.
+        let stored_counter: i64 = relay
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT counter FROM installations LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(stored_counter, 10);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_challenge_issuance_batches_cleanly_and_persists_all_challenges() {
+        let dir = scratch("concurrent-challenges");
+        let db_path = dir.join("relay.sqlite");
+        let conn = crate::db::open(&db_path).unwrap();
+        let relay = Relay::new(
+            config(&[
+                ("RELAY_APP_ID", REAL_APP_ID),
+                ("RELAY_ATTEST_ENVIRONMENT", "production"),
+                ("RELAY_DB_PATH", db_path.to_str().unwrap()),
+            ]),
+            conn,
+        );
+        relay.limiter.enable_write_behind();
+
+        let body = br#"{"schema":1}"#.to_vec();
+        let mut tasks = Vec::new();
+        for i in 0..8 {
+            let r = relay.clone();
+            let b = body.clone();
+            let ip = format!("198.51.100.{}", 10 + i);
+            tasks.push(tokio::spawn(async move {
+                issue_challenge_async(&r, &b, Some(&ip), NOW).await
+            }));
+        }
+        let mut issued = std::collections::HashSet::new();
+        for task in tasks {
+            let reply = task.await.unwrap();
+            assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+            let ch = reply.body["challenge"].as_str().unwrap().to_string();
+            assert!(issued.insert(ch), "duplicate challenge issued");
+        }
+        assert_eq!(issued.len(), 8);
+
+        let rows: i64 = relay
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM challenges", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 8);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

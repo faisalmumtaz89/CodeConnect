@@ -507,6 +507,9 @@ fn pooled_client() -> Result<PooledClient> {
     .with_root_certificates(roots)
     .with_no_client_auth();
 
+    let mut http = hyper_util::client::legacy::connect::HttpConnector::new();
+    http.enforce_http(false);
+    http.set_nodelay(true);
     let connector = hyper_rustls::HttpsConnectorBuilder::new().with_tls_config(tls);
     // **The shipped connector refuses plaintext outright.** `https_or_http`
     // made the decision a property of the address, and the address was a `pub`
@@ -527,7 +530,7 @@ fn pooled_client() -> Result<PooledClient> {
         // list by hand because it drives `h2` itself; writing it here as well
         // panics on startup, because this builder owns it.
         .enable_http2()
-        .build();
+        .wrap_connector(http);
 
     Ok(Client::builder(TokioExecutor::new())
         .http2_only(true)

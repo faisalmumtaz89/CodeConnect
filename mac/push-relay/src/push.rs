@@ -36,8 +36,8 @@ use push_core::{ApnsEnvironment, ApnsOutcome, COLLAPSE_ID, TEST_COLLAPSE_ID};
 use crate::api::Relay;
 use crate::dto::{self, Invalid, Notification, PushRequest};
 use crate::enroll::{
-    answer, bearer_from, binding_for_bearer, check_limits, client_address, generation_floor,
-    internal, now_ms, permits, refuse, Refusal, Reply,
+    answer, bearer_from, binding_for_bearer, client_address, generation_floor, internal, now_ms,
+    permits, refuse, Refusal, Reply,
 };
 use crate::logging::RequestLog;
 use crate::payload;
@@ -136,7 +136,7 @@ pub(crate) async fn push(
         }
     };
 
-    let binding = match authorize(relay, authorization, ip, &request, now) {
+    let binding = match authorize(relay, authorization, ip, &request, now).await {
         Ok(binding) => binding,
         Err(reply) => return reply,
     };
@@ -190,7 +190,7 @@ pub(crate) async fn push(
         )
         .await;
 
-    match verdict(relay, &binding, binding.environment, sent, now) {
+    match verdict(relay, &binding, binding.environment, sent, now).await {
         Verdict::Answered(reply) => reply,
         Verdict::BadDeviceToken => {
             correction(relay, &binding, &request, &payload, collapse, &budget, now).await
@@ -215,7 +215,7 @@ enum Verdict {
 /// `rejected` would tell the daemon a working token will never work again.
 /// `BadDeviceToken` is the single answer that is not a conclusion, so it is
 /// handed back for the caller to decide what a second host would prove.
-fn verdict(
+async fn verdict(
     relay: &Relay,
     binding: &Authorized,
     environment: ApnsEnvironment,
@@ -228,14 +228,14 @@ fn verdict(
             // An acceptance anywhere but the binding's own host is the
             // correction Decision 4 exists to find.
             if environment != binding.environment {
-                correct_environment(relay, binding, environment, now);
+                correct_environment_async(relay, binding, environment, now).await;
             }
             Verdict::Answered(accepted(relay, binding, apns_id, environment))
         }
         // §7 and Decision 4: `410` is the single answer that retires a token,
         // and it retires the binding rather than merely this request.
         Ok(ApnsOutcome::Unregistered) => {
-            retire(relay, binding, now);
+            retire_async(relay, binding, now).await;
             Verdict::Answered(refused(relay, Outcome::Unregistered, id))
         }
         Ok(ApnsOutcome::BadDeviceToken) => Verdict::BadDeviceToken,
@@ -275,24 +275,27 @@ struct Authorized {
 
 /// The bearer, the binding it names, and every reason to refuse both.
 ///
-/// The database lock is held for the whole of it and released on the way out:
-/// everything here is a read or a counter, and the push that follows is an
-/// await that must not be holding a mutex over one connection.
-fn authorize(
+/// Uses lock-free WAL `read_db` for bearer lookup (and write-behind daily checks)
+/// and offloads write-through fallback to `write_db`, keeping all `tracing` and
+/// `RequestLog` emissions on the calling async task thread.
+async fn authorize(
     relay: &Relay,
     authorization: Option<&str>,
     ip: Option<&str>,
     request: &PushRequest,
     now: i64,
 ) -> Result<Authorized, Reply> {
-    let bearer = bearer_from(authorization);
-    let db = relay.db.lock().unwrap_or_else(|e| e.into_inner());
-
-    let found = match &bearer {
-        Some(bearer) => match binding_for_bearer(&db, &bearer_hash(bearer)) {
-            Ok(found) => found,
-            Err(e) => return Err(internal(relay, ROUTE, None, e)),
-        },
+    let bearer_digest = bearer_from(authorization).map(|b| bearer_hash(&b));
+    let found = match bearer_digest.clone() {
+        Some(digest) => {
+            let res = relay
+                .read_db(move |conn| binding_for_bearer(conn, &digest))
+                .await;
+            match res {
+                Ok(found) => found,
+                Err(e) => return Err(internal(relay, ROUTE, None, e)),
+            }
+        }
         None => None,
     };
 
@@ -316,7 +319,7 @@ fn authorize(
     // same address — is exactly the traffic that would meet it.
     let Some(row) = found else {
         relay.metrics.invalid_auth.fetch_add(1, Ordering::Relaxed);
-        if charge_address(relay, &db, ip, now) {
+        if charge_address_async(relay, ip, now).await {
             relay
                 .metrics
                 .invalid_auth_limited
@@ -385,25 +388,29 @@ fn authorize(
         // Still `credential_invalid` and still no `Retry-After`: a caller told
         // when to come back has been told the credential was worth repeating,
         // when what it needs is to attest again.
-        charge_address(relay, &db, ip, now);
+        charge_address_async(relay, ip, now).await;
         return Err(refused(relay, Outcome::CredentialInvalid, Some(&id)));
     }
     if !bound {
         // A live credential naming another phone is charged to its own budget,
         // which is the row it authenticated and nobody else's.
-        let _ = relay.limiter.check(&db, &bucket, ratelimit::BINDING, now);
+        let _ = check_one_limit_async(relay, bucket, ratelimit::BINDING, now).await;
         return Err(refused(relay, Outcome::CredentialInvalid, Some(&id)));
     }
 
-    if let Some(reply) = check_limits(
-        relay,
-        &db,
-        ROUTE,
-        Some(&id),
-        &[(bucket.as_str(), ratelimit::BINDING)],
-        now,
-    ) {
-        return Err(reply);
+    match check_one_limit_async(relay, bucket, ratelimit::BINDING, now).await {
+        Ok(ratelimit::Decision::Allowed) => {}
+        Ok(ratelimit::Decision::Limited {
+            retry_after_seconds,
+        }) => {
+            relay.metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
+            return Err(crate::enroll::limited(
+                ROUTE,
+                retry_after_seconds,
+                Some(&id),
+            ));
+        }
+        Err(e) => return Err(internal(relay, ROUTE, Some(&id), format!("{e:#}"))),
     }
 
     let Some(environment) = environment else {
@@ -416,11 +423,30 @@ fn authorize(
     };
     Ok(Authorized {
         token_hash: row.token_hash,
-        bearer_hash: bearer
-            .map(|bearer| bearer_hash(&bearer))
-            .unwrap_or_default(),
+        bearer_hash: bearer_digest.unwrap_or_default(),
         environment,
     })
+}
+
+async fn check_one_limit_async(
+    relay: &Relay,
+    key: String,
+    limit: ratelimit::Limit,
+    now: i64,
+) -> anyhow::Result<ratelimit::Decision> {
+    if let Some(decision) = relay.limiter.try_check_fast(&key, limit, now) {
+        return Ok(decision);
+    }
+    let limiter = std::sync::Arc::clone(&relay.limiter);
+    if limiter.is_write_behind() {
+        relay
+            .read_db(move |conn| limiter.finish_daily_after_take(conn, &key, limit, now))
+            .await
+    } else {
+        relay
+            .write_db(move |conn| limiter.finish_daily_after_take(conn, &key, limit, now))
+            .await
+    }
 }
 
 /// Charge one refused credential to the address it came from.
@@ -432,18 +458,27 @@ fn authorize(
 /// spent its allowance, in which case nothing is written: a sustained flood then
 /// costs no database row at all, which is what makes the rule an enforcement
 /// rather than a count.
-fn charge_address(relay: &Relay, db: &rusqlite::Connection, ip: Option<&str>, now: i64) -> bool {
+async fn charge_address_async(relay: &Relay, ip: Option<&str>, now: i64) -> bool {
     let address = relay.limiter.ip_key("auth", ip, now);
     if relay
         .limiter
-        .spent(db, &address, ratelimit::INVALID_AUTH_IP, now)
+        .is_burst_spent(&address, ratelimit::INVALID_AUTH_IP, now)
     {
         return true;
     }
-    let _ = relay
-        .limiter
-        .check(db, &address, ratelimit::INVALID_AUTH_IP, now);
-    false
+    let limiter = std::sync::Arc::clone(&relay.limiter);
+    let run = move |conn: &rusqlite::Connection| {
+        if limiter.spent(conn, &address, ratelimit::INVALID_AUTH_IP, now) {
+            return true;
+        }
+        let _ = limiter.check(conn, &address, ratelimit::INVALID_AUTH_IP, now);
+        false
+    };
+    if relay.limiter.is_write_behind() {
+        relay.read_db(run).await
+    } else {
+        relay.write_db(move |conn| run(conn)).await
+    }
 }
 
 /// The one retry Decision 4 keeps: the opposite APNs host, tried exactly once,
@@ -492,7 +527,7 @@ async fn correction(
         .apns
         .send(budget, opposite, &request.token, payload, collapse)
         .await;
-    match verdict(relay, binding, opposite, sent, now) {
+    match verdict(relay, binding, opposite, sent, now).await {
         Verdict::Answered(reply) => reply,
         // Refused at both hosts is a token that is simply not good, and one
         // extra attempt is all Decision 4 allows.
@@ -516,6 +551,7 @@ async fn correction(
 /// it is the last line before the `UPDATE`. Reaching it with a forbidden
 /// environment is a fault in this file rather than anything a caller did, so it
 /// is counted and logged as one and nothing is written.
+#[cfg(test)]
 fn correct_environment(relay: &Relay, binding: &Authorized, corrected: ApnsEnvironment, now: i64) {
     if !permits(relay.config.attest_environment, corrected) {
         relay
@@ -529,17 +565,69 @@ fn correct_environment(relay: &Relay, binding: &Authorized, corrected: ApnsEnvir
         return;
     }
     let db = relay.db.lock().unwrap_or_else(|e| e.into_inner());
-    let updated = db.execute(
+    apply_environment_correction(
+        relay,
+        correct_environment_sql(
+            &db,
+            &binding.bearer_hash,
+            &binding.token_hash,
+            binding.environment,
+            corrected,
+            now,
+        ),
+    );
+}
+
+async fn correct_environment_async(
+    relay: &Relay,
+    binding: &Authorized,
+    corrected: ApnsEnvironment,
+    now: i64,
+) {
+    if !permits(relay.config.attest_environment, corrected) {
+        relay
+            .metrics
+            .internal_errors
+            .fetch_add(1, Ordering::Relaxed);
+        tracing::error!(
+            environment = corrected.as_str(),
+            "an apns environment this attest namespace cannot bind was not stored"
+        );
+        return;
+    }
+    let bearer_hash = binding.bearer_hash.clone();
+    let token_hash = binding.token_hash.clone();
+    let prev = binding.environment;
+    let updated = relay
+        .write_db(move |db| {
+            correct_environment_sql(db, &bearer_hash, &token_hash, prev, corrected, now)
+        })
+        .await;
+    apply_environment_correction(relay, updated);
+}
+
+fn correct_environment_sql(
+    db: &rusqlite::Connection,
+    bearer_hash: &str,
+    token_hash: &str,
+    prev: ApnsEnvironment,
+    corrected: ApnsEnvironment,
+    now: i64,
+) -> rusqlite::Result<usize> {
+    let mut stmt = db.prepare_cached(
         "UPDATE bindings SET environment = ?4, updated_ms = ?5
          WHERE bearer_hash = ?1 AND token_hash = ?2 AND environment = ?3 AND status = 'active'",
-        rusqlite::params![
-            binding.bearer_hash,
-            binding.token_hash,
-            binding.environment.as_str(),
-            corrected.as_str(),
-            now
-        ],
-    );
+    )?;
+    stmt.execute(rusqlite::params![
+        bearer_hash,
+        token_hash,
+        prev.as_str(),
+        corrected.as_str(),
+        now
+    ])
+}
+
+fn apply_environment_correction(relay: &Relay, updated: rusqlite::Result<usize>) {
     match updated {
         Ok(1) => {
             relay
@@ -563,13 +651,17 @@ fn correct_environment(relay: &Relay, binding: &Authorized, corrected: ApnsEnvir
 /// Aimed at the bearer that authenticated this request, so a binding that was
 /// already replaced while the push was in flight is left alone — a late `410`
 /// about the old token must not retire the phone's new one.
-fn retire(relay: &Relay, binding: &Authorized, now: i64) {
-    let db = relay.db.lock().unwrap_or_else(|e| e.into_inner());
-    let retired = db.execute(
-        "UPDATE bindings SET status = 'revoked', terminal_reason = 'unregistered', updated_ms = ?2
-         WHERE bearer_hash = ?1 AND status = 'active'",
-        rusqlite::params![binding.bearer_hash, now],
-    );
+async fn retire_async(relay: &Relay, binding: &Authorized, now: i64) {
+    let bearer_hash = binding.bearer_hash.clone();
+    let retired = relay
+        .write_db(move |db| {
+            let mut stmt = db.prepare_cached(
+                "UPDATE bindings SET status = 'revoked', terminal_reason = 'unregistered', updated_ms = ?2
+                 WHERE bearer_hash = ?1 AND status = 'active'",
+            )?;
+            stmt.execute(rusqlite::params![bearer_hash, now])
+        })
+        .await;
     match retired {
         Ok(_) => {
             relay

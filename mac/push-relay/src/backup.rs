@@ -94,6 +94,9 @@ const NAME_DIGITS: usize = 13;
 /// `std::fs` calls inside the job, it would be a rewrite of the job.
 pub trait BackupSink: Send + Sync {
     fn put(&self, name: &str, sealed: &[u8]) -> Result<()>;
+    fn put_owned(&self, name: &str, sealed: Vec<u8>) -> Result<()> {
+        self.put(name, &sealed)
+    }
     fn list(&self) -> Result<Vec<String>>;
     fn get(&self, name: &str) -> Result<Vec<u8>>;
     fn delete(&self, name: &str) -> Result<()>;
@@ -721,11 +724,15 @@ impl BackupSink for ObjectStore {
     /// key only once the store has the whole body, so an interrupted upload is
     /// an object that never existed.
     fn put(&self, name: &str, sealed: &[u8]) -> Result<()> {
+        self.put_owned(name, sealed.to_vec())
+    }
+
+    fn put_owned(&self, name: &str, sealed: Vec<u8>) -> Result<()> {
         self.send(
             "PUT",
             &self.key(name),
             &[],
-            sealed.to_vec(),
+            sealed,
             MAX_LISTING_BYTES,
             self.deadline,
         )?;
@@ -944,6 +951,7 @@ fn client(
 ) -> Client<hyper_rustls::HttpsConnector<HttpConnector>, Full<Bytes>> {
     let mut http = HttpConnector::new();
     http.enforce_http(false);
+    http.set_nodelay(true);
     http.set_connect_timeout(Some(CONNECT_DEADLINE));
     Client::builder(TokioExecutor::new())
         .pool_max_idle_per_host(0)
@@ -1015,11 +1023,11 @@ impl Job {
     /// composition is the one-shot form, for a caller that already owns the
     /// connection and has nobody waiting behind it.
     pub fn run(&self, live: &Connection, now_ms: i64) -> Result<Completed> {
-        self.store(self.snapshot(live)?, now_ms)
+        self.store_prefixed(self.snapshot_prefixed(live, PAGES_PER_STEP)?, now_ms)
     }
 
-    /// Seal the copy, put it, and prune what the window has expired — none of
-    /// which reads the database.
+    /// Seal the pre-prefixed copy in-place (1× RAM), put it, and prune what the
+    /// window has expired — none of which reads the database.
     ///
     /// **The prune runs whether or not the store worked.** The failure this job
     /// most has to survive is a full disk, and the store is what fails on one
@@ -1027,41 +1035,62 @@ impl Job {
     /// make the job disable its own recovery on the night it is needed, and
     /// every night after. The store's error is still what the run reports,
     /// because it is the one an operator has to act on.
-    fn store(&self, plain: Vec<u8>, now_ms: i64) -> Result<Completed> {
+    fn store_prefixed(&self, prefixed: Vec<u8>, now_ms: i64) -> Result<Completed> {
         let name = format!("{NAME_PREFIX}{now_ms:0NAME_DIGITS$}{NAME_SUFFIX}");
-        let sealed = seal(&self.key, plain)?;
-        let stored = self.sink.put(&name, &sealed);
+        let sealed = seal_prefixed(&self.key, prefixed)?;
+        let sealed_bytes = sealed.len();
+        let stored = self.sink.put_owned(&name, sealed);
         let pruned = self.prune(now_ms);
         stored?;
         Ok(Completed {
             name,
-            sealed_bytes: sealed.len(),
+            sealed_bytes,
             pruned: pruned?,
         })
     }
 
-    /// A consistent copy of the live database, as bytes.
+    /// A consistent copy of the live database, read into a single buffer
+    /// pre-prefixed with `NONCE_LEN` zero bytes so sealing runs in-place (1× RAM).
     ///
     /// **The scratch file lives beside the database it copies.** The plaintext
     /// is on disk for the moment between the copy and the sealing, and the only
     /// directory whose permissions have already been decided for exactly this
     /// content is the one the database is in. A temp directory would put an
     /// unencrypted copy of every binding somewhere nobody reviewed.
-    fn snapshot(&self, live: &Connection) -> Result<Vec<u8>> {
+    fn snapshot_prefixed(&self, live: &Connection, pages_per_step: i32) -> Result<Vec<u8>> {
+        use std::io::Read;
         let scratch = self.db_path.with_extension("backup-partial");
         let _ = std::fs::remove_file(&scratch);
         let copied = (|| -> Result<Vec<u8>> {
             let mut destination = Connection::open(&scratch)
                 .with_context(|| format!("opening {}", scratch.display()))?;
+            // Ephemeral scratch file is encrypted and removed immediately after copy;
+            // disabling its rollback journal and fsync avoids unnecessary scratch I/O
+            // while keeping `live` untouched and durable.
+            destination
+                .execute_batch(
+                    "PRAGMA journal_mode = OFF;
+                     PRAGMA synchronous = OFF;
+                     PRAGMA locking_mode = EXCLUSIVE;
+                     PRAGMA temp_store = MEMORY;",
+                )
+                .context("configuring ephemeral backup scratch")?;
             {
                 let backup = rusqlite::backup::Backup::new(live, &mut destination)
                     .context("starting the online backup")?;
                 backup
-                    .run_to_completion(PAGES_PER_STEP, Duration::ZERO, None)
+                    .run_to_completion(pages_per_step, Duration::ZERO, None)
                     .context("running the online backup")?;
             }
             drop(destination);
-            std::fs::read(&scratch).with_context(|| format!("reading {}", scratch.display()))
+            let mut file = std::fs::File::open(&scratch)
+                .with_context(|| format!("opening {}", scratch.display()))?;
+            let len = file.metadata().map(|m| m.len() as usize).unwrap_or(0);
+            let mut buf = Vec::with_capacity(NONCE_LEN + len + AES_256_GCM.tag_len());
+            buf.resize(NONCE_LEN, 0u8);
+            file.read_to_end(&mut buf)
+                .with_context(|| format!("reading {}", scratch.display()))?;
+            Ok(buf)
         })();
         // Removed whether or not the copy worked: a failed run must not leave
         // an unencrypted database lying next to the live one.
@@ -1134,40 +1163,39 @@ pub fn spawn_daily(relay: &Relay) {
     });
 }
 
-/// One run, with the one database lock this process has held for the copy and
-/// for nothing else.
+/// One run, without blocking live writers when backed by a WAL file.
 ///
-/// **The lock ends where the network begins.** The relay has a single
-/// `Connection` behind a single mutex, so whoever holds it holds every push,
-/// every enrollment and every status request in the process. The copy needs it;
-/// sealing a `Vec<u8>`, uploading it, listing a bucket and deleting last month's
-/// objects do not — and those are the steps that talk to somebody else's
-/// service. Held across them, one stalled store is a total outage of the push
-/// path for as long as the stall lasts, which is a backup taking down the thing
-/// it exists to protect.
-///
-/// So the copy is one `spawn_blocking` whose guard dies with it, and the rest is
-/// another that never sees the connection at all.
+/// When `job.db_path` exists on disk and is in WAL mode, the snapshot opens a
+/// dedicated short-lived read-only WAL connection and copies in one MVCC pass
+/// (`pages_per_step = i32::MAX`), so live pushes, status checks, and enrollments
+/// never wait on the backup lock. For in-memory or non-WAL databases, it falls
+/// back to `db.lock()` strictly for the copy and releases it before sealing and
+/// uploading.
 async fn run_once(
     job: Arc<Job>,
     db: Arc<std::sync::Mutex<Connection>>,
     now_ms: i64,
 ) -> Result<Completed> {
-    // **`spawn_blocking`, because the copy is disk work.** Run on a runtime
-    // worker it would stall every request the process is serving for as long as
-    // the database takes to read.
     let copied = {
         let job = Arc::clone(&job);
         tokio::task::spawn_blocking(move || {
+            if job.db_path.exists() {
+                if let Ok(ro) = crate::db::open_reader(&job.db_path) {
+                    let is_wal = ro
+                        .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+                        .is_ok_and(|mode| mode.eq_ignore_ascii_case("wal"));
+                    if is_wal {
+                        return job.snapshot_prefixed(&ro, i32::MAX);
+                    }
+                }
+            }
             let live = db.lock().unwrap_or_else(|e| e.into_inner());
-            job.snapshot(&live)
+            job.snapshot_prefixed(&live, PAGES_PER_STEP)
         })
         .await
         .context("the backup copy did not finish")??
     };
-    // Blocking again rather than inline: the upload is a synchronous sink, and
-    // the point of the whole arrangement is that no reactor worker waits on it.
-    tokio::task::spawn_blocking(move || job.store(copied, now_ms))
+    tokio::task::spawn_blocking(move || job.store_prefixed(copied, now_ms))
         .await
         .context("the backup upload did not finish")?
 }
@@ -1218,6 +1246,26 @@ fn read_key(path: &Path) -> Result<LessSafeKey> {
     Ok(LessSafeKey::new(unbound))
 }
 
+/// Encrypt a buffer pre-prefixed with `NONCE_LEN` reserved header bytes in-place,
+/// producing wire-identical `[12-byte nonce][ciphertext][16-byte tag]` at 1× RAM.
+fn seal_prefixed(key: &LessSafeKey, mut buf: Vec<u8>) -> Result<Vec<u8>> {
+    debug_assert!(buf.len() >= NONCE_LEN);
+    let mut nonce = [0u8; NONCE_LEN];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| anyhow::anyhow!("the system random number generator refused"))?;
+    let tag = key
+        .seal_in_place_separate_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(CONTEXT),
+            &mut buf[NONCE_LEN..],
+        )
+        .map_err(|_| anyhow::anyhow!("sealing the backup"))?;
+    buf[..NONCE_LEN].copy_from_slice(&nonce);
+    buf.extend_from_slice(tag.as_ref());
+    Ok(buf)
+}
+
 /// Encrypt one backup: a fresh random nonce, then the sealed bytes.
 ///
 /// See the module note. `Nonce::assume_unique_for_key` is the name `ring` gives
@@ -1225,22 +1273,13 @@ fn read_key(path: &Path) -> Result<LessSafeKey> {
 /// from the system CSPRNG on every single call, never derived from the clock,
 /// a counter, or the file name, all of which repeat across a restart or a
 /// rollback while the key does not.
-fn seal(key: &LessSafeKey, plain: Vec<u8>) -> Result<Vec<u8>> {
-    let mut nonce = [0u8; NONCE_LEN];
-    SystemRandom::new()
-        .fill(&mut nonce)
-        .map_err(|_| anyhow::anyhow!("the system random number generator refused"))?;
-    let mut buffer = plain;
-    key.seal_in_place_append_tag(
-        Nonce::assume_unique_for_key(nonce),
-        Aad::from(CONTEXT),
-        &mut buffer,
-    )
-    .map_err(|_| anyhow::anyhow!("sealing the backup"))?;
-    let mut sealed = Vec::with_capacity(NONCE_LEN + buffer.len());
-    sealed.extend_from_slice(&nonce);
-    sealed.append(&mut buffer);
-    Ok(sealed)
+#[cfg(test)]
+fn seal(key: &LessSafeKey, mut plain: Vec<u8>) -> Result<Vec<u8>> {
+    let plain_len = plain.len();
+    plain.reserve(NONCE_LEN + AES_256_GCM.tag_len());
+    plain.resize(NONCE_LEN + plain_len, 0u8);
+    plain.copy_within(0..plain_len, NONCE_LEN);
+    seal_prefixed(key, plain)
 }
 
 /// Decrypt one backup — the restore primitive §7 depends on.
@@ -2016,6 +2055,48 @@ mod tests {
 
         let completed = running.await.unwrap().expect("the run finished");
         assert_eq!(completed.name, format!("relay-{NOW}.sqlite.enc"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wal_backup_completes_lock_free_while_writer_mutex_is_held() {
+        let dir = scratch("lock-free-wal");
+        let config = config(&dir, &[]);
+        let (live, bearer) = seeded(&config.db_path);
+        let job = Arc::new(Job::from_config(&config).unwrap());
+        let relay = Relay::new(config, live);
+
+        // Hold the writer mutex on an OS thread for the entire duration of `run_once`;
+        // a lock-free WAL snapshot must not block on `relay.db` at all.
+        let held = Arc::clone(&relay.db);
+        let (locked, is_locked) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = held.lock().unwrap();
+            locked.send(()).unwrap();
+            let _ = released.recv();
+        });
+        is_locked.recv().unwrap();
+
+        let completed = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_once(Arc::clone(&job), Arc::clone(&relay.db), NOW),
+        )
+        .await;
+        let _ = release.send(());
+        holder.join().unwrap();
+
+        let completed = completed
+            .expect("lock-free WAL backup blocked on relay.db writer mutex")
+            .expect("lock-free WAL backup failed");
+        assert!(completed.sealed_bytes > NONCE_LEN);
+
+        // Verify the decrypted backup restores cleanly and preserves the seeded binding.
+        let restored_path = dir.join("restored-lock-free.sqlite");
+        std::fs::write(&restored_path, job.latest().unwrap().unwrap()).unwrap();
+        let restored = crate::db::open(&restored_path).unwrap();
+        assert_eq!(active_bearers(&restored, &bearer), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

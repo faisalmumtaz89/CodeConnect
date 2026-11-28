@@ -6,6 +6,7 @@
 //! generation floor. Merging them would make a slow disk look like a dead
 //! process, and the platform restarts a dead process.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -17,9 +18,12 @@ use axum::routing::get;
 use axum::Router;
 use push_core::ApnsEnvironment;
 use rusqlite::Connection;
+use tokio::sync::Semaphore;
 
 use crate::apns::{ApnsSigner, ApnsTransport};
+use crate::challenge::PendingChallenge;
 use crate::config::RelayConfig;
+use crate::db::ReaderPool;
 use crate::dto::MAX_BODY_BYTES;
 use crate::logging::RequestLog;
 use crate::ratelimit::Limiter;
@@ -122,11 +126,13 @@ impl BackupState {
 #[derive(Clone)]
 pub struct Relay {
     pub(crate) config: Arc<RelayConfig>,
-    /// One connection behind a lock, because the database is one file on one
-    /// disk serving one instance. A pool would be more connections contending
-    /// for the same write lock, which SQLite resolves by making one of them
-    /// wait anyway.
+    /// One writer connection behind a lock, because SQLite serialises writes on
+    /// one file anyway. Read-only queries on file-backed WAL databases use
+    /// `readers` so they never wait behind `synchronous = FULL` commits.
     pub(crate) db: Arc<Mutex<Connection>>,
+    pub(crate) readers: Option<Arc<ReaderPool>>,
+    pub(crate) writer_gate: Arc<Semaphore>,
+    pub(crate) challenge_queue: Arc<Mutex<VecDeque<PendingChallenge>>>,
     pub(crate) metrics: Arc<Metrics>,
     pub(crate) limiter: Arc<Limiter>,
     /// One pooled HTTP/2 client per environment, opened once and held for the
@@ -158,15 +164,78 @@ impl Relay {
         backup_absence: Option<Arc<str>>,
     ) -> Self {
         let limiter = Limiter::new(&config.ip_pepper_file);
+        let readers = ReaderPool::try_open_for(&db).map(Arc::new);
         Relay {
             config: Arc::new(config),
             db: Arc::new(Mutex::new(db)),
+            readers,
+            writer_gate: Arc::new(Semaphore::new(1)),
+            challenge_queue: Arc::new(Mutex::new(VecDeque::new())),
             metrics: Arc::new(Metrics::default()),
             limiter: Arc::new(limiter),
             apns: Arc::new(apns),
             backup_absence,
             backup: Arc::new(BackupState::default()),
             started: Instant::now(),
+        }
+    }
+
+    /// Run a read-only SQLite point lookup using the lock-free WAL `ReaderPool`
+    /// directly (zero writer contention, zero thread-hop wakeup latency, and zero
+    /// cross-thread allocator arena fragmentation), falling back to `spawn_blocking`
+    /// on the shared connection for `:memory:` test databases.
+    pub(crate) async fn read_db<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&Connection) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        if let Some(readers) = self.readers.as_deref() {
+            readers.with_conn(f)
+        } else {
+            let permit = Arc::clone(&self.writer_gate)
+                .acquire_owned()
+                .await
+                .expect("writer_gate semaphore closed");
+            let db = Arc::clone(&self.db);
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+                f(&conn)
+            })
+            .await
+            .expect("read_db fallback blocking task panicked")
+        }
+    }
+
+    /// Run a write SQLite operation off the Tokio worker thread, gated by `writer_gate`
+    /// so waiting writers consume zero OS blocking threads. Moving the owned permit into
+    /// the blocking closure keeps serialization intact even if the caller future is cancelled.
+    pub(crate) async fn write_db<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&mut Connection) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let permit = Arc::clone(&self.writer_gate)
+            .acquire_owned()
+            .await
+            .expect("writer_gate semaphore closed");
+        let db = Arc::clone(&self.db);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            f(&mut conn)
+        })
+        .await
+        .expect("write_db blocking task panicked")
+    }
+
+    /// Flush any buffered write-behind daily rate buckets synchronously (called on
+    /// graceful shutdown after all HTTP connections have drained).
+    pub fn flush_rate_buckets(&self) {
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let now = crate::enroll::now_ms();
+        if let Err(e) = self.limiter.flush(&conn, now) {
+            tracing::error!(error = %format!("{e:#}"), "flushing rate buckets on shutdown failed");
         }
     }
 
@@ -261,10 +330,7 @@ async fn readyz(State(relay): State<Relay>) -> impl IntoResponse {
         .readiness_checks
         .fetch_add(1, Ordering::Relaxed);
 
-    let schema_version = {
-        let db = relay.db.lock().unwrap_or_else(|e| e.into_inner());
-        crate::db::schema_version(&db)
-    };
+    let schema_version = relay.read_db(crate::db::read_schema_version).await;
     let Ok(schema_version) = schema_version else {
         return blocked("database");
     };
@@ -659,5 +725,46 @@ mod tests {
     async fn the_versioned_push_route_exists_and_takes_a_post() {
         let (status, _) = get_route(relay(&[]), "/v1/push").await;
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn readyz_is_pure_read_only_and_fails_closed_without_schema_version() {
+        // 1. Healthy DB with query_only = ON still passes /readyz (zero DDL/writes).
+        let healthy = relay(&[]);
+        healthy
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("PRAGMA query_only = ON")
+            .unwrap();
+        let (status, body) = get_route(healthy, "/readyz").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // 2. Empty DB missing `schema_version` fails closed with 503 and creates no table.
+        let empty = rusqlite::Connection::open_in_memory().unwrap();
+        let missing = Relay::new(RelayConfig::read(|_| None).unwrap(), empty);
+        let (status, body) = get_route(missing.clone(), "/readyz").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        let table_exists: i64 = missing
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(table_exists, 0, "/readyz must never execute DDL");
+
+        // 3. schema_version = 0 also fails closed.
+        let zero = relay(&[]);
+        zero.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE schema_version SET version = 0 WHERE id = 1", [])
+            .unwrap();
+        let (status, body) = get_route(zero, "/readyz").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     }
 }

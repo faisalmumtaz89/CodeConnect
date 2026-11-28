@@ -75,6 +75,30 @@ impl std::fmt::Display for ChallengeError {
     }
 }
 
+/// A queued challenge awaiting group commit onto the single writer connection.
+pub(crate) struct PendingChallenge {
+    pub(crate) hash: String,
+    pub(crate) now_ms: i64,
+    pub(crate) reply: tokio::sync::oneshot::Sender<Result<()>>,
+}
+
+/// Generate a fresh 256-bit challenge and its SHA-256 hex digest without touching the database.
+pub(crate) fn generate() -> Result<(Issued, String)> {
+    let mut bytes = [0u8; CHALLENGE_BYTES];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("the system random number generator refused"))?;
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let hash = sha256_hex(challenge.as_bytes());
+    Ok((
+        Issued {
+            challenge: Secret::new(challenge),
+            expires_in_seconds: (LIFETIME_MS / 1_000) as u64,
+        },
+        hash,
+    ))
+}
+
 /// Issue one challenge, and take the expired ones out of the table while here.
 ///
 /// Pruning on the issuing path is what keeps the common case immediate: on a
@@ -83,19 +107,57 @@ impl std::fmt::Display for ChallengeError {
 /// what makes ten minutes a *maximum* — a relay nobody asks would keep the row
 /// for as long as nobody asked — and [`crate::db::spawn_sweeps`] is.
 pub fn issue(conn: &Connection, now_ms: i64) -> Result<Issued> {
-    let mut bytes = [0u8; CHALLENGE_BYTES];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| anyhow::anyhow!("the system random number generator refused"))?;
-    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let (issued, hash) = generate()?;
+    let tx = Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .context("beginning challenge issue transaction")?;
+    prune(&tx, now_ms)?;
+    store_hash(&tx, &hash, now_ms)?;
+    tx.commit().context("committing challenge issue")?;
+    Ok(issued)
+}
 
-    prune(conn, now_ms)?;
-    store(conn, &challenge, now_ms)?;
-
-    Ok(Issued {
-        challenge: Secret::new(challenge),
-        expires_in_seconds: (LIFETIME_MS / 1_000) as u64,
-    })
+/// Commit a batch of concurrent challenge issuances in a single `BEGIN IMMEDIATE` transaction
+/// (one WAL `fsync` under `PRAGMA synchronous = FULL`), falling back 1-by-1 on error so a
+/// single failing entry cannot poison unrelated callers.
+pub(crate) fn commit_batch(conn: &Connection, batch: Vec<PendingChallenge>) {
+    if batch.is_empty() {
+        return;
+    }
+    let max_now = batch.iter().map(|item| item.now_ms).max().unwrap_or(0);
+    let outcome: Result<()> = (|| {
+        let tx = Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+            .context("beginning challenge batch transaction")?;
+        prune(&tx, max_now)?;
+        for item in &batch {
+            store_hash(&tx, &item.hash, item.now_ms)?;
+        }
+        tx.commit().context("committing challenge batch")
+    })();
+    match outcome {
+        Ok(()) => {
+            for item in batch {
+                let _ = item.reply.send(Ok(()));
+            }
+        }
+        Err(batch_err) if batch.len() == 1 => {
+            if let Some(item) = batch.into_iter().next() {
+                let _ = item.reply.send(Err(batch_err));
+            }
+        }
+        Err(_) => {
+            for item in batch {
+                let single = (|| {
+                    let tx =
+                        Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                            .context("beginning challenge issue transaction")?;
+                    prune(&tx, item.now_ms)?;
+                    store_hash(&tx, &item.hash, item.now_ms)?;
+                    tx.commit().context("committing challenge issue")
+                })();
+                let _ = item.reply.send(single);
+            }
+        }
+    }
 }
 
 /// Record a challenge the relay has decided to honour.
@@ -103,17 +165,54 @@ pub fn issue(conn: &Connection, now_ms: i64) -> Result<Issued> {
 /// Separate from [`issue`] so that the acceptance tests can put Apple's own
 /// published challenge into the table and drive the real enrollment path with
 /// the one attestation object that exists.
+#[cfg(test)]
 pub(crate) fn store(conn: &Connection, challenge: &str, now_ms: i64) -> Result<()> {
-    conn.execute(
-        "INSERT INTO challenges (challenge_hash, issued_ms, expires_ms) VALUES (?1, ?2, ?3)",
-        rusqlite::params![
-            sha256_hex(challenge.as_bytes()),
-            now_ms,
-            now_ms + LIFETIME_MS
-        ],
-    )
-    .context("recording an enrollment challenge")?;
+    store_hash(conn, &sha256_hex(challenge.as_bytes()), now_ms)
+}
+
+fn store_hash(conn: &Connection, hash: &str, now_ms: i64) -> Result<()> {
+    let mut stmt = conn
+        .prepare_cached(
+            "INSERT INTO challenges (challenge_hash, issued_ms, expires_ms) VALUES (?1, ?2, ?3)",
+        )
+        .context("preparing challenge insert")?;
+    stmt.execute(rusqlite::params![hash, now_ms, now_ms + LIFETIME_MS])
+        .context("recording an enrollment challenge")?;
     Ok(())
+}
+
+/// Read-only pre-check of a challenge before running expensive attestation/assertion
+/// verification outside `BEGIN IMMEDIATE`. Enforces the exact same validation and
+/// `Consumed`-before-`Expired` refusal precedence as [`consume`].
+pub(crate) fn precheck(
+    conn: &Connection,
+    challenge: &str,
+    now_ms: i64,
+) -> Result<Vec<u8>, ChallengeError> {
+    if challenge.is_empty() || challenge.len() > MAX_CHALLENGE_CHARS {
+        return Err(ChallengeError::Malformed);
+    }
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(challenge)
+        .map_err(|_| ChallengeError::Malformed)?;
+    let hash = sha256_hex(challenge.as_bytes());
+
+    let mut stmt = conn
+        .prepare_cached("SELECT expires_ms, consumed_ms FROM challenges WHERE challenge_hash = ?1")
+        .map_err(|e| ChallengeError::Database(e.to_string()))?;
+    let outstanding: Option<(i64, Option<i64>)> = stmt
+        .query_row([&hash], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()
+        .map_err(|e| ChallengeError::Database(e.to_string()))?;
+
+    let (expires_ms, consumed_ms) = outstanding.ok_or(ChallengeError::Unknown)?;
+    if consumed_ms.is_some() {
+        return Err(ChallengeError::Consumed);
+    }
+    if expires_ms <= now_ms {
+        return Err(ChallengeError::Expired);
+    }
+    Ok(decoded)
 }
 
 /// Spend a challenge and return the bytes the device signed over.
@@ -147,14 +246,16 @@ pub fn consume(
         .map_err(|_| ChallengeError::Malformed)?;
     let hash = sha256_hex(challenge.as_bytes());
 
-    let outstanding: Option<(i64, Option<i64>)> = tx
-        .query_row(
-            "SELECT expires_ms, consumed_ms FROM challenges WHERE challenge_hash = ?1",
-            [&hash],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(|e| ChallengeError::Database(e.to_string()))?;
+    let outstanding: Option<(i64, Option<i64>)> = {
+        let mut stmt = tx
+            .prepare_cached(
+                "SELECT expires_ms, consumed_ms FROM challenges WHERE challenge_hash = ?1",
+            )
+            .map_err(|e| ChallengeError::Database(e.to_string()))?;
+        stmt.query_row([&hash], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+            .map_err(|e| ChallengeError::Database(e.to_string()))?
+    };
 
     let (expires_ms, consumed_ms) = outstanding.ok_or(ChallengeError::Unknown)?;
     if consumed_ms.is_some() {
@@ -164,13 +265,16 @@ pub fn consume(
         return Err(ChallengeError::Expired);
     }
 
-    let spent = tx
-        .execute(
-            "UPDATE challenges SET consumed_ms = ?1
-             WHERE challenge_hash = ?2 AND consumed_ms IS NULL AND expires_ms > ?1",
-            rusqlite::params![now_ms, hash],
-        )
-        .map_err(|e| ChallengeError::Database(e.to_string()))?;
+    let spent = {
+        let mut stmt = tx
+            .prepare_cached(
+                "UPDATE challenges SET consumed_ms = ?1
+                 WHERE challenge_hash = ?2 AND consumed_ms IS NULL AND expires_ms > ?1",
+            )
+            .map_err(|e| ChallengeError::Database(e.to_string()))?;
+        stmt.execute(rusqlite::params![now_ms, hash])
+            .map_err(|e| ChallengeError::Database(e.to_string()))?
+    };
     if spent != 1 {
         return Err(ChallengeError::Consumed);
     }
@@ -183,8 +287,10 @@ pub fn consume(
 /// row is what makes a replay answer "already spent" instead of "no such
 /// challenge", and ten minutes later the two are the same refusal anyway.
 pub fn prune(conn: &Connection, now_ms: i64) -> Result<usize> {
-    conn.execute("DELETE FROM challenges WHERE expires_ms <= ?1", [now_ms])
-        .context("pruning expired challenges")
+    let mut stmt = conn
+        .prepare_cached("DELETE FROM challenges WHERE expires_ms <= ?1")
+        .context("preparing challenge prune")?;
+    stmt.execute([now_ms]).context("pruning expired challenges")
 }
 
 #[cfg(test)]

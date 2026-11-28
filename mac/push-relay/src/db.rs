@@ -11,11 +11,13 @@
 //! a fresh database and not of the deployed one, which is the failure that ends
 //! with two production shapes and one set of queries.
 
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::api::Relay;
 use crate::ratelimit::Limiter;
@@ -107,6 +109,14 @@ const MIGRATIONS: &[&str] = &[
     "CREATE INDEX bindings_by_installation ON bindings (installation_id);
      CREATE INDEX challenges_by_expiry ON challenges (expires_ms);
      CREATE INDEX rate_buckets_by_day ON rate_buckets (day_start_ms)",
+    // Covering/partial indexes eliminating full table scans on terminal pruning
+    // and APNs 410 unregistered token checks.
+    "CREATE INDEX bindings_terminal_by_updated
+         ON bindings (updated_ms) WHERE status <> 'active';
+     CREATE INDEX bindings_unregistered_by_token
+         ON bindings (token_hash) WHERE terminal_reason = 'unregistered';
+     CREATE INDEX installations_by_updated
+         ON installations (updated_ms)",
 ];
 
 /// How long a revoked binding is kept before it is deleted.
@@ -148,16 +158,19 @@ pub struct Pruned {
 /// without one would delete the row the very statement after it was inserted.
 pub fn prune_terminal_records(conn: &Connection, now_ms: i64) -> rusqlite::Result<Pruned> {
     let cutoff = now_ms - REVOKED_RETENTION_MS;
-    let bindings = conn.execute(
-        "DELETE FROM bindings WHERE status <> 'active' AND updated_ms <= ?1",
-        [cutoff],
-    )?;
-    let installations = conn.execute(
-        "DELETE FROM installations
-         WHERE updated_ms <= ?1
-           AND NOT EXISTS (SELECT 1 FROM bindings WHERE bindings.installation_id = installations.id)",
-        [cutoff],
-    )?;
+    let bindings = {
+        let mut stmt = conn
+            .prepare_cached("DELETE FROM bindings WHERE status <> 'active' AND updated_ms <= ?1")?;
+        stmt.execute([cutoff])?
+    };
+    let installations = {
+        let mut stmt = conn.prepare_cached(
+            "DELETE FROM installations
+             WHERE updated_ms <= ?1
+               AND NOT EXISTS (SELECT 1 FROM bindings WHERE bindings.installation_id = installations.id)",
+        )?;
+        stmt.execute([cutoff])?
+    };
     Ok(Pruned {
         bindings,
         installations,
@@ -196,12 +209,15 @@ impl Swept {
 /// a single list somebody can read, and so that a rule added to the schedule
 /// without being added here is a rule that is visibly missing.
 pub fn sweep(conn: &Connection, limiter: &Limiter, now_ms: i64) -> Result<Swept> {
-    let challenges = crate::challenge::prune(conn, now_ms)?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .context("beginning retention sweep transaction")?;
+    let challenges = crate::challenge::prune(&tx, now_ms)?;
     let Pruned {
         bindings,
         installations,
-    } = prune_terminal_records(conn, now_ms).context("pruning terminal binding records")?;
-    let rate_buckets = limiter.sweep(conn, now_ms)?;
+    } = prune_terminal_records(&tx, now_ms).context("pruning terminal binding records")?;
+    let rate_buckets = limiter.sweep(&tx, now_ms)?;
+    tx.commit().context("committing retention sweep")?;
     Ok(Swept {
         challenges,
         bindings,
@@ -232,11 +248,17 @@ pub fn sweep(conn: &Connection, limiter: &Limiter, now_ms: i64) -> Result<Swept>
 /// runtime worker it would stall every request the process is serving for as
 /// long as SQLite takes.
 pub fn spawn_sweeps(relay: &Relay) {
-    tokio::spawn(sweeps(
+    tokio::spawn(sweeps_gated(
         Arc::clone(&relay.db),
+        Some(Arc::clone(&relay.writer_gate)),
         Arc::clone(&relay.limiter),
         SWEEP_INTERVAL,
     ));
+}
+
+#[cfg(test)]
+async fn sweeps(db: Arc<Mutex<Connection>>, limiter: Arc<Limiter>, period: Duration) {
+    sweeps_gated(db, None, limiter, period).await;
 }
 
 /// The loop itself, given the state it works on and the period it works at
@@ -248,14 +270,29 @@ pub fn spawn_sweeps(relay: &Relay) {
 /// end, and a task that returned on the first of them would leave a relay whose
 /// retention silently stopped being enforced with nothing to say so. The next
 /// tick tries again.
-async fn sweeps(db: Arc<Mutex<Connection>>, limiter: Arc<Limiter>, period: Duration) {
+async fn sweeps_gated(
+    db: Arc<Mutex<Connection>>,
+    writer_gate: Option<Arc<tokio::sync::Semaphore>>,
+    limiter: Arc<Limiter>,
+    period: Duration,
+) {
     let mut ticker = tokio::time::interval(period);
     loop {
         ticker.tick().await;
+        let permit = match writer_gate.as_ref() {
+            Some(gate) => Some(
+                Arc::clone(gate)
+                    .acquire_owned()
+                    .await
+                    .expect("writer_gate semaphore closed"),
+            ),
+            None => None,
+        };
         let db = Arc::clone(&db);
         let limiter = Arc::clone(&limiter);
         let now = crate::enroll::now_ms();
         let done = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             let conn = db.lock().unwrap_or_else(|e| e.into_inner());
             sweep(&conn, &limiter, now)
         })
@@ -286,6 +323,91 @@ async fn sweeps(db: Arc<Mutex<Connection>>, limiter: Arc<Limiter>, period: Durat
 /// being invisible and a checkpoint being an error the caller sees.
 const BUSY_TIMEOUT_MS: u32 = 5_000;
 
+/// Short busy timeout for inline WAL pool readers so a transient WAL recovery
+/// stall cannot park a runtime worker thread for seconds.
+const READER_BUSY_TIMEOUT_MS: u32 = 250;
+
+/// Small pool of read-only WAL connections so concurrent reads (`/v1/credential/status`,
+/// `/v1/push` auth, `/readyz`, challenge/installation prechecks) never serialize behind
+/// `PRAGMA synchronous = FULL` commits on the single writer connection.
+///
+/// Each connection is capped at `cache_size = -128` (128 KiB max) to keep peak `VmHWM`
+/// tightly bounded.
+pub(crate) struct ReaderPool {
+    conns: Vec<Mutex<Connection>>,
+    next: AtomicUsize,
+}
+
+impl ReaderPool {
+    fn pool_size() -> usize {
+        std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4))
+    }
+
+    /// Open a read-only pool matching the exact file backing `writer`, or return `None`
+    /// for in-memory / non-WAL databases (preserving `:memory:` test fixtures and
+    /// restored-file databases whose path differs from `config.db_path`).
+    pub(crate) fn try_open_for(writer: &Connection) -> Option<Self> {
+        let path_str = writer.path()?;
+        if path_str.is_empty() {
+            return None;
+        }
+        let mode: String = writer
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .ok()?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return None;
+        }
+        let path = Path::new(path_str);
+        let size = Self::pool_size();
+        let mut conns = Vec::with_capacity(size);
+        for _ in 0..size {
+            match open_reader_with_timeout(path, READER_BUSY_TIMEOUT_MS) {
+                Ok(conn) => conns.push(Mutex::new(conn)),
+                Err(_) => return None,
+            }
+        }
+        Some(Self {
+            conns,
+            next: AtomicUsize::new(0),
+        })
+    }
+
+    pub(crate) fn with_conn<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&Connection) -> R,
+    {
+        let start = self.next.fetch_add(1, Ordering::Relaxed) % self.conns.len();
+        for offset in 0..self.conns.len() {
+            let idx = (start + offset) % self.conns.len();
+            if let Ok(guard) = self.conns[idx].try_lock() {
+                return f(&guard);
+            }
+        }
+        let guard = self.conns[start]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&guard)
+    }
+}
+
+pub(crate) fn open_reader(path: &Path) -> Result<Connection> {
+    open_reader_with_timeout(path, BUSY_TIMEOUT_MS)
+}
+
+fn open_reader_with_timeout(path: &Path, busy_timeout_ms: u32) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)
+        .with_context(|| format!("opening read-only relay database at {}", path.display()))?;
+    conn.execute_batch(
+        "PRAGMA query_only = ON; PRAGMA cache_size = -128; PRAGMA temp_store = MEMORY;",
+    )
+    .context("configuring read-only relay connection")?;
+    conn.busy_timeout(Duration::from_millis(u64::from(busy_timeout_ms)))
+        .context("setting reader busy timeout")?;
+    conn.set_prepared_statement_cache_capacity(16);
+    Ok(conn)
+}
+
 /// Open the database at `path`, applying any migrations it has not seen.
 pub fn open(path: &std::path::Path) -> Result<Connection> {
     let mut conn = Connection::open(path)
@@ -315,11 +437,27 @@ fn prepare(conn: &Connection) -> Result<()> {
     // Off by default in SQLite, so `bindings.installation_id` would reference
     // nothing and a deleted installation would leave bindings pointing at a row
     // that is gone.
-    conn.execute_batch("PRAGMA foreign_keys = ON")
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA cache_size = -512;")
         .context("enabling foreign keys")?;
     conn.busy_timeout(std::time::Duration::from_millis(u64::from(BUSY_TIMEOUT_MS)))
         .context("setting the busy timeout")?;
+    conn.set_prepared_statement_cache_capacity(24);
     Ok(())
+}
+
+/// Pure read-only schema version check for `/readyz` (no DDL; fails closed when
+/// `schema_version` is missing, empty, or zero).
+pub(crate) fn read_schema_version(conn: &Connection) -> Result<u32> {
+    let mut stmt = conn
+        .prepare_cached("SELECT version FROM schema_version WHERE id = 1")
+        .context("preparing schema version read")?;
+    let version: u32 = stmt
+        .query_row([], |r| r.get(0))
+        .context("reading the schema version")?;
+    if version == 0 {
+        anyhow::bail!("database schema version is 0");
+    }
+    Ok(version)
 }
 
 /// The schema version this database is at: the number of migrations applied.
@@ -820,5 +958,44 @@ mod tests {
         until(&db, 0).await;
         assert!(!task.is_finished());
         task.abort();
+    }
+
+    #[test]
+    fn migration_seven_indexes_eliminate_full_scans_on_hot_queries() {
+        let conn = open_in_memory().unwrap();
+        let plan_of = |sql: &str| -> Vec<String> {
+            conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+
+        let cases = [
+            (
+                "DELETE FROM bindings WHERE status <> 'active' AND updated_ms <= 100",
+                "bindings_terminal_by_updated",
+            ),
+            (
+                "SELECT 1 FROM bindings WHERE token_hash = 'abc' AND terminal_reason = 'unregistered' LIMIT 1",
+                "bindings_unregistered_by_token",
+            ),
+            (
+                "DELETE FROM installations WHERE updated_ms <= 100 AND NOT EXISTS (SELECT 1 FROM bindings WHERE bindings.installation_id = installations.id)",
+                "installations_by_updated",
+            ),
+        ];
+        for (sql, expected_index) in cases {
+            let plan = plan_of(sql);
+            assert!(
+                plan.iter().any(|line| line.contains(expected_index)),
+                "query `{sql}` did not use index `{expected_index}`: {plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|line| line.contains("SCAN ")),
+                "query `{sql}` fell back to full table SCAN: {plan:?}"
+            );
+        }
     }
 }
