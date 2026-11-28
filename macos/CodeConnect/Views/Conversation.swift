@@ -197,7 +197,7 @@ private struct Prompt: View {
         let sent = AttachedFiles.split(text)
         VStack(alignment: .leading, spacing: 6) {
             if let briefFrom {
-                Text(StartAskWords.briefFrom(machines.title(ofSession: briefFrom) ?? StartAskWords.anotherSession))
+                Text(StartAskWords.briefFrom(machines.title(ofSession: briefFrom)))
                     .font(Theme.ui(11.5)).foregroundStyle(Theme.text3).padding(.leading, 2)
                     .accessibilityIdentifier("session.briefFrom")
             }
