@@ -405,6 +405,17 @@ final class ProjectListTests: XCTestCase {
         XCTAssertEqual(ids(main.projects[0].rows), ["other", "main", "a"])
     }
 
+    /// A started session waiting on the person counts in "need you" like any other, under its project and in all.
+    func testAStartedSessionWaitingOnYouCountsInNeedYou() {
+        let list = ProjectList([
+            row("main", .running, title: "Settings"),
+            row("card", .blocked, minutes: 1, title: "Devices pane", startedBy: "main"),
+            row("work", .running, minutes: 2),
+        ])
+        XCTAssertEqual(list.needsYou, 1)
+        XCTAssertEqual(list.projects[0].needsYou, 1)
+    }
+
     /// Only these and Search keep the main above what it started, greyed, and count it nowhere.
     func testOnlyTheseAndSearchKeepTheMainGreyed() {
         let rows = [
