@@ -15,7 +15,8 @@ struct PendingRequests: View {
     let maxHeight: CGFloat
     /// The reply field holds the keyboard.
     let held: Bool
-    /// Its keys are elsewhere: a sheet covers the window, or a field of the run's changes has the keyboard.
+    /// Its keys are elsewhere: a sheet or a confirmation covers the window, or a field of the run's changes has the
+    /// keyboard.
     let keysElsewhere: Bool
 
     var body: some View {
