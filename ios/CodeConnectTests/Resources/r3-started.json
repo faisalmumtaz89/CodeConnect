@@ -1,0 +1,176 @@
+{
+  "claude_main_sessions_started": {
+    "session_uid": "01M8GDGCW14NMYX3JSAXYZGD64",
+    "seq": 10,
+    "ts": "2026-11-28T06:29:35.091Z",
+    "kind": "notification",
+    "payload": {
+      "approved_at": "2026-11-28T06:29:33.435Z",
+      "notification_type": "sessions_started",
+      "oid": "dff7bab49f22c0c2b65bea95c128ea3195fbd18c",
+      "session_uids": [
+        "01M8GDGGVVR2P5BSK4NJDFAH71",
+        "01M8GDGJ2C7N8XWEBEWWNZBHB2"
+      ]
+    }
+  },
+  "codex_main_sessions_started": {
+    "session_uid": "01M8GDH21PXPFPG181YR3FSGYZ",
+    "seq": 8,
+    "ts": "2026-11-28T06:29:54.679Z",
+    "kind": "notification",
+    "payload": {
+      "approved_at": "2026-11-28T06:29:53.739Z",
+      "notification_type": "sessions_started",
+      "oid": "a6c9c4fb17e076d55eaaf4b93a625779ae7185f4",
+      "session_uids": [
+        "01M8GDH4N14JWQ1A09Y07NXXR6",
+        "01M8GDH524BQEQHDFP835HSNHF"
+      ]
+    }
+  },
+  "claude_child_first_events": [
+    {
+      "session_uid": "01M8GDGGVVR2P5BSK4NJDFAH71",
+      "seq": 1,
+      "ts": "2026-11-28T06:29:33.801Z",
+      "kind": "link_state",
+      "source": "daemon",
+      "turn_id": null,
+      "item_id": null,
+      "payload": {
+        "link": "attached",
+        "reason": "agent host linked"
+      }
+    },
+    {
+      "session_uid": "01M8GDGGVVR2P5BSK4NJDFAH71",
+      "seq": 2,
+      "ts": "2026-11-28T06:29:33.997Z",
+      "kind": "user_message",
+      "source": "daemon",
+      "turn_id": null,
+      "item_id": null,
+      "payload": {
+        "text": "KIT-CHILD alpha: report once.\n\nCommit your work on cc/settings-alpha as you go; “KIT-MAIN pass 1: start two sessions.” merges it from there. Your last message is your report."
+      }
+    },
+    {
+      "session_uid": "01M8GDGGVVR2P5BSK4NJDFAH71",
+      "seq": 3,
+      "ts": "2026-11-28T06:29:33.998Z",
+      "kind": "notification",
+      "source": "daemon",
+      "turn_id": null,
+      "item_id": null,
+      "payload": {
+        "approved_at": "2026-11-28T06:29:33.435Z",
+        "main_uid": "01M8GDGCW14NMYX3JSAXYZGD64",
+        "notification_type": "started_by"
+      }
+    },
+    {
+      "session_uid": "01M8GDGGVVR2P5BSK4NJDFAH71",
+      "seq": 4,
+      "ts": "2026-11-28T06:29:34.026Z",
+      "kind": "session_start",
+      "source": "sdk",
+      "turn_id": "05ddf96d-0337-4f27-b9a3-7a768d3c71b8",
+      "item_id": "05ddf96d-0337-4f27-b9a3-7a768d3c71b8",
+      "payload": {
+        "model": "claude-opus-5-5",
+        "permissionMode": "default",
+        "source": "startup"
+      }
+    }
+  ],
+  "codex_child_first_events": [
+    {
+      "session_uid": "01M8GDH4N14JWQ1A09Y07NXXR6",
+      "seq": 1,
+      "ts": "2026-11-28T06:29:54.116Z",
+      "kind": "notification",
+      "source": "daemon",
+      "turn_id": null,
+      "item_id": null,
+      "payload": {
+        "approved_at": "2026-11-28T06:29:53.739Z",
+        "main_uid": "01M8GDH21PXPFPG181YR3FSGYZ",
+        "notification_type": "started_by"
+      }
+    },
+    {
+      "session_uid": "01M8GDH4N14JWQ1A09Y07NXXR6",
+      "seq": 2,
+      "ts": "2026-11-28T06:29:54.164Z",
+      "kind": "codex_settings",
+      "source": "codex",
+      "turn_id": null,
+      "item_id": null,
+      "payload": {
+        "approval_policy": "on-request",
+        "collaboration_mode": "default",
+        "effort": null,
+        "model": "kit-model",
+        "sandbox": "workspaceWrite"
+      }
+    },
+    {
+      "session_uid": "01M8GDH4N14JWQ1A09Y07NXXR6",
+      "seq": 3,
+      "ts": "2026-11-28T06:29:54.164Z",
+      "kind": "link_state",
+      "source": "daemon",
+      "turn_id": null,
+      "item_id": null,
+      "payload": {
+        "link": "attached",
+        "reason": "agent host linked"
+      }
+    },
+    {
+      "session_uid": "01M8GDH4N14JWQ1A09Y07NXXR6",
+      "seq": 4,
+      "ts": "2026-11-28T06:29:54.166Z",
+      "kind": "session_start",
+      "source": "codex",
+      "turn_id": null,
+      "item_id": null,
+      "payload": {
+        "cli_version": "0.170.0",
+        "cwd": "/tmp/r3/rig/h/p-codex-1/.claude/worktrees/cc+settings-alpha",
+        "rollout_path": "/tmp/r3/rig/cx/sessions/2026/11/28/rollout-2026-11-28T09-29-54-01a220d8-934c-7983-a1b1-79e1cf761cc6.jsonl",
+        "thread_id": "01a220d8-934c-7983-a1b1-79e1cf761cc6"
+      }
+    },
+    {
+      "session_uid": "01M8GDH4N14JWQ1A09Y07NXXR6",
+      "seq": 5,
+      "ts": "2026-11-28T06:29:54.167Z",
+      "kind": "codex_settings",
+      "source": "codex",
+      "turn_id": null,
+      "item_id": null,
+      "payload": {
+        "approval_policy": "on-request",
+        "collaboration_mode": "default",
+        "effort": null,
+        "model": "kit-model",
+        "sandbox": "workspaceWrite"
+      }
+    },
+    {
+      "session_uid": "01M8GDH4N14JWQ1A09Y07NXXR6",
+      "seq": 6,
+      "ts": "2026-11-28T06:29:54.200Z",
+      "kind": "user_message",
+      "source": "codex",
+      "turn_id": "01a220d8-936f-72b2-a4d4-a2151e5dc583",
+      "item_id": "01a220d8-9396-7da1-be2b-8230cf1ead76",
+      "payload": {
+        "interrupted": false,
+        "text": "KIT-CHILD alpha: report once.\n\nCommit your work on cc/settings-alpha as you go; “KIT-MAIN pass 1: start two sessions.” merges it from there. Your last message is your report."
+      }
+    }
+  ]
+}

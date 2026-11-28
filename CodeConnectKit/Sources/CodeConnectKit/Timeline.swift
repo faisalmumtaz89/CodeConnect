@@ -98,6 +98,8 @@ public struct NoticeItem: Sendable, Hashable {
     /// A turn end that closes a command's own turn (`local_command`). The item stays, for the fleet's status; the
     /// session screen draws no row for it (`TimelineBuilder.drawn`), as a terminal run files no turn end there.
     public var endsCommand = false
+    /// The sessions a main's ask started (`sessions_started`), by uid, in ccd's order: the block under its row.
+    public var started: [String] = []
 
     init(kind: NoticeKind, symbol: String, title: String, detail: String?, severity: NoticeSeverity) {
         self.kind = kind
