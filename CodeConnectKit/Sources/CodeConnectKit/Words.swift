@@ -281,7 +281,11 @@ public enum StartAskWords {
     public static let brief = "Brief"
     public static let sayInstead = "Or say what to do instead…"
     /// The main's note of what its ask started (50).
-    public static func started(_ count: Int, sha: String, at: Date) -> String { "" }
+    public static func started(_ count: Int, sha: String, at: Date) -> String {
+        "Started \(count) session\(count == 1 ? "" : "s") from \(sha.prefix(7)) · you approved at \(at.formatted(.dateTime.hour().minute()))"
+    }
+    /// Above the block of what the main's ask started.
+    public static let startedFrom = "Started from this session"
     /// Beside Start until the last session has been on screen.
     public static let scrollThrough = "Scroll through the sessions before starting."
     /// Keep in This Session's place once words are typed: it sends them.

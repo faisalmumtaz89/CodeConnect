@@ -91,6 +91,8 @@ public enum EngineNotice {
     public static let switchFailed = "switch_failed"
     /// A commit made from the run's Changes panel (minor 59): its `files` and `oid`.
     public static let committed = "committed"
+    /// A main's ask started sessions (Release 3): the commit they start from, when it was approved, and their uids.
+    public static let sessionsStarted = "sessions_started"
     /// A run archived from its Changes panel (minor 67): its `worktree` removed and its local `branch` deleted.
     public static let archived = "archived"
     /// A run moved onto an account whose plan lacks its model, going on with that plan's default (`{from_model,

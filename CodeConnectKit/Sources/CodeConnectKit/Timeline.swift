@@ -766,8 +766,23 @@ public enum TimelineBuilder {
 
     // MARK: Notices
 
+    /// A main's ask started sessions: from which commit, when it was approved, and the sessions, for the block under its
+    /// row (50); nil for one missing them, which is drawn as any other notice.
+    private static func startedNotice(_ event: Event) -> NoticeItem? {
+        guard let oid = event.payload["oid"]?.stringValue,
+            let at = event.payload["approved_at"]?.stringValue.flatMap(ISO8601.parse),
+            let uids = event.payload["session_uids"]?.arrayValue?.compactMap(\.stringValue), !uids.isEmpty
+        else { return nil }
+        var notice = NoticeItem(
+            kind: .other, symbol: "check-circle", title: StartAskWords.started(uids.count, sha: oid, at: at),
+            detail: nil, severity: .info)
+        notice.started = uids
+        return notice
+    }
+
     private static func notice(for event: Event, accountName: (String?) -> String?) -> NoticeItem? {
         let type = event.notificationType ?? "notification"
+        if type == EngineNotice.sessionsStarted, let started = startedNotice(event) { return started }
         switch type {
         case EngineNotice.conversationCleared:
             // ccd's own notice that a hosted run's `/clear` reset the conversation: the row a terminal run's clear
