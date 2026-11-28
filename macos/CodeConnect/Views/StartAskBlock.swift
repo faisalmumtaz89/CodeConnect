@@ -273,7 +273,7 @@ struct StartAskBlock: View {
     private func rowMenu(_ which: Chip, session: SessionSummary, chip: CGRect) -> some View {
         let widest: CGFloat =
             switch which {
-            case .model: 280
+            case .model: 340
             case .mode: 240
             }
         let placed = PanelPlace.place(
