@@ -10516,7 +10516,7 @@ mod tests {
     }
 
     /// **Start commits the asking run's work, then branches each session from that commit** (Release 3, 49/50): a
-    /// commit git refuses (its pre-commit hook) answers git's line and starts nothing, the card staying; once the hook
+    /// commit git refuses (its pre-commit hook) closes the card with git's line and starts nothing; once the hook
     /// lets it, Start commits the changed file with the Changes panel's Commit, makes the session's branch at that
     /// commit in a worktree of its own with `.env` copied as `.worktreeinclude` names it, and tells the call which
     /// sessions started and which did not (here none can: no agent is installed for the test).
