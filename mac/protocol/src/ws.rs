@@ -1475,8 +1475,8 @@ pub struct RunGit {
     pub head_oid: Option<String>,
     /// The branch this one is measured against: the default branch of the remote named
     /// `upstream` (a fork's parent), else of the upstream's remote, else of `origin`, else of
-    /// the only remote, as its `refs/remotes/<remote>/HEAD` names it. Absent when no such
-    /// remote HEAD is known.
+    /// the only remote, as its `refs/remotes/<remote>/HEAD` names it; for a started run (minor 73), the branch of the
+    /// session that started it, local. Absent when neither is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<RunGitBase>,
     /// The changed files, as [`ServerMessage::Diff`]'s `files` count them: every one, before
@@ -1785,7 +1785,8 @@ pub struct RunConflicts {
     /// The commit checked out, compared.
     pub head_oid: String,
     /// When ccd fetched `base_oid`. Absent: it is the base as last fetched before, and the
-    /// reply's `note` says why it was not fetched now.
+    /// reply's `note` says why it was not fetched now; or the base is a started run's local branch, which is never
+    /// fetched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetched_at: Option<String>,
     /// Git merges the two with no conflict. `false` with no `files` is a conflict git names no

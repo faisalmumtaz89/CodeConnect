@@ -6872,8 +6872,8 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             main_path   TEXT NOT NULL
         );
 
-        -- A run started by another session (`SessionSummary::started_by`), with the branch it was started on: written
-        -- with its session row, and removed with it.
+        -- A run started by another session (`SessionSummary::started_by`), with the branch it was started on; removed
+        -- with the run.
         CREATE TABLE IF NOT EXISTS started_sessions(
             session_uid TEXT PRIMARY KEY,
             main_uid    TEXT NOT NULL,
@@ -10051,6 +10051,10 @@ mod tests {
                 None,
                 &protocol::time::now_rfc3339(),
             )
+            .unwrap();
+
+        store
+            .keep_started_session(&dead.uid, "01K1B3XQ8ZC0DE5FGH7JKMNPQR", "cc/x")
             .unwrap();
 
         store.prune_exited_sessions(&[], false).unwrap();

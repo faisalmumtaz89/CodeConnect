@@ -1391,7 +1391,8 @@ to probe credentials.
   it; it is never fetched.
 * **`get_conflicts{session_id}`** (`>= 66`, `conflicts`, paired devices only) →
   `conflicts{session_id, conflicts?, note?}`: the commit checked out and `run_git`'s
-  `base` (both read first, so a commit made meanwhile is not what is compared), the
+  `base` (both read first, so a commit made meanwhile is not what is compared; a
+  started run's local base is compared as it stands, never fetched), the
   base fetched (`git -c credential.interactive=false fetch --no-tags
   --no-write-fetch-head --recurse-submodules=no -- <remote>
   +refs/heads/<name>:<ref>` through the login shell, with `GIT_ASKPASS` set empty and

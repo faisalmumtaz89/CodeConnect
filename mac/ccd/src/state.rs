@@ -5356,8 +5356,14 @@ impl Daemon {
         let git_bin = self.config.git_bin.as_deref();
         // A started run's base is a local branch: compared as it stands, with nothing to fetch.
         if ends.base.remote.is_empty() {
-            let oid = crate::git::ref_oid(cwd, git_bin, &ends.base.reference, timeout).await;
-            return (oid, None, None);
+            return match crate::git::ref_oid(cwd, git_bin, &ends.base.reference, timeout).await {
+                Some(oid) => (Some(oid), None, None),
+                None => (
+                    None,
+                    None,
+                    Some(format!("{} could not be read", ends.base.reference)),
+                ),
+            };
         }
         let key = (
             ends.common_dir.clone(),
@@ -6041,8 +6047,14 @@ impl Daemon {
         use protocol::ws::{git_refusal as code, PrState};
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let gh_bin = self.config.gh_bin.as_deref();
-        let git = match crate::git::run_git(&row.cwd, self.config.git_bin.as_deref(), None, timeout)
-            .await
+        let started = self.started_base(row).await;
+        let git = match crate::git::run_git(
+            &row.cwd,
+            self.config.git_bin.as_deref(),
+            started.as_ref(),
+            timeout,
+        )
+        .await
         {
             Ok(git) => git,
             Err(note) => return ActionOutcome::Refused(code::NOT_A_REPOSITORY, Some(note)),
@@ -6146,7 +6158,8 @@ impl Daemon {
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let git_bin = self.config.git_bin.as_deref();
         let gh_bin = self.config.gh_bin.as_deref();
-        let git = match crate::git::run_git(&row.cwd, git_bin, None, timeout).await {
+        let started = self.started_base(row).await;
+        let git = match crate::git::run_git(&row.cwd, git_bin, started.as_ref(), timeout).await {
             Ok(git) => git,
             Err(note) => return ActionOutcome::Refused(code::NOT_A_REPOSITORY, Some(note)),
         };
@@ -9972,7 +9985,8 @@ mod tests {
         git_in(&started, &["commit", "-q", "-m", "devices"]);
         let head = git_in(&started, &["rev-parse", "HEAD"]).trim().to_string();
         let agent = protocol::agent::AgentKind::Claude;
-        seed_run_in(&daemon, main_uid, &main, agent.clone(), Lifecycle::Live);
+        // An ended main session still exists: the started run keeps its base.
+        seed_run_in(&daemon, main_uid, &main, agent.clone(), Lifecycle::Exited);
         seed_run_in(&daemon, started_uid, &started, agent, Lifecycle::Exited);
         daemon
             .store
@@ -10022,6 +10036,11 @@ mod tests {
         );
         let conflicts = conflicts.expect("compared with the local branch");
         assert_eq!(
+            conflicts.base_oid,
+            git_in(&main, &["rev-parse", "cc/settings"]).trim(),
+            "the main session's tip"
+        );
+        assert_eq!(
             (conflicts.clean, conflicts.fetched_at),
             (true, None),
             "clean, and never fetched"
@@ -10039,6 +10058,14 @@ mod tests {
         assert_eq!(
             daemon.run_git(started_uid).await.unwrap().unwrap().ahead,
             Some(0)
+        );
+        assert!(
+            matches!(
+                daemon.git_action(started_uid, "s-pr", &protocol::ws::GitAction::CreatePr).await,
+                protocol::ws::GitActionResult::Refused { ref code, .. }
+                    if code == protocol::ws::git_refusal::NOTHING_TO_PROPOSE
+            ),
+            "Create PR measures against the same base: nothing is left to propose"
         );
         assert_eq!(
             daemon
@@ -10065,6 +10092,12 @@ mod tests {
             .unwrap()
             .expect("a new notice");
         assert_eq!(summary_of(&daemon, started_uid).await.started_by, None);
+        let row = daemon.store.get_session(started_uid).unwrap().unwrap();
+        assert_eq!(
+            daemon.started_base(&row).await,
+            None,
+            "and its git reads use the remotes' base"
+        );
         let _ = std::fs::remove_dir_all(&main);
     }
 
