@@ -204,7 +204,8 @@ struct StartAskBlock: View {
             if let agent { AgentMark(agent: agent) }
             if let text { Text(text).font(Theme.ui(12, .medium)) }
             if let after {
-                Text("· \(after)").font(Theme.ui(12)).foregroundStyle(afterChanged ? Theme.text : Theme.text3)
+                Text(text == nil ? after : "· \(after)").font(Theme.ui(12))
+                    .foregroundStyle(afterChanged ? Theme.text : Theme.text3)
             }
         }
         .foregroundStyle(danger ? Theme.red : changed ? Theme.text : Theme.text2)
@@ -279,15 +280,14 @@ struct StartAskBlock: View {
             .disabled(blocked != nil)
             .answerKey("d", .command, when: keyed)
         } else {
-            // ↩ is Send Instead's only while no row's title or brief is being edited.
+            // ↩ is the words field's own: shown here while that field has the keyboard.
             ActionButton(
-                title: StartAskWords.sendInstead, key: keyed && editing == nil ? "↩" : nil, prominent: false,
+                title: StartAskWords.sendInstead, key: keyed && wordsFocused ? "↩" : nil, prominent: false,
                 id: "\(id).sendInstead"
             ) {
                 send(.text(typed))
             }
             .disabled(blocked != nil)
-            .answerKey(.return, [], when: keyed && editing == nil)
         }
         ActionButton(
             title: StartAskWords.start(ask.rows.count), key: keyed && typed.isEmpty ? "⌘↩" : nil, prominent: true,
