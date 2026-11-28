@@ -27,7 +27,7 @@ final class StartedByOpeningTests: XCTestCase {
             let items = TimelineBuilder.drawn(TimelineBuilder.build(try events(key)))
             let startedBy = try XCTUnwrap(items.firstIndex { if case .notice(let n) = $0.content { n.startedBy != nil } else { false } }, key)
             let brief = try XCTUnwrap(items.firstIndex { if case .userMessage = $0.content { true } else { false } }, key)
-            XCTAssertLessThan(startedBy, brief, "\(key): who started it comes first")
+            XCTAssertEqual(startedBy, brief - 1, "\(key): who started it, then at once the brief")
             guard case .notice(let notice) = items[startedBy].content else { return XCTFail(key) }
             XCTAssertEqual(notice.startedBy?.mainUID, main, key)
             XCTAssertEqual(items[brief].briefFrom, main, key)
