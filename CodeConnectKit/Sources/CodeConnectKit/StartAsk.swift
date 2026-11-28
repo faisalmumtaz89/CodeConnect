@@ -153,7 +153,8 @@ public struct StartAsk: Sendable, Hashable {
 
     /// The row once `choice` is chosen from its model menu. A model of another agent than this session's starts that
     /// agent in its plain mode at its default effort; back on this session's agent, the row's mode and effort are as
-    /// the ask raised them. An effort the chosen model isn't known to offer is let go, as ccd would send it to the agent.
+    /// the ask raised them. On this session's agent, a row with no effort (one an earlier pick let go) takes the raised
+    /// one again, and an effort the chosen model isn't known to offer is let go, as ccd would send it to the agent.
     public static func choose(_ choice: StartModelChoice, row: Row, raised: Row, session: SessionSummary) -> Row {
         var picked = row
         let agent = AgentKind(choice.agent)
@@ -168,11 +169,9 @@ public struct StartAsk: Sendable, Hashable {
                 picked.effort = nil
             }
         }
-        if let effort = picked.effort, agent == session.agent,
-            menuEntry(model(of: picked, raised: raised, session: session), menus: session.menus)?.efforts
-                .contains(effort) != true
-        {
-            picked.effort = nil
+        if agent == session.agent {
+            let offered = menuEntry(model(of: picked, raised: raised, session: session), menus: session.menus)?.efforts
+            picked.effort = (picked.effort ?? raised.effort).flatMap { offered?.contains($0) == true ? $0 : nil }
         }
         return picked
     }

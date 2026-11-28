@@ -107,7 +107,8 @@ struct StartAskBlock: View {
                 .closesPanel(
                     Binding(get: { menu != nil }, set: { if !$0 { menu = nil } }),
                     control: menu.flatMap { chipFrames[$0] } ?? .zero, within: frame)
-                .task { context.load() }
+                // Asked again once the computer can say: an ask shown before its link is up asks it then.
+                .task(id: model.connection.capabilities?.startsSessions == true) { context.load() }
             } else if let line = outcome.flatMap(StartAsk.closedLine) {
                 closed(line)
             }
@@ -454,6 +455,8 @@ struct StartAskBlock: View {
     private func send(_ decision: AnswerDecision) {
         guard answerable, !inFlight else { return }
         if case .start = decision, startBlocked != nil { return }
+        // An answer goes with the rows as they are: no row's menu stays open over it.
+        menu = nil
         sending = true
         Task {
             _ = await model.answer(item: approval, decision: decision)
