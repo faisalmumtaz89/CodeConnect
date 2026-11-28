@@ -683,7 +683,9 @@ public enum TimelineBuilder {
             let brief = items.firstIndex(where: { if case .userMessage = $0.content { true } else { false } })
         {
             items[brief].briefFrom = main
-            if at > brief { items.insert(items.remove(at: at), at: brief) }
+            // Immediately before the brief, whichever ccd filed first.
+            let opening = items.remove(at: at)
+            items.insert(opening, at: at < brief ? brief - 1 : brief)
         }
 
         // A started notice's block reads each session's latest report, wherever on the timeline it came.

@@ -175,16 +175,29 @@ private struct Band: View {
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: 5) {
             if let starter, let main = row.summary.startedBy?.sessionUID {
-                // It gives way first: where the session runs stays whole longest. A click opens the session it names.
+                // It gives way first, its "·" with it: where the session runs stays whole longest. A click opens the
+                // session it names. A control of its own, beside the line read as one.
                 Button { openSession(main) } label: {
-                    Text(StartAskWords.startedByHeader(starter)).lineLimit(1).truncationMode(.tail)
+                    HStack(spacing: 5) {
+                        Text(StartAskWords.startedByHeader(starter)).lineLimit(1).truncationMode(.tail)
+                        Text(verbatim: "·").accessibilityHidden(true)
+                    }
                 }
                 .buttonStyle(.plain)
                 .layoutPriority(-1)
                 .accessibilityLabel(StartAskWords.startedByHeader(starter))
                 .accessibilityIdentifier("session.startedBy")
-                Text(verbatim: "·").accessibilityHidden(true)
             }
+            placeLine(branch: branch, computer: computer, live: live, word: word, starter: starter)
+        }
+        .font(Theme.ui(11.5))
+        .foregroundStyle(Theme.text3)
+        .lineLimit(1)
+    }
+
+    /// Where the run is, read as one line.
+    private func placeLine(branch: String?, computer: String, live: Bool, word: String?, starter: String?) -> some View {
+        HStack(spacing: 5) {
             Text(row.label.project)
             if let branch {
                 Image(systemName: "chevron.right").font(.system(size: 7, weight: .semibold)).accessibilityHidden(true)
