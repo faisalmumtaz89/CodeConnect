@@ -829,3 +829,53 @@ public enum PeerWords {
     }
     public static let add = "Add"
 }
+
+/// A session that started sessions, and a session another one started (board 53, r3-rules' "Ending and archiving"):
+/// the End and Archive cards that name them. Titles are whole, as every card's are.
+public enum StartedSessionWords {
+    /// Ending `name`, a session `main` started (board 53): `agent` stops, it moves to Ended (it stays under `main` in the
+    /// list, never among its project's earlier sessions), `main` gets its report, and its branch and worktree stay for
+    /// `main` to merge.
+    public static func endAsk(_ name: String, agent: String, main: String) -> AskWords {
+        AskWords(
+            title: "End “\(name)”?",
+            items: [
+                .init(mark: "stop", words: "\(agent) stops"),
+                .init(mark: "arrow.right", words: "The session moves to \(FleetStatus.ended.label)"),
+                .init(mark: "envelope", words: "“\(main)” gets its report"),
+            ],
+            note: "Its branch and worktree stay, uncommitted changes included. “\(main)” merges the work when it chooses.",
+            cancel: "Cancel", confirm: "End Session")
+    }
+
+    /// Ending `name`, whose started sessions `open` (their titles) have not ended: the shipped card, with a line that
+    /// they end too (the one End ends them).
+    public static func endMainAsk(_ name: String, agent: String, open: [String]) -> AskWords {
+        let shipped = FleetWords.endAsk(name, agent: agent, then: FleetWords.joinsEarlier)
+        guard !open.isEmpty else { return shipped }
+        let titles = open.map { "“\($0)”" }.joined(separator: ", ")
+        let line = open.count == 1 ? "Its started session ends too: \(titles)" : "Its started sessions end too: \(titles)"
+        return AskWords(
+            title: shipped.title, items: shipped.items + [.init(mark: "stop", words: line)], note: shipped.note,
+            cancel: shipped.cancel, confirm: shipped.confirm)
+    }
+
+    /// Archiving `name`, which started sessions: the shipped card, with a line when some go with it (those already
+    /// merged into `branch`), and under its note one line for each that stays (`plan.staying`).
+    public static func archiveMainAsk(_ name: String, agent: String, plan: StartedArchive, branch: String) -> AskWords {
+        let shipped = FleetWords.archiveAsk(name, agent: agent)
+        let going: [AskWords.Item] =
+            plan.goes ? [.init(mark: "archivebox", words: "Archives its started sessions already merged into \(branch)")] : []
+        return AskWords(
+            title: shipped.title, items: shipped.items + going, note: ([shipped.note] + plan.staying).joined(separator: "\n"),
+            cancel: shipped.cancel, confirm: shipped.confirm)
+    }
+
+    /// A started session that stays when its main is archived, and why.
+    public static func staysNotMerged(_ title: String, commits: Int) -> String {
+        "\(title) · \(commits == 1 ? "1 commit" : "\(commits) commits") not merged"
+    }
+    public static func staysUncommitted(_ title: String) -> String { "\(title) · has uncommitted changes" }
+    public static func staysWorking(_ title: String) -> String { "\(title) · is working" }
+    public static func staysUnread(_ title: String) -> String { "\(title) · couldn’t be read" }
+}

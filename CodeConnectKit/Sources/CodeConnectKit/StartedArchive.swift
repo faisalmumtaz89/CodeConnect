@@ -1,0 +1,35 @@
+import Foundation
+
+/// A main session's Archive and the sessions it started (r3-rules' "Ending and archiving"): the computer takes, with
+/// the main, those already merged into its branch, through each one's own Archive; the card names the rest first, from
+/// each one's repository as its computer read it just now.
+public struct StartedArchive: Sendable, Equatable {
+    /// Some started session goes with the main.
+    public let goes: Bool
+    /// Each that stays, in the card's words: its title and why.
+    public let staying: [String]
+
+    /// `children`, the main's started sessions not archived; `gits`, each one's repository as read, absent where it
+    /// could not be read. One working (a turn running or a card open) stays whatever its repository says.
+    public init(_ children: [FleetRow], gits: [String: RunGit]) {
+        var goes = false
+        var staying: [String] = []
+        for row in children {
+            if [.running, .stopping, .blocked].contains(row.status) {
+                staying.append(StartedSessionWords.staysWorking(row.title))
+            } else if let git = gits[row.id], let ahead = git.ahead {
+                if git.changed.files > 0 || !git.changed.complete {
+                    staying.append(StartedSessionWords.staysUncommitted(row.title))
+                } else if ahead > 0 {
+                    staying.append(StartedSessionWords.staysNotMerged(row.title, commits: Int(ahead)))
+                } else {
+                    goes = true
+                }
+            } else {
+                staying.append(StartedSessionWords.staysUnread(row.title))
+            }
+        }
+        self.goes = goes
+        self.staying = staying
+    }
+}

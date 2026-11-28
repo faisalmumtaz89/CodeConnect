@@ -17,11 +17,12 @@ public struct ArchiveEnded: Sendable, Equatable {
     public let staying: [String]
 
     /// `rows`, the project's ended sessions in worktrees of their own; `gits`, each one's repository as read, absent
-    /// where it could not be read.
+    /// where it could not be read. A session another one started goes before the rest: a main's own Archive takes its
+    /// merged started sessions, so taking them first archives none twice.
     public init(_ rows: [FleetRow], gits: [String: RunGit]) {
         var going: [Going] = []
         var staying: [String] = []
-        for row in rows {
+        for row in rows.filter({ $0.summary.startedBy != nil }) + rows.filter({ $0.summary.startedBy == nil }) {
             guard let git = gits[row.id] else {
                 staying.append(FleetWords.staysUnread(row.title))
                 continue

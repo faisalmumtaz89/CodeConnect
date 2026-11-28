@@ -347,7 +347,7 @@ struct FleetList: View {
         // Ending a session cannot be undone: it asks once (the approved words), then says only what went wrong.
         .confirmation($ending) { row in
             Confirmation(
-                FleetWords.endAsk(row.title, agent: row.summary.agent.displayName, then: FleetWords.joinsEarlier),
+                endAsk(row),
                 cancelID: "endRun.cancel",
                 confirmID: "endRun.confirm"
             ) { endRun(row) }
@@ -782,6 +782,20 @@ struct FleetList: View {
     private func keepListFocus() {
         listFocused = true
         DispatchQueue.main.async { listFocused = true }
+    }
+
+    /// The End card for `row` (board 53): a session another one started says that one gets its report and merges its
+    /// work; a session whose started sessions are still open says they end too; any other, the shipped card.
+    private func endAsk(_ row: FleetRow) -> AskWords {
+        let agent = row.summary.agent.displayName
+        let fleet = machines.fleet
+        if let by = row.summary.startedBy, let main = fleet.first(where: { $0.summary.sessionUID == by.sessionUID }) {
+            return StartedSessionWords.endAsk(row.title, agent: agent, main: main.title)
+        }
+        let open = fleet.filter {
+            $0.summary.startedBy?.sessionUID == row.summary.sessionUID && $0.status != .ended && !$0.summary.archived
+        }
+        return StartedSessionWords.endMainAsk(row.title, agent: agent, open: open.map(\.title))
     }
 
     private func endRun(_ row: FleetRow) {
