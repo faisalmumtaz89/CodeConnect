@@ -893,7 +893,7 @@ async fn link(
                         Some("failed") => crate::starts::Ending::Failed,
                         _ => crate::starts::Ending::Finished,
                     };
-                    crate::starts::report_later(&daemon, &uid, ending);
+                    crate::starts::report_later(&daemon, &uid, ending, end.seq);
                 }
                 heard(&daemon, &uid, &mut sends, &frame).await;
                 let Some(due) =
