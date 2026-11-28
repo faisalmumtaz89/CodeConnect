@@ -81,7 +81,8 @@ final class StartAskTests: XCTestCase {
             "menus":{"selected_model":"\(selected)","models":[\
             {"value":"default","label":"Default (recommended)","efforts":["low","medium","high"],"detail":"Use the default model (currently Opus 5.5)","resolved_model":"claude-opus-5-5"},\
             {"value":"opus","label":"Opus","efforts":["low","medium","high"],"detail":"Opus 5.5 · Best for everyday, complex tasks","resolved_model":"claude-opus-5-5"},\
-            {"value":"sonnet","label":"Sonnet","efforts":["low","medium","high"],"detail":"Sonnet 5.5 · Efficient for routine tasks","resolved_model":"claude-sonnet-5-5"}],\
+            {"value":"sonnet","label":"Sonnet","efforts":["low","medium","high"],"detail":"Sonnet 5.5 · Efficient for routine tasks","resolved_model":"claude-sonnet-5-5"},\
+            {"value":"haiku","label":"Haiku","efforts":["low"],"detail":"Haiku 5.5 · Fastest for quick answers","resolved_model":"claude-haiku-5-5"}],\
             "modes":[{"value":"default","label":"Ask before edits"},{"value":"acceptEdits","label":"Accept edits"},\
             {"value":"bypassPermissions","label":"Bypass permissions","confirm":true}]}}
             """
@@ -191,6 +192,78 @@ final class StartAskTests: XCTestCase {
     func testNoEffortChosenReadsDefault() throws {
         let chips = StartAsk.chips(try ask("card_with_commit_trail").rows[0], session: try session(selected: "default", effort: nil))
         XCTAssertEqual(chips.effort, "Default")
+    }
+
+    // MARK: A row's menus (49b)
+
+    /// The Start pane's entries on the session's computer, as `StartContext.models` makes them.
+    private func choice(_ agent: StartAgent, _ model: String?, _ label: String, _ detail: String? = nil) -> StartModelChoice {
+        StartModelChoice(agent: agent, model: model, label: label, detail: detail)
+    }
+
+    /// A row's model menu checks the row's model and names this session's, so the way back is in view; a model picked
+    /// and then this session's again leaves the row as it was raised.
+    func testARowsModelMenuChecksItsModelAndNamesThisSessions() throws {
+        let main = try session()
+        let raised = try ask("card_with_commit_trail").rows[0]
+        let opus = choice(.claude, "opus", "Opus"), sonnet = choice(.claude, "sonnet", "Sonnet")
+        XCTAssertTrue(StartAsk.chosen(opus, row: raised, session: main))
+        XCTAssertFalse(StartAsk.chosen(sonnet, row: raised, session: main))
+        XCTAssertTrue(StartAsk.sessions(opus, session: main))
+        XCTAssertFalse(StartAsk.sessions(sonnet, session: main))
+        let picked = StartAsk.choose(sonnet, row: raised, raised: raised, session: main)
+        XCTAssertTrue(StartAsk.chosen(sonnet, row: picked, session: main))
+        XCTAssertTrue(StartAsk.sessions(opus, session: main))
+        XCTAssertEqual(StartAsk.chips(picked, session: main).model, "Sonnet 5.5")
+        XCTAssertTrue(StartAsk.chips(picked, session: main).modelChanged)
+        let back = StartAsk.choose(opus, row: picked, raised: raised, session: main)
+        XCTAssertEqual(StartAsk.chips(back, session: main), StartAsk.chips(raised, session: main))
+        XCTAssertFalse(StartAsk.chips(back, session: main).modelChanged)
+    }
+
+    /// A model of another agent starts that agent in its plain mode, white and named as its menus name it, at its
+    /// default effort, with no Effort offered; back on this session's agent, the row's mode and effort are as raised.
+    func testAnotherAgentsModelStartsItInItsPlainMode() throws {
+        let main = try session()
+        var raised = try ask("card_with_commit_trail").rows[0]
+        raised.mode = "plan"
+        raised.effort = "low"
+        var row = raised
+        row.mode = "bypassPermissions"
+        let sol = choice(.codex, "gpt-6.1-sol", "GPT-6.1-Sol", "Latest workhorse model for coding and everyday work.")
+        let codex = StartAsk.choose(sol, row: row, raised: raised, session: main)
+        XCTAssertEqual(codex.agent, .codex)
+        XCTAssertEqual(codex.model, "gpt-6.1-sol")
+        XCTAssertEqual(codex.mode, "auto")
+        XCTAssertNil(codex.effort)
+        XCTAssertEqual(
+            StartAsk.chips(codex, session: main, offered: [sol]),
+            StartAsk.Chips(model: "GPT-6.1-Sol", modelChanged: true, effort: nil, effortChanged: false, mode: "Default", modeChanged: true, danger: false))
+        XCTAssertNil(StartAsk.efforts(codex, session: main))
+        XCTAssertTrue(StartAsk.chosen(sol, row: codex, session: main))
+        let claude = StartAsk.choose(choice(.claude, "opus", "Opus"), row: codex, raised: raised, session: main)
+        XCTAssertEqual(claude.agent, .claude)
+        XCTAssertEqual(claude.mode, "plan")
+        XCTAssertEqual(claude.effort, "low")
+        // Another agent's Default names no model, and reads Default.
+        let none = StartAsk.choose(choice(.codex, nil, "Default"), row: raised, raised: raised, session: main)
+        XCTAssertEqual(StartAsk.chips(none, session: main, offered: [choice(.codex, nil, "Default")]).model, "Default")
+    }
+
+    /// The Effort a row's menu offers is its model's, the one in force checked; a model that doesn't list the row's
+    /// effort shows none of it, and the row keeps it, which ccd ignores for that model (V7).
+    func testARowsEffortIsItsModels() throws {
+        let main = try session()
+        let raised = try ask("card_with_commit_trail").rows[0]
+        let efforts = try XCTUnwrap(StartAsk.efforts(raised, session: main))
+        XCTAssertEqual(efforts.efforts.map(\.label), ["Low", "Medium", "High"])
+        XCTAssertEqual(efforts.inForce?.value, "high")
+        var row = raised
+        row.effort = "high"
+        let haiku = StartAsk.choose(choice(.claude, "haiku", "Haiku"), row: row, raised: raised, session: main)
+        XCTAssertEqual(haiku.effort, "high")
+        XCTAssertNil(try XCTUnwrap(StartAsk.efforts(haiku, session: main)).inForce)
+        XCTAssertEqual(StartAsk.chips(haiku, session: main).effort, "Default")
     }
 }
 
