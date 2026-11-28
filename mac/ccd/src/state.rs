@@ -10949,7 +10949,9 @@ mod tests {
         assert_eq!(reports(&daemon)[1]["outcome"], "you stopped it");
         crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
         assert_eq!(reports(&daemon).len(), 2, "and owes nothing more");
-        // Its process ends on its own, a turn of it having finished: nothing failed that its starter is not told.
+        // It reads its starter's message, then its process ends on its own: a turn of it having finished, that is no
+        // failure, owed or not.
+        crate::starts::owe_report(&daemon, child).await;
         daemon
             .ingest(said(
                 EventKind::SessionEnd,
