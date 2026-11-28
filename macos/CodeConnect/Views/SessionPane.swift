@@ -141,6 +141,7 @@ private struct Band: View {
     @Binding var changesOpen: Bool
     @Environment(\.headerClearance) private var headerClearance
     @Environment(Machines.self) private var machines
+    @Environment(\.openSession) private var openSession
 
     var body: some View {
         HStack(spacing: 10) {
@@ -173,10 +174,15 @@ private struct Band: View {
         let word = link.machineWord.map { live ? "· \($0)" : RunListWords.offline }
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: 5) {
-            if let starter {
-                // It gives way first: where the session runs stays whole longest.
-                Text(StartAskWords.startedByHeader(starter)).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
-                    .accessibilityIdentifier("session.startedBy")
+            if let starter, let main = row.summary.startedBy?.sessionUID {
+                // It gives way first: where the session runs stays whole longest. A click opens the session it names.
+                Button { openSession(main) } label: {
+                    Text(StartAskWords.startedByHeader(starter)).lineLimit(1).truncationMode(.tail)
+                }
+                .buttonStyle(.plain)
+                .layoutPriority(-1)
+                .accessibilityLabel(StartAskWords.startedByHeader(starter))
+                .accessibilityIdentifier("session.startedBy")
                 Text(verbatim: "·").accessibilityHidden(true)
             }
             Text(row.label.project)
