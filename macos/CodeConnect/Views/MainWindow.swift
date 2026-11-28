@@ -36,6 +36,9 @@ struct MainWindow: View {
     @FocusedValue(\.composerHoldsEscape) private var composerHoldsEscape
     /// Whether an inline Settings sub-view (such as the Theme Editor) or text field holds Esc before closing Settings.
     @FocusedValue(\.settingsHoldsEscape) private var settingsHoldsEscape
+    /// True while Settings › Appearance has the inline Theme Editor open; lets SettingsList route through its discard guard.
+    @State private var appearanceEditorActive = false
+    @State private var pendingSettingsNavigation: SettingsNavigationTarget?
     /// Raised by Return in the run list: the open run's reply box takes the cursor.
     @State private var replyFocus = 0
     @Environment(ConfirmationQueue.self) private var asks
@@ -102,10 +105,41 @@ struct MainWindow: View {
         .overlay {
             if let section = settings {
                 HStack(spacing: 0) {
-                    SettingsList(section: Binding(get: { section }, set: { settings = $0 })) { settings = nil }
-                        .frame(width: 256)
+                    SettingsList(
+                        section: Binding(
+                            get: { section },
+                            set: { next in
+                                guard next != section else { return }
+                                if section == .appearance && appearanceEditorActive {
+                                    pendingSettingsNavigation = .section(next)
+                                } else {
+                                    settings = next
+                                }
+                            }
+                        )
+                    ) {
+                        if section == .appearance && appearanceEditorActive {
+                            pendingSettingsNavigation = .close
+                        } else {
+                            settings = nil
+                        }
+                    }
+                    .frame(width: 256)
                     Rectangle().fill(Theme.hairline).frame(width: 1)
-                    SettingsPage(section: section, add: { adding = .computer }, pairAgain: pairAgain)
+                    SettingsPage(
+                        section: section,
+                        add: { adding = .computer },
+                        pairAgain: pairAgain,
+                        appearanceEditorActive: $appearanceEditorActive,
+                        pendingNavigation: $pendingSettingsNavigation,
+                        onNavigate: { target in
+                            appearanceEditorActive = false
+                            switch target {
+                            case .section(let next): settings = next
+                            case .close: settings = nil
+                            }
+                        }
+                    )
                 }
                 .background(Theme.window)
             }

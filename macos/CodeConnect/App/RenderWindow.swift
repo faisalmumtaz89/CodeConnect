@@ -140,6 +140,11 @@
                 ? nil : UserDefaults.standard.double(forKey: "CC_SETTINGS_AFTER")
         }
 
+        /// `-CC_THEME_EDITOR YES`: opens the Appearance Theme Editor immediately for visual verification renders.
+        static var opensThemeEditor: Bool { UserDefaults.standard.bool(forKey: "CC_THEME_EDITOR") }
+        static var opensThemeEditorAdvanced: Bool { UserDefaults.standard.bool(forKey: "CC_THEME_EDITOR_ADVANCED") }
+        static var forcesLowContrastDemo: Bool { UserDefaults.standard.bool(forKey: "CC_LOW_CONTRAST_DEMO") }
+
         static var settingsSection: SettingsSection? {
             let named = UserDefaults.standard.string(forKey: "CC_SETTINGS_TAB").flatMap(SettingsSection.init(rawValue:))
             guard UserDefaults.standard.bool(forKey: "CC_SETTINGS") || devices != nil || folders != nil || named != nil
@@ -407,6 +412,28 @@
             }
             if defaults.bool(forKey: "CC_INCREASE_CONTRAST") {
                 prefs.increaseContrast = true
+            }
+            if defaults.bool(forKey: "CC_SEPARATE_THEMES") {
+                prefs.separateLightDark = true
+                if let lightID = defaults.string(forKey: "CC_LIGHT_THEME"), !lightID.isEmpty {
+                    prefs.lightThemeID = lightID
+                }
+                if let darkID = defaults.string(forKey: "CC_DARK_THEME"), !darkID.isEmpty {
+                    prefs.darkThemeID = darkID
+                }
+            }
+            if defaults.bool(forKey: "CC_SEED_CUSTOM_THEMES") {
+                let warmStudio = AppTheme.paper.duplicatedAsCustom(
+                    preferredPolarity: .dark,
+                    dualPolarity: true,
+                    name: "Studio Amber"
+                )
+                let duskMono = AppTheme.midnight.duplicatedAsCustom(
+                    preferredPolarity: .dark,
+                    dualPolarity: false,
+                    name: "Dusk Night"
+                )
+                prefs.customThemes = [warmStudio, duskMono]
             }
             return prefs
         }
