@@ -174,7 +174,8 @@ private struct Band: View {
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: 5) {
             if let starter {
-                Text(StartAskWords.startedByHeader(starter)).lineLimit(1).truncationMode(.tail)
+                // It gives way first: where the session runs stays whole longest.
+                Text(StartAskWords.startedByHeader(starter)).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
                     .accessibilityIdentifier("session.startedBy")
                 Text(verbatim: "·").accessibilityHidden(true)
             }
@@ -196,7 +197,8 @@ private struct Band: View {
         .foregroundStyle(Theme.text3)
         .lineLimit(1)
         .help(
-            [row.label.project, FleetGroup.shellPath(row.summary.shownCwd), branch, computer].compactMap { $0 }
+            [starter.map(StartAskWords.startedByHeader), row.label.project, FleetGroup.shellPath(row.summary.shownCwd), branch,
+             computer].compactMap { $0 }
                 .joined(separator: " · "))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("session.place")

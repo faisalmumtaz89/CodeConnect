@@ -675,8 +675,10 @@ public enum TimelineBuilder {
             if !observations.contains(event.kind) { atSessionTop = false }
         }
 
-        // A started session opens with who started it, then its brief, marked as theirs (52), however ccd filed the two.
-        if let at = items.firstIndex(where: { if case .notice(let n) = $0.content { n.startedBy != nil } else { false } }),
+        // A started session opens with who started it, then its brief, marked as theirs (52), however ccd filed the two;
+        // only while its first event is loaded, so a page further on never marks a later message as the brief.
+        if events.contains(where: { $0.seq == 1 }),
+            let at = items.firstIndex(where: { if case .notice(let n) = $0.content { n.startedBy != nil } else { false } }),
             case .notice(let notice) = items[at].content, let main = notice.startedBy?.mainUID,
             let brief = items.firstIndex(where: { if case .userMessage = $0.content { true } else { false } })
         {
@@ -831,7 +833,8 @@ public enum TimelineBuilder {
             let at = event.payload["approved_at"]?.stringValue.flatMap(ISO8601.parse)
         else { return nil }
         var notice = NoticeItem(
-            kind: .other, symbol: "git-branch", title: StartAskWords.startedBy(nil, at: at), detail: nil, severity: .info)
+            kind: .other, symbol: "arrow-elbow-down-right", title: StartAskWords.startedBy(nil, at: at), detail: nil,
+            severity: .info)
         notice.startedBy = NoticeItem.StartedBy(mainUID: main, at: at)
         return notice
     }
