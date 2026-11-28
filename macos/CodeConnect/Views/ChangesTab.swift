@@ -18,6 +18,7 @@ struct ChangesPanel: View {
     @State private var shown: (raw: SessionDiff, parsed: UnifiedDiff, fetchedAt: Date)?
     /// Changes or Checks, while the run's open pull request has checks to show.
     @State private var tab = PanelTab.changes
+    @Environment(Machines.self) private var machines
 
     init(row: FleetRow, model: AppModel, back: (() -> Void)?) {
         self.row = row
@@ -35,6 +36,10 @@ struct ChangesPanel: View {
     /// until the computer is back.
     private var offline: Bool { model.linkHealth.level == .offline }
     private var computer: String { model.machineName ?? "your computer" }
+    /// The session that started this one, while it is listed and not archived: it merges this run's branch.
+    private var main: FleetRow? {
+        row.summary.startedBy.flatMap { by in machines.fleet.first { $0.summary.sessionUID == by.sessionUID } }
+    }
 
     var body: some View {
         let state = model.diffState(for: key)
@@ -54,18 +59,20 @@ struct ChangesPanel: View {
                     host: git.ghHost ?? "github.com")
                 // The panel's one action: a commit while there are changes; once they are committed, a pull request
                 // into the repository the computer names, while the branch has none. The line under the state says
-                // whether it can be done now; Commit's row follows it, and Create PR stands at the state line's end.
+                // whether it can be done now; Commit's row follows it, and Create PR stands at the state line's end. A
+                // session another session started stops at Commit: that session merges its branch.
                 let committable = !offline && model.commitsChanges && git.changed.files > 0
                 let target = git.ghRepo.map { ChangesWords.pullRequestTarget(repo: $0, base: git.base?.name) }
                 let proposable =
                     !offline && !committable && model.opensPullRequests && git.pullRequest == nil && opened == nil
-                    && (git.ahead ?? 0) > 0 && git.branch != nil && target != nil
+                    && (git.ahead ?? 0) > 0 && git.branch != nil && target != nil && row.summary.startedBy == nil
                 // The run's commit compared with its base (artboard 17): its conflicts lead the line and name their
                 // files under it.
                 let compared = model.conflicts(for: key)
                 let line = StateLine(
                     text: git.pullRequest == nil && opened != nil
-                        ? "PR #\(opened?.number ?? 0) · Open" : ChangesWords.state(git, conflicts: compared),
+                        ? "PR #\(opened?.number ?? 0) · Open"
+                        : ChangesWords.state(git, conflicts: compared, started: row.summary.startedBy != nil),
                     delta: nil, read: ISO8601.parse(git.readAt), unreachable: offline ? computer : nil,
                     note: committable
                         ? commitWait(git) ?? ChangesWords.commitReady
@@ -87,6 +94,8 @@ struct ChangesPanel: View {
                         ArchiveRow(
                             row: row, model: model, branch: branch, headOID: head, quiet: commitWait(git) == nil,
                             line: line)
+                    } else if !offline, let main, !committable, (git.ahead ?? 0) > 0 {
+                        MergedByRow(line: line, title: main.title)
                     } else {
                         line
                         if committable { CommitRow(row: row, model: model, ready: commitWait(git) == nil) }
@@ -129,6 +138,9 @@ struct ChangesPanel: View {
         .onChange(of: row.status == .running) { _, running in if !running { reread() } }
         .onChange(of: row.summary.gitBranch) { _, _ in reread() }
         .onChange(of: row.summary.diffStat) { _, _ in reread() }
+        // The session that started this one merges its branch in a turn of its own, which moves this run's base.
+        .onChange(of: main?.status == .running) { _, running in if !running { reread() } }
+        .onChange(of: main?.summary.gitBranch) { _, _ in reread() }
         .onChange(of: loadedAt) { _, _ in
             if let diff = onHand(model.diffState(for: key)) { shown = diff }
         }
@@ -450,6 +462,34 @@ private struct PullRequestRow: View {
                     .padding(.bottom, 12)
                     .accessibilityIdentifier("changes.createPR.refused")
             }
+        }
+    }
+}
+
+/// A started session's state line, with where Create PR would stand the session that started it, which merges its
+/// branch (artboard 52's rule): its title cut at its end, so the words after it always show.
+private struct MergedByRow: View {
+    let line: StateLine
+    let title: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            line
+            HStack(spacing: 0) {
+                Text(verbatim: "“\(title)").lineLimit(1).truncationMode(.tail)
+                Text(verbatim: "” \(ChangesWords.mergesThisBranch)").fixedSize()
+            }
+            .font(Theme.ui(12))
+            .foregroundStyle(Theme.text3)
+            .padding(.trailing, 20)
+            // Up to 260 pt is the line's before the state line's, which cuts its own note: the title shows to its
+            // first few words in a side panel, and the state line keeps room for its count and when it was read.
+            .frame(maxWidth: 260, alignment: .trailing)
+            .layoutPriority(1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("“\(title)” \(ChangesWords.mergesThisBranch)")
+            .accessibilityAddTraits(.isStaticText)
+            .accessibilityIdentifier("changes.mergedBy")
         }
     }
 }
