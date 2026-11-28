@@ -620,6 +620,10 @@ pub struct SessionSummary {
 pub struct StartedBy {
     /// That session's uid, as its own [`SessionSummary::session_uid`].
     pub session_uid: String,
+    /// This run has a last message that session does not have yet, which ending it reports; false when its last
+    /// message already went back, or it gave none, and ending it sends nothing. False from a daemon before it.
+    #[serde(default)]
+    pub report_pending: bool,
 }
 
 /// The repository a run works in ([`SessionSummary::repo`]): what an app groups runs into one project by.

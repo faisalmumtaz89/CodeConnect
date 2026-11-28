@@ -1056,7 +1056,8 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     `{sessions: [`[`ws::StartRow`]`], trail}`, answered with [`ws::AnswerDecision::Start`], `deny` (keep the work in
 ///     this session) or `text`; the notices `sessions_started` and `started_by` say what Start did. A started run's turn
 ///     reports to its starter: the notice `report`, and a message whose [`ipc::MailEnvelope::answer_to`] names the
-///     starter on the started run's side. A daemon below 73 sends none of these.
+///     starter on the started run's side. Its End reports only a last message not yet reported, which
+///     `started_by.report_pending` says it has. A daemon below 73 sends none of these.
 pub const PROTOCOL_MINOR: u32 = 73;
 
 #[cfg(test)]

@@ -689,14 +689,16 @@ impl Db {
             .await
     }
 
-    /// Keep whether a started run finished a turn and owes a report ([`Store::keep_started_report`]).
+    /// Keep whether a started run finished a turn, owes a report, and its last message reported
+    /// ([`Store::keep_started_report`]).
     pub async fn keep_started_report(
         &self,
         session_uid: String,
         finished: bool,
         owed: bool,
+        reported: u64,
     ) -> Result<()> {
-        self.run(move |store| store.keep_started_report(&session_uid, finished, owed))
+        self.run(move |store| store.keep_started_report(&session_uid, finished, owed, reported))
             .await
     }
 
