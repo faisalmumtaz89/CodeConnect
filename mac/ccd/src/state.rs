@@ -10361,6 +10361,39 @@ mod tests {
         panic!("no card was raised");
     }
 
+    /// **An ask with nothing to commit starts from the branch** (Release 3, 49): its trail is `from` the asking run's
+    /// branch, and Start commits nothing first.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_ask_with_nothing_to_commit_starts_from_the_branch() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA91";
+        let main = asking_run(&daemon, uid);
+        git_in(&main, &["add", "work.txt"]);
+        git_in(&main, &["commit", "-q", "-m", "work"]);
+        let call = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![protocol::ipc::SessionToStart {
+                        title: "Devices pane".into(),
+                        brief: "Build the devices pane.".into(),
+                    }],
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+        let card = start_card(&daemon, uid).await;
+        assert_eq!(card.tool_input["trail"], json!({"from": "cc/settings"}));
+        crate::starts::close(&daemon, uid, crate::starts::TURN_ENDED).await;
+        let _ = tokio::time::timeout(Duration::from_secs(10), call).await;
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
     /// **sessions_start asks the person, and only their answer starts anything** (Release 3, 49): the call raises a
     /// card on the asking run, listed with its cards, whose rows are the run's own agent, model and mode, each brief
     /// ending with ccd's line and on a branch off the run's; the trail says Start commits the changed file first.
