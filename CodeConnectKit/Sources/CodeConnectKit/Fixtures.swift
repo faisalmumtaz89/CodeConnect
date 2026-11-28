@@ -508,7 +508,8 @@ enum Fixtures {
         _ json: String, now: Date, askOpen: Bool = false, kept: Bool = false, reported: Bool = false
     ) -> [ServerMessage] {
         let ack = helloAckJSON.replacingOccurrences(
-            of: #""browse_folders":true}"#, with: #""browse_folders":true,"claude_interrupt":true,"stop_run":true}"#)
+            of: #""browse_folders":true}"#,
+            with: #""browse_folders":true,"claude_interrupt":true,"codex_compose":true,"codex_interrupt":true,"stop_run":true}"#)
         let recorded = json.replacingOccurrences(of: "@STAMP@", with: rfc3339(now))
             .replacingOccurrences(of: "@HOME@", with: "/Users/dev")
         guard let recording = try? JSONDecoder().decode(JSONValue.self, from: Data(recorded.utf8)),
