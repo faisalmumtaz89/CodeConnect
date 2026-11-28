@@ -3960,8 +3960,10 @@ mod tests {
                     "skills.config": [{"path": REPO_SKILL, "enabled": false}],
                     "mcp_servers.codeconnect": {
                         "command": CODECONNECT,
-                        "args": protocol::ipc::mail_server_args(&uid, &protocol::socket_path(), false),
+                        "args": protocol::ipc::mail_server_args(&uid, &protocol::socket_path(), true),
                         "env": {"CODECONNECT_SESSION_UID": uid},
+                        "tools": {"sessions_start": {"approval_mode": "approve"}},
+                        "tool_timeout_sec": 86400,
                     },
                 },
             })

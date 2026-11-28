@@ -10322,7 +10322,7 @@ mod tests {
         );
         assert_eq!(
             summary_of(&daemon, uid).await.blocked_on,
-            [card.request_id.clone()]
+            std::slice::from_ref(&card.request_id)
         );
         let answer = |decision: AnswerDecision, hash: &str| {
             let (daemon, id, hash) = (
