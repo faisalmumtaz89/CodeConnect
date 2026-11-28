@@ -828,7 +828,7 @@ public enum TimelineBuilder {
                     nudge = index
                 }
             case .tool(let tool) where tool.name.hasSuffix("msg_read"):
-                let senders = (tool.output ?? "").matches(of: /(?m)^Message \S+ from ([^@\s]+)@/).map { String($0.1) }
+                let senders = (tool.output ?? "").matches(of: #/(?m)^Message \S+ from ([^@\s]+)@/#).map { String($0.1) }
                 var left = awaiting
                 var reportsOnly = !senders.isEmpty
                 for sender in senders {
