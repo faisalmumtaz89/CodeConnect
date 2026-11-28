@@ -311,6 +311,8 @@ public enum StartAskWords {
     public static func startedBy(_ title: String?, at: Date) -> String {
         "Started by \(title.map { "“\($0)”" } ?? "another session") · you approved at \(at.formatted(.dateTime.hour().minute()))"
     }
+    /// A started session's main when it is not in the fleet.
+    public static let anotherSession = "another session"
     /// Above a started session's brief.
     public static func briefFrom(_ title: String) -> String { "From “\(title)”" }
     /// A started session's header, before where it runs.
