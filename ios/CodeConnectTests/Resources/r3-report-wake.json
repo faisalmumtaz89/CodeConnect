@@ -1,10 +1,10 @@
 {
- "_note": "The R3 kit's kept main, as its rig ccd recorded it (Fixtures.startedRunsJSON): alpha's report notice (10), the mail nudge for that wake (16), the main's msg_read call (20) and its result holding alpha's report (21); then beta's nudge, call and result (26, 28, 29) with beta's report notice left out.",
+ "_note": "The R3 kit's kept main, as its rig ccd recorded it (Fixtures.startedRunsJSON): alpha's report notice (10), the mail nudge for that wake (16), the main's msg_read call (20) and its result holding alpha's report (21); then beta's nudge, call and result (26, 28, 29) with beta's report notice left out. Times and home as the fixture loader writes them (`@STAMP@` a fixed time, `@HOME@` /Users/dev).",
  "events": [
   {
    "kind": "notification",
    "payload": {
-    "at": "@STAMP@",
+    "at": "2026-11-28T12:00:00.000Z",
     "branch": "cc/settings-alpha",
     "commits": 2,
     "from_uid": "01M8GQJ69BJPSD6RMNCQWXKV8N",
@@ -16,7 +16,7 @@
    "session_id": "01M8GQJ3E5RETXMJRDGT0WM1KS",
    "session_uid": "01M8GQJ3E5RETXMJRDGT0WM1KS",
    "source": "daemon",
-   "ts": "@STAMP@"
+   "ts": "2026-11-28T12:00:00.000Z"
   },
   {
    "kind": "notification",
@@ -29,7 +29,7 @@
    "session_uid": "01M8GQJ3E5RETXMJRDGT0WM1KS",
    "source": "daemon",
    "source_event_id": "wake:b579cd75-10ae-49f0-9893-c5f44035573a",
-   "ts": "@STAMP@"
+   "ts": "2026-11-28T12:00:00.000Z"
   },
   {
    "item_id": "e894e7ff-ed1f-43fc-bffc-722bdcf6f7be",
@@ -52,7 +52,7 @@
    "session_uid": "01M8GQJ3E5RETXMJRDGT0WM1KS",
    "source": "sdk",
    "source_event_id": "e894e7ff-ed1f-43fc-bffc-722bdcf6f7be/agent_message/0",
-   "ts": "@STAMP@",
+   "ts": "2026-11-28T12:00:00.000Z",
    "turn_id": "91407db8-a490-4c28-83a1-ef7e540b2313"
   },
   {
@@ -79,7 +79,7 @@
    "session_uid": "01M8GQJ3E5RETXMJRDGT0WM1KS",
    "source": "sdk",
    "source_event_id": "6558d187-be00-4c87-b66c-d7c76b2726a5/tool_result/0",
-   "ts": "@STAMP@",
+   "ts": "2026-11-28T12:00:00.000Z",
    "turn_id": "91407db8-a490-4c28-83a1-ef7e540b2313"
   },
   {
@@ -93,7 +93,7 @@
    "session_uid": "01M8GQJ3E5RETXMJRDGT0WM1KS",
    "source": "daemon",
    "source_event_id": "wake:c56a278f-68b0-45aa-8b0d-db840825fae0",
-   "ts": "@STAMP@"
+   "ts": "2026-11-28T12:00:00.000Z"
   },
   {
    "item_id": "5bbf5999-64ca-43e3-8f93-092321ba48cb",
@@ -116,7 +116,7 @@
    "session_uid": "01M8GQJ3E5RETXMJRDGT0WM1KS",
    "source": "sdk",
    "source_event_id": "5bbf5999-64ca-43e3-8f93-092321ba48cb/agent_message/0",
-   "ts": "@STAMP@",
+   "ts": "2026-11-28T12:00:00.000Z",
    "turn_id": "fbc095ca-142a-477d-9bcc-224777f425eb"
   },
   {
@@ -143,7 +143,7 @@
    "session_uid": "01M8GQJ3E5RETXMJRDGT0WM1KS",
    "source": "sdk",
    "source_event_id": "27a204fb-e53d-4287-9ab5-146de90283d9/tool_result/0",
-   "ts": "@STAMP@",
+   "ts": "2026-11-28T12:00:00.000Z",
    "turn_id": "fbc095ca-142a-477d-9bcc-224777f425eb"
   }
  ]
