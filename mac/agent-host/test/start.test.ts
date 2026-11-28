@@ -52,7 +52,7 @@ test("a trusted folder's options reach claude: no mode when none is named, the S
   expect(addDirs(argv)).toStrictEqual(start.options.additional_directories);
   expect(argv).toContain('--replay-user-messages');
   const mcp = argv[argv.indexOf('--mcp-config') + 1]!;
-  // A start of another session waits in its call until the person answers ccd's ask, however long that takes.
+  // A start of another session waits in its call until the person answers ccd's ask, for up to a day.
   expect(JSON.parse(mcp)).toStrictEqual({ mcpServers: { codeconnect: { type: 'stdio', ...start.options.mail, timeout: 86_400_000 } } });
   expect(argv.filter((arg) => arg.startsWith('--setting-sources') || arg === '--strict-mcp-config')).toStrictEqual([]);
   expect(argv.filter((arg) => arg.startsWith('--resume') || arg.startsWith('--model') || arg.startsWith('--effort'))).toStrictEqual([]);

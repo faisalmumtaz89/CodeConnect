@@ -1,11 +1,11 @@
-// The run's permission requests: each `canUseTool` call claude makes is held open and sent to ccd as `permission`,
-// answered once by ccd's `answer`, and told back `done` only once the SDK has written the answer into claude's input,
-// so `done` means the answer reached claude. A request the SDK drops unanswered (an interrupt, the run's stop or its
-// end) is `withdrawn`; an answer to a request no longer open, or one the run ended before it could be written, is
-// `refused`. A question (AskUserQuestion) is one of them: ccd's answer to it carries the answers as its input. An
-// "Allow for this session" answer carries claude's own rules for the request, ccd having made the session their
-// destination. A session start is allowed at once and never reaches ccd as a request: ccd asks the person about it
-// itself, and claude still asks in plan mode though the tool is allowed.
+// The run's permission requests: each `canUseTool` call claude makes, but a session start's, is held open and sent
+// to ccd as `permission`, answered once by ccd's `answer`, and told back `done` only once the SDK has written the
+// answer into claude's input, so `done` means the answer reached claude. A request the SDK drops unanswered (an
+// interrupt, the run's stop or its end) is `withdrawn`; an answer to a request no longer open, or one the run ended
+// before it could be written, is `refused`. A question (AskUserQuestion) is one of them: ccd's answer to it carries
+// the answers as its input. An "Allow for this session" answer carries claude's own rules for the request, ccd having
+// made the session their destination. A session start is allowed at once and never reaches ccd as a request: ccd
+// asks the person about it itself, and claude still asks in plan mode though the tool is allowed.
 import type { CanUseTool, PermissionResult, PermissionUpdate } from '@anthropic-ai/claude-agent-sdk';
 import type { Unsequenced } from './link.ts';
 import type { Json, PermissionRequest, ToHost } from './protocol.ts';
