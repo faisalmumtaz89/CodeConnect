@@ -4,6 +4,7 @@ import XCTest
 
 /// The ask to start sessions as the Mac words and answers it (Release 3, 49): its heading, buttons and trail, the
 /// receipt of a commit git refused, the answers it takes on either agent, and its edits kept only while it waits.
+@MainActor
 final class StartAskTests: XCTestCase {
 
     private func wire() throws -> [String: JSONValue] {
