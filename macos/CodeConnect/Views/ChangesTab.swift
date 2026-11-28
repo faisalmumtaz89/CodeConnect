@@ -473,8 +473,11 @@ private struct MergedByRow: View {
     let title: String
 
     var body: some View {
+        // The state line keeps its own width (its note here is short: no commit note, three file names at most); the
+        // title takes the rest before it is cut.
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            line
+            line.fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 0)
             HStack(spacing: 0) {
                 Text(verbatim: "“\(title)").lineLimit(1).truncationMode(.tail)
                 Text(verbatim: "” \(ChangesWords.mergesThisBranch)").fixedSize()
@@ -482,10 +485,9 @@ private struct MergedByRow: View {
             .font(Theme.ui(12))
             .foregroundStyle(Theme.text3)
             .padding(.trailing, 20)
-            // The title takes the room the state line doesn't need before it is cut.
-            .layoutPriority(1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("“\(title)” \(ChangesWords.mergesThisBranch)")
+            .accessibilityAddTraits(.isStaticText)
             .accessibilityIdentifier("changes.mergedBy")
         }
     }
