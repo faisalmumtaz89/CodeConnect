@@ -10394,6 +10394,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
+    /// **A title's dots never make a branch git refuses** (Release 3, 49): titles with "..", "..." or a ".lock" end
+    /// still get a branch each, and Start makes it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_titles_dots_still_make_a_branch_git_takes() {
+        let _env = crate::ProcessEnvRead::take();
+        let config = Config {
+            claude_bin: Some("/nonexistent/ccd-test/claude".into()),
+            ..Config::default()
+        };
+        let daemon = daemon_on(shared_store(), config);
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA93";
+        let main = asking_run(&daemon, uid);
+        git_in(&main, &["add", "work.txt"]);
+        git_in(&main, &["commit", "-q", "-m", "work"]);
+        let titles = ["Compare v1..v2", "Fix config.lock", "a...b"];
+        let call = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    titles
+                        .iter()
+                        .map(|title| protocol::ipc::SessionToStart {
+                            title: (*title).into(),
+                            brief: "Build it.".into(),
+                        })
+                        .collect(),
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+        let card = start_card(&daemon, uid).await;
+        let rows: Vec<protocol::ws::StartRow> =
+            serde_json::from_value(card.tool_input["sessions"].clone()).unwrap();
+        assert!(matches!(
+            daemon
+                .answer(
+                    &card.request_id,
+                    &card.payload_hash,
+                    AnswerDecision::Start {
+                        sessions: rows.clone()
+                    },
+                    Some(uid),
+                    AnsweredOn::Mac,
+                )
+                .await,
+            AnswerResult::Applied { .. }
+        ));
+        let (said, _) = tokio::time::timeout(Duration::from_secs(20), call)
+            .await
+            .expect("Start answers the call")
+            .unwrap();
+        for row in &rows {
+            let format = std::process::Command::new("git")
+                .args(["check-ref-format", "--branch", &row.branch])
+                .output()
+                .unwrap();
+            assert!(
+                format.status.success(),
+                "{} for “{}”",
+                row.branch,
+                row.title
+            );
+            assert!(
+                !git_in(&main, &["branch", "--list", &row.branch])
+                    .trim()
+                    .is_empty(),
+                "no branch {} for “{}”: {said}",
+                row.branch,
+                row.title
+            );
+        }
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
     /// **The ask lasts while its call is open** (Release 3, 49): the call's end closes the card, and nothing starts.
     #[cfg(unix)]
     #[tokio::test]
