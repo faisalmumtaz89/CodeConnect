@@ -684,6 +684,11 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// The repository `cwd` is in (minor 71), kept for the run once read. `nil` outside a repository, before the first
     /// read, and from an older daemon.
     public let repo: RepoFact?
+    /// The session whose ask started this one; `nil` for a session nothing started, and from an older daemon. Kept in
+    /// the daemon's shape, so the cache writes it as it was read.
+    let startedByFact: StartedBy?
+    /// The uid of the session whose ask started this one.
+    public var startedBy: String? { startedByFact?.sessionUID }
 
     enum CodingKeys: String, CodingKey {
         case sessionUID = "session_uid"
@@ -717,6 +722,7 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         case archived
         case inWorktree = "in_worktree"
         case repo
+        case startedByFact = "started_by"
     }
 
     public init(from decoder: Decoder) throws {
@@ -752,11 +758,20 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         title = try c.decodeIfPresent(String.self, forKey: .title)
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         repo = try c.decodeIfPresent(RepoFact.self, forKey: .repo)
+        startedByFact = try c.decodeIfPresent(StartedBy.self, forKey: .startedByFact)
     }
 
     /// Whether the Codex vocabulary applies here. The one place the question is
     /// asked, so a future agent cannot accidentally inherit it.
     public var isCodex: Bool { agent == .codex }
+
+    struct StartedBy: Codable, Sendable, Hashable {
+        let sessionUID: String
+
+        enum CodingKeys: String, CodingKey {
+            case sessionUID = "session_uid"
+        }
+    }
 
     /// **The daemon says the next message relaunches this ended run** (decision 210): its agent's
     /// process died without anyone stopping it, so a message brings it back and continues the
@@ -1245,6 +1260,8 @@ public enum AnswerDecision: Sendable, Hashable {
     /// interrupt, so the turn stops as Escape at its dialog does; a background
     /// agent's is denied without one.
     case decline
+    /// Start the ask's sessions (`sessions_start`), its rows in the card's order as edited.
+    case start([StartAsk.Row])
     /// A decision kind a newer daemon knows about and this build does not.
     /// Never sent — only received, inside a recorded outcome. Throwing here
     /// instead would make the *whole* `answer_result` frame undecodable, and the
@@ -1255,7 +1272,7 @@ public enum AnswerDecision: Sendable, Hashable {
 
 extension AnswerDecision: Codable {
     private enum CodingKeys: String, CodingKey {
-        case type, index, text, answers
+        case type, index, text, answers, sessions
         case optionId = "option_id"
     }
 
@@ -1269,6 +1286,7 @@ extension AnswerDecision: Codable {
         case "text": self = .text(try c.decode(String.self, forKey: .text))
         case "answers": self = .answers(try c.decode([QuestionAnswer].self, forKey: .answers))
         case "decline": self = .decline
+        case "start": self = .start(try c.decode([StartAsk.Row].self, forKey: .sessions))
         case let other: self = .unrecognised(other)
         }
     }
@@ -1294,6 +1312,9 @@ extension AnswerDecision: Codable {
             try c.encode(answers, forKey: .answers)
         case .decline:
             try c.encode("decline", forKey: .type)
+        case .start(let rows):
+            try c.encode("start", forKey: .type)
+            try c.encode(rows, forKey: .sessions)
         case .unrecognised(let raw):
             try c.encode(raw, forKey: .type)
         }
@@ -1312,6 +1333,7 @@ extension AnswerDecision: Codable {
         case .text: return "Denied with a reason"
         case .answers: return "Answered"
         case .decline: return "Declined"
+        case .start: return "Started"
         case .unrecognised(let raw): return "Answered (\(raw))"
         }
     }

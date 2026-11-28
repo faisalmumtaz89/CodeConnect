@@ -752,7 +752,7 @@ public enum TimelineBuilder {
         }
         switch answer.decision {
         case .deny, .decline: return .denied
-        case .allow, .option, .optionId, .text, .answers, .unrecognised: return nil
+        case .allow, .option, .optionId, .text, .answers, .start, .unrecognised: return nil
         }
     }
 
