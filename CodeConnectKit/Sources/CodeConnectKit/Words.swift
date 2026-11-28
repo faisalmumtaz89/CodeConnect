@@ -295,6 +295,8 @@ public enum StartAskWords {
     public static func report(from title: String?, outcome: String, at: Date) -> String {
         "From \(title.map { "“\($0)”" } ?? "a started session") · \(outcome) · \(at.formatted(.dateTime.hour().minute()))"
     }
+    /// A started session's row once it has reported: how its turn ended and what it left.
+    public static func left(_ report: NoticeItem.Report) -> String { "" }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
     /// Beside Start until the last session has been on screen.
@@ -357,7 +359,7 @@ public enum ChangesWords {
     public static func files(_ count: Int) -> String { count == 1 ? "1 file" : "\(count) files" }
     /// A commit made from the panel, as the run's conversation shows it (its `committed` notice): how many files and
     /// the commit's short sha.
-    public static func committed(files count: Int, sha: String) -> String {
+    public static func committed(files count: Int, sha: String, message: String? = nil) -> String {
         "You committed \(files(count)) · \(sha.prefix(7))"
     }
     /// The Changes panel's line under its state while it can commit, or why it cannot yet.

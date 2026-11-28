@@ -110,6 +110,9 @@ public struct NoticeItem: Sendable, Hashable {
         public let at: Date
         /// Its words, whole: its last reply, "" when the turn wrote none.
         public let text: String
+        public var commits = 0
+        public var branch = ""
+        public var uncommitted = false
     }
 
     init(kind: NoticeKind, symbol: String, title: String, detail: String?, severity: NoticeSeverity) {
@@ -804,6 +807,9 @@ public enum TimelineBuilder {
             fromUID: uid, outcome: outcome, at: at, text: event.payload["text"]?.stringValue ?? "")
         return notice
     }
+
+    /// Each started session's latest report, by its uid.
+    public static func latestReports(_ items: [TimelineItem]) -> [String: NoticeItem.Report] { [:] }
 
     /// The Mac's rows, its report rows standing for their wakes (`reportWakes`). The iPhone, which draws no report row
     /// of its own, keeps them.

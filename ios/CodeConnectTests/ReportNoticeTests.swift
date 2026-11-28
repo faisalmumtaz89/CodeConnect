@@ -114,4 +114,25 @@ final class ReportNoticeTests: XCTestCase {
         guard case .notice(let notice) = item.content else { return XCTFail("not a notice") }
         XCTAssertEqual(notice.detail, "Done: the devices pane.")
     }
+
+    /// A started session's row in the main's block, once it has reported: how its turn ended and what it left.
+    func testAReportedSessionsRowSaysWhatItLeft() throws {
+        let notice = try event(try XCTUnwrap(try json("r3-report")["report_notice"]))
+        let items = TimelineBuilder.build([notice])
+        let report = try XCTUnwrap(TimelineBuilder.latestReports(items)["01K1B3XQ8ZC0DE5FGH7JKMR3B1"])
+        XCTAssertEqual(StartAskWords.left(report), "Finished · 1 commit on cc/settings-devices; uncommitted changes stay in its worktree")
+        guard case .notice(let drawn) = try XCTUnwrap(items.first).content else { return XCTFail("not a notice") }
+        XCTAssertEqual(drawn.title, "From a started session · finished", "the row's own time stands beside it")
+    }
+
+    /// The latest report from each session is the one its row reads.
+    func testTheLatestReportIsTheRowsOwn() throws {
+        let e = try recorded()
+        var later = try XCTUnwrap(e[10]?.objectValue)
+        var payload = try XCTUnwrap(later["payload"]?.objectValue)
+        payload["outcome"] = .string("you ended it"); later["payload"] = .object(payload); later["seq"] = .int(40)
+        let items = TimelineBuilder.build([try event(e[10]!), try event(.object(later))])
+        XCTAssertEqual(TimelineBuilder.latestReports(items)[Self.alpha]?.outcome, "you ended it")
+    }
 }
+
