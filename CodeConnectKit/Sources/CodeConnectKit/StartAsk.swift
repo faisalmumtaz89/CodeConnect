@@ -57,20 +57,23 @@ public struct StartAsk: Sendable, Hashable {
         public let danger: Bool
     }
 
-    public static func chips(_ row: Row, session: SessionSummary) -> Chips {
-        // A row of another agent: its own values only, as sent; this session's menus and facts are another agent's.
+    /// `offered` is the Start pane's menu on the session's computer (`StartContext.modelChoices`), which names a model
+    /// of another agent.
+    public static func chips(_ row: Row, session: SessionSummary, offered: [StartModelChoice] = []) -> Chips {
+        // A row of another agent: its own values only, as the Start pane names its model and the plain mode it starts
+        // in; this session's menus and facts are another agent's.
         guard row.agent == session.agent else {
+            let mode = row.mode.map { mode in plainMode(row.agent).flatMap { $0.value == mode ? $0.label : nil } ?? mode }
             return Chips(
-                model: row.model, modelChanged: true, effort: row.effort.map(EffortConfirmation.label(for:)),
-                effortChanged: row.effort != nil, mode: row.mode, modeChanged: row.mode != nil, danger: false)
+                model: offered.first { chosen($0, row: row, session: session) }?.name ?? row.model, modelChanged: true,
+                effort: row.effort.map(EffortConfirmation.label(for:)), effortChanged: row.effort != nil, mode: mode,
+                modeChanged: row.mode != nil, danger: false)
         }
         let menus = session.menus
-        let own = menus?.selectedModel ?? session.model?.value
+        let own = ownModel(session)
         let modelChanged = row.model != nil && row.model != own
         let model = modelChanged ? row.model : own
-        // The entry as RunSettings finds a model: by its value, else (never "default") by the model it resolves to.
-        let entry = menus?.models.first { $0.value == model }
-            ?? menus?.models.first { $0.value != "default" && $0.resolvedModel == model }
+        let entry = menuEntry(model, menus: menus)
         // As the reply bar names it: none on a model that offers none, "Default" on one where none is chosen.
         let effort = entry.map { entry in
             entry.efforts.isEmpty
@@ -92,6 +95,77 @@ public struct StartAsk: Sendable, Hashable {
             mode: shownMode?.label ?? mode,
             modeChanged: row.mode != nil && row.mode != session.permissionMode?.value,
             danger: shownMode?.confirm == true)
+    }
+
+    /// This session's own model, as its menu selects it, else as its fact names it.
+    private static func ownModel(_ session: SessionSummary) -> String? { session.menus?.selectedModel ?? session.model?.value }
+
+    /// A model's entry in a run's menus, as RunSettings finds one: by its value, else (never "default") by the model it
+    /// resolves to.
+    private static func menuEntry(_ model: String?, menus: RunMenus?) -> MenuModel? {
+        menus?.models.first { $0.value == model }
+            ?? menus?.models.first { $0.value != "default" && $0.resolvedModel == model }
+    }
+
+    /// A start's model as a menu's row names it: none named is the agent's default, which Claude Code lists as
+    /// `default`.
+    private static func asListed(_ model: String?) -> String { model ?? "default" }
+
+    /// Whether `choice` is the row's model in its menu: the row's agent and model, a row of this session's agent naming
+    /// none being on this session's.
+    public static func chosen(_ choice: StartModelChoice, row: Row, session: SessionSummary) -> Bool {
+        let model = row.model ?? (row.agent == session.agent ? ownModel(session) : nil)
+        return AgentKind(choice.agent) == row.agent && asListed(choice.model) == asListed(model)
+    }
+
+    /// Whether `choice` is this session's own model, which its row in a row's menu says, so the way back is in view.
+    public static func sessions(_ choice: StartModelChoice, session: SessionSummary) -> Bool {
+        AgentKind(choice.agent) == session.agent && asListed(choice.model) == asListed(ownModel(session))
+    }
+
+    /// The mode a row of `agent` starts in once it is of another agent than this session's: that agent's plain default,
+    /// sent as such and named as its menus name it (ccd's claude_host and codex_host `MODES`); none for an agent whose
+    /// start takes no mode.
+    static func plainMode(_ agent: AgentKind) -> (value: String, label: String)? {
+        switch agent {
+        case .claude: ("default", "Ask before edits")
+        case .codex: ("auto", "Default")
+        default: nil
+        }
+    }
+
+    /// The row once `choice` is chosen from its model menu. A model of another agent than this session's starts that
+    /// agent in its plain mode at its default effort; back on this session's agent, the row's mode and effort are as
+    /// the ask raised them. A model of the same agent keeps the row's effort, which reads, and is sent, only where the
+    /// model offers it (`RunSettings.effortInForce`).
+    public static func choose(_ choice: StartModelChoice, row: Row, raised: Row, session: SessionSummary) -> Row {
+        var picked = row
+        let agent = AgentKind(choice.agent)
+        picked.agent = agent
+        picked.model = choice.model
+        if agent != row.agent {
+            if agent == session.agent {
+                picked.mode = raised.mode
+                picked.effort = raised.effort
+            } else {
+                picked.mode = plainMode(agent)?.value
+                picked.effort = nil
+            }
+        }
+        return picked
+    }
+
+    /// The efforts a row's model menu offers, and the one in force, by the reply bar's one rule: its model's, from this
+    /// session's menus. None for another agent's model, or one the menus don't list or that offers none.
+    public static func efforts(_ row: Row, session: SessionSummary) -> (efforts: [EffortChoice], inForce: EffortChoice?)? {
+        guard row.agent == session.agent, let entry = menuEntry(row.model ?? ownModel(session), menus: session.menus),
+            !entry.efforts.isEmpty
+        else { return nil }
+        let choice = { EffortChoice(value: $0, label: EffortConfirmation.label(for: $0)) }
+        return (
+            entry.efforts.map(choice),
+            RunSettings.effortInForce(on: entry, fact: row.effort ?? session.effort?.value).map(choice)
+        )
     }
 
     /// What an ask that started nothing says where its trail was, once closed; nil when it started its sessions.
