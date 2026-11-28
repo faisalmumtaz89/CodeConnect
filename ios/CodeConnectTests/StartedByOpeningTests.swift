@@ -8,14 +8,14 @@ import XCTest
 final class StartedByOpeningTests: XCTestCase {
 
     /// A child's recorded first events. The recording keeps each event's own fields; the two an app's event also
-    /// carries (its run's name and its source) are added as ccd sends them for a run it started: the name is the uid.
+    /// carries, where missing (its run's name, its source), are added as ccd sends them for a run it started.
     private func events(_ key: String) throws -> [Event] {
         let url = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "r3-started", withExtension: "json"))
         let wire = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url)).objectValue)
         return try XCTUnwrap(wire[key]?.arrayValue).map { value in
             var event = try XCTUnwrap(value.objectValue)
             event["session_id"] = event["session_uid"]
-            event["source"] = .string("daemon")
+            if event["source"] == nil { event["source"] = .string("daemon") }
             return try JSONDecoder().decode(Event.self, from: Data(JSONValue.object(event).canonicalJSONString.utf8))
         }
     }
@@ -27,7 +27,8 @@ final class StartedByOpeningTests: XCTestCase {
             let items = TimelineBuilder.drawn(TimelineBuilder.build(try events(key)))
             let startedBy = try XCTUnwrap(items.firstIndex { if case .notice(let n) = $0.content { n.startedBy != nil } else { false } }, key)
             let brief = try XCTUnwrap(items.firstIndex { if case .userMessage = $0.content { true } else { false } }, key)
-            XCTAssertLessThan(startedBy, brief, "\(key): who started it comes first")
+            XCTAssertEqual(startedBy, 0, "\(key): who started it is the opening's first row")
+            XCTAssertEqual(brief, 1, "\(key): then at once the brief")
             guard case .notice(let notice) = items[startedBy].content else { return XCTFail(key) }
             XCTAssertEqual(notice.startedBy?.mainUID, main, key)
             XCTAssertEqual(items[brief].briefFrom, main, key)
@@ -43,4 +44,17 @@ final class StartedByOpeningTests: XCTestCase {
         XCTAssertEqual(StartAskWords.briefFrom("Rebuild Settings"), "From “Rebuild Settings”")
         XCTAssertEqual(StartAskWords.startedByHeader("Rebuild Settings"), "Started by “Rebuild Settings”")
     }
+
+    /// A child opened past its first page (its brief not loaded, its started_by loaded): a later message is not the
+    /// brief, so nothing is marked as the main's.
+    func testALaterMessageIsNeverTheBrief() throws {
+        let opening = try events("claude_child_first_events")
+        var later = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(opening[1])).objectValue)
+        later["seq"] = .int(10)
+        later["payload"] = .object(["text": .string("Which pane next?")])
+        let loaded = opening.filter { $0.seq >= 3 }
+            + [try JSONDecoder().decode(Event.self, from: Data(JSONValue.object(later).canonicalJSONString.utf8))]
+        XCTAssertTrue(TimelineBuilder.build(loaded).allSatisfy { $0.briefFrom == nil })
+    }
 }
+

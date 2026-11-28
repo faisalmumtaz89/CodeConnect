@@ -62,7 +62,7 @@ final class ReportNoticeTests: XCTestCase {
         return (nudges.count, reads.count)
     }
 
-    private static let alpha = "01M8GQJ69BJPSD6RMNCQWXKV8N", beta = "01M8GQJ6TPKCF2Y098Q8K0M4XS"
+    private static let alpha = "01M8HNA4KC4YBV951C1Q2CWV81", beta = "01M8HNA5DGHCD770KS8Z1RABFE"
 
     /// The report's own wake (its nudge and the msg_read holding it) draws no rows on the Mac; another mail's keeps its
     /// rows; the iPhone, which draws no report row of its own, keeps them all.
