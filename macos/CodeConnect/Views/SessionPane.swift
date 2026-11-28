@@ -176,10 +176,16 @@ private struct Band: View {
         return HStack(spacing: 5) {
             if let starter, let main = row.summary.startedBy?.sessionUID {
                 // It gives way first, its "·" with it: where the session runs stays whole longest. A click opens the
-                // session it names. A control of its own, beside the line read as one.
+                // session it names. A control of its own, beside the line read as one. The title is cut at its end,
+                // its closing quote kept, within the 260 pt the changes panel's "merges this branch" line gives it.
                 Button { openSession(main) } label: {
                     HStack(spacing: 5) {
-                        Text(StartAskWords.startedByHeader(starter)).lineLimit(1).truncationMode(.tail)
+                        HStack(spacing: 0) {
+                            Text(verbatim: String(StartAskWords.startedByHeader(starter).dropLast())).lineLimit(1)
+                                .truncationMode(.tail)
+                            Text(verbatim: "”").fixedSize()
+                        }
+                        .frame(maxWidth: 260, alignment: .leading)
                         Text(verbatim: "·").accessibilityHidden(true)
                     }
                 }
@@ -196,10 +202,12 @@ private struct Band: View {
         .lineLimit(1)
     }
 
-    /// Where the run is, read as one line.
+    /// Where the run is, read as one line. A started session names the project of the session that started it (its
+    /// repository's), not the worktree folder it runs in.
     private func placeLine(branch: String?, computer: String, live: Bool, word: String?, starter: String?) -> some View {
-        HStack(spacing: 5) {
-            Text(row.label.project)
+        let project = starter == nil ? row.label.project : row.summary.repo?.name ?? row.label.project
+        return HStack(spacing: 5) {
+            Text(project)
             if let branch {
                 Image(systemName: "chevron.right").font(.system(size: 7, weight: .semibold)).accessibilityHidden(true)
                 Text(branch).font(Theme.mono(11)).accessibilityIdentifier("session.branch")
@@ -217,7 +225,7 @@ private struct Band: View {
         .foregroundStyle(Theme.text3)
         .lineLimit(1)
         .help(
-            [starter.map(StartAskWords.startedByHeader), row.label.project, FleetGroup.shellPath(row.summary.shownCwd), branch,
+            [starter.map(StartAskWords.startedByHeader), project, FleetGroup.shellPath(row.summary.shownCwd), branch,
              computer].compactMap { $0 }
                 .joined(separator: " · "))
         .accessibilityElement(children: .combine)
