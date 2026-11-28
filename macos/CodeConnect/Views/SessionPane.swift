@@ -175,9 +175,9 @@ private struct Band: View {
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: 5) {
             if let starter, let main = row.summary.startedBy?.sessionUID {
-                // It gives way first, its "·" with it: where the session runs stays whole longest. A click opens the
-                // session it names. A control of its own, beside the line read as one. The title is cut at its end,
-                // its closing quote kept, within the 260 pt the changes panel's "merges this branch" line gives it.
+                // As wide as its words, up to the 260 pt the changes panel's "merges this branch" line gives the title,
+                // which is cut at its end with its closing quote kept; where the session runs has the rest. A click
+                // opens the session it names. A control of its own, beside the line read as one.
                 Button { openSession(main) } label: {
                     HStack(spacing: 5) {
                         HStack(spacing: 0) {
@@ -186,6 +186,7 @@ private struct Band: View {
                             Text(verbatim: "”").fixedSize()
                         }
                         .frame(maxWidth: 260, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
                         Text(verbatim: "·").accessibilityHidden(true)
                     }
                 }
