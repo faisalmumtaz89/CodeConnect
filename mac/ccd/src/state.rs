@@ -10892,6 +10892,11 @@ mod tests {
                 "a-2",
             ),
             (
+                EventKind::AgentMessage,
+                json!({"message": {"content": [{"type": "tool_use", "name": "Bash", "input": {}}]}}),
+                "a-3",
+            ),
+            (
                 EventKind::UserMessage,
                 json!({"text": "[Request interrupted by user]"}),
                 "u-2",
