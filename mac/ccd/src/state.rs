@@ -10926,6 +10926,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
+    /// **A report of a turn that failed says so** (Release 3, 51): "failed", and the run still owes a report, so
+    /// its process ending before a turn of it finished reports "failed" too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_of_a_turn_that_failed_says_so() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        let outcomes = |daemon: &Arc<Daemon>| {
+            daemon
+                .store
+                .events_after(main_uid, 0, 1000)
+                .unwrap()
+                .into_iter()
+                .filter(|event| {
+                    event.payload["notification_type"] == protocol::event::notice::REPORT
+                })
+                .map(|event| event.payload["outcome"].clone())
+                .collect::<Vec<_>>()
+        };
+        crate::starts::report(&daemon, child, crate::starts::Ending::Failed, None).await;
+        assert_eq!(outcomes(&daemon), ["failed"]);
+        let read = daemon
+            .store
+            .offer_mail(main_uid, "o-1", protocol::time::now_unix_ms())
+            .unwrap();
+        assert!(
+            read.messages[0].text.contains(" · failed · "),
+            "{}",
+            read.messages[0].text
+        );
+        assert!(
+            !daemon
+                .store
+                .started_session(child)
+                .unwrap()
+                .unwrap()
+                .finished
+        );
+        daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(child, "cc-1"),
+                    EventKind::SessionEnd,
+                    json!({"exit_code": 1, "reason": crate::claude_host::PROCESS_ENDED}),
+                    Source::Daemon,
+                )
+                .with_source_event_id("end-0".to_string()),
+            )
+            .await
+            .unwrap();
+        crate::starts::report_end(&daemon, child).await;
+        assert_eq!(outcomes(&daemon), ["failed", "failed"]);
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
     /// **A report of a turn stopped at a usage limit says when the limit resets** (Release 3, 51): "at its 5-hour limit,
     /// resets <h:mm AM/PM>" from its account's 5-hour window; and a turn that wrote nothing reports no older reply.
     #[cfg(unix)]
