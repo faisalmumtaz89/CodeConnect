@@ -482,7 +482,10 @@ private struct MergedByRow: View {
             .font(Theme.ui(12))
             .foregroundStyle(Theme.text3)
             .padding(.trailing, 20)
-            .accessibilityElement(children: .combine)
+            // The title takes the room the state line doesn't need before it is cut.
+            .layoutPriority(1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("“\(title)” \(ChangesWords.mergesThisBranch)")
             .accessibilityIdentifier("changes.mergedBy")
         }
     }
