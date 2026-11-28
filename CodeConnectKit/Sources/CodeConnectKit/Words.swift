@@ -301,8 +301,12 @@ public enum StartAskWords {
         "\(report.outcome.prefix(1).uppercased())\(report.outcome.dropFirst()) · \(report.commits) commit\(report.commits == 1 ? "" : "s") on \(report.branch)"
             + (report.uncommitted ? "; uncommitted changes stay in its worktree" : "")
     }
-    /// A started session's line in the main's block.
-    public static func blockLine(_ row: FleetRow, report: NoticeItem.Report?) -> String { "" }
+    /// A started session's line in the main's block: once it has reported, what it left while it rests; what it is doing
+    /// while it works (running, stopping, waiting on you).
+    public static func blockLine(_ row: FleetRow, report: NoticeItem.Report?) -> String {
+        guard let report, ![.running, .stopping, .blocked].contains(row.status) else { return doing(row) }
+        return left(report)
+    }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
     /// Beside Start until the last session has been on screen.

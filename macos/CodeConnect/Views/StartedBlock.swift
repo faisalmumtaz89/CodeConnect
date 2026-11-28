@@ -36,8 +36,10 @@ struct StartedBlock: View {
                 limited: row.summary.atLimit)
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text).lineLimit(1)
-                Text(reports[row.summary.sessionUID].map(StartAskWords.left) ?? StartAskWords.doing(row))
-                    .font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineLimit(1)
+                // Two lines at most: what a session left can name a limit's reset and its uncommitted work.
+                Text(StartAskWords.blockLine(row, report: reports[row.summary.sessionUID]))
+                    .font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 5) {
@@ -52,7 +54,8 @@ struct StartedBlock: View {
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, 12)
-        .frame(height: 40)
+        .padding(.vertical, 6)
+        .frame(minHeight: 40)
         .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.06)))
         .contentShape(RoundedRectangle(cornerRadius: 8))
