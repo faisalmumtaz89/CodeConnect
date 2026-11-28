@@ -44,6 +44,25 @@ public struct StartAsk: Sendable, Hashable {
     public var rows: [Row]
     public let trail: Trail
 
+    /// A row's model, effort and mode as its chips show them, against the session that asks: grey while they are that
+    /// session's own, white once changed; a mode that asks for confirmation (Bypass permissions, Full access) red,
+    /// inherited or chosen.
+    public struct Chips: Equatable, Sendable {
+        public let model: String?
+        public let modelChanged: Bool
+        public let effort: String?
+        public let mode: String?
+        public let modeChanged: Bool
+        public let danger: Bool
+    }
+
+    public static func chips(_ row: Row, session: SessionSummary) -> Chips {
+        Chips(model: nil, modelChanged: false, effort: nil, mode: nil, modeChanged: false, danger: false)
+    }
+
+    /// What an ask that started nothing says where its trail was, once closed; nil when it started its sessions.
+    public static func closedLine(_ outcome: AnswerOutcome) -> String? { nil }
+
     public init?(card: ApprovalCard) {
         guard card.toolName == Self.toolName,
             let rows = card.toolInput["sessions"]?.decoded([Row].self), !rows.isEmpty

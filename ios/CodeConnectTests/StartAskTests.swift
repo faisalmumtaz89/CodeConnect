@@ -67,4 +67,62 @@ final class StartAskTests: XCTestCase {
         drafts.keep(waiting: ["waiting"])
         XCTAssertEqual(Array(drafts.starts.keys), ["waiting"])
     }
+
+    // MARK: Chips and the closed ask
+
+    /// The session that asks, as ccd lists it: Claude on its default model at High, in Accept edits.
+    private func session(mode: String = "acceptEdits") throws -> SessionSummary {
+        let json = """
+            {"session_uid":"main","session_id":"main","cwd":"/w","lifecycle":"running","link":"attached","last_seq":3,\
+            "created_at":"2026-11-28T12:00:00.000Z","updated_at":"2026-11-28T12:00:00.000Z","agent":"claude",\
+            "model":{"seq":3,"value":"claude-opus-5-5"},"effort":{"seq":3,"value":"high"},\
+            "permission_mode":{"seq":3,"value":"\(mode)"},\
+            "menus":{"selected_model":"opus","models":[\
+            {"value":"opus","label":"Opus","efforts":["low","medium","high"],"detail":"Opus 5.5 · Best for everyday, complex tasks","resolved_model":"claude-opus-5-5"},\
+            {"value":"sonnet","label":"Sonnet","efforts":["low","medium","high"],"detail":"Sonnet 5.5 · Efficient for routine tasks","resolved_model":"claude-sonnet-5-5"}],\
+            "modes":[{"value":"default","label":"Ask before edits"},{"value":"acceptEdits","label":"Accept edits"},\
+            {"value":"bypassPermissions","label":"Bypass permissions","confirm":true}]}}
+            """
+        return try JSONDecoder().decode(SessionSummary.self, from: Data(json.utf8))
+    }
+
+    /// A row as ccd sends it, without a model, effort or mode, is this session's own: its words, in grey.
+    func testARowStartsAsThisSessions() throws {
+        let row = try ask("card_with_commit_trail").rows[0]
+        XCTAssertEqual(
+            StartAsk.chips(row, session: try session()),
+            StartAsk.Chips(model: "Opus 5.5", modelChanged: false, effort: "High", mode: "Accept edits", modeChanged: false, danger: false))
+    }
+
+    /// A changed model or mode is white; Bypass permissions is red, chosen or inherited.
+    func testAChangedRowIsWhiteAndBypassIsRed() throws {
+        var row = try ask("card_with_commit_trail").rows[0]
+        row.model = "sonnet"
+        row.mode = "default"
+        XCTAssertEqual(
+            StartAsk.chips(row, session: try session()),
+            StartAsk.Chips(model: "Sonnet 5.5", modelChanged: true, effort: "High", mode: "Ask before edits", modeChanged: true, danger: false))
+        row.mode = "bypassPermissions"
+        XCTAssertTrue(StartAsk.chips(row, session: try session()).danger)
+        let inherited = StartAsk.chips(try ask("card_with_commit_trail").rows[0], session: try session(mode: "bypassPermissions"))
+        XCTAssertEqual(inherited.mode, "Bypass permissions")
+        XCTAssertFalse(inherited.modeChanged)
+        XCTAssertTrue(inherited.danger)
+    }
+
+    /// An ask that started nothing says why where its trail was; one that started its sessions says nothing.
+    func testAClosedAskSaysWhyNothingStarted() throws {
+        func line(_ key: String) throws -> String? {
+            StartAsk.closedLine(try XCTUnwrap(try event(key).approvalOutcome))
+        }
+        XCTAssertNil(try line("resolved_after_start"))
+        XCTAssertEqual(try line("refused_commit_resolved"), "Nothing started · hook says no")
+        XCTAssertEqual(try line("resolved_after_keep_in_this_session"), "Nothing started · kept in this session")
+        XCTAssertEqual(try line("resolved_after_words"), "Nothing started · you replied instead")
+        let unanswered = AnswerOutcome(
+            requestID: "r", sessionID: "s", decision: .deny, resolvedBy: .timeout, appliedVia: .hookReturn,
+            resolvedAt: "2026-11-28T12:00:00.000Z", detail: nil)
+        XCTAssertEqual(StartAsk.closedLine(unanswered), "Nothing started · closed unanswered")
+    }
 }
+
