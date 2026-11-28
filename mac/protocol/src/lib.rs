@@ -1054,8 +1054,9 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     branch, local (`remote` empty, `reference` `refs/heads/<branch>`), never fetched. A Claude Code or Codex run
 ///     may ask to start sessions: its `approval_request` card has `tool_name` `sessions_start` and `tool_input`
 ///     `{sessions: [`[`ws::StartRow`]`], trail}`, answered with [`ws::AnswerDecision::Start`], `deny` (keep the work in
-///     this session) or `text`; the notices `sessions_started` and `started_by` say what Start did. A daemon below 73
-///     sends none of these.
+///     this session) or `text`; the notices `sessions_started` and `started_by` say what Start did. A started run's turn
+///     reports to its starter: the notice `report`, and a message whose [`ipc::MailEnvelope::answer_to`] names the
+///     starter on the started run's side. A daemon below 73 sends none of these.
 pub const PROTOCOL_MINOR: u32 = 73;
 
 #[cfg(test)]

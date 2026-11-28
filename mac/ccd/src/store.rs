@@ -884,6 +884,15 @@ pub struct MailLimits {
     pub settled_ms: i64,
 }
 
+/// A run another session started ([`Store::started_session`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedSession {
+    pub main_uid: String,
+    pub branch: String,
+    pub finished: bool,
+    pub owed: bool,
+}
+
 /// A batch offered to a reader: its messages, and the changes in where its own
 /// sent messages stand.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1819,6 +1828,36 @@ impl Store {
             params![session_uid, title],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// The run `session_uid`'s start by another session, when it was started: that session's uid, its own branch,
+    /// whether a turn of it has finished, and whether a report is owed for a message from that session it read.
+    pub fn started_session(&self, session_uid: &str) -> Result<Option<StartedSession>> {
+        let conn = self.read();
+        Ok(conn
+            .query_row(
+                "SELECT main_uid, branch, finished, owed FROM started_sessions WHERE session_uid = ?1",
+                params![session_uid],
+                |row| {
+                    Ok(StartedSession {
+                        main_uid: row.get(0)?,
+                        branch: row.get(1)?,
+                        finished: row.get(2)?,
+                        owed: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Keep whether the started run `session_uid` has finished a turn and owes a report.
+    pub fn keep_started_report(&self, session_uid: &str, finished: bool, owed: bool) -> Result<()> {
+        let conn = self.write();
+        conn.execute(
+            "UPDATE started_sessions SET finished = ?2, owed = ?3 WHERE session_uid = ?1",
+            params![session_uid, finished, owed],
+        )?;
         Ok(())
     }
 
@@ -5233,6 +5272,17 @@ impl Store {
         if last_hour >= limits.per_pair_per_hour {
             return Ok(MailTaken::RateLimited);
         }
+        // Mail from a run this session started, its report, does not expire.
+        let report: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM started_sessions WHERE session_uid = ?1 AND main_uid = ?2)",
+            params![mail.sender_uid, mail.session_uid],
+            |row| row.get(0),
+        )?;
+        let expires_ms = if report {
+            i64::MAX
+        } else {
+            now_ms + limits.unread_ms
+        };
         // New mail resumes wakes that had stopped.
         tx.execute(
             "UPDATE mail_wake SET degraded = 0, misses = 0 WHERE session_uid = ?1",
@@ -5256,7 +5306,7 @@ impl Store {
                 mail.sender_project,
                 mail.text,
                 now_ms,
-                now_ms + limits.unread_ms
+                expires_ms
             ],
         )?;
         tx.commit()?;
@@ -5467,7 +5517,12 @@ impl Store {
         {
             let mut stmt = tx.prepare(
                 "SELECT seq, message_id, context_id, in_reply_to, sender, sender_label,
-                        sender_agent, sender_project, text
+                        sender_agent, sender_project, text,
+                        CASE WHEN EXISTS(SELECT 1 FROM started_sessions s
+                                          WHERE s.session_uid = mail.session_uid AND s.main_uid = mail.sender_uid)
+                             THEN COALESCE((SELECT title FROM run_titles WHERE session_uid = mail.sender_uid),
+                                           (SELECT session_id FROM all_sessions WHERE session_uid = mail.sender_uid))
+                        END
                    FROM mail
                   WHERE session_uid = ?1 AND state = 'waiting' AND expires_ms > ?2
                   ORDER BY seq ASC",
@@ -5484,6 +5539,7 @@ impl Store {
                         agent: row.get(6)?,
                         project: row.get(7)?,
                         text: row.get(8)?,
+                        answer_to: row.get(9)?,
                     },
                 ))
             })?;
@@ -6881,10 +6937,14 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
 
         -- A run started by another session (`SessionSummary::started_by`), with the branch it was started on; removed
         -- with the run.
+        -- `finished`: a turn of it has finished, after which only its end and a turn that read its main session's
+        -- message report; `owed`: its turn read such a message.
         CREATE TABLE IF NOT EXISTS started_sessions(
             session_uid TEXT PRIMARY KEY,
             main_uid    TEXT NOT NULL,
-            branch      TEXT NOT NULL
+            branch      TEXT NOT NULL,
+            finished    INTEGER NOT NULL DEFAULT 0,
+            owed        INTEGER NOT NULL DEFAULT 0
         );
 
         -- A run archived (`notice::ARCHIVED`): kept with that notice, in its transaction, so an archived run is never

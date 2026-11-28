@@ -1812,6 +1812,17 @@ shared `/tmp` is not yours to change.
   started run `started_by {main_uid, approved_at}`. `deny` keeps the work in the asking run and
   `text` answers it with the person's words; both start nothing. `allow` is refused. The card
   closes when the call or the run's turn ends, and the call is told what became of it.
+* **A started run reports to the session that started it** (`>= 73`): when its turn ends, ccd
+  sends that session a message from it, "“<title>” · <how it ended> · <n> commits on <branch>"
+  (with "; uncommitted changes stay in its worktree" when there are any), then its last reply,
+  the whole at most 8 KB (cut, saying so), and files a `report` notice there `{from_uid,
+  outcome, at, commits, branch, uncommitted}`; the message wakes it as any message does. How it
+  ended is `finished`, `you stopped it`, `failed`, `at its <5-hour, weekly…> limit`, or `you
+  ended it`. Turns report until one finishes; after that only the person's End does, and a turn
+  that read a message from the session that started it, which `msg_read` hands over with
+  "Answer in your last message; it goes back to “<title>”" (the mail switch on). A report never
+  expires. An account switch's end files none, and archiving a started run files one as the
+  person's End (an accepted miss).
 * **On a Codex run started from an app, Codex asks before each `msg_send`** until its
   card is answered "Allow for this session"; `msg_sessions` and `msg_read`, marked as
   only reading, run without a card (codex 0.170.0).

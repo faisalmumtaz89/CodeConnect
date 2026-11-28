@@ -870,6 +870,15 @@ async fn link(
                     _ => {}
                 }
                 settle(&daemon, &session, &mut cards, &frame).await;
+                // A Codex run another session started reports its turn.
+                if frame["method"] == "turn/completed" {
+                    let ending = match frame["params"]["turn"]["status"].as_str() {
+                        Some("interrupted") => crate::starts::Ending::Stopped,
+                        Some("failed") => crate::starts::Ending::Failed,
+                        _ => crate::starts::Ending::Finished,
+                    };
+                    crate::starts::report(&daemon, &uid, ending).await;
+                }
                 let ended = (frame["method"] == "turn/completed")
                     .then(|| frame["params"]["turn"]["id"].as_str().map(str::to_string))
                     .flatten();

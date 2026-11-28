@@ -392,6 +392,12 @@ fn mail_text(
             if !acts {
                 return head;
             }
+            if let Some(starter) = &message.answer_to {
+                return format!(
+                    "{head}\n\nAnswer in your last message; it goes back to “{}”.",
+                    one_line(starter)
+                );
+            }
             format!(
                 "{head}\n\nTo answer it, call msg_send with {{\"to\": {}, \"reply_to\": {}, \
                  \"text\": \"<your answer>\"}}.",
@@ -842,6 +848,7 @@ mod tests {
                         agent: "Codex".into(),
                         project: "q".into(),
                         text: "hi".into(),
+                        answer_to: None,
                     }],
                     updates: Vec::new(),
                     more_pending: false,
@@ -882,6 +889,7 @@ mod tests {
                     agent: "Codex".into(),
                     project: "api".into(),
                     text: "Run the tests\nand say \"done\".".into(),
+                    answer_to: None,
                 }],
                 updates: vec![MailUpdate {
                     message_id: "m0".into(),
@@ -1059,6 +1067,36 @@ mod tests {
         assert_eq!(
             without["result"]["content"][0]["text"],
             "no such tool: sessions_start"
+        );
+    }
+
+    /// **A message from the session that started the reader is answered in its last message** (Release 3): with the
+    /// mail switch on, that message carries "Answer in your last message; it goes back to “<title>”" in place of the
+    /// msg_send line, since the reader's last message goes back as its report; with it off, only the message and the
+    /// show instruction, as for any message.
+    #[test]
+    fn a_message_from_the_starter_is_answered_in_the_last_message() {
+        let from_main = MailEnvelope {
+            message_id: "m-1".into(),
+            context_id: "m-1".into(),
+            in_reply_to: None,
+            from: "01K1B3XQ8ZC0DE5FGH7JKMR3B0@studio".into(),
+            label: "cc-1@studio".into(),
+            agent: "Claude".into(),
+            project: "app".into(),
+            text: "Which pane next?".into(),
+            answer_to: Some("Rebuild Settings".into()),
+        };
+        let acting = mail_text(std::slice::from_ref(&from_main), &[], false, true);
+        assert!(
+            acting.contains("Which pane next?\n\nAnswer in your last message; it goes back to “Rebuild Settings”."),
+            "{acting}"
+        );
+        assert!(!acting.contains("call msg_send"), "{acting}");
+        let showing = mail_text(&[from_main], &[], false, false);
+        assert!(
+            !showing.contains("Answer in your last message"),
+            "{showing}"
         );
     }
 

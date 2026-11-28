@@ -148,6 +148,9 @@ pub mod notice {
     /// This run was started by another (`{main_uid, approved_at}`, minor 73): its first user message is that session's
     /// brief, as the person approved it.
     pub const STARTED_BY: &str = "started_by";
+    /// A run this one started reported (`{from_uid, outcome, at, commits, branch, uncommitted}`, minor 73): how its turn
+    /// or it ended, its commits on its branch, and whether it left changes uncommitted. Its reply came as mail.
+    pub const REPORT: &str = "report";
 }
 
 /// Item kinds, following the thread -> turn -> item model.

@@ -841,6 +841,11 @@ async fn apply_sdk(
         filed(EventKind::TurnComplete) && !stopped,
         filed(EventKind::TurnComplete),
     );
+    // A turn that failed says so on its end ([`protocol::sdk_map`]'s `failed`).
+    let mapped_failed = mapped
+        .events
+        .iter()
+        .any(|event| event.kind == EventKind::TurnComplete && !event.payload["failed"].is_null());
     let events = match daemon
         .ingest_host_message(uid, host, seq, mapped.events, notes)
         .await
@@ -857,6 +862,15 @@ async fn apply_sdk(
     // An open sessions_start ask closes with the turn that asked, stopped or not.
     if turned {
         crate::starts::close(daemon, uid, crate::starts::TURN_ENDED).await;
+        let failed = mapped_failed;
+        let ending = if stopped {
+            crate::starts::Ending::Stopped
+        } else if failed {
+            crate::starts::Ending::Failed
+        } else {
+            crate::starts::Ending::Finished
+        };
+        crate::starts::report(daemon, uid, ending).await;
     }
     send(write, &ToHost::Ack { seq }).await
 }
@@ -1540,6 +1554,18 @@ async fn apply_acp(
         turns.acp = turn;
     }
     mark_turn(daemon, uid, turns, &filed, started, ended).await;
+    // An Antigravity run another session started reports its turn as any started run does.
+    if let Some(end) = filed
+        .iter()
+        .find(|event| event.kind == EventKind::TurnComplete)
+    {
+        let ending = if end.payload["stop_reason"] == "cancelled" {
+            crate::starts::Ending::Stopped
+        } else {
+            crate::starts::Ending::Finished
+        };
+        crate::starts::report(daemon, uid, ending).await;
+    }
     send(write, &ToHost::Ack { seq }).await
 }
 

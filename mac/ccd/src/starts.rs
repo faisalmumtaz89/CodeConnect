@@ -489,6 +489,233 @@ pub(crate) async fn asking_trust(daemon: &Daemon, cwd: &str) -> protocol::host::
     }
 }
 
+/// How a started run's turn, or the run, ended ([`report`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ending {
+    /// The turn finished.
+    Finished,
+    /// The person stopped the turn.
+    Stopped,
+    /// The turn, or the run, failed.
+    Failed,
+    /// The person ended the run.
+    Ended,
+}
+
+/// A report's text, whole, is at most this: the mail a session reads.
+const REPORT_BYTES: usize = protocol::ipc::MAIL_TEXT_BYTES;
+
+/// File the report of the run `uid`, when another session started it: how its turn (or it) ended, its commits on its
+/// branch and whether it left changes uncommitted, then its last reply, as mail to the session that started it, which
+/// wakes it as any message does, and as a `report` notice on that session. Turns report until one finishes; after
+/// that only its end does, and a turn that read a message from that session. A turn that ends because the person ends
+/// the run files nothing: its end does.
+pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending) {
+    let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await else {
+        return;
+    };
+    if ending != Ending::Ended && started.finished && !started.owed {
+        return;
+    }
+    let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
+        return;
+    };
+    if ending != Ending::Ended && row.lifecycle == protocol::event::Lifecycle::Stopping {
+        return;
+    }
+    let limit = daemon
+        .db
+        .run_limits()
+        .await
+        .ok()
+        .and_then(|limits| limits.into_iter().find(|(run, _)| run == uid))
+        .map(|(_, limit)| limit.which);
+    let outcome = match (ending, limit) {
+        (Ending::Ended, _) => "you ended it".to_string(),
+        (_, Some(which)) => format!("at its {} limit", limit_name(which)),
+        (Ending::Finished, None) => "finished".into(),
+        (Ending::Stopped, None) => "you stopped it".into(),
+        (Ending::Failed, None) => "failed".into(),
+    };
+    let base = daemon.started_base(&row).await;
+    let git = crate::git::run_git(
+        &row.cwd,
+        daemon.config.git_bin.as_deref(),
+        base.as_ref(),
+        GIT_TIMEOUT,
+    )
+    .await
+    .ok();
+    let commits = git.as_ref().and_then(|git| git.ahead).unwrap_or(0);
+    let uncommitted = git.as_ref().is_some_and(|git| git.changed.files > 0);
+    let mut header = format!(
+        "“{}” · {outcome} · {commits} commit{} on {}",
+        title_of(daemon, uid, &row.session_id).await,
+        if commits == 1 { "" } else { "s" },
+        started.branch
+    );
+    if uncommitted {
+        header.push_str("; uncommitted changes stay in its worktree");
+    }
+    let text = report_text(&header, &last_reply(daemon, uid).await);
+    let to = format!("{}@this.computer", started.main_uid);
+    let status = daemon.send_agent_message(uid, &to, &text, None).await;
+    if matches!(status.state, protocol::ipc::MailState::Refused) {
+        crate::log_error!(
+            "{uid}: its report to {} was refused: {:?}",
+            started.main_uid,
+            status.reason
+        );
+    }
+    notice(
+        daemon,
+        &started.main_uid,
+        protocol::event::notice::REPORT,
+        json!({
+            "from_uid": uid,
+            "outcome": outcome,
+            "at": protocol::time::now_rfc3339(),
+            "commits": commits,
+            "branch": started.branch,
+            "uncommitted": uncommitted,
+        }),
+    )
+    .await;
+    let finished = started.finished || ending == Ending::Finished;
+    if let Err(err) = daemon
+        .db
+        .keep_started_report(uid.to_string(), finished, false)
+        .await
+    {
+        crate::log_error!("{uid}: could not keep that it reported: {err:#}");
+    }
+}
+
+/// The run `uid` ended: when another session started it, its report says the person ended it, or that it failed when
+/// it ended any other way before a turn of it finished. A run an account switch moved has not ended, and files none.
+pub(crate) async fn report_end(daemon: &Arc<Daemon>, uid: &str) {
+    let Ok(newest) = daemon.db.max_seq(uid.to_string()).await else {
+        return;
+    };
+    let end = daemon
+        .store
+        .events_before(uid, newest + 1, 50)
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .find(|event| event.kind == EventKind::SessionEnd);
+    let Some(end) = end else {
+        return;
+    };
+    if !end.payload[protocol::event::SWITCHED_TO].is_null() {
+        return;
+    }
+    if end.payload[protocol::event::ENDED_BY] == protocol::event::ENDED_BY_PERSON {
+        report(daemon, uid, Ending::Ended).await;
+        return;
+    }
+    if let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await {
+        if !started.finished {
+            report(daemon, uid, Ending::Failed).await;
+        }
+    }
+}
+
+/// The started run `uid` read a message from the session that started it: with the computer's mail switch on, its
+/// turn owes a report, whose last message answers it.
+pub(crate) async fn owe_report(daemon: &Daemon, uid: &str) {
+    if !protocol::ipc::mail_acts(&protocol::root_dir()) {
+        return;
+    }
+    if let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await {
+        if let Err(err) = daemon
+            .db
+            .keep_started_report(uid.to_string(), started.finished, true)
+            .await
+        {
+            crate::log_error!("{uid}: could not keep that it owes a report: {err:#}");
+        }
+    }
+}
+
+/// A usage limit as a report names it.
+fn limit_name(which: protocol::event::LimitKind) -> &'static str {
+    use protocol::event::LimitKind;
+    match which {
+        LimitKind::FiveHour => "5-hour",
+        LimitKind::Weekly => "weekly",
+        LimitKind::WeeklyOpus => "weekly Opus",
+        LimitKind::WeeklySonnet => "weekly Sonnet",
+        LimitKind::ExtraUsage => "extra usage",
+        LimitKind::Credits => "credits",
+        LimitKind::Workspace => "workspace",
+        LimitKind::Unknown => "usage",
+    }
+}
+
+/// The report's text: `header`, then `reply`, the whole no longer than [`REPORT_BYTES`] (the reply cut at a character
+/// boundary, saying so), and no control character but newlines and tabs, as mail takes it.
+fn report_text(header: &str, reply: &str) -> String {
+    let clean = |text: &str| -> String {
+        text.chars()
+            .map(|c| {
+                if c.is_control() && c != '\n' && c != '\t' {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect()
+    };
+    let whole = format!("{}\n\n{}", clean(header), clean(reply));
+    if whole.len() <= REPORT_BYTES {
+        return whole;
+    }
+    const CUT: &str = "\n\n(cut at 8 KB)";
+    let mut end = REPORT_BYTES - CUT.len();
+    while !whole.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{CUT}", &whole[..end])
+}
+
+/// The last reply of the run `uid`'s latest turn: its newest agent message (a Codex plan included) after its newest
+/// user message; empty when it gave none.
+async fn last_reply(daemon: &Daemon, uid: &str) -> String {
+    let Ok(newest) = daemon.db.max_seq(uid.to_string()).await else {
+        return String::new();
+    };
+    let events = daemon
+        .store
+        .events_before(uid, newest + 1, 500)
+        .unwrap_or_default();
+    events
+        .iter()
+        .rev()
+        .take_while(|event| event.kind != EventKind::UserMessage)
+        .find_map(|event| match &event.kind {
+            EventKind::AgentMessage => Some(reply_text(&event.payload)),
+            EventKind::Other(kind) if kind == "codex_plan" => Some(reply_text(&event.payload)),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The text of an agent message: Codex's `text`, or Claude's message's text parts.
+fn reply_text(payload: &serde_json::Value) -> String {
+    if let Some(text) = payload["text"].as_str() {
+        return text.to_string();
+    }
+    payload["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// File the notice `kind` with `payload` on the run `uid`.
 async fn notice(daemon: &Daemon, uid: &str, kind: &str, mut payload: serde_json::Value) {
     payload["notification_type"] = kind.into();
@@ -570,6 +797,21 @@ mod tests {
     /// **A started session's branch is its asker's, then its title's slug**: letters, digits, dots and underscores
     /// kept and the rest one dash, cut to fit 64 bytes, "session" for a title with none, `-2` when taken; a main
     /// branch Claude Code named `worktree-fix+login` keeps its own name.
+    /// **A report fits the mail it rides**: whole at most 8 KB, the reply cut at a character boundary and saying so;
+    /// no control character but newlines and tabs.
+    #[test]
+    fn a_report_fits_the_mail_it_rides() {
+        let short = report_text("“A” · finished · 0 commits on b", "ok\r\u{7}done");
+        assert_eq!(short, "“A” · finished · 0 commits on b\n\nok  done");
+        let long = report_text("head", &"é".repeat(9000));
+        assert!(
+            long.len() <= protocol::ipc::MAIL_TEXT_BYTES,
+            "{}",
+            long.len()
+        );
+        assert!(long.ends_with("\n\n(cut at 8 KB)"));
+    }
+
     #[test]
     fn a_started_sessions_branch_is_its_askers_then_its_titles_slug() {
         assert_eq!(

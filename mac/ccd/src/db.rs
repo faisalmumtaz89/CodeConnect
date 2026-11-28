@@ -120,6 +120,8 @@ db_ops! {
     fn run_repos() -> std::collections::HashMap<String, (String, protocol::event::RepoFact)>;
     /// Keep a run as started by another session ([`Store::keep_started_session`]).
     fn keep_started_session(session_uid: String, main_uid: String, branch: String, title: String) -> ();
+    /// A started run's start ([`Store::started_session`]).
+    fn started_session(session_uid: String) -> Option<crate::store::StartedSession>;
     /// The session each started run was started by ([`Store::started_sessions`]).
     fn started_sessions() -> std::collections::HashMap<String, String>;
     fn filed_event(session_uid: String, source: Source, source_event_id: String) -> Option<(u64, Option<String>)>;
@@ -682,6 +684,17 @@ impl Db {
         told: bool,
     ) -> Result<()> {
         self.run(move |store| store.note_sent_mail(&message_id, state, reason.as_deref(), told))
+            .await
+    }
+
+    /// Keep whether a started run finished a turn and owes a report ([`Store::keep_started_report`]).
+    pub async fn keep_started_report(
+        &self,
+        session_uid: String,
+        finished: bool,
+        owed: bool,
+    ) -> Result<()> {
+        self.run(move |store| store.keep_started_report(&session_uid, finished, owed))
             .await
     }
 

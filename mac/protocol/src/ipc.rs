@@ -446,6 +446,10 @@ pub struct MailEnvelope {
     pub agent: String,
     pub project: String,
     pub text: String,
+    /// The title of the session that started the reader, when it sent this (Release 3): the reader answers it in its
+    /// last message, which goes back to that session as its report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_to: Option<String>,
 }
 
 /// A change in where one of the reader's own sent messages stands.

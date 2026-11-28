@@ -3630,8 +3630,13 @@ impl Daemon {
     /// What follows a run's recorded end, its `SessionEnd` already in the log: its
     /// cards closed. `commit` is the run's registration gate, held since the end was
     /// recorded; it is released before the cards close.
-    async fn after_the_end(&self, session: &SessionKey, commit: tokio::sync::OwnedMutexGuard<()>) {
+    async fn after_the_end(
+        self: &Arc<Self>,
+        session: &SessionKey,
+        commit: tokio::sync::OwnedMutexGuard<()>,
+    ) {
         crate::starts::close(self, &session.uid, crate::starts::TURN_ENDED).await;
+        crate::starts::report_end(self, &session.uid).await;
         // Nobody is left to answer this run's cards, whichever agent asked them.
         // They are read under the gate the end was recorded under, and closed
         // after it is released, so an answer in flight on one finishes first.
@@ -3658,7 +3663,7 @@ impl Daemon {
     /// when `host` is no longer the run's recorded host, or the cursor did not move: nothing
     /// was written, and the message must not be acknowledged.
     pub(crate) async fn end_hosted_run(
-        &self,
+        self: &Arc<Self>,
         session_uid: &str,
         host: protocol::proc_identity::ProcessIdentity,
         seq: Option<u64>,
@@ -5379,7 +5384,7 @@ impl Daemon {
     /// The base the run `row` compares with while the session that started it is listed and not archived: that
     /// session's branch, local ([`crate::git::started_base`]). `None` for every other run, which compares with its
     /// remotes' default branch.
-    async fn started_base(&self, row: &SessionRow) -> Option<protocol::ws::RunGitBase> {
+    pub(crate) async fn started_base(&self, row: &SessionRow) -> Option<protocol::ws::RunGitBase> {
         let main_uid = self
             .db
             .started_sessions()
@@ -10639,6 +10644,309 @@ mod tests {
             protocol::host::Trust::Trusted
         );
         let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// A running main session on `cc/settings` and the run it started, on `cc/settings-devices` in a worktree of its
+    /// own with one commit and a file not committed, whose turn has its brief and one reply: the two uids and the
+    /// main folder.
+    async fn reporting_runs(
+        daemon: &Arc<Daemon>,
+    ) -> (&'static str, &'static str, std::path::PathBuf) {
+        let (main_uid, child) = ("01K1B3XQ8ZC0DE5FGH7JKMR3B0", "01K1B3XQ8ZC0DE5FGH7JKMR3B1");
+        let main = std::env::temp_dir().join(format!(
+            "ccd-reports-{}-{}",
+            std::process::id(),
+            protocol::time::now_unix_ms()
+        ));
+        std::fs::create_dir_all(&main).unwrap();
+        for args in [
+            &["init", "-q", "-b", "cc/settings"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@example.com"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "cc/settings-devices",
+                ".claude/worktrees/devices",
+            ],
+        ] {
+            git_in(&main, args);
+        }
+        let main = main.canonicalize().unwrap();
+        let worktree = main.join(".claude/worktrees/devices");
+        std::fs::write(worktree.join("devices.txt"), "devices\n").unwrap();
+        git_in(&worktree, &["add", "devices.txt"]);
+        git_in(&worktree, &["commit", "-q", "-m", "devices"]);
+        std::fs::write(worktree.join("draft.txt"), "draft\n").unwrap();
+        let agent = protocol::agent::AgentKind::Claude;
+        // The main session is running, as mail takes messages only for a running session.
+        hosted_run(daemon, main_uid, main.to_str().unwrap());
+        daemon
+            .store
+            .note_mail_minor(main_uid, protocol::PROTOCOL_MINOR)
+            .unwrap();
+        seed_run_in(daemon, child, &worktree, agent, Lifecycle::Live);
+        daemon
+            .store
+            .keep_started_session(child, main_uid, "cc/settings-devices", "Devices pane")
+            .unwrap();
+        let said = |kind: EventKind, payload: serde_json::Value, id: &str| {
+            PendingEvent::new(
+                &SessionKey::new(child, "cc-1"),
+                kind,
+                payload,
+                Source::Daemon,
+            )
+            .with_source_event_id(id.to_string())
+        };
+        daemon
+            .ingest(said(
+                EventKind::UserMessage,
+                json!({"text": "Build it."}),
+                "u-1",
+            ))
+            .await
+            .unwrap();
+        daemon
+            .ingest(said(
+                EventKind::AgentMessage,
+                json!({"message": {"content": [{"type": "text", "text": "Done: the devices pane."}]}}),
+                "a-1",
+            ))
+            .await
+            .unwrap();
+        (main_uid, child, main)
+    }
+
+    /// **A started run's turn reports to the session that started it** (Release 3, 51): its turn's end files mail
+    /// from it to that session, "“<title>” · finished · 1 commit on <branch>; uncommitted changes stay in its worktree"
+    /// then its last reply, which never expires, and a `report` notice on that session. After a finished turn, a turn
+    /// reports again only when it read a message from that session; the person's End always does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_started_runs_turn_reports_to_the_session_that_started_it() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        let said = |kind: EventKind, payload: serde_json::Value, id: &str| {
+            PendingEvent::new(
+                &SessionKey::new(child, "cc-1"),
+                kind,
+                payload,
+                Source::Daemon,
+            )
+            .with_source_event_id(id.to_string())
+        };
+        let reports = |daemon: &Arc<Daemon>| {
+            daemon
+                .store
+                .events_after(main_uid, 0, 1000)
+                .unwrap()
+                .into_iter()
+                .filter(|event| {
+                    event.payload["notification_type"] == protocol::event::notice::REPORT
+                })
+                .map(|event| event.payload)
+                .collect::<Vec<_>>()
+        };
+
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished).await;
+        // A day and more later it is still there: a report never expires.
+        let later = protocol::time::now_unix_ms() + 3 * 24 * 60 * 60 * 1000;
+        let read = daemon.store.offer_mail(main_uid, "o-1", later).unwrap();
+        assert_eq!(read.messages.len(), 1);
+        assert_eq!(
+            read.messages[0].text,
+            "“Devices pane” · finished · 1 commit on cc/settings-devices; uncommitted changes stay in its \
+             worktree\n\nDone: the devices pane."
+        );
+        assert_eq!(read.messages[0].from, format!("{child}@this.computer"));
+        let first = &reports(&daemon)[0];
+        assert_eq!(
+            (
+                &first["from_uid"],
+                &first["outcome"],
+                &first["commits"],
+                &first["branch"],
+                &first["uncommitted"]
+            ),
+            (
+                &json!(child),
+                &json!("finished"),
+                &json!(1),
+                &json!("cc/settings-devices"),
+                &json!(true)
+            )
+        );
+        assert!(
+            daemon
+                .store
+                .started_session(child)
+                .unwrap()
+                .unwrap()
+                .finished
+        );
+
+        // The session that started it asks it something: the message names that session as where its answer goes.
+        daemon
+            .store
+            .note_mail_minor(child, protocol::PROTOCOL_MINOR)
+            .unwrap();
+        daemon
+            .send_agent_message(
+                main_uid,
+                &format!("{child}@this.computer"),
+                "Which pane next?",
+                None,
+            )
+            .await;
+        let asked = daemon
+            .store
+            .offer_mail(child, "o-2", protocol::time::now_unix_ms())
+            .unwrap();
+        assert_eq!(
+            asked.messages[0].answer_to.as_deref(),
+            Some(main_uid),
+            "the starter, by its title or name"
+        );
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished).await;
+        assert_eq!(
+            reports(&daemon).len(),
+            1,
+            "after a finished turn, a turn alone reports nothing"
+        );
+        crate::starts::owe_report(&daemon, child).await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Stopped).await;
+        assert_eq!(
+            reports(&daemon).len(),
+            2,
+            "a turn that read its starter's message reports"
+        );
+        assert_eq!(reports(&daemon)[1]["outcome"], "you stopped it");
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished).await;
+        assert_eq!(reports(&daemon).len(), 2, "and owes nothing more");
+
+        daemon
+            .ingest(said(
+                EventKind::SessionEnd,
+                crate::claude_host::stopped_end(),
+                "end-1",
+            ))
+            .await
+            .unwrap();
+        crate::starts::report_end(&daemon, child).await;
+        assert_eq!(reports(&daemon).len(), 3, "the person's End reports");
+        assert_eq!(reports(&daemon)[2]["outcome"], "you ended it");
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    const R3_REPORT_WIRE: &str = include_str!("../../../fixtures/wire/r3-report.json");
+    const REGENERATE_R3_REPORT: &str =
+        "cargo test -p ccd --bin ccd -- --ignored regenerate_the_r3_report_fixture";
+
+    /// What ccd emits when a started run reports, each as an app or an agent reads it, with folder, times and ids
+    /// written as fixed values: the `report` notice on the session that started it, the report as that session's
+    /// msg_read gets it, and a message from that session as the started run's msg_read gets it (naming where its
+    /// answer goes).
+    async fn r3_report_wire() -> serde_json::Value {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished).await;
+        let notice = daemon
+            .store
+            .events_after(main_uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.payload["notification_type"] == protocol::event::notice::REPORT)
+            .map(|event| serde_json::to_value(event).unwrap())
+            .unwrap();
+        let report = daemon
+            .store
+            .offer_mail(main_uid, "o-1", protocol::time::now_unix_ms())
+            .unwrap();
+        daemon
+            .store
+            .note_mail_minor(child, protocol::PROTOCOL_MINOR)
+            .unwrap();
+        daemon
+            .send_agent_message(
+                main_uid,
+                &format!("{child}@this.computer"),
+                "Which pane next?",
+                None,
+            )
+            .await;
+        let asked = daemon
+            .store
+            .offer_mail(child, "o-2", protocol::time::now_unix_ms())
+            .unwrap();
+        let mut wire = json!({
+            "report_notice": notice,
+            "report_as_read": report.messages[0],
+            "message_from_starter_as_read": asked.messages[0],
+        });
+        let _ = std::fs::remove_dir_all(&main);
+        let folder = main.to_string_lossy().into_owned();
+        fn fix(value: &mut serde_json::Value, folder: &str) {
+            match value {
+                serde_json::Value::String(text) => {
+                    *text = text.replace(folder, "/tmp/r3/app");
+                    if let Some(name) = std::path::Path::new(folder).file_name() {
+                        *text = text.replace(&*name.to_string_lossy(), "app");
+                    }
+                    if text.len() >= 20 && protocol::time::unix_ms_from_rfc3339(text).is_some() {
+                        *text = "2026-11-28T12:00:00.000Z".into();
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter_mut().for_each(|item| fix(item, folder))
+                }
+                serde_json::Value::Object(fields) => {
+                    for (key, item) in fields.iter_mut() {
+                        if ["message_id", "context_id"].contains(&key.as_str()) {
+                            *item = json!("01K1B3XQ8ZC0DE5FGH7JKMR3M0");
+                        } else {
+                            fix(item, folder);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        fix(&mut wire, &folder);
+        wire
+    }
+
+    /// **A started run's report fixture is what this build emits** (Release 3), for the apps' decoders.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_r3_report_fixture_is_what_this_build_emits() {
+        let kept: serde_json::Value = serde_json::from_str(R3_REPORT_WIRE).unwrap();
+        assert_eq!(
+            r3_report_wire().await,
+            kept,
+            "regenerate with `{REGENERATE_R3_REPORT}`"
+        );
+    }
+
+    /// Rewrite `fixtures/wire/r3-report.json` with what this build emits.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "generator, not a gate"]
+    async fn regenerate_the_r3_report_fixture() {
+        let wire = serde_json::to_string_pretty(&r3_report_wire().await).unwrap();
+        std::fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/wire/r3-report.json"
+            ),
+            wire + "\n",
+        )
+        .unwrap();
     }
 
     const R3_ASK_WIRE: &str = include_str!("../../../fixtures/wire/r3-start-ask.json");
