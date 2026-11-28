@@ -153,12 +153,15 @@ struct ConversationRow: View {
         case .approval(let approval):
             RequestBlock(approval: approval, model: model)
         case .notice(let notice):
-            if let report = notice.report {
-                ReportLine(report: report)
-            } else {
-                NoticeLine(notice: notice)
+            // One column, leading: a notice and the block of what it started.
+            VStack(alignment: .leading, spacing: 0) {
+                if let report = notice.report {
+                    ReportLine(report: report)
+                } else {
+                    NoticeLine(notice: notice)
+                }
+                if !notice.started.isEmpty { StartedBlock(sessions: notice.started) }
             }
-            if !notice.started.isEmpty { StartedBlock(sessions: notice.started) }
         }
     }
 }
