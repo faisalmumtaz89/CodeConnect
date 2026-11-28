@@ -298,6 +298,9 @@ final class StartAskTests: XCTestCase {
         XCTAssertNil(StartAsk.efforts(row, raised: raised, session: main))
         let back = StartAsk.choose(astra, row: row, raised: raised, session: main)
         XCTAssertFalse(StartAsk.chips(back, session: main, offered: [none, astra], raised: raised).modelChanged)
+        // Back on a model that offers it, the raised effort is the row's again, as Start sends it.
+        XCTAssertEqual(back.effort, "high")
+        XCTAssertEqual(StartAsk.chips(back, session: main, raised: raised).effort, "High")
         // An effort let go reads as the model's own default, which the session starts at, never this session's.
         var maxed = raised
         maxed.effort = "max"
