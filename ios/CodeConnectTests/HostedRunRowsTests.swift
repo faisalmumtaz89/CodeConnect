@@ -218,7 +218,8 @@ final class HostedRunRowsTests: XCTestCase {
     }
 
     /// A commit made from the Changes panel draws the computer's note of it (`committed`, minor 59): how many files and
-    /// the commit, as the panel's words say it. One the computer filed without them draws as any other notice.
+    /// the commit, and its message's first line, as the panel's words say it. One the computer filed without them draws as
+    /// any other notice.
     func testACommitFromThePanelDrawsItsFilesAndCommit() async throws {
         let wire = try events("hosted-clear-wire")
         let cleared = try XCTUnwrap(wire.first { $0.seq == 4 })
@@ -235,7 +236,8 @@ final class HostedRunRowsTests: XCTestCase {
         ])
         let shown = await state(wire.filter { $0.seq < 4 } + [committed])
         XCTAssertEqual(
-            shape(TimelineBuilder.drawn(shown.timeline).filter { $0.seq == 4 }), ["notice:You committed 2 files · 9f2c41e"])
+            shape(TimelineBuilder.drawn(shown.timeline).filter { $0.seq == 4 }),
+            ["notice:You committed 2 files · 9f2c41e Add a and b"])
         let bare = try notice(["notification_type": .string("committed"), "message": .string("Add a and b")])
         let plain = await state(wire.filter { $0.seq < 4 } + [bare])
         XCTAssertEqual(
