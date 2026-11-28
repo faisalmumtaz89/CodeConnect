@@ -329,10 +329,14 @@ public struct ProjectList: Sendable, Equatable {
         return shown.isEmpty || shown == "." || shown == ".." ? RunLabel.unknown.project : shown
     }
 
+    /// A session's project by the name its group has in the list, less what tells two of one name apart: the name of
+    /// the folder it belongs to (`home`).
+    public static func projectName(_ row: FleetRow) -> String { name(home(row)) }
+
     /// Each project's name. Two with one name say what tells each apart: its computer when no other of that name is
     /// on it, else the folder it is in.
     static func names(_ projects: [(key: String, row: FleetRow)]) -> [String: String] {
-        let named = projects.map { (key: $0.key, row: $0.row, name: name(home($0.row))) }
+        let named = projects.map { (key: $0.key, row: $0.row, name: projectName($0.row)) }
         var out: [String: String] = [:]
         for alike in Dictionary(grouping: named, by: \.name).values {
             guard alike.count > 1 else {

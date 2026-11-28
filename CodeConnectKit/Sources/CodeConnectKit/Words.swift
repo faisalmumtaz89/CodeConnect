@@ -317,8 +317,6 @@ public enum StartAskWords {
     public static func startedByHeader(_ title: String) -> String { "Started by “\(title)”" }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
-    /// Beside Start until the last session has been on screen.
-    public static let scrollThrough = "Scroll through the sessions before starting."
     /// Keep in This Session's place once words are typed: it sends them.
     public static let sendInstead = "Send Instead"
     /// Beside this session's own model in a row's model menu, in place of its description.

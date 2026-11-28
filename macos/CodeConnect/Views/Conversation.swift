@@ -4,7 +4,8 @@ import SwiftUI
 /// A run's conversation as a reading column, oldest at the top, opened at the newest: your words, the agent's prose
 /// and code, each tool call folded to one line with its output under it, a decision where it was made, and the run's
 /// notices, less a "Turn complete" that something on screen already ends (`TimelineBuilder.drawn`, as the iPhone draws
-/// them); a request still waiting on you keeps its place as one line, and is answered at the pane's foot. A table the
+/// them), and less a `sessions_start` call, which its ask stands in for; a request still waiting on you keeps its place
+/// as one line, and is answered at the pane's foot, but an ask to start sessions is read whole in its place. A table the
 /// app drives (`ConversationTable`): the app measures every row, keeps the reader's place through every change in the
 /// same step, and builds only the rows near the screen. It opens at the newest row and follows new rows until the
 /// reader scrolls up away from the end or opens a row to read it (`MacColumnLayout.following`); a reader who went up
@@ -16,15 +17,17 @@ struct Conversation: View {
     let key: String
     @Environment(Machines.self) private var machines
     @Environment(\.openSession) private var openSession
+    @Environment(RowMenu.self) private var rowMenu
     @State private var tail = Tail()
     @State private var latest = Latest()
 
     var body: some View {
         let shown = model.shown(for: key)
         ConversationTable(
-            model: model, key: key, items: TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(shown?.timeline ?? [])),
+            model: model, key: key,
+            items: Self.withoutStartCalls(TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(shown?.timeline ?? []))),
             drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest, machines: machines,
-            openSession: openSession)
+            openSession: openSession, rowMenu: rowMenu)
             .overlay {
                 if shown?.timeline.isEmpty ?? true { NothingRecorded(model: model, key: key) }
             }
@@ -126,12 +129,23 @@ struct Earlier: View {
     }
 }
 
+extension Conversation {
+    /// The Mac's rows draw no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). The
+    /// iPhone keeps it.
+    static func withoutStartCalls(_ items: [TimelineItem]) -> [TimelineItem] {
+        items.filter { item in
+            guard case .tool(let tool) = item.content else { return true }
+            return !tool.name.hasSuffix(StartAsk.toolName)
+        }
+    }
+}
+
 struct ConversationRow: View {
     let item: TimelineItem
     let model: AppModel
 
     var body: some View {
-        if case .approval(let approval) = item.content, approval.isPending {
+        if case .approval(let approval) = item.content, approval.isPending, !RequestBlock.asksToStart(approval) {
             // One element, named by its words.
             WaitingLine().accessibilityIdentifier("session.row.\(item.id)")
         } else {
