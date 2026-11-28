@@ -836,14 +836,15 @@ async fn notice(daemon: &Daemon, uid: &str, kind: &str, mut payload: serde_json:
     }
 }
 
-/// The branch a started session gets: `<branch>-<its title's slug>`, the slug only letters, digits, dots,
-/// underscores and dashes, cut so the name fits [`BRANCH_BYTES`]; `-2`, `-3`… while `taken` has it.
+/// The branch a started session gets: `<branch>-<its title's slug>`, the slug only letters, digits, underscores
+/// and dashes (a dot could make `..` or a `.lock` end, which git refuses), cut so the name fits [`BRANCH_BYTES`];
+/// `-2`, `-3`… while `taken` has it.
 fn free_branch(branch: &str, title: &str, taken: &[String]) -> String {
     let mut slug: String = title
         .to_lowercase()
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || "._".contains(c) {
+            if c.is_ascii_alphanumeric() || c == '_' {
                 c
             } else {
                 '-'
@@ -860,7 +861,7 @@ fn free_branch(branch: &str, title: &str, taken: &[String]) -> String {
     }
     let room = BRANCH_BYTES.saturating_sub(branch.len() + 1 + 3).max(1);
     slug.truncate(room);
-    let base = format!("{branch}-{}", slug.trim_end_matches(['-', '.']));
+    let base = format!("{branch}-{}", slug.trim_end_matches('-'));
     let mut name = base.clone();
     let mut n = 2;
     while taken.contains(&name) {
