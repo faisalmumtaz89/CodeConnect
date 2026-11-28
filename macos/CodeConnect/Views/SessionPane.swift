@@ -185,6 +185,7 @@ private struct Band: View {
                 }
                 .buttonStyle(.plain)
                 .layoutPriority(-1)
+                .help(StartAskWords.startedByHeader(starter))
                 .accessibilityLabel(StartAskWords.startedByHeader(starter))
                 .accessibilityIdentifier("session.startedBy")
             }
