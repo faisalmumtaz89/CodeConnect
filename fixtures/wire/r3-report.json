@@ -27,7 +27,7 @@
       "from_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3B1",
       "notification_type": "report",
       "outcome": "finished",
-      "text": "“Devices pane” · finished · 1 commit on cc/settings-devices; uncommitted changes stay in its worktree\n\nDone: the devices pane.",
+      "text": "Done: the devices pane.",
       "uncommitted": true
     },
     "seq": 1,

@@ -583,7 +583,7 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     if uncommitted {
         header.push_str("; uncommitted changes stay in its worktree");
     }
-    let text = report_text(&header, &last_reply(daemon, uid, end).await);
+    let (text, words) = report_text(&header, &last_reply(daemon, uid, end).await);
     let to = format!("{}@this.computer", started.main_uid);
     let status = daemon.send_agent_message(uid, &to, &text, None).await;
     if matches!(status.state, protocol::ipc::MailState::Refused) {
@@ -613,7 +613,9 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
             "commits": commits,
             "branch": started.branch,
             "uncommitted": uncommitted,
-            "text": text,
+            // Read with `get`: a header past the whole's bound (a title of thousands of characters) puts `words` past
+            // its end or inside its cut line, never a reason to fail the report.
+            "text": text.get(words..).unwrap_or_default(),
         }),
     )
     .await;
@@ -745,8 +747,9 @@ fn limit_name(which: protocol::event::LimitKind) -> &'static str {
 }
 
 /// The report's text: `header`, then `reply`, the whole no longer than [`REPORT_BYTES`] (the reply cut at a character
-/// boundary, saying so), and no control character but newlines and tabs, as mail takes it.
-fn report_text(header: &str, reply: &str) -> String {
+/// boundary, saying so), and no control character but newlines and tabs, as mail takes it; and where its words, the
+/// reply and any cut line, start in it.
+fn report_text(header: &str, reply: &str) -> (String, usize) {
     let clean = |text: &str| -> String {
         text.chars()
             .map(|c| {
@@ -758,16 +761,18 @@ fn report_text(header: &str, reply: &str) -> String {
             })
             .collect()
     };
-    let whole = format!("{}\n\n{}", clean(header), clean(reply));
+    let header = clean(header);
+    let words = header.len() + 2;
+    let whole = format!("{header}\n\n{}", clean(reply));
     if whole.len() <= REPORT_BYTES {
-        return whole;
+        return (whole, words);
     }
     const CUT: &str = "\n\n(cut at 8 KB)";
     let mut end = REPORT_BYTES - CUT.len();
     while !whole.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}{CUT}", &whole[..end])
+    (format!("{}{CUT}", &whole[..end]), words)
 }
 
 /// The last reply of the run `uid`'s latest turn: its newest agent message with words (a Codex plan included) since the
@@ -903,14 +908,36 @@ mod tests {
     #[test]
     fn a_report_fits_the_mail_it_rides() {
         let short = report_text("“A” · finished · 0 commits on b", "ok\r\u{7}done");
-        assert_eq!(short, "“A” · finished · 0 commits on b\n\nok  done");
+        assert_eq!(
+            short,
+            (
+                "“A” · finished · 0 commits on b\n\nok  done".to_string(),
+                39
+            )
+        );
         let long = report_text("head", &"é".repeat(9000));
         assert!(
-            long.len() <= protocol::ipc::MAIL_TEXT_BYTES,
+            long.0.len() <= protocol::ipc::MAIL_TEXT_BYTES,
             "{}",
-            long.len()
+            long.0.len()
         );
-        assert!(long.ends_with("\n\n(cut at 8 KB)"));
+        assert!(long.0.ends_with("\n\n(cut at 8 KB)"));
+        // The words are what follows the header and its blank line, whichever way the cut falls, and a header
+        // control character cleaned to one space moves where they start.
+        for (header, reply) in [
+            ("“A” · finished · 0 commits on b", "ok".to_string()),
+            ("head", "é".repeat(9000)),
+            ("head", format!("x{}", "é".repeat(9000))),
+            ("“A\u{85}” · finished", "😀".repeat(3000)),
+        ] {
+            let (text, words) = report_text(header, &reply);
+            let header: String = header
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            assert_eq!(text, format!("{header}\n\n{}", &text[words..]));
+            assert!(reply.starts_with(text[words..].trim_end_matches("\n\n(cut at 8 KB)")));
+        }
     }
 
     #[test]

@@ -1816,8 +1816,9 @@ shared `/tmp` is not yours to change.
   sends that session a message from it, "“<title>” · <how it ended> · <n> commits on <branch>"
   (with "; uncommitted changes stay in its worktree" when there are any), then its last reply,
   the whole at most 8 KB (cut, saying so), and files a `report` notice there `{from_uid,
-  outcome, at, commits, branch, uncommitted, text}`, `text` being the message's words, for the apps
-  to show; the message wakes it as any message does. How it
+  outcome, at, commits, branch, uncommitted, text}`, `text` being the message's words after its
+  header, for the apps to show (an ended session gets the notice alone); the message wakes it as
+  any message does. How it
   ended is `finished`, `you stopped it`, `failed`, `at its <5-hour, weekly…> limit`, or `you
   ended it`, a limit's with ", resets <h:mm AM/PM>" when its account's window says when. The reply is
   the turn's newest agent message with words. Turns report until one finishes; after that only the person's End does, and a turn

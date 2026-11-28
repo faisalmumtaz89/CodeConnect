@@ -149,8 +149,9 @@ pub mod notice {
     /// brief, as the person approved it.
     pub const STARTED_BY: &str = "started_by";
     /// A run this one started reported (`{from_uid, outcome, at, commits, branch, uncommitted, text}`, minor 73): how its
-    /// turn or it ended, its commits on its branch, whether it left changes uncommitted, and `text`, the report's words
-    /// exactly as its mail carries them, for the apps to show. Its reply came as mail.
+    /// turn or it ended, its commits on its branch, whether it left changes uncommitted, and `text`, its words (its reply,
+    /// and "(cut at 8 KB)" when cut) exactly as the report's mail carries them after its header, for the apps to show.
+    /// The mail went to this run too, unless it had ended.
     pub const REPORT: &str = "report";
 }
 
