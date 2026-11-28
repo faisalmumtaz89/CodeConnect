@@ -251,7 +251,7 @@ final class StartAskTests: XCTestCase {
     }
 
     /// The Effort a row's menu offers is its model's, the one in force checked; a model that doesn't list the row's
-    /// effort shows none of it, and the row keeps it, which ccd ignores for that model (V7).
+    /// effort lets it go, as ccd would send it to the agent (V7).
     func testARowsEffortIsItsModels() throws {
         let main = try session()
         let raised = try ask("card_with_commit_trail").rows[0]
@@ -261,9 +261,40 @@ final class StartAskTests: XCTestCase {
         var row = raised
         row.effort = "high"
         let haiku = StartAsk.choose(choice(.claude, "haiku", "Haiku"), row: row, raised: raised, session: main)
-        XCTAssertEqual(haiku.effort, "high")
+        XCTAssertNil(haiku.effort)
         XCTAssertNil(try XCTUnwrap(StartAsk.efforts(haiku, session: main)).inForce)
+        let sonnet = StartAsk.choose(choice(.claude, "sonnet", "Sonnet"), row: row, raised: raised, session: main)
+        XCTAssertEqual(sonnet.effort, "high")
         XCTAssertEqual(StartAsk.chips(haiku, session: main).effort, "Default")
+    }
+
+    /// Codex's Default names no model: on a row the ask raised with this session's model, it is checked and named
+    /// Default, never this session's model, which Codex's default may not be, and offers no Effort.
+    func testADefaultThatNamesNoModelIsNotThisSessions() throws {
+        let json = """
+            {"session_uid":"cx","session_id":"cx","cwd":"/w","lifecycle":"running","link":"attached","last_seq":3,\
+            "created_at":"2026-11-28T12:00:00.000Z","updated_at":"2026-11-28T12:00:00.000Z","agent":"codex",\
+            "model":{"seq":3,"value":"gpt-6-astra"},"permission_mode":{"seq":3,"value":"auto"},\
+            "menus":{"selected_model":"gpt-6-astra","models":[\
+            {"value":"gpt-6.1-sol","label":"GPT-6.1-Sol","efforts":["low","high"],"default_effort":"low"},\
+            {"value":"gpt-6-astra","label":"GPT-6-Astra","efforts":["low","high"]}],\
+            "modes":[{"value":"auto","label":"Default"},{"value":"full-access","label":"Full Access","confirm":true}]}}
+            """
+        let main = try JSONDecoder().decode(SessionSummary.self, from: Data(json.utf8))
+        var raised = try ask("card_with_commit_trail").rows[0]
+        raised.agent = .codex
+        raised.model = "gpt-6-astra"
+        let none = choice(.codex, nil, "Default"), astra = choice(.codex, "gpt-6-astra", "GPT-6-Astra")
+        let row = StartAsk.choose(none, row: raised, raised: raised, session: main)
+        XCTAssertNil(row.model)
+        XCTAssertTrue(StartAsk.chosen(none, row: row, raised: raised, session: main))
+        XCTAssertFalse(StartAsk.chosen(astra, row: row, raised: raised, session: main))
+        let chips = StartAsk.chips(row, session: main, offered: [none, astra], raised: raised)
+        XCTAssertEqual(chips.model, "Default")
+        XCTAssertTrue(chips.modelChanged)
+        XCTAssertNil(StartAsk.efforts(row, raised: raised, session: main))
+        let back = StartAsk.choose(astra, row: row, raised: raised, session: main)
+        XCTAssertFalse(StartAsk.chips(back, session: main, offered: [none, astra], raised: raised).modelChanged)
     }
 }
 
