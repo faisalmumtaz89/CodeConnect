@@ -1875,8 +1875,16 @@ pub(crate) fn entry_model_id(models: &[serde_json::Value], value: &str) -> Optio
 /// they name a live run's model by: the name ([`model_name`]) of the entry whose value `id` is,
 /// else of the entry, the default one aside, whose `resolvedModel` it is; the default entry's
 /// own is "Default", as the apps show it. None when no entry names it.
+#[cfg(test)]
 pub(crate) fn entry_label(models: &[serde_json::Value], id: &str) -> Option<String> {
     let models = menus(models).models;
+    entry_label_from_menu(&models, id)
+}
+
+/// The name the apps give the model `id` over a menu already built by
+/// [`menus`], so a fleet listing does not rebuild the menu list once per ended
+/// run.
+pub(crate) fn entry_label_from_menu(models: &[MenuModel], id: &str) -> Option<String> {
     let entry = models.iter().find(|model| model.value == id).or_else(|| {
         models
             .iter()
@@ -13547,7 +13555,16 @@ mod tests {
         stop(&played.dir);
         gone(pid).await;
         let start = played.start_uuid();
-        let Played { uid, dir, .. } = played;
+        let Played {
+            uid,
+            dir,
+            lines,
+            write,
+            ..
+        } = played;
+        // Drop the stand-in host's socket halves before waiting for `"detached"`,
+        // since `..` leaves unmoved fields alive until this function returns.
+        drop((lines, write));
         for _ in 0..200 {
             if serde_json::to_value(summary(&rig.daemon, &uid).await).unwrap()["link"] == "detached"
             {

@@ -650,17 +650,18 @@ where
 
                 // Checked before *every* message, not only the mutating ones:
                 // a revoked device must not be able to keep reading the event
-                // log either. One indexed lookup against a table with a handful
-                // of rows, on a connection that is already doing JSON.
-                if revoked(&daemon, device_id.as_deref()).await {
-                    crate::log_warn!(
-                        "ws: closing a connection for revoked device {:?}",
-                        device_id.as_deref().unwrap_or("?")
-                    );
-                    send(&mut sink, &ServerMessage::Error {
-                        code: "revoked".into(),
-                        message: "this device has been revoked".into(),
-                    }).await?;
+                // log either. `Sessions`, `Subscribe` and `History` fold the
+                // same live `devices` check into their single SQLite read
+                // snapshot inside `handle_message`, so they pay one blocking
+                // hop instead of two without weakening fail-closed revocation.
+                let folds_revocation = matches!(
+                    parsed,
+                    ClientMessage::Sessions
+                        | ClientMessage::Subscribe { .. }
+                        | ClientMessage::History { .. }
+                );
+                if !folds_revocation && revoked(&daemon, device_id.as_deref()).await {
+                    close_revoked(&mut sink, device_id.as_deref()).await?;
                     return Ok(());
                 }
 
@@ -847,18 +848,23 @@ where
                     continue;
                 }
 
-                handle_message(
-                    &daemon,
-                    &mut sink,
-                    &mut watermarks,
-                    &mut backlog,
-                    &mut history,
-                    device_id.as_deref(),
-                    answered_on,
-                    connection.id,
-                    parsed,
-                )
-                .await?;
+                if matches!(
+                    handle_message(
+                        &daemon,
+                        &mut sink,
+                        &mut watermarks,
+                        &mut backlog,
+                        &mut history,
+                        device_id.as_deref(),
+                        answered_on,
+                        connection.id,
+                        parsed,
+                    )
+                    .await?,
+                    MessageFlow::CloseRevoked
+                ) {
+                    return Ok(());
+                }
             }
 
             // One step of a backlog replay, when one is in progress: the next
@@ -1161,6 +1167,13 @@ fn live_delivery(seq: u64, watermark: u64) -> Live {
     }
 }
 
+/// Whether the connection loop continues after `handle_message` or closes
+/// because the device was revoked.
+enum MessageFlow {
+    Continue,
+    CloseRevoked,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_message<S>(
     daemon: &Arc<Daemon>,
@@ -1182,7 +1195,7 @@ async fn handle_message<S>(
     // Whose uploads (`crate::uploads`) a message here may attach.
     connection: u64,
     message: ClientMessage,
-) -> Result<()>
+) -> Result<MessageFlow>
 where
     S: SinkExt<Message> + Unpin,
     <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
@@ -1265,7 +1278,7 @@ where
                     },
                 )
                 .await?;
-                return Ok(());
+                return Ok(MessageFlow::Continue);
             };
             // **The mode decides what a registration must carry**, and a
             // registration that cannot be acted on is refused rather than
@@ -1285,7 +1298,7 @@ where
                             },
                         )
                         .await?;
-                        return Ok(());
+                        return Ok(MessageFlow::Continue);
                     }
                 };
             let registered = daemon
@@ -1312,8 +1325,14 @@ where
         // database error into an empty fleet — a phone showing "no sessions"
         // when the truth is "we could not look" is the daemon claiming
         // something it does not know.
-        ClientMessage::Sessions => match daemon.sessions().await {
-            Ok(sessions) => send(sink, &ServerMessage::Sessions { sessions }).await?,
+        ClientMessage::Sessions => match daemon.sessions_for_device(device_id).await {
+            Ok(crate::store::Authorized::Allowed(sessions)) => {
+                send(sink, &ServerMessage::Sessions { sessions }).await?
+            }
+            Ok(crate::store::Authorized::Revoked) => {
+                close_revoked(sink, device_id).await?;
+                return Ok(MessageFlow::CloseRevoked);
+            }
             Err(err) => {
                 crate::log_error!("could not list sessions: {err:#}");
                 send(
@@ -1332,10 +1351,24 @@ where
         ClientMessage::Subscribe {
             session_id,
             after_seq,
-        } => match daemon.resolve(&session_id).await {
-            Ok(row) => {
+        } => match daemon.resolve_for_device(device_id, &session_id).await {
+            Ok(crate::store::Authorized::Allowed(Some(row))) => {
                 watermarks.insert(row.session_uid.clone(), after_seq);
                 backlog.begin(row.session_uid);
+            }
+            Ok(crate::store::Authorized::Allowed(None)) => {
+                send(
+                    sink,
+                    &ServerMessage::Error {
+                        code: "unknown_session".into(),
+                        message: format!("unknown session {session_id}"),
+                    },
+                )
+                .await?;
+            }
+            Ok(crate::store::Authorized::Revoked) => {
+                close_revoked(sink, device_id).await?;
+                return Ok(MessageFlow::CloseRevoked);
             }
             Err(err) => {
                 send(
@@ -1354,11 +1387,17 @@ where
             limit,
             request_id,
         } => {
-            let session_uid = daemon
-                .resolve(&session_id)
-                .await
-                .map(|row| row.session_uid)
-                .map_err(|err| format!("{err}"));
+            let session_uid = match daemon.resolve_for_device(device_id, &session_id).await {
+                Ok(crate::store::Authorized::Allowed(Some(row))) => Ok(row.session_uid),
+                Ok(crate::store::Authorized::Allowed(None)) => {
+                    Err(format!("unknown session {session_id}"))
+                }
+                Ok(crate::store::Authorized::Revoked) => {
+                    close_revoked(sink, device_id).await?;
+                    return Ok(MessageFlow::CloseRevoked);
+                }
+                Err(err) => Err(format!("{err}")),
+            };
             history.ask(HistoryRequest::new(
                 session_id,
                 session_uid,
@@ -1672,7 +1711,7 @@ where
             .await?;
         }
     }
-    Ok(())
+    Ok(MessageFlow::Continue)
 }
 
 /// One `put_file` chunk, from a paired device only, as every frame that changes this computer's
@@ -1926,6 +1965,25 @@ async fn revoked(daemon: &Arc<Daemon>, device_id: Option<&str>) -> bool {
             true
         }
     }
+}
+
+async fn close_revoked<S>(sink: &mut S, device_id: Option<&str>) -> Result<()>
+where
+    S: SinkExt<Message> + Unpin,
+    <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
+{
+    crate::log_warn!(
+        "ws: closing a connection for revoked device {:?}",
+        device_id.unwrap_or("?")
+    );
+    send(
+        sink,
+        &ServerMessage::Error {
+            code: "revoked".into(),
+            message: "this device has been revoked".into(),
+        },
+    )
+    .await
 }
 
 /// How a connection authenticated, for the log. Never includes a credential.
@@ -2210,22 +2268,23 @@ impl History {
             // run removed elsewhere — by another connection, or at the Mac — ends
             // its page with the reason, rather than as an empty or short page that
             // reads as the head of the log.
-            request.error = match daemon.db.get_session(request.session_uid.clone()).await {
-                Ok(Some(_)) => None,
-                Ok(None) => Some(SESSION_REMOVED.into()),
-                Err(err) => Some(format!("could not read the session: {err}")),
-            };
-            if request.error.is_none() && request.page.is_none() {
+            if request.page.is_none() {
                 match daemon
                     .db
-                    .events_before(
+                    .history_page(
                         request.session_uid.clone(),
                         request.before_seq,
                         request.limit,
                     )
                     .await
                 {
-                    Ok(page) => request.page = Some(page.into()),
+                    Ok(crate::store::HistoryPage::Events(page)) => {
+                        request.page = Some(page.into());
+                        return Ok(());
+                    }
+                    Ok(crate::store::HistoryPage::Removed) => {
+                        request.error = Some(SESSION_REMOVED.into());
+                    }
                     Err(err) => {
                         crate::log_error!(
                             "could not read a history page of {}: {err:#}",
@@ -2234,7 +2293,12 @@ impl History {
                         request.error = Some(format!("could not read the log: {err}"));
                     }
                 }
-                return Ok(());
+            } else {
+                request.error = match daemon.db.get_session(request.session_uid.clone()).await {
+                    Ok(Some(_)) => None,
+                    Ok(None) => Some(SESSION_REMOVED.into()),
+                    Err(err) => Some(format!("could not read the session: {err}")),
+                };
             }
         }
         let Some(request) = self.requests.pop_front() else {
@@ -8364,5 +8428,60 @@ mod tests {
             1,
             "Default keeps the account: {default}"
         );
+    }
+
+    #[tokio::test]
+    async fn folded_revocation_closes_sessions_subscribe_and_history_immediately() {
+        let (daemon, device) = daemon_with_a_device();
+        let uid = seed_backlog(&daemon, 3);
+        daemon
+            .store
+            .revoke_device(&device, &protocol::time::now_rfc3339())
+            .unwrap();
+
+        let requests = vec![
+            ClientMessage::Sessions,
+            ClientMessage::Subscribe {
+                session_id: uid.clone(),
+                after_seq: 0,
+            },
+            ClientMessage::History {
+                session_id: uid.clone(),
+                before_seq: 4,
+                limit: 10,
+                request_id: "h-rev".into(),
+            },
+        ];
+
+        for msg in requests {
+            let mut sink = CollectSink::default();
+            let mut watermarks = HashMap::new();
+            let mut backlog = Backlog::default();
+            let mut history = History::default();
+            let flow = handle_message(
+                &daemon,
+                &mut sink,
+                &mut watermarks,
+                &mut backlog,
+                &mut history,
+                Some(&device),
+                AnsweredOn::Iphone,
+                1,
+                msg,
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(flow, MessageFlow::CloseRevoked),
+                "revoked device must close connection"
+            );
+            assert_eq!(sink.0.len(), 1);
+            let frame = serde_json::to_value(&sink.0[0]).unwrap();
+            assert_eq!(frame["type"], "error");
+            assert_eq!(frame["code"], "revoked");
+            assert!(watermarks.is_empty());
+            assert!(!backlog.in_progress());
+            assert!(!history.in_progress());
+        }
     }
 }

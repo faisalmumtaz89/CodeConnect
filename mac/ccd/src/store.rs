@@ -129,11 +129,13 @@ use rusqlite::{params, Connection, OptionalExtension};
 const SCHEMA_VERSION: i64 = 7;
 
 pub struct Store {
+    /// Read-only connections, taken by whichever is free. Declared before
+    /// `writer` so every reader closes before the writer drops and can
+    /// checkpoint the WAL cleanly.
+    readers: Vec<Mutex<Connection>>,
     /// The only connection that writes. One, so `BEGIN IMMEDIATE` never has to
     /// wait out another in-process writer.
     writer: Mutex<Connection>,
-    /// Read-only connections, taken by whichever is free.
-    readers: Vec<Mutex<Connection>>,
     /// Round-robin start point, so `read()` does not always probe reader 0 and
     /// serialise everything behind it under light load.
     next_reader: std::sync::atomic::AtomicUsize,
@@ -525,6 +527,60 @@ pub enum DeleteOutcome {
     NotFound,
 }
 
+/// Outcome of a read that checks device authorization in the same WAL snapshot
+/// as the data it serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Authorized<T> {
+    Allowed(T),
+    Revoked,
+}
+
+/// One history page read alongside the session-existence check in a single
+/// read snapshot ([`Store::history_page`]).
+#[derive(Debug, Clone)]
+pub enum HistoryPage {
+    Removed,
+    Events(Vec<Event>),
+}
+
+/// One row of the fleet listing's bulk database snapshot
+/// ([`Store::listing_snapshot`]).
+#[derive(Debug, Clone)]
+pub struct ListingRow {
+    pub session: SessionRow,
+    pub last_seq: u64,
+    pub title: Option<String>,
+    pub archived: bool,
+    pub repo: Option<(String, protocol::event::RepoFact)>,
+    pub relaunchable: bool,
+    /// `None` when the run has no `run_hosts` row; `Some(None)` for Default;
+    /// `Some(Some((id, label)))` for a recorded account (`label: None` when
+    /// removed since).
+    pub account: Option<RecordedAccount>,
+    pub limit: Option<protocol::event::RunLimit>,
+    /// Combined `[models, modes]` JSON text extracted in one SQLite pass from
+    /// `run_hosts.initialize` (`None` when `initialize IS NULL`, empty string
+    /// sentinel when `initialize` is malformed JSON).
+    pub init_models_modes_json: Option<std::sync::Arc<str>>,
+}
+
+/// Full database snapshot for one fleet listing pass.
+#[derive(Debug, Clone)]
+pub struct ListingSnapshot {
+    pub rows: Vec<ListingRow>,
+    /// Every `run_hosts` row with `switching IS NOT NULL` (including any row
+    /// whose session row is absent), matching [`Store::switching_runs`].
+    pub switching: std::collections::HashMap<String, i64>,
+}
+
+/// One lookup tuple `(session_uid, request_id, source, source_event_id)` for
+/// [`Store::filed_events`].
+pub type FiledEventQuery = (String, String, Source, String);
+
+/// Batched `(session_uid, request_id) -> (seq, turn_id)` results from
+/// [`Store::filed_events`].
+pub type FiledEvents = std::collections::HashMap<(String, String), (u64, Option<String>)>;
+
 /// A run ccd started, of either agent, as its start request finds it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostedRun {
@@ -667,25 +723,24 @@ fn live_codex_run_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<LiveCodexRun
 /// `reason` does.
 fn relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<LiveCodexRun>> {
     let (table, _) = session_tables_for(&AgentKind::Codex);
-    Ok(conn
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT h.session_uid, s.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
+                h.boot_sec, h.boot_usec, s.cwd, s.codex_thread_id, h.start
+           FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
+          WHERE h.session_uid = ?1 AND s.lifecycle = ?2
+            AND (h.host_pid IS NOT NULL OR h.switching IS NOT NULL)
+            AND s.codex_thread_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
+            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
+                                        WHERE session_uid = ?1 AND kind = 'session_end'
+                                        ORDER BY seq DESC LIMIT 1)
+                         WHERE reason = ?3 OR reason GLOB ?4)"
+    ))?;
+    Ok(stmt
         .query_row(
-            &format!(
-                "SELECT h.session_uid, s.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
-                        h.boot_sec, h.boot_usec, s.cwd, s.codex_thread_id, h.start
-                   FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
-                  WHERE h.session_uid = ?1 AND s.lifecycle = ?2
-                    AND (h.host_pid IS NOT NULL OR h.switching IS NOT NULL)
-                    AND s.codex_thread_id IS NOT NULL
-                    AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
-                    AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
-                                                WHERE session_uid = ?1 AND kind = ?3
-                                                ORDER BY seq DESC LIMIT 1)
-                                 WHERE reason = ?4 OR reason GLOB ?5)"
-            ),
             params![
                 session_uid,
                 lifecycle_str(Lifecycle::Exited),
-                EventKind::SessionEnd.as_str(),
                 crate::claude_host::PROCESS_ENDED,
                 format!("{}*", crate::switch::SWITCHED)
             ],
@@ -714,23 +769,22 @@ pub struct ClaudeRelaunch {
 /// that failed is not one.
 fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<ClaudeRelaunch>> {
     let (table, _) = session_tables_for(&AgentKind::Claude);
-    Ok(conn
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT h.start, s.claude_session_id, s.cwd
+           FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
+          WHERE h.session_uid = ?1 AND s.lifecycle = ?2 AND h.start IS NOT NULL
+            AND s.claude_session_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
+            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
+                                        WHERE session_uid = ?1 AND kind = 'session_end'
+                                        ORDER BY seq DESC LIMIT 1)
+                         WHERE reason = ?3 OR reason GLOB ?4)"
+    ))?;
+    Ok(stmt
         .query_row(
-            &format!(
-                "SELECT h.start, s.claude_session_id, s.cwd
-                   FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
-                  WHERE h.session_uid = ?1 AND s.lifecycle = ?2 AND h.start IS NOT NULL
-                    AND s.claude_session_id IS NOT NULL
-                    AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
-                    AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
-                                                WHERE session_uid = ?1 AND kind = ?3
-                                                ORDER BY seq DESC LIMIT 1)
-                                 WHERE reason = ?4 OR reason GLOB ?5)"
-            ),
             params![
                 session_uid,
                 lifecycle_str(Lifecycle::Exited),
-                EventKind::SessionEnd.as_str(),
                 crate::claude_host::PROCESS_ENDED,
                 format!("{}*", crate::switch::SWITCHED)
             ],
@@ -1383,26 +1437,26 @@ impl Store {
         // the whole set owner-only rather than only the file we can name.
         protocol::fsperm::touch_private(path)
             .with_context(|| format!("securing {} as 0600", path.display()))?;
-        let writer = open_connection(path)?;
+        let mut writer = open_writer(path)?;
+        Self::migrate(&mut writer)?;
         // A sidecar left behind by a daemon that predates the boundary keeps
         // whatever mode the umask gave it, and it holds committed pages that
         // have not been checkpointed yet — the newest facts in the log.
         harden_sidecars(path);
-        // Opened *after* the writer, so the WAL exists and every reader attaches
-        // to it rather than to a rollback journal.
+        // Opened *after* the writer and its migration, so the WAL exists, the
+        // schema is current, and every read-only reader attaches to WAL mode
+        // rather than to a rollback journal.
         let mut readers = Vec::with_capacity(READERS);
         for _ in 0..READERS {
-            readers.push(Mutex::new(open_connection(path)?));
+            readers.push(Mutex::new(open_reader(path)?));
         }
-        let store = Store {
-            writer: Mutex::new(writer),
+        Ok(Store {
             readers,
+            writer: Mutex::new(writer),
             next_reader: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             temp: None,
-        };
-        store.migrate()?;
-        Ok(store)
+        })
     }
 
     /// A store on a fresh test database named after `prefix` (see
@@ -1420,136 +1474,6 @@ impl Store {
     #[cfg(test)]
     pub fn temp_db(&self) -> TempDb {
         self.temp.clone().expect("a store from Store::open_temp")
-    }
-
-    fn migrate(&self) -> Result<()> {
-        let mut conn = self.write();
-        // Read *before* anything below writes it: this is the version the
-        // database was last left at, and the only thing that can tell a
-        // one-shot repair from a restart. `0` on a database this build has never
-        // opened — a fresh file, or one from before `user_version` was used —
-        // and every one-shot gate below reads that as "everything is new here".
-        let from_version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        // Before the transaction below, so that `create_schema` recreates in this same
-        // open the `all_sessions` view it drops; and fatal, because a session table that
-        // keeps one of its retired columns refuses every run this build begins. See
-        // [`drop_retired_columns`].
-        drop_retired_columns(&mut conn)?;
-        // **One `BEGIN IMMEDIATE` over the whole migration.** Every statement below is
-        // transactional in SQLite — `CREATE TABLE`, `CREATE INDEX`, `CREATE VIEW` and
-        // `ALTER TABLE … ADD COLUMN` all roll back cleanly, measured rather than
-        // assumed. `create_schema` is one `execute_batch` of pure DDL with no
-        // transaction control of its own, so it nests here without a second `BEGIN`.
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        // Asked before anything widens `devices`: a table that already exists
-        // without `tailnet_node` holds pairings made before devices were recorded.
-        // Asked of the schema, not of `user_version`, which a rollback rewrites.
-        let pairings_predate_nodes =
-            table_exists(&tx, "devices")? && !column_exists(&tx, "devices", "tailnet_node")?;
-        // Asked before the schema makes it: a store without `run_titles` has its runs' titles filled from history once.
-        let titles_kept = table_exists(&tx, "run_titles")?;
-        create_schema(&tx)?;
-        if !titles_kept {
-            fill_run_titles(&tx)?;
-        }
-        // **Every run without an engine host record goes, with everything filed under
-        // it**: the runs the tmux-era engine made, which nothing in this build can host,
-        // end or answer. Every start, so a crash between the drops above and this commit
-        // is finished by the next open. The children first, then the identity rows.
-        let mut removed = 0usize;
-        for table in SESSION_SCOPED_TABLES.iter().chain(SESSION_TABLES) {
-            // A compile-time list in this file; nothing a caller supplies reaches the
-            // statement text.
-            let gone = tx.execute(
-                &format!(
-                    "DELETE FROM {table}
-                      WHERE session_uid NOT IN (SELECT session_uid FROM run_hosts)"
-                ),
-                [],
-            )?;
-            if SESSION_TABLES.contains(table) {
-                removed += gone;
-            }
-        }
-        if removed > 0 {
-            crate::log_info!(
-                "schema: removed {removed} run(s) the tmux-era engine made, with their history"
-            );
-        }
-        // Additive, and applied after `create_schema` for the reason the note
-        // above gives in reverse: `CREATE TABLE IF NOT EXISTS` will not widen a
-        // table that already exists, so a database written before push existed
-        // keeps its old `devices` shape and every push statement fails on a
-        // missing column.
-        if needs_column_additions(&tx)? {
-            add_missing_columns(&tx)?;
-        }
-        // Every row, revoked or not: a device paired before this release and
-        // revoked after it, before it ever connected through Tailscale, has no
-        // node either, and must keep out what it was just as a revocation from
-        // before the upgrade does.
-        if pairings_predate_nodes {
-            let marked = tx.execute("UPDATE devices SET paired_before_nodes = 1", [])?;
-            crate::log_info!(
-                "schema: marked {marked} device(s) as paired before Tailscale sign-in"
-            );
-        }
-        // The predicate asks whether a card's uid is a Codex run, and the only
-        // witness of that is a `codex_sessions` row.
-        //
-        // Not gated on `from_version`: a rollback resets the number, and the rows
-        // are the only honest question.
-        if needs_codex_card_move(&tx)? {
-            let moved = move_codex_pending_approvals(&tx)?;
-            crate::log_info!(
-                "schema: took {moved} approval card(s) out of the shared pending_approvals \
-                 table, where a rolled-back v0.6 daemon enumerates and deletes them without \
-                 going through a sessions row"
-            );
-        }
-        // Every start, not once: a run filed by a build without the projects
-        // table, before an upgrade or after a rollback, is folded in here. It
-        // follows `add_missing_columns` because it reads `agent`.
-        tx.execute(
-            &format!(
-                "{RECORD_PROJECTS} SELECT cwd, created_at, agent FROM all_sessions
-                  WHERE true {RECORD_PROJECTS_NEWEST}"
-            ),
-            [],
-        )?;
-        // The one-shot for `7`: see [`SCHEMA_VERSION`].
-        if from_version < 7 {
-            let filed = file_unknown_tasks(&tx)?;
-            if filed > 0 {
-                crate::log_info!(
-                    "schema: {filed} running Claude run(s) keep their account until their process ends: what \
-                     they run in the background was not recorded before"
-                );
-            }
-        }
-        tx.commit()?;
-        // An earlier build's transcript cursors, name tombstones and run tombstones:
-        // nothing reads them, and a cursor names a run's transcript, so they do not
-        // outlive the code that kept them. Every start.
-        conn.execute_batch(
-            "DROP TABLE IF EXISTS tail_cursors; DROP TABLE IF EXISTS deleted_names; \
-             DROP TABLE IF EXISTS deleted_sessions;",
-        )?;
-        // The one-shot push-tuple repair — see [`SCHEMA_VERSION`] on why it is
-        // gated. Ordered after the column additions so the columns it names are
-        // present on a legacy database.
-        if from_version < 3 {
-            normalize_push_tuples(&conn)?;
-        }
-        // The one-shot for `6`: see [`SCHEMA_VERSION`].
-        if from_version < 6 {
-            conn.execute(
-                "UPDATE sessions SET transcript_path = NULL WHERE lifecycle = 'exited'",
-                [],
-            )?;
-        }
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        Ok(())
     }
 
     /// The writer. Every mutation goes through here and nowhere else.
@@ -1762,11 +1686,9 @@ impl Store {
 
     pub fn max_seq(&self, session_uid: &str) -> Result<u64> {
         let conn = self.read();
-        let seq: i64 = conn.query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_uid = ?1",
-            params![session_uid],
-            |row| row.get(0),
-        )?;
+        let mut stmt =
+            conn.prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_uid = ?1")?;
+        let seq: i64 = stmt.query_row(params![session_uid], |row| row.get(0))?;
         Ok(seq as u64)
     }
 
@@ -1799,6 +1721,7 @@ impl Store {
     }
 
     /// Each run's repository ([`Store::keep_run_repo`]), by its uid, with the folder it was read in.
+    #[cfg(test)]
     pub fn run_repos(
         &self,
     ) -> Result<std::collections::HashMap<String, (String, protocol::event::RepoFact)>> {
@@ -1880,15 +1803,42 @@ impl Store {
         source_event_id: &str,
     ) -> Result<Option<(u64, Option<String>)>> {
         let conn = self.read();
-        let filed: Option<(i64, Option<String>)> = conn
+        let mut stmt = conn.prepare_cached(
+            "SELECT seq, turn_id FROM events
+              WHERE session_uid = ?1 AND source = ?2 AND source_event_id = ?3",
+        )?;
+        let filed: Option<(i64, Option<String>)> = stmt
             .query_row(
-                "SELECT seq, turn_id FROM events
-                  WHERE session_uid = ?1 AND source = ?2 AND source_event_id = ?3",
                 params![session_uid, source.as_str(), source_event_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
         Ok(filed.map(|(seq, turn_id)| (seq as u64, turn_id)))
+    }
+
+    /// Batched form of [`Store::filed_event`] for open approval cards during a
+    /// fleet listing: one reader checkout, one cached statement.
+    pub fn filed_events(&self, queries: &[FiledEventQuery]) -> Result<FiledEvents> {
+        let mut out = std::collections::HashMap::with_capacity(queries.len());
+        if queries.is_empty() {
+            return Ok(out);
+        }
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT seq, turn_id FROM events
+              WHERE session_uid = ?1 AND source = ?2 AND source_event_id = ?3",
+        )?;
+        for (uid, request_id, source, source_event_id) in queries {
+            let filed: Option<(i64, Option<String>)> = stmt
+                .query_row(params![uid, source.as_str(), source_event_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .optional()?;
+            if let Some((seq, turn_id)) = filed {
+                out.insert((uid.clone(), request_id.clone()), (seq as u64, turn_id));
+            }
+        }
+        Ok(out)
     }
 
     /// How many events this run actually has.
@@ -1898,11 +1848,8 @@ impl Store {
     /// found either a lost event or a burnt seq.
     pub fn count_events(&self, session_uid: &str) -> Result<u64> {
         let conn = self.read();
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM events WHERE session_uid = ?1",
-            params![session_uid],
-            |row| row.get(0),
-        )?;
+        let mut stmt = conn.prepare_cached("SELECT COUNT(*) FROM events WHERE session_uid = ?1")?;
+        let count: i64 = stmt.query_row(params![session_uid], |row| row.get(0))?;
         Ok(count as u64)
     }
 
@@ -1913,7 +1860,7 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<Event>> {
         let conn = self.read();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id
                FROM events
               WHERE session_uid = ?1 AND seq > ?2
@@ -1933,6 +1880,7 @@ impl Store {
 
     /// The newest `limit` events below `before_seq`, oldest first — one earlier
     /// page. Read backwards on the `(session_uid, seq)` primary key.
+    #[cfg(test)]
     pub fn events_before(
         &self,
         session_uid: &str,
@@ -1940,25 +1888,25 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<Event>> {
         let conn = self.read();
-        let mut stmt = conn.prepare(
-            "SELECT seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id
-               FROM events
-              WHERE session_uid = ?1 AND seq < ?2
-              ORDER BY seq DESC
-              LIMIT ?3",
-        )?;
-        // Clamped, because SQLite integers are signed and a mark past `i64::MAX`
-        // is still past the tail rather than below the head.
-        let before = i64::try_from(before_seq).unwrap_or(i64::MAX);
-        let rows = stmt.query_map(params![session_uid, before, limit as i64], |row| {
-            event_from_row(session_uid, row)
-        })?;
-        let mut events = Vec::new();
-        for row in rows {
-            events.push(row?);
+        events_before_in(&conn, session_uid, before_seq, limit)
+    }
+
+    /// Confirm `session_uid` still exists and read one earlier history page in
+    /// the same read snapshot, so the initial page load takes one reader
+    /// checkout rather than two.
+    pub fn history_page(
+        &self,
+        session_uid: &str,
+        before_seq: u64,
+        limit: u32,
+    ) -> Result<HistoryPage> {
+        let mut conn = self.read();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        if get_session_in(&tx, session_uid)?.is_none() {
+            return Ok(HistoryPage::Removed);
         }
-        events.reverse();
-        Ok(events)
+        let events = events_before_in(&tx, session_uid, before_seq, limit)?;
+        Ok(HistoryPage::Events(events))
     }
 
     /// A run's facts, rebuilt as the live path keeps them: every event that can decide one, oldest
@@ -1995,17 +1943,7 @@ impl Store {
 
     pub fn get_session(&self, session_uid: &str) -> Result<Option<SessionRow>> {
         let conn = self.read();
-        let row = conn
-            .query_row(
-                "SELECT session_uid, session_id, cwd,
-                        claude_session_id, transcript_path, lifecycle, created_at, updated_at,
-                        agent, codex_thread_id
-                   FROM all_sessions WHERE session_uid = ?1",
-                params![session_uid],
-                session_row_from,
-            )
-            .optional()?;
-        Ok(row)
+        get_session_in(&conn, session_uid)
     }
 
     /// Resolve whatever a caller named: a `session_uid` (exact) or a name.
@@ -2025,29 +1963,287 @@ impl Store {
     /// Ambiguity is resolved rather than reported on purpose: a name a later run
     /// carries again names the newest of them.
     pub fn find_session(&self, reference: &str) -> Result<Option<SessionRow>> {
-        if reference.is_empty() {
-            return Ok(None);
-        }
-        if protocol::uid::is_well_formed(reference) {
-            if let Some(row) = self.get_session(reference)? {
-                return Ok(Some(row));
+        let conn = self.read();
+        find_session_in(&conn, reference)
+    }
+
+    /// Resolve `reference` in a single read snapshot, folding the live
+    /// revocation check for `device_id` when present. Any failure while
+    /// checking `device_id` fails closed as [`Authorized::Revoked`].
+    pub fn resolve_session_for_device(
+        &self,
+        device_id: Option<&str>,
+        reference: &str,
+    ) -> Result<Authorized<Option<SessionRow>>> {
+        let mut conn = self.read();
+        let tx = match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred) {
+            Ok(tx) => tx,
+            Err(err) => {
+                if let Some(device_id) = device_id {
+                    crate::log_error!(
+                        "could not check revocation for {device_id} ({err:#}); closing the connection \
+                         rather than assuming it is still authorised"
+                    );
+                    return Ok(Authorized::Revoked);
+                }
+                return Err(err.into());
+            }
+        };
+        if let Some(device_id) = device_id {
+            match check_device_active_in(&tx, device_id) {
+                Ok(true) => {}
+                Ok(false) => return Ok(Authorized::Revoked),
+                Err(err) => {
+                    crate::log_error!(
+                        "could not check revocation for {device_id} ({err:#}); closing the connection \
+                         rather than assuming it is still authorised"
+                    );
+                    return Ok(Authorized::Revoked);
+                }
             }
         }
-        let conn = self.read();
-        let row = conn
-            .query_row(
-                "SELECT session_uid, session_id, cwd,
-                        claude_session_id, transcript_path, lifecycle, created_at, updated_at,
-                        agent, codex_thread_id
-                   FROM all_sessions
-                  WHERE session_id = ?1
-                  ORDER BY created_at DESC, session_uid DESC
-                  LIMIT 1",
-                params![reference],
-                session_row_from,
-            )
-            .optional()?;
-        Ok(row)
+        let row = find_session_in(&tx, reference)?;
+        Ok(Authorized::Allowed(row))
+    }
+
+    /// Read the entire database-backed state needed for one fleet listing in a
+    /// single `BEGIN DEFERRED` WAL snapshot, optionally folding the live
+    /// revocation check for `device_id`. Any failure while checking `device_id`
+    /// fails closed as [`Authorized::Revoked`].
+    pub fn listing_snapshot(&self, device_id: Option<&str>) -> Result<Authorized<ListingSnapshot>> {
+        struct HostMeta {
+            account: RecordedAccount,
+            switching: Option<i64>,
+            limit: Option<protocol::event::RunLimit>,
+            has_pid: bool,
+            has_start: bool,
+            init_models_modes_json: Option<std::sync::Arc<str>>,
+        }
+
+        let mut conn = self.read();
+        let tx = match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred) {
+            Ok(tx) => tx,
+            Err(err) => {
+                if let Some(device_id) = device_id {
+                    crate::log_error!(
+                        "could not check revocation for {device_id} ({err:#}); closing the connection \
+                         rather than assuming it is still authorised"
+                    );
+                    return Ok(Authorized::Revoked);
+                }
+                return Err(err.into());
+            }
+        };
+        if let Some(device_id) = device_id {
+            match check_device_active_in(&tx, device_id) {
+                Ok(true) => {}
+                Ok(false) => return Ok(Authorized::Revoked),
+                Err(err) => {
+                    crate::log_error!(
+                        "could not check revocation for {device_id} ({err:#}); closing the connection \
+                         rather than assuming it is still authorised"
+                    );
+                    return Ok(Authorized::Revoked);
+                }
+            }
+        }
+
+        let mut host_map: std::collections::HashMap<String, HostMeta> =
+            std::collections::HashMap::new();
+        let mut switching: std::collections::HashMap<String, i64> =
+            std::collections::HashMap::new();
+        {
+            // Multi-path `json_extract` always yields SQL TEXT (a 2-element JSON
+            // array `[models, modes]`), halving `h.initialize` reads from 4 to 2
+            // and preventing non-text JSON scalars (e.g. `{"modes": 42}`) on
+            // non-Antigravity or orphaned rows from failing SQL decoding.
+            // Malformed JSON maps to an empty-string sentinel so orphaned rows
+            // never fail the scan while active rows still report a parse error.
+            let mut host_stmt = tx.prepare_cached(
+                "SELECT h.session_uid,
+                        h.account_id,
+                        a.label,
+                        h.switching,
+                        h.limit_which,
+                        h.limit_at,
+                        (h.host_pid IS NOT NULL),
+                        (h.start IS NOT NULL),
+                        CASE
+                            WHEN h.initialize IS NULL THEN NULL
+                            WHEN json_valid(h.initialize)
+                                THEN json_extract(h.initialize, '$.models', '$.modes')
+                            ELSE ''
+                        END
+                   FROM run_hosts AS h
+                   LEFT JOIN accounts AS a ON a.id = h.account_id",
+            )?;
+            let mut host_rows = host_stmt.query([])?;
+            while let Some(row) = host_rows.next()? {
+                let uid: String = row.get(0)?;
+                let account_id: Option<String> = row.get(1)?;
+                let label: Option<String> = row.get(2)?;
+                let sw: Option<i64> = row.get(3)?;
+                let limit_which: Option<String> = row.get(4)?;
+                let limit_at: Option<String> = row.get(5)?;
+                let has_pid: bool = row.get(6)?;
+                let has_start: bool = row.get(7)?;
+                let init_models_modes_json: Option<std::sync::Arc<str>> =
+                    row.get::<_, Option<String>>(8)?.map(std::sync::Arc::from);
+                if let Some(state) = sw {
+                    switching.insert(uid.clone(), state);
+                }
+                let limit = match (limit_which, limit_at) {
+                    (Some(which), Some(at)) => {
+                        let which = serde_json::from_value(serde_json::Value::String(which))
+                            .unwrap_or(protocol::event::LimitKind::Unknown);
+                        Some(protocol::event::RunLimit { which, at })
+                    }
+                    (Some(_), None) => {
+                        return Err(rusqlite::Error::InvalidColumnType(
+                            5,
+                            "limit_at".to_string(),
+                            rusqlite::types::Type::Null,
+                        )
+                        .into());
+                    }
+                    (None, _) => None,
+                };
+                host_map.insert(
+                    uid,
+                    HostMeta {
+                        account: account_id.map(|id| (id, label)),
+                        switching: sw,
+                        limit,
+                        has_pid,
+                        has_start,
+                        init_models_modes_json,
+                    },
+                );
+            }
+        }
+
+        let mut rows = Vec::with_capacity(host_map.len());
+        {
+            let mut fleet_stmt = tx.prepare_cached(
+                "WITH fleet AS (
+                     SELECT 0 AS is_codex_table,
+                            session_uid, session_id, cwd, claude_session_id, transcript_path,
+                            lifecycle, created_at, updated_at, agent, codex_thread_id
+                       FROM sessions
+                     UNION ALL
+                     SELECT 1 AS is_codex_table,
+                            session_uid, session_id, cwd, claude_session_id, transcript_path,
+                            lifecycle, created_at, updated_at, agent, codex_thread_id
+                       FROM codex_sessions
+                 )
+                 SELECT s.session_uid,
+                        s.session_id,
+                        s.cwd,
+                        s.claude_session_id,
+                        s.transcript_path,
+                        s.lifecycle,
+                        s.created_at,
+                        s.updated_at,
+                        s.agent,
+                        s.codex_thread_id,
+                        s.is_codex_table,
+                        (SELECT COALESCE(MAX(e.seq), 0)
+                           FROM events AS e
+                          WHERE e.session_uid = s.session_uid),
+                        t.title,
+                        (ar.session_uid IS NOT NULL),
+                        r.cwd,
+                        r.name,
+                        r.remote,
+                        r.main_path,
+                        CASE
+                            WHEN s.lifecycle = 'exited'
+                             AND ar.session_uid IS NULL
+                             AND ((s.is_codex_table = 0 AND s.claude_session_id IS NOT NULL)
+                               OR (s.is_codex_table = 1 AND s.codex_thread_id IS NOT NULL))
+                            THEN (SELECT CASE
+                                             WHEN json_valid(e2.payload)
+                                              AND json_type(e2.payload, '$.reason') = 'text'
+                                             THEN json_extract(e2.payload, '$.reason')
+                                         END
+                                    FROM events AS e2
+                                   WHERE e2.session_uid = s.session_uid
+                                     AND e2.kind = 'session_end'
+                                   ORDER BY e2.seq DESC
+                                   LIMIT 1)
+                        END
+                   FROM fleet AS s
+                   LEFT JOIN run_titles AS t ON t.session_uid = s.session_uid
+                   LEFT JOIN archived_runs AS ar ON ar.session_uid = s.session_uid
+                   LEFT JOIN run_repos AS r ON r.session_uid = s.session_uid
+                  ORDER BY s.created_at ASC, s.session_uid ASC",
+            )?;
+            let mut fleet_rows = fleet_stmt.query([])?;
+            while let Some(row) = fleet_rows.next()? {
+                let session = session_row_from(row)?;
+                let is_codex_table: i64 = row.get(10)?;
+                let last_seq: i64 = row.get(11)?;
+                let title: Option<String> = row.get(12)?;
+                let archived: bool = row.get(13)?;
+                let repo_cwd: Option<String> = row.get(14)?;
+                let repo_name: Option<String> = row.get(15)?;
+                let repo_remote: Option<String> = row.get(16)?;
+                let repo_main_path: Option<String> = row.get(17)?;
+                let end_reason: Option<String> = row.get(18)?;
+                let repo = match (repo_cwd, repo_name, repo_main_path) {
+                    (Some(cwd), Some(name), Some(main_path)) => Some((
+                        cwd,
+                        protocol::event::RepoFact {
+                            name,
+                            remote: repo_remote,
+                            main_path,
+                        },
+                    )),
+                    _ => None,
+                };
+                // Non-destructive lookup so shadowed rows sharing a `session_uid`
+                // across `sessions` and `codex_sessions` both see their host metadata.
+                let host = host_map.get(&session.session_uid);
+                let reason_ok = end_reason.as_deref().is_some_and(|reason| {
+                    reason == crate::claude_host::PROCESS_ENDED
+                        || reason.starts_with(crate::switch::SWITCHED)
+                });
+                let relaunchable = session.lifecycle == Lifecycle::Exited
+                    && !archived
+                    && reason_ok
+                    && match host {
+                        None => false,
+                        Some(h) if is_codex_table == 0 => {
+                            h.has_start && session.claude_session_id.is_some()
+                        }
+                        Some(h) => {
+                            (h.has_pid || h.switching.is_some())
+                                && session.codex_thread_id.is_some()
+                        }
+                    };
+                let (account, limit, init_models_modes_json) = match host {
+                    Some(h) => (
+                        Some(h.account.clone()),
+                        h.limit.clone(),
+                        h.init_models_modes_json.clone(),
+                    ),
+                    None => (None, None, None),
+                };
+                rows.push(ListingRow {
+                    session,
+                    last_seq: last_seq as u64,
+                    title,
+                    archived,
+                    repo,
+                    relaunchable,
+                    account,
+                    limit,
+                    init_models_modes_json,
+                });
+            }
+        }
+
+        Ok(Authorized::Allowed(ListingSnapshot { rows, switching }))
     }
 
     /// The folders sessions have started in, most recent first, at most
@@ -3036,6 +3232,7 @@ impl Store {
     /// relaunches ([`relaunchable_in`] for Codex, [`claude_relaunchable_in`] for Claude; a uid is
     /// in one table only): what the fleet reports `relaunchable` for, and a Codex run's
     /// `bound_not_started`.
+    #[cfg(test)]
     pub fn relaunchable(&self, session_uid: &str) -> Result<bool> {
         let conn = self.read();
         Ok(relaunchable_in(&conn, session_uid)?.is_some()
@@ -3492,8 +3689,9 @@ impl Store {
     /// Every run with a switch of account, and where it stands.
     pub fn switching_runs(&self) -> Result<Vec<(String, i64)>> {
         let conn = self.read();
-        let mut stmt = conn
-            .prepare("SELECT session_uid, switching FROM run_hosts WHERE switching IS NOT NULL")?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT session_uid, switching FROM run_hosts WHERE switching IS NOT NULL",
+        )?;
         let runs = stmt
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
@@ -3520,6 +3718,7 @@ impl Store {
     }
 
     /// Every run at a usage limit, and which.
+    #[cfg(test)]
     pub fn run_limits(&self) -> Result<Vec<(String, protocol::event::RunLimit)>> {
         let conn = self.read();
         let mut stmt = conn.prepare(
@@ -3624,7 +3823,7 @@ impl Store {
     /// not knowing the name of the second table, not by anything written here.
     pub fn list_sessions(&self) -> Result<Vec<SessionRow>> {
         let conn = self.read();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT session_uid, session_id, cwd,
                     claude_session_id, transcript_path, lifecycle, created_at, updated_at,
                     agent, codex_thread_id
@@ -4466,12 +4665,7 @@ impl Store {
     /// effect on sockets that are *already open*, not only on the next hello.
     pub fn device_is_active(&self, device_id: &str) -> Result<bool> {
         let conn = self.read();
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM devices WHERE device_id = ?1 AND revoked_at IS NULL",
-            params![device_id],
-            |row| row.get(0),
-        )?;
-        Ok(count == 1)
+        check_device_active_in(&conn, device_id)
     }
 
     /// Record where a device wants its pushes sent.
@@ -6187,25 +6381,270 @@ fn test_second_daemon_drops_allow_ssh(conn: &Connection) {
     let _ = second.execute_batch("ALTER TABLE pairing_codes DROP COLUMN allow_ssh;");
 }
 
-/// Open one connection with the pragmas every connection needs.
+fn check_device_active_in(conn: &Connection, device_id: &str) -> Result<bool> {
+    let mut stmt =
+        conn.prepare_cached("SELECT 1 FROM devices WHERE device_id = ?1 AND revoked_at IS NULL")?;
+    Ok(stmt
+        .query_row(params![device_id], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+fn get_session_in(conn: &Connection, session_uid: &str) -> Result<Option<SessionRow>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT session_uid, session_id, cwd,
+                claude_session_id, transcript_path, lifecycle, created_at, updated_at,
+                agent, codex_thread_id
+           FROM all_sessions WHERE session_uid = ?1",
+    )?;
+    Ok(stmt
+        .query_row(params![session_uid], session_row_from)
+        .optional()?)
+}
+
+fn find_session_in(conn: &Connection, reference: &str) -> Result<Option<SessionRow>> {
+    if reference.is_empty() {
+        return Ok(None);
+    }
+    if protocol::uid::is_well_formed(reference) {
+        if let Some(row) = get_session_in(conn, reference)? {
+            return Ok(Some(row));
+        }
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT session_uid, session_id, cwd,
+                claude_session_id, transcript_path, lifecycle, created_at, updated_at,
+                agent, codex_thread_id
+           FROM all_sessions
+          WHERE session_id = ?1
+          ORDER BY created_at DESC, session_uid DESC
+          LIMIT 1",
+    )?;
+    Ok(stmt
+        .query_row(params![reference], session_row_from)
+        .optional()?)
+}
+
+fn events_before_in(
+    conn: &Connection,
+    session_uid: &str,
+    before_seq: u64,
+    limit: u32,
+) -> Result<Vec<Event>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id
+           FROM events
+          WHERE session_uid = ?1 AND seq < ?2
+          ORDER BY seq DESC
+          LIMIT ?3",
+    )?;
+    // Clamped, because SQLite integers are signed and a mark past `i64::MAX`
+    // is still past the tail rather than below the head.
+    let before = i64::try_from(before_seq).unwrap_or(i64::MAX);
+    let rows = stmt.query_map(params![session_uid, before, limit as i64], |row| {
+        event_from_row(session_uid, row)
+    })?;
+    let mut events = Vec::new();
+    for row in rows {
+        events.push(row?);
+    }
+    events.reverse();
+    Ok(events)
+}
+
+/// Open the single writer connection with WAL mode and per-connection pragmas.
 ///
-/// The pragmas are per-*connection*, not per-database: `busy_timeout` in
-/// particular is a property of the handle, so a reader opened without it would
-/// return `SQLITE_BUSY` immediately where the writer would have waited.
-fn open_connection(path: &Path) -> Result<Connection> {
-    let conn =
-        Connection::open(path).with_context(|| format!("opening sqlite at {}", path.display()))?;
+/// `SQLITE_OPEN_NO_MUTEX` is safe because [`Store`] guards this handle behind
+/// its own `std::sync::Mutex`.
+fn open_writer(path: &Path) -> Result<Connection> {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+        | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)
+        .with_context(|| format!("opening sqlite at {}", path.display()))?;
+    // Only ever waited out for a *second process* on the same file — the soak
+    // harness, or `sqlite3` at a prompt. Set before `journal_mode = WAL` so
+    // concurrent opens wait cleanly instead of failing immediately with busy.
+    conn.pragma_update(None, "busy_timeout", 5_000)?;
     // WAL keeps readers (WSS replay) from blocking the hook write path, which
     // is the one place added latency is visible to the user.
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
-    // Only ever waited out for a *second process* on the same file — the soak
-    // harness, or `sqlite3` at a prompt. In-process there is one writer and one
-    // mutex, so this is not the daemon waiting for itself. It is short because
-    // the call now happens on a blocking thread with a deadline above it, not
-    // because contention is expected.
-    conn.pragma_update(None, "busy_timeout", 5_000)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.set_prepared_statement_cache_capacity(64);
     Ok(conn)
+}
+
+/// Open one read-only reader connection on an already-migrated WAL database.
+///
+/// The pragmas are per-*connection*, not per-database: `busy_timeout` in
+/// particular is a property of the handle, so a reader opened without it would
+/// return `SQLITE_BUSY` immediately where the writer would have waited (and
+/// fail-closed authorization reads must not treat transient busy as revoked).
+/// `SQLITE_OPEN_NO_MUTEX` is safe because each reader lives behind its own
+/// `std::sync::Mutex`.
+fn open_reader(path: &Path) -> Result<Connection> {
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)
+        .with_context(|| format!("opening sqlite reader at {}", path.display()))?;
+    conn.pragma_update(None, "busy_timeout", 5_000)?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.set_prepared_statement_cache_capacity(64);
+    Ok(conn)
+}
+
+impl Store {
+    fn migrate(conn: &mut Connection) -> Result<()> {
+        // Read *before* anything below writes it: this is the version the
+        // database was last left at, and the only thing that can tell a
+        // one-shot repair from a restart. `0` on a database this build has never
+        // opened — a fresh file, or one from before `user_version` was used —
+        // and every one-shot gate below reads that as "everything is new here".
+        let from_version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        // Before the transaction below, so that `create_schema` recreates in this same
+        // open the `all_sessions` view it drops; and fatal, because a session table that
+        // keeps one of its retired columns refuses every run this build begins. See
+        // [`drop_retired_columns`].
+        drop_retired_columns(conn)?;
+        // **One `BEGIN IMMEDIATE` over the whole migration.** Every statement below is
+        // transactional in SQLite — `CREATE TABLE`, `CREATE INDEX`, `CREATE VIEW` and
+        // `ALTER TABLE … ADD COLUMN` all roll back cleanly, measured rather than
+        // assumed. `create_schema` is one `execute_batch` of pure DDL with no
+        // transaction control of its own, so it nests here without a second `BEGIN`.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Asked before anything widens `devices`: a table that already exists
+        // without `tailnet_node` holds pairings made before devices were recorded.
+        // Asked of the schema, not of `user_version`, which a rollback rewrites.
+        let pairings_predate_nodes =
+            table_exists(&tx, "devices")? && !column_exists(&tx, "devices", "tailnet_node")?;
+        // Asked before the schema makes it: a store without `run_titles` has its runs' titles filled from history once.
+        let titles_kept = table_exists(&tx, "run_titles")?;
+        create_schema(&tx)?;
+        if !titles_kept {
+            fill_run_titles(&tx)?;
+        }
+        // **Every run without an engine host record goes, with everything filed under
+        // it**: the runs the tmux-era engine made, which nothing in this build can host,
+        // end or answer. Every start, so a crash between the drops above and this commit
+        // is finished by the next open. The children first, then the identity rows.
+        let mut removed = 0usize;
+        for table in SESSION_SCOPED_TABLES.iter().chain(SESSION_TABLES) {
+            // A compile-time list in this file; nothing a caller supplies reaches the
+            // statement text.
+            let gone = tx.execute(
+                &format!(
+                    "DELETE FROM {table}
+                      WHERE session_uid NOT IN (SELECT session_uid FROM run_hosts)"
+                ),
+                [],
+            )?;
+            if SESSION_TABLES.contains(table) {
+                removed += gone;
+            }
+        }
+        if removed > 0 {
+            crate::log_info!(
+                "schema: removed {removed} run(s) the tmux-era engine made, with their history"
+            );
+        }
+        // Additive, and applied after `create_schema` for the reason the note
+        // above gives in reverse: `CREATE TABLE IF NOT EXISTS` will not widen a
+        // table that already exists, so a database written before push existed
+        // keeps its old `devices` shape and every push statement fails on a
+        // missing column.
+        if needs_column_additions(&tx)? {
+            add_missing_columns(&tx)?;
+        }
+        // Created *after* `add_missing_columns` because `run_hosts_switching`
+        // names `run_hosts.switching`, which legacy databases acquire only in
+        // that step.
+        create_post_column_indexes(&tx)?;
+        // Every row, revoked or not: a device paired before this release and
+        // revoked after it, before it ever connected through Tailscale, has no
+        // node either, and must keep out what it was just as a revocation from
+        // before the upgrade does.
+        if pairings_predate_nodes {
+            let marked = tx.execute("UPDATE devices SET paired_before_nodes = 1", [])?;
+            crate::log_info!(
+                "schema: marked {marked} device(s) as paired before Tailscale sign-in"
+            );
+        }
+        // The predicate asks whether a card's uid is a Codex run, and the only
+        // witness of that is a `codex_sessions` row.
+        //
+        // Not gated on `from_version`: a rollback resets the number, and the rows
+        // are the only honest question.
+        if needs_codex_card_move(&tx)? {
+            let moved = move_codex_pending_approvals(&tx)?;
+            crate::log_info!(
+                "schema: took {moved} approval card(s) out of the shared pending_approvals \
+                 table, where a rolled-back v0.6 daemon enumerates and deletes them without \
+                 going through a sessions row"
+            );
+        }
+        // Every start, not once: a run filed by a build without the projects
+        // table, before an upgrade or after a rollback, is folded in here. It
+        // follows `add_missing_columns` because it reads `agent`.
+        tx.execute(
+            &format!(
+                "{RECORD_PROJECTS} SELECT cwd, created_at, agent FROM all_sessions
+                  WHERE true {RECORD_PROJECTS_NEWEST}"
+            ),
+            [],
+        )?;
+        // The one-shot for `7`: see [`SCHEMA_VERSION`].
+        if from_version < 7 {
+            let filed = file_unknown_tasks(&tx)?;
+            if filed > 0 {
+                crate::log_info!(
+                    "schema: {filed} running Claude run(s) keep their account until their process ends: what \
+                     they run in the background was not recorded before"
+                );
+            }
+        }
+        tx.commit()?;
+        // An earlier build's transcript cursors, name tombstones and run tombstones:
+        // nothing reads them, and a cursor names a run's transcript, so they do not
+        // outlive the code that kept them. Every start.
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS tail_cursors; DROP TABLE IF EXISTS deleted_names; \
+             DROP TABLE IF EXISTS deleted_sessions;",
+        )?;
+        // The one-shot push-tuple repair — see [`SCHEMA_VERSION`] on why it is
+        // gated. Ordered after the column additions so the columns it names are
+        // present on a legacy database.
+        if from_version < 3 {
+            normalize_push_tuples(conn)?;
+        }
+        // The one-shot for `6`: see [`SCHEMA_VERSION`].
+        if from_version < 6 {
+            conn.execute(
+                "UPDATE sessions SET transcript_path = NULL WHERE lifecycle = 'exited'",
+                [],
+            )?;
+        }
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(())
+    }
+}
+
+/// Indexes that serve the bulk fleet listing and relaunchability lookups without
+/// scanning full `run_hosts` or `events` tables.
+fn create_post_column_indexes(tx: &Connection) -> Result<()> {
+    tx.execute_batch(
+        r#"
+        CREATE INDEX IF NOT EXISTS run_hosts_switching
+            ON run_hosts(session_uid, switching)
+            WHERE switching IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS events_session_end
+            ON events(session_uid, seq DESC)
+            WHERE kind = 'session_end';
+        "#,
+    )?;
+    Ok(())
 }
 
 /// Bring the `-wal` and `-shm` companions to `0600`.
@@ -14798,5 +15237,418 @@ mod tests {
         for (case, steps) in busy {
             assert!(!filed(&steps), "{case}: not quiet");
         }
+    }
+
+    #[test]
+    fn listing_snapshot_matches_per_session_reads_and_index_plans() {
+        let store = Store::open_temp("ccd-listing-snapshot");
+        let now = protocol::time::now_rfc3339();
+        let claude_models = serde_json::json!({"models": [
+            {"value": "default", "displayName": "Default", "description": "Opus 4 · Best"}
+        ]});
+        let agy_init = serde_json::json!({
+            "models": [{"value": "flash", "displayName": "Flash"}],
+            "modes": [{"value": "plan", "label": "Plan"}]
+        });
+        let named_acct = store.add_account("claude", "Work").unwrap();
+        let removed_acct = store.add_account("claude", "Gone").unwrap();
+
+        let mk_row = |uid: &str,
+                      agent: AgentKind,
+                      lifecycle: Lifecycle,
+                      claude_sid: Option<&str>,
+                      codex_tid: Option<&str>| SessionRow {
+            session_uid: uid.to_string(),
+            session_id: uid.to_string(),
+            cwd: "/tmp/proj".to_string(),
+            claude_session_id: claude_sid.map(str::to_string),
+            transcript_path: None,
+            lifecycle,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            agent,
+            codex_thread_id: codex_tid.map(str::to_string),
+        };
+
+        // 1. Live Claude run on Default account with title, repo, events, models.
+        let u_live = "01K1LISTING000000000000001";
+        store
+            .begin_run(
+                &mk_row(
+                    u_live,
+                    AgentKind::Claude,
+                    Lifecycle::Live,
+                    Some("cs-1"),
+                    None,
+                ),
+                "req-1",
+                Some("start-1"),
+                None,
+            )
+            .unwrap();
+        store.keep_hosted_models(u_live, &claude_models).unwrap();
+        store
+            .keep_run_repo(
+                u_live,
+                "/tmp/proj",
+                &protocol::event::RepoFact {
+                    name: "repo".into(),
+                    remote: Some("origin".into()),
+                    main_path: "/tmp/proj".into(),
+                },
+            )
+            .unwrap();
+        store
+            .append_event(&PendingEvent::new(
+                &SessionKey::new(u_live, u_live),
+                EventKind::UserMessage,
+                serde_json::json!({"text": "hello title"}),
+                Source::Sdk,
+            ))
+            .unwrap();
+
+        // 2. Exited Claude run, relaunchable (PROCESS_ENDED), named account + RunLimit.
+        let u_relaunch = "01K1LISTING000000000000002";
+        store
+            .begin_run(
+                &mk_row(
+                    u_relaunch,
+                    AgentKind::Claude,
+                    Lifecycle::Exited,
+                    Some("cs-2"),
+                    None,
+                ),
+                "req-2",
+                Some("start-2"),
+                Some(&named_acct.id),
+            )
+            .unwrap();
+        store
+            .keep_hosted_models(u_relaunch, &claude_models)
+            .unwrap();
+        store
+            .set_run_limit(
+                u_relaunch,
+                Some(&protocol::event::RunLimit {
+                    which: protocol::event::LimitKind::FiveHour,
+                    at: now.clone(),
+                }),
+            )
+            .unwrap();
+        store
+            .append_event(&PendingEvent::new(
+                &SessionKey::new(u_relaunch, u_relaunch),
+                EventKind::SessionEnd,
+                serde_json::json!({"reason": crate::claude_host::PROCESS_ENDED}),
+                Source::Daemon,
+            ))
+            .unwrap();
+
+        // 3. Exited Claude run, archived (must NOT be relaunchable), removed account.
+        let u_archived = "01K1LISTING000000000000003";
+        store
+            .begin_run(
+                &mk_row(
+                    u_archived,
+                    AgentKind::Claude,
+                    Lifecycle::Exited,
+                    Some("cs-3"),
+                    None,
+                ),
+                "req-3",
+                Some("start-3"),
+                Some(&removed_acct.id),
+            )
+            .unwrap();
+        store.remove_account(&removed_acct.id).unwrap();
+        store
+            .append_event(&PendingEvent::new(
+                &SessionKey::new(u_archived, u_archived),
+                EventKind::SessionEnd,
+                serde_json::json!({"reason": crate::claude_host::PROCESS_ENDED}),
+                Source::Daemon,
+            ))
+            .unwrap();
+        store
+            .write()
+            .execute(
+                "INSERT INTO archived_runs(session_uid) VALUES (?1)",
+                params![u_archived],
+            )
+            .unwrap();
+
+        // 4. Exited Codex run, relaunchable via SWITCHED + switching mark (no host_pid).
+        let u_codex = "01K1LISTING000000000000004";
+        store
+            .begin_run(
+                &mk_row(
+                    u_codex,
+                    AgentKind::Codex,
+                    Lifecycle::Starting,
+                    None,
+                    Some("thr-4"),
+                ),
+                "req-4",
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(store.record_hosted_thread(u_codex, "thr-4").unwrap());
+        store.set_lifecycle(u_codex, Lifecycle::Exited).unwrap();
+        store
+            .set_switch_state(u_codex, Some(Store::SWITCH_MOVED))
+            .unwrap();
+        store
+            .append_event(&PendingEvent::new(
+                &SessionKey::new(u_codex, u_codex),
+                EventKind::SessionEnd,
+                serde_json::json!({"reason": format!("{}Work", crate::switch::SWITCHED)}),
+                Source::Daemon,
+            ))
+            .unwrap();
+
+        // 5. Live Antigravity run with models + modes.
+        let u_agy = "01K1LISTING000000000000005";
+        store
+            .begin_run(
+                &mk_row(
+                    u_agy,
+                    AgentKind::Antigravity,
+                    Lifecycle::Live,
+                    Some("acp-5"),
+                    None,
+                ),
+                "req-5",
+                Some("start-5"),
+                None,
+            )
+            .unwrap();
+        store.keep_hosted_models(u_agy, &agy_init).unwrap();
+
+        // 6. Orphaned run_hosts row with switching mark and malformed initialize JSON.
+        let u_orphan = "01K1LISTING000000000000099";
+        store
+            .write()
+            .execute(
+                "INSERT INTO run_hosts(session_uid, request_id, initialize, switching)
+                 VALUES (?1, 'req-orphan', '{malformed', ?2)",
+                params![u_orphan, Store::SWITCH_WAITING],
+            )
+            .unwrap();
+
+        // Compare bulk snapshot against every individual legacy store accessor.
+        let Authorized::Allowed(snap) = store.listing_snapshot(None).unwrap() else {
+            panic!("listing without device id must be Allowed");
+        };
+        let legacy_sessions = store.list_sessions().unwrap();
+        let legacy_titles = store.run_titles().unwrap();
+        let legacy_archived = store.archived_runs().unwrap();
+        let legacy_repos = store.run_repos().unwrap();
+        let legacy_accounts: std::collections::HashMap<_, _> =
+            store.run_accounts().unwrap().into_iter().collect();
+        let legacy_limits: std::collections::HashMap<_, _> =
+            store.run_limits().unwrap().into_iter().collect();
+        let legacy_switching: std::collections::HashMap<_, _> =
+            store.switching_runs().unwrap().into_iter().collect();
+
+        assert_eq!(snap.switching, legacy_switching);
+        assert!(snap.switching.contains_key(u_orphan));
+        assert_eq!(snap.rows.len(), legacy_sessions.len());
+        for (row, expected) in snap.rows.iter().zip(legacy_sessions.iter()) {
+            let uid = &expected.session_uid;
+            assert_eq!(row.session.session_uid, expected.session_uid);
+            assert_eq!(row.session.session_id, expected.session_id);
+            assert_eq!(row.session.cwd, expected.cwd);
+            assert_eq!(row.session.lifecycle, expected.lifecycle);
+            assert_eq!(row.session.agent, expected.agent);
+            assert_eq!(row.last_seq, store.max_seq(uid).unwrap());
+            assert_eq!(row.title.as_ref(), legacy_titles.get(uid));
+            assert_eq!(row.archived, legacy_archived.contains(uid));
+            assert_eq!(row.repo.as_ref(), legacy_repos.get(uid));
+            assert_eq!(row.relaunchable, store.relaunchable(uid).unwrap());
+            assert_eq!(row.account.as_ref(), legacy_accounts.get(uid));
+            assert_eq!(row.limit.as_ref(), legacy_limits.get(uid));
+            let (parsed_models, parsed_modes): (
+                Option<Vec<serde_json::Value>>,
+                Vec<serde_json::Value>,
+            ) = match row.init_models_modes_json.as_deref() {
+                None => (None, Vec::new()),
+                Some(pair_str) => {
+                    let [models_val, modes_val]: [serde_json::Value; 2] =
+                        serde_json::from_str(pair_str).unwrap();
+                    let models = if models_val.is_null() {
+                        None
+                    } else {
+                        Some(serde_json::from_value(models_val).unwrap())
+                    };
+                    let modes = if modes_val.is_null() {
+                        Vec::new()
+                    } else {
+                        serde_json::from_value(modes_val).unwrap()
+                    };
+                    (models, modes)
+                }
+            };
+            assert_eq!(parsed_models, store.hosted_models(uid).unwrap());
+            assert_eq!(parsed_modes, store.hosted_modes(uid).unwrap());
+        }
+        assert!(
+            snap.rows
+                .iter()
+                .find(|r| r.session.session_uid == u_relaunch)
+                .unwrap()
+                .relaunchable
+        );
+        assert!(
+            !snap
+                .rows
+                .iter()
+                .find(|r| r.session.session_uid == u_archived)
+                .unwrap()
+                .relaunchable
+        );
+        assert!(
+            snap.rows
+                .iter()
+                .find(|r| r.session.session_uid == u_codex)
+                .unwrap()
+                .relaunchable
+        );
+
+        // history_page parity against events_before + removed run detection.
+        match store.history_page(u_live, u64::MAX, 50).unwrap() {
+            HistoryPage::Events(events) => {
+                let legacy = store.events_before(u_live, u64::MAX, 50).unwrap();
+                assert_eq!(events.len(), legacy.len());
+                assert_eq!(events[0].seq, legacy[0].seq);
+            }
+            HistoryPage::Removed => panic!("live run must not be Removed"),
+        }
+        assert!(matches!(
+            store
+                .history_page("01K1MISSING000000000000000", 10, 50)
+                .unwrap(),
+            HistoryPage::Removed
+        ));
+
+        // Verify SQLite uses the covering and partial indexes.
+        let conn = store.read();
+        let plan = |sql: &str| -> String {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        let sw_plan =
+            plan("SELECT session_uid, switching FROM run_hosts WHERE switching IS NOT NULL");
+        assert!(
+            sw_plan.contains("COVERING INDEX run_hosts_switching"),
+            "expected covering partial index scan, got: {sw_plan}"
+        );
+        let end_plan = plan(
+            "SELECT payload FROM events WHERE session_uid = 'u' AND kind = 'session_end' ORDER BY seq DESC LIMIT 1",
+        );
+        assert!(
+            end_plan.contains("INDEX events_session_end"),
+            "expected partial index seek, got: {end_plan}"
+        );
+    }
+
+    #[test]
+    fn read_only_wal_readers_enforce_query_only_see_commits_and_checkpoint_on_drop() {
+        let temp = TempDb::unique("ccd-wal-ro");
+        let path = temp.path().to_path_buf();
+        let store = Store::open(&path).unwrap();
+
+        // Every reader must reject writes (SQLITE_OPEN_READ_ONLY + query_only = ON).
+        for reader in &store.readers {
+            let conn = reader.lock().unwrap();
+            assert!(
+                conn.execute("DELETE FROM devices", []).is_err(),
+                "reader connection must be read-only"
+            );
+        }
+
+        // Immediate reader-after-writer visibility for device revocation across all readers.
+        let now = protocol::time::now_rfc3339();
+        let dev_id = "dev-ro-1";
+        store
+            .insert_device(dev_id, "Phone", "hash-ro-1", &now, None)
+            .unwrap();
+        assert!(matches!(
+            store.listing_snapshot(Some(dev_id)).unwrap(),
+            Authorized::Allowed(_)
+        ));
+        assert!(matches!(
+            store
+                .resolve_session_for_device(Some(dev_id), "missing")
+                .unwrap(),
+            Authorized::Allowed(None)
+        ));
+        store.revoke_device(dev_id, &now).unwrap();
+        for _ in 0..READERS * 2 {
+            assert!(!store.device_is_active(dev_id).unwrap());
+            assert!(matches!(
+                store.listing_snapshot(Some(dev_id)).unwrap(),
+                Authorized::Revoked
+            ));
+            assert!(matches!(
+                store
+                    .resolve_session_for_device(Some(dev_id), "missing")
+                    .unwrap(),
+                Authorized::Revoked
+            ));
+        }
+
+        // Error mid-snapshot (limit_which without limit_at) rolls back the DEFERRED
+        // transaction cleanly so subsequent reads on the same reader succeed.
+        store
+            .write()
+            .execute(
+                "INSERT INTO run_hosts(session_uid, request_id, limit_which, limit_at)
+                 VALUES ('01K1BADLIMIT00000000000001', 'req-bad', 'five_hour', NULL)",
+                [],
+            )
+            .unwrap();
+        assert!(store.listing_snapshot(None).is_err());
+        store
+            .write()
+            .execute(
+                "DELETE FROM run_hosts WHERE session_uid = '01K1BADLIMIT00000000000001'",
+                [],
+            )
+            .unwrap();
+        for _ in 0..READERS * 2 {
+            assert!(matches!(
+                store.listing_snapshot(None).unwrap(),
+                Authorized::Allowed(_)
+            ));
+        }
+
+        // Fail-closed: if the devices table fails to query, folded device reads
+        // must return Revoked rather than surfacing an error that keeps a socket open.
+        store.break_device_lookups_for_tests();
+        assert!(matches!(
+            store.listing_snapshot(Some(dev_id)).unwrap(),
+            Authorized::Revoked
+        ));
+        assert!(matches!(
+            store
+                .resolve_session_for_device(Some(dev_id), "missing")
+                .unwrap(),
+            Authorized::Revoked
+        ));
+
+        // Dropping Store closes readers before writer so WAL checkpoints cleanly.
+        drop(store);
+        let wal = {
+            let mut s = path.as_os_str().to_os_string();
+            s.push("-wal");
+            std::path::PathBuf::from(s)
+        };
+        let wal_len = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(wal_len, 0, "WAL should checkpoint cleanly when Store drops");
     }
 }

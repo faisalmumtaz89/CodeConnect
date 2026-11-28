@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use protocol::event::{
     Event, EventKind, Lifecycle, Link, PendingEvent, PendingRef, SessionKey, SessionSummary, Source,
 };
@@ -168,33 +168,39 @@ pub struct Daemon {
     /// environment has become.
     pub(crate) started_at: String,
     launchd_label: Option<String>,
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<tokio::sync::RwLock<Inner>>,
     /// One gate per run, held across *both* halves of an ingest.
     ///
     /// Separate from `inner` on purpose: it is held while SQLite commits, and
     /// folding it into the state lock would serialise every unrelated query
     /// behind a write. Kept in its own map so the lock ordering is one-way —
     /// gate, then `inner`, never the reverse.
-    publish_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    publish_gates: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// One per run folder: no two of its diff, repository read, session-list refresh and
     /// action run git at once ([`Daemon::git_gate`]).
-    git_gates: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    git_gates: Arc<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// One per (common git folder, remote, base): the base's last fetch for a conflicts read,
     /// held while it fetches, so a repository's worktrees fetch it once per
     /// [`BASE_FETCH_WINDOW`] ([`Daemon::fetched_base`]).
-    base_fetches: Mutex<HashMap<BaseKey, Arc<Mutex<Option<BaseFetch>>>>>,
+    base_fetches: std::sync::Mutex<HashMap<BaseKey, Arc<Mutex<Option<BaseFetch>>>>>,
     /// The runs' GitHub reads, bounded per branch ([`crate::github::Reads`]).
     github: crate::github::Reads,
     /// One gate per run, held by a person's message to a run with a switch of account from reading the run through
     /// sending it, and by a mail wake from its claim through its issue ([`Daemon::move_gate`]).
-    move_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    move_gates: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// One gate per session, held across a hosted run's recorded end and what
     /// follows it ([`Daemon::end_hosted_run`]).
     ///
     /// The same shape as [`Daemon::publish_gate`], for the same reason: a per-uid
     /// `Arc<Mutex<()>>` in its own map, so the lock ordering stays one-way — gate,
     /// then `inner`, never the reverse.
-    registration_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    registration_gates: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// One async lock per outstanding approval, so two taps on the same card are
+    /// applied one after the other rather than one being rejected mid-flight.
+    ///
+    /// Kept in its own map beside the other gate maps so taking an answer gate
+    /// never contends with `inner` readers.
+    answer_gates: std::sync::Mutex<HashMap<ApprovalId, Arc<Mutex<()>>>>,
     /// The tailnet [`Daemon::read_tailnet`] reads in a test.
     #[cfg(test)]
     pub(crate) test_tailnet: std::sync::Mutex<Option<protocol::tailnet::Tailnet>>,
@@ -207,7 +213,7 @@ pub struct Daemon {
     ///
     /// Same shape and same one-way ordering as the two gates above — gate, then
     /// `inner`, never the reverse.
-    actuation_gates: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
+    actuation_gates: std::sync::Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
     /// The phone's session starts, by request id.
     pub(crate) starts: crate::start_session::Starts,
     /// Files sent for runs' agents, by upload id ([`crate::uploads`]).
@@ -344,13 +350,6 @@ struct Inner {
     pending: HashMap<ApprovalId, PendingApproval>,
     /// The last [`PendingApproval::raise`] handed out.
     next_raise: u64,
-    /// One async lock per outstanding approval, so two taps on the same card are
-    /// applied one after the other rather than one being rejected mid-flight.
-    ///
-    /// A `tokio::sync::Mutex` and not a flag: the loser has to *wait* for the
-    /// winner's ledger write before it can be told the original outcome, and the
-    /// wait spans an await (handing the answer over).
-    answer_locks: HashMap<ApprovalId, Arc<Mutex<()>>>,
     /// Per run: its model and permission mode as of the newest event that
     /// decided each, for the session list. Rebuilt from the log by
     /// [`Daemon::recover`] and kept current by every ingest after it. One entry
@@ -375,7 +374,7 @@ struct Inner {
 /// completes. It removes the entry only while it is still the one this raise
 /// inserted ([`PendingApproval::raise`]), never one put there since.
 struct CardTakeBack {
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<tokio::sync::RwLock<Inner>>,
     id: ApprovalId,
     raise: u64,
     armed: bool,
@@ -396,7 +395,7 @@ impl CardTakeBack {
     /// put it there.
     async fn now(mut self) {
         if self.armed {
-            Self::remove(&mut *self.inner.lock().await, &self.id, self.raise);
+            Self::remove(&mut *self.inner.write().await, &self.id, self.raise);
             self.armed = false;
         }
     }
@@ -409,13 +408,13 @@ impl Drop for CardTakeBack {
         }
         // Dropping cannot wait for the lock. Held elsewhere at this instant, the
         // removal is handed to a task.
-        match self.inner.try_lock() {
+        match self.inner.try_write() {
             Ok(mut inner) => Self::remove(&mut inner, &self.id, self.raise),
             Err(_) => {
                 if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                     let (inner, id, raise) = (Arc::clone(&self.inner), self.id.clone(), self.raise);
                     runtime
-                        .spawn(async move { Self::remove(&mut *inner.lock().await, &id, raise) });
+                        .spawn(async move { Self::remove(&mut *inner.write().await, &id, raise) });
                 }
             }
         }
@@ -549,16 +548,17 @@ impl Daemon {
             relaunch_from: std::sync::OnceLock::new(),
             started_at: protocol::time::now_rfc3339(),
             launchd_label: launchd_label(),
-            inner: Arc::new(Mutex::new(Inner::default())),
-            publish_gates: Mutex::new(HashMap::new()),
-            git_gates: Arc::new(Mutex::new(HashMap::new())),
-            base_fetches: Mutex::new(HashMap::new()),
+            inner: Arc::new(tokio::sync::RwLock::new(Inner::default())),
+            publish_gates: std::sync::Mutex::new(HashMap::new()),
+            git_gates: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            base_fetches: std::sync::Mutex::new(HashMap::new()),
             github: crate::github::Reads::default(),
-            move_gates: Mutex::new(HashMap::new()),
-            registration_gates: Mutex::new(HashMap::new()),
+            move_gates: std::sync::Mutex::new(HashMap::new()),
+            registration_gates: std::sync::Mutex::new(HashMap::new()),
+            answer_gates: std::sync::Mutex::new(HashMap::new()),
             #[cfg(test)]
             test_tailnet: std::sync::Mutex::new(None),
-            actuation_gates: Mutex::new(HashMap::new()),
+            actuation_gates: std::sync::Mutex::new(HashMap::new()),
             starts: crate::start_session::Starts::default(),
             uploads: crate::uploads::Uploads::default(),
             terminals: crate::terminal::Terminals::default(),
@@ -736,7 +736,7 @@ impl Daemon {
                     }
                 }
 
-                let mut inner = self.inner.lock().await;
+                let mut inner = self.inner.write().await;
                 let mut restored = 0usize;
                 for row in rows {
                     let Ok(card) = serde_json::from_str::<ApprovalCard>(&row.card) else {
@@ -834,7 +834,7 @@ impl Daemon {
                 ),
             }
         }
-        self.inner.lock().await.session_facts.extend(rebuilt);
+        self.inner.write().await.session_facts.extend(rebuilt);
     }
 
     /// Record a claimed-but-unsettled answer as a terminal unknown: one a
@@ -930,7 +930,10 @@ impl Daemon {
     /// One `tokio::sync::Mutex` per run, dropped once nothing else holds it so a
     /// long-lived daemon does not accumulate one per session it ever saw.
     async fn publish_gate(&self, session_uid: &str) -> Arc<Mutex<()>> {
-        let mut gates = self.publish_gates.lock().await;
+        let mut gates = self
+            .publish_gates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         gates.retain(|_, gate| Arc::strong_count(gate) > 1);
         Arc::clone(gates.entry(session_uid.to_string()).or_default())
     }
@@ -997,7 +1000,7 @@ impl Daemon {
     /// told and may be.
     async fn may_be_working(&self, row: &crate::store::SessionRow) -> bool {
         let (card, link) = {
-            let inner = self.inner.lock().await;
+            let inner = self.inner.read().await;
             let card = inner.pending.keys().any(|(uid, _)| *uid == row.session_uid);
             let link = match inner.host_links.get(&row.session_uid) {
                 Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
@@ -1035,7 +1038,7 @@ impl Daemon {
     /// index, a commit writes it, and none may meet another; a read answered before an
     /// action's result was read before it. Same eviction rule as [`Daemon::publish_gate`].
     async fn git_gate(&self, cwd: &str) -> Arc<Mutex<()>> {
-        git_gate_in(&self.git_gates, cwd).await
+        git_gate_in(&self.git_gates, cwd)
     }
 
     /// The run `session_uid`'s move gate (306): a person's message to a run due to move to another account decides
@@ -1043,7 +1046,10 @@ impl Daemon {
     /// switch, lifecycle or link; a mail wake holds it from its claim through its issue, so none slips between the
     /// decision and the stop. Same eviction rule as [`Daemon::publish_gate`].
     pub(crate) async fn move_gate(&self, session_uid: &str) -> Arc<Mutex<()>> {
-        let mut gates = self.move_gates.lock().await;
+        let mut gates = self
+            .move_gates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         gates.retain(|_, gate| Arc::strong_count(gate) > 1);
         Arc::clone(gates.entry(session_uid.to_string()).or_default())
     }
@@ -1069,7 +1075,10 @@ impl Daemon {
     /// dropped, so this map is bounded by live sessions rather than by every session
     /// ever seen.
     pub(crate) async fn registration_gate(&self, session_uid: &str) -> Arc<Mutex<()>> {
-        let mut gates = self.registration_gates.lock().await;
+        let mut gates = self
+            .registration_gates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         gates.retain(|_, gate| Arc::strong_count(gate) > 1);
         Arc::clone(gates.entry(session_uid.to_string()).or_default())
     }
@@ -1078,11 +1087,12 @@ impl Daemon {
     /// entries are dropped once nothing else holds them, so a long-lived daemon
     /// does not accumulate one lock per approval ever shown.
     async fn answer_gate(&self, id: &ApprovalId) -> Arc<Mutex<()>> {
-        let mut inner = self.inner.lock().await;
-        inner
-            .answer_locks
-            .retain(|_, lock| Arc::strong_count(lock) > 1);
-        Arc::clone(inner.answer_locks.entry(id.clone()).or_default())
+        let mut gates = self
+            .answer_gates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        gates.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Arc::clone(gates.entry(id.clone()).or_default())
     }
 
     /// The gate a phone answer to a Codex card holds the read side of; see
@@ -1091,7 +1101,10 @@ impl Daemon {
     /// Same eviction rule as its two siblings: an entry nobody holds is dropped, so
     /// the map is bounded by live sessions rather than by every session ever seen.
     async fn actuation_gate(&self, session_uid: &str) -> Arc<tokio::sync::RwLock<()>> {
-        let mut gates = self.actuation_gates.lock().await;
+        let mut gates = self
+            .actuation_gates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         gates.retain(|_, gate| Arc::strong_count(gate) > 1);
         Arc::clone(gates.entry(session_uid.to_string()).or_default())
     }
@@ -1176,16 +1189,19 @@ impl Daemon {
         if events.is_empty() {
             return;
         }
-        let mut inner = self.inner.lock().await;
-        for event in events {
-            inner
-                .session_facts
-                .entry(session_uid.to_string())
-                .or_default()
-                .observe(event);
-            note_tool_result(&mut inner, event);
+        if events.iter().any(may_mutate_inner) {
+            let mut inner = self.inner.write().await;
+            for event in events {
+                if may_mutate_facts(event) {
+                    inner
+                        .session_facts
+                        .entry(session_uid.to_string())
+                        .or_default()
+                        .observe(event);
+                }
+                note_tool_result(&mut inner, event);
+            }
         }
-        drop(inner);
         if events
             .iter()
             .any(|event| event.kind == EventKind::TurnComplete)
@@ -1284,14 +1300,20 @@ impl Daemon {
         let id: ApprovalId = (session.uid.clone(), request_id.to_string());
         let gate = self.answer_gate(&id).await;
         let _serialised = gate.lock().await;
-        let claude = match self.inner.lock().await.pending.get_mut(&id) {
-            Some(entry) => entry.agent.is_claude(),
-            None => return,
+        let claude = {
+            let mut inner = self.inner.write().await;
+            let Some(entry) = inner.pending.get(&id) else {
+                return;
+            };
+            let claude = entry.agent.is_claude();
+            if claude {
+                inner.pending.remove(&id);
+            }
+            claude
         };
         // A Claude card was its run's host's: nobody answered it, and nothing was
         // typed.
         if claude {
-            self.inner.lock().await.pending.remove(&id);
             self.close_host_card(&session.uid, request_id).await;
             return;
         }
@@ -1413,7 +1435,7 @@ impl Daemon {
                             .exclusions_if_valid(&session_uid, ticket, heed_progress, trigger_seq)
                             .is_some()
                             && match &needs_card {
-                                Some(key) => card_is_open(&*inner.lock().await, &session_uid, key),
+                                Some(key) => card_is_open(&*inner.read().await, &session_uid, key),
                                 None => true,
                             };
                         if !stands {
@@ -1481,7 +1503,7 @@ impl Daemon {
                     return;
                 };
                 let waiting = {
-                    let held = inner.lock().await;
+                    let held = inner.read().await;
                     if let Some(key) = &needs_card {
                         if !card_is_open(&held, &session_uid, key) {
                             crate::log_debug!(
@@ -1715,7 +1737,7 @@ impl Daemon {
         let (raised, registered, raise) = {
             let _ordered = gate.lock().await;
             let mut take_back = {
-                let mut inner = self.inner.lock().await;
+                let mut inner = self.inner.write().await;
                 inner.next_raise += 1;
                 let raise = inner.next_raise;
                 let registered = match inner.pending.entry(id.clone()) {
@@ -1797,7 +1819,7 @@ impl Daemon {
         // sighting's is already the one above.
         if !registered {
             self.inner
-                .lock()
+                .write()
                 .await
                 .pending
                 .insert(id, card_entry(raise));
@@ -1890,7 +1912,7 @@ impl Daemon {
         answer: Option<crate::store::AnswerTerminal>,
     ) -> Retirement {
         let id: ApprovalId = (session.uid.clone(), request_id.to_string());
-        let Some(claimed) = self.inner.lock().await.pending.remove(&id) else {
+        let Some(claimed) = self.inner.write().await.pending.remove(&id) else {
             return Retirement::AlreadyGone;
         };
         // **The payload names the card it retires.**
@@ -1941,7 +1963,7 @@ impl Daemon {
         if let Err(err) = retired {
             // The claim goes back, so this terminal has neither retired the card
             // nor consumed the right to: a later one still can.
-            self.inner.lock().await.pending.insert(id, claimed);
+            self.inner.write().await.pending.insert(id, claimed);
             crate::log_error!(
                 "could not retire the Codex approval {request_id} in {}: neither the card \
                  nor its resolution was committed, so the card stays open and the next \
@@ -2086,12 +2108,24 @@ impl Daemon {
     /// tell them apart is a race, and treating every error as absence is how a
     /// failing database comes to look like an empty fleet.
     async fn resolve_optional(&self, reference: &str) -> Result<Option<SessionRow>> {
-        if protocol::uid::is_well_formed(reference) {
-            if let Some(row) = self.db.get_session(reference.to_string()).await? {
-                return Ok(Some(row));
+        match self.resolve_for_device(None, reference).await? {
+            crate::store::Authorized::Allowed(row) => Ok(row),
+            crate::store::Authorized::Revoked => {
+                unreachable!("resolving without a device id is never revoked")
             }
         }
-        self.store.find_session(reference)
+    }
+
+    /// Resolve `reference` alongside the live revocation check for `device_id`
+    /// in a single blocking read snapshot.
+    pub async fn resolve_for_device(
+        &self,
+        device_id: Option<&str>,
+        reference: &str,
+    ) -> Result<crate::store::Authorized<Option<SessionRow>>> {
+        self.db
+            .resolve_session_for_device(device_id.map(str::to_string), reference.to_string())
+            .await
     }
 
     // --------------------------------------------------------------- answers
@@ -2136,7 +2170,7 @@ impl Daemon {
         // names no run, so it matches nothing). If this request id is open in more
         // than one run, the right answer cannot be worked out and is not guessed at.
         let matches: Vec<String> = {
-            let inner = self.inner.lock().await;
+            let inner = self.inner.read().await;
             inner
                 .pending
                 .iter()
@@ -2392,7 +2426,7 @@ impl Daemon {
         //    pre-write refusal or terminal teardown.
         let quiesce = self.actuation_gate(&session.uid).await;
         let admitted = Arc::clone(&quiesce).read_owned().await;
-        let link = match self.inner.lock().await.host_links.get(&session.uid) {
+        let link = match self.inner.read().await.host_links.get(&session.uid) {
             Some(HostLink::Codex(answers, _)) => Some(answers.clone()),
             _ => None,
         };
@@ -2609,7 +2643,7 @@ impl Daemon {
         // ask, sends `turn/interrupt` and settles it ([`crate::codex_host`]). With its link
         // not attached, nothing is sent and the person is told so; an ask already sent is
         // answered from the ledger, since startup records it unknown and never sends it again.
-        let engine = match self.inner.lock().await.host_links.get(&session.uid) {
+        let engine = match self.inner.read().await.host_links.get(&session.uid) {
             Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
             _ => None,
         };
@@ -2697,7 +2731,7 @@ impl Daemon {
         &self,
         uid: &str,
     ) -> Option<tokio::sync::mpsc::UnboundedSender<crate::codex_host::LinkCommand>> {
-        match self.inner.lock().await.host_links.get(uid) {
+        match self.inner.read().await.host_links.get(uid) {
             Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
             _ => None,
         }
@@ -2838,7 +2872,7 @@ impl Daemon {
         // message's arrival, within the apps' wait for an answer, so one that cannot start is refused, nothing sent,
         // before they stop waiting.
         let mut deadline = tokio::time::Instant::now() + crate::start_session::START_TIMEOUT;
-        let mut engine = match self.inner.lock().await.host_links.get(&session.uid) {
+        let mut engine = match self.inner.read().await.host_links.get(&session.uid) {
             Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
             _ => None,
         };
@@ -3618,7 +3652,7 @@ impl Daemon {
         // after it is released, so an answer in flight on one finishes first.
         let open: Vec<String> = self
             .inner
-            .lock()
+            .read()
             .await
             .pending
             .keys()
@@ -3711,13 +3745,31 @@ impl Daemon {
     /// before. This is a *display*: it is re-read continuously, it resolves itself on the
     /// next listing, and nothing is actuated from it.
     pub async fn sessions(&self) -> Result<Vec<SessionSummary>> {
-        // A move can end while a listing is read (its run live again, its mark changed, its gate let go, in that
-        // order): a listing whose marks changed meanwhile is read again, so none lists a moving run as it stood half
-        // moved. Each read again follows a mark a move changed.
+        match self.sessions_for_device(None).await? {
+            crate::store::Authorized::Allowed(sessions) => Ok(sessions),
+            crate::store::Authorized::Revoked => {
+                unreachable!("listing without a device id is never revoked")
+            }
+        }
+    }
+
+    /// Fleet listing for a WebSocket client, folding the live device revocation
+    /// check into the single SQLite read snapshot when `device_id` is present.
+    pub async fn sessions_for_device(
+        &self,
+        device_id: Option<&str>,
+    ) -> Result<crate::store::Authorized<Vec<SessionSummary>>> {
+        // A move can start or end while a listing is read across SQLite and
+        // `inner`: a listing whose switch marks changed meanwhile is read
+        // again, so none lists a moving run as it stood half moved. Each read
+        // again follows a mark a move changed.
         loop {
-            let (sessions, switching) = self.listing().await?;
+            let (sessions, switching) = match self.listing_for_device(device_id).await? {
+                crate::store::Authorized::Allowed(listed) => listed,
+                crate::store::Authorized::Revoked => return Ok(crate::store::Authorized::Revoked),
+            };
             if self.switch_marks().await? == switching {
-                return Ok(sessions);
+                return Ok(crate::store::Authorized::Allowed(sessions));
             }
         }
     }
@@ -3727,116 +3779,162 @@ impl Daemon {
         Ok(self.db.switching_runs().await?.into_iter().collect())
     }
 
-    /// [`Daemon::sessions`] as read once, with the switch marks it was read with.
-    async fn listing(&self) -> Result<(Vec<SessionSummary>, HashMap<String, i64>)> {
-        // A run moving to another account reads live throughout (306 Slice E, S1). Its mark is read before its row:
-        // the mark goes only once the run is live again, so a row read after it is never an earlier one unmarked.
-        let switching = self.switch_marks().await?;
-        let accounts: HashMap<String, crate::store::RecordedAccount> =
-            self.db.run_accounts().await?.into_iter().collect();
-        let mut limits: HashMap<String, protocol::event::RunLimit> =
-            self.db.run_limits().await?.into_iter().collect();
-        let rows = self.db.list_sessions().await?;
-        // Read up front, before the lock is taken, one query per row.
-        let mut last_seqs: HashMap<String, u64> = HashMap::with_capacity(rows.len());
-        for row in &rows {
-            last_seqs.insert(
-                row.session_uid.clone(),
-                self.db.max_seq(row.session_uid.clone()).await?,
-            );
-        }
-        // Every run's title, as kept.
-        let titles = self.db.run_titles().await?;
-        let archived = self.db.archived_runs().await?;
-        let repos = self.db.run_repos().await?;
-        // And the request event of every open card, one query per card on the
-        // dedup index: the seq its pending ref names, and a Codex card's turn. The
-        // cards are snapshotted first, so one raised after the snapshot is listed in
-        // `blocked_on` without a ref this time; its event reaches the phone live.
-        let cards: Vec<(ApprovalId, Source)> = {
-            let inner = self.inner.lock().await;
-            inner
-                .pending
-                .iter()
-                .map(|(id, entry)| (id.clone(), request_event_source(entry)))
-                .collect()
+    /// [`Daemon::sessions_for_device`] as read once, with the switch marks it was read with.
+    async fn listing_for_device(
+        &self,
+        device_id: Option<&str>,
+    ) -> Result<crate::store::Authorized<(Vec<SessionSummary>, HashMap<String, i64>)>> {
+        let snapshot = match self
+            .db
+            .listing_snapshot(device_id.map(str::to_string))
+            .await?
+        {
+            crate::store::Authorized::Allowed(snapshot) => snapshot,
+            crate::store::Authorized::Revoked => return Ok(crate::store::Authorized::Revoked),
         };
-        let mut requests: HashMap<ApprovalId, (u64, Option<String>)> =
-            HashMap::with_capacity(cards.len());
-        for ((uid, request_id), source) in cards {
-            let filed = self
-                .db
-                .filed_event(uid.clone(), source, format!("perm:{request_id}"))
-                .await?;
-            if let Some(filed) = filed {
-                requests.insert((uid, request_id), filed);
-            }
-        }
+
         // A live run CodeConnect started offers its settings: a Claude run's from its start's
         // answer, with the one its model fact names marked (its newest receipt, kept in its
         // facts, read for that); a Codex run's from its start's check and the model it started
         // on, and an Antigravity run's from its start's outcome, each with its model fact marked as it is.
+        //
+        // Deduplicated within this single listing call so fleets of runs sharing the same
+        // start-answer JSON parse it and build its base menu once instead of once per run.
+        let mut parsed_init_cache: HashMap<
+            &str,
+            Option<(Vec<serde_json::Value>, serde_json::Value)>,
+        > = HashMap::new();
+        let mut claude_menus_cache: HashMap<&str, protocol::event::RunMenus> = HashMap::new();
+        let mut codex_menus_cache: HashMap<&str, protocol::event::RunMenus> = HashMap::new();
+        let mut acp_menus_cache: HashMap<&str, protocol::event::RunMenus> = HashMap::new();
+
         let mut menus: HashMap<String, protocol::event::RunMenus> = HashMap::new();
         // Every Claude run CodeConnect started keeps its start's models, ended or not: its model
         // fact is named by the chosen entry's id, never by claude's receipt of a change.
-        let mut choosing: Vec<(String, Vec<serde_json::Value>)> = Vec::new();
-        let mut codex_menus: Vec<String> = Vec::new();
-        // A Codex run that is not live keeps its menu only to name its model by.
-        let mut codex_ended: Vec<(String, protocol::event::RunMenus)> = Vec::new();
-        for row in &rows {
+        let mut choosing: Vec<(usize, &str)> = Vec::new();
+        let mut codex_menus: Vec<usize> = Vec::new();
+        // A Codex or Antigravity run that is not live keeps its menu only to name its model by.
+        let mut codex_ended: Vec<(usize, &str)> = Vec::new();
+        let mut acp_ended: Vec<(usize, &str)> = Vec::new();
+
+        for (idx, row) in snapshot.rows.iter().enumerate() {
             // A run its switch is moving offers them while a message moves it (its move gate held): its next process
             // takes a change. Ended by its switch with nothing moving it, it offers none, as an ended run.
-            let live = row.lifecycle == Lifecycle::Live
-                || switching.get(&row.session_uid) == Some(&crate::store::Store::SWITCH_MOVED)
-                    && self.move_gate(&row.session_uid).await.try_lock().is_err();
-            let Some(models) = self.db.hosted_models(row.session_uid.clone()).await? else {
+            let live = row.session.lifecycle == Lifecycle::Live
+                || snapshot.switching.get(&row.session.session_uid)
+                    == Some(&crate::store::Store::SWITCH_MOVED)
+                    && self
+                        .move_gate(&row.session.session_uid)
+                        .await
+                        .try_lock()
+                        .is_err();
+            let Some(pair_str) = row.init_models_modes_json.as_deref() else {
                 continue;
             };
-            match row.agent {
+            if pair_str == "[null,null]" {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                parsed_init_cache.entry(pair_str)
+            {
+                let [models_val, modes_val]: [serde_json::Value; 2] =
+                    serde_json::from_str(pair_str).context("a hosted session's models")?;
+                let parsed = if models_val.is_null() {
+                    None
+                } else {
+                    let models: Vec<serde_json::Value> =
+                        serde_json::from_value(models_val).context("a hosted session's models")?;
+                    Some((models, modes_val))
+                };
+                entry.insert(parsed);
+            }
+            let Some((models, modes_val)) = parsed_init_cache[pair_str].as_ref() else {
+                continue;
+            };
+            match row.session.agent {
                 protocol::agent::AgentKind::Claude => {
+                    let base = claude_menus_cache
+                        .entry(pair_str)
+                        .or_insert_with(|| crate::claude_host::menus(models));
                     if live {
-                        menus.insert(row.session_uid.clone(), crate::claude_host::menus(&models));
+                        menus.insert(row.session.session_uid.clone(), base.clone());
                     }
-                    choosing.push((row.session_uid.clone(), models));
-                }
-                protocol::agent::AgentKind::Codex if live => {
-                    menus.insert(row.session_uid.clone(), crate::codex_host::menus(&models));
-                    codex_menus.push(row.session_uid.clone());
+                    choosing.push((idx, pair_str));
                 }
                 protocol::agent::AgentKind::Codex => {
-                    codex_ended.push((row.session_uid.clone(), crate::codex_host::menus(&models)));
+                    let base = codex_menus_cache
+                        .entry(pair_str)
+                        .or_insert_with(|| crate::codex_host::menus(models));
+                    if live {
+                        menus.insert(row.session.session_uid.clone(), base.clone());
+                        codex_menus.push(idx);
+                    } else {
+                        codex_ended.push((idx, pair_str));
+                    }
                 }
                 // agy's model families and modes, its model fact a family as its menu names it, as Codex's is.
                 protocol::agent::AgentKind::Antigravity => {
-                    let modes = self.db.hosted_modes(row.session_uid.clone()).await?;
-                    let menu = crate::claude_host::acp_menus(&models, &modes);
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        acp_menus_cache.entry(pair_str)
+                    {
+                        let modes: Vec<serde_json::Value> = if modes_val.is_null() {
+                            Vec::new()
+                        } else {
+                            serde_json::from_value(modes_val.clone())
+                                .context("a hosted session's modes")?
+                        };
+                        entry.insert(crate::claude_host::acp_menus(models, &modes));
+                    }
                     if live {
-                        menus.insert(row.session_uid.clone(), menu);
-                        codex_menus.push(row.session_uid.clone());
+                        menus.insert(
+                            row.session.session_uid.clone(),
+                            acp_menus_cache[pair_str].clone(),
+                        );
+                        codex_menus.push(idx);
                     } else {
-                        codex_ended.push((row.session_uid.clone(), menu));
+                        acp_ended.push((idx, pair_str));
                     }
                 }
                 protocol::agent::AgentKind::Unsupported(_) => {}
             }
         }
-        // An ended run the person's next message relaunches, of either agent.
-        let mut relaunchable: HashSet<String> = HashSet::new();
-        for row in &rows {
-            if row.lifecycle == Lifecycle::Exited
-                && self.db.relaunchable(row.session_uid.clone()).await?
-            {
-                relaunchable.insert(row.session_uid.clone());
+
+        // The request event of every open card, read in one batched blocking call
+        // on the dedup index — skipped altogether when no cards are open.
+        let (inner, requests) = {
+            let inner = self.inner.read().await;
+            if inner.pending.is_empty() {
+                (inner, HashMap::new())
+            } else {
+                let cards: Vec<(String, String, Source, String)> = inner
+                    .pending
+                    .iter()
+                    .map(|((uid, request_id), entry)| {
+                        (
+                            uid.clone(),
+                            request_id.clone(),
+                            request_event_source(entry),
+                            format!("perm:{request_id}"),
+                        )
+                    })
+                    .collect();
+                drop(inner);
+                let requests = self.db.filed_events(cards).await?;
+                (self.inner.read().await, requests)
             }
-        }
-        let inner = self.inner.lock().await;
+        };
+
         let mut model_ids: HashMap<String, String> = HashMap::new();
         let mut model_labels: HashMap<String, String> = HashMap::new();
-        for (uid, models) in &choosing {
+        for (idx, pair_str) in choosing {
+            let uid = &snapshot.rows[idx].session.session_uid;
             let Some(facts) = inner.session_facts.get(uid) else {
                 continue;
             };
             let Some(fact) = facts.model.as_ref() else {
+                continue;
+            };
+            let Some((models, _)) = parsed_init_cache[pair_str].as_ref() else {
                 continue;
             };
             let receipt = facts.model_receipt.as_ref().map(|fact| fact.value.as_str());
@@ -3846,7 +3944,10 @@ impl Daemon {
                 .and_then(|value| crate::claude_host::entry_model_id(models, value))
             {
                 if !menus.contains_key(uid) {
-                    if let Some(label) = crate::claude_host::entry_label(models, &id) {
+                    if let Some(label) = crate::claude_host::entry_label_from_menu(
+                        &claude_menus_cache[pair_str].models,
+                        &id,
+                    ) {
                         model_labels.insert(uid.clone(), label);
                     }
                 }
@@ -3856,7 +3957,8 @@ impl Daemon {
                 menu.selected_model = chosen;
             }
         }
-        for uid in &codex_menus {
+        for idx in codex_menus {
+            let uid = &snapshot.rows[idx].session.session_uid;
             let fact = inner
                 .session_facts
                 .get(uid)
@@ -3870,30 +3972,45 @@ impl Daemon {
             }
         }
         // A Codex or Antigravity entry's label is its model's name, else the model itself: only a name is given.
-        for (uid, menu) in &codex_ended {
+        for (idx, pair_str) in codex_ended {
+            let uid = &snapshot.rows[idx].session.session_uid;
             let fact = inner
                 .session_facts
                 .get(uid)
                 .and_then(|facts| facts.model.as_ref());
             if let Some(entry) = fact.and_then(|fact| {
-                menu.models
+                codex_menus_cache[pair_str]
+                    .models
                     .iter()
                     .find(|model| model.value == fact.value && model.label != model.value)
             }) {
                 model_labels.insert(uid.clone(), entry.label.clone());
             }
         }
-        let mut sessions = Self::assemble_sessions(
-            &inner,
-            rows,
-            &last_seqs,
-            &requests,
-            &menus,
-            &relaunchable,
-            &titles,
-            &archived,
-            &repos,
-        );
+        for (idx, pair_str) in acp_ended {
+            let uid = &snapshot.rows[idx].session.session_uid;
+            let fact = inner
+                .session_facts
+                .get(uid)
+                .and_then(|facts| facts.model.as_ref());
+            if let Some(entry) = fact.and_then(|fact| {
+                acp_menus_cache[pair_str]
+                    .models
+                    .iter()
+                    .find(|model| model.value == fact.value && model.label != model.value)
+            }) {
+                model_labels.insert(uid.clone(), entry.label.clone());
+            }
+        }
+        // Release borrowed slices into `snapshot.rows` before moving rows into assembly.
+        drop(acp_menus_cache);
+        drop(codex_menus_cache);
+        drop(claude_menus_cache);
+        drop(parsed_init_cache);
+
+        let mut sessions = Self::assemble_sessions(&inner, snapshot.rows, &requests, &menus);
+        drop(inner);
+
         for session in &mut sessions {
             if let (Some(fact), Some(id)) =
                 (session.model.as_mut(), model_ids.get(&session.session_uid))
@@ -3901,20 +4018,7 @@ impl Daemon {
                 fact.value = id.clone();
             }
             session.model_label = model_labels.remove(&session.session_uid);
-            // The account its process runs on: Default, or an account still kept; one since removed is not known.
-            session.account = match accounts.get(&session.session_uid) {
-                Some(None) => Some(protocol::event::RunAccount {
-                    id: None,
-                    label: "Default".to_string(),
-                }),
-                Some(Some((id, Some(label)))) => Some(protocol::event::RunAccount {
-                    id: Some(id.clone()),
-                    label: label.clone(),
-                }),
-                _ => None,
-            };
-            session.limit = limits.remove(&session.session_uid);
-            match switching.get(&session.session_uid).copied() {
+            match snapshot.switching.get(&session.session_uid).copied() {
                 Some(crate::store::Store::SWITCH_FAILED) => {
                     session.switching = Some(protocol::event::Switching::Failed)
                 }
@@ -3935,7 +4039,10 @@ impl Daemon {
                 None => {}
             }
         }
-        Ok((sessions, switching))
+        Ok(crate::store::Authorized::Allowed((
+            sessions,
+            snapshot.switching,
+        )))
     }
 
     /// The run `session_uid`'s agent host or app-server is attached, by `link`. Then, with the
@@ -3944,7 +4051,7 @@ impl Daemon {
     /// attaches while the run is `starting`, and the start's outcome makes it `live`.
     pub(crate) async fn host_link_attached(&self, session_uid: &str, link: HostLink) {
         self.inner
-            .lock()
+            .write()
             .await
             .host_links
             .insert(session_uid.to_string(), link);
@@ -3956,12 +4063,12 @@ impl Daemon {
     /// host's replay: until it has, what ccd has filed of the run may be behind what its host holds, so no message moves
     /// the run ([`crate::switch::moves`]).
     pub(crate) async fn replaying(&self, session_uid: &str) -> bool {
-        self.inner.lock().await.replaying.contains(session_uid)
+        self.inner.read().await.replaying.contains(session_uid)
     }
 
     /// The Claude run `session_uid`'s link has begun reading its host's replay (`true`) or has read its end (`false`).
     pub(crate) async fn set_replaying(&self, session_uid: &str, replaying: bool) {
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.inner.write().await;
         if replaying {
             inner.replaying.insert(session_uid.to_string());
         } else {
@@ -3985,7 +4092,7 @@ impl Daemon {
     /// Whether a card of the run `session_uid` waits on an answer.
     pub(crate) async fn has_pending_card(&self, session_uid: &str) -> bool {
         self.inner
-            .lock()
+            .read()
             .await
             .pending
             .keys()
@@ -3999,7 +4106,7 @@ impl Daemon {
         session_uid: &str,
         command: protocol::host::ToHost,
     ) -> bool {
-        match self.inner.lock().await.host_links.get(session_uid) {
+        match self.inner.read().await.host_links.get(session_uid) {
             Some(HostLink::Claude(link)) => link.send(command).is_ok(),
             _ => false,
         }
@@ -4010,7 +4117,7 @@ impl Daemon {
     /// sends its app-server's group SIGTERM. Whether a link took it. A run with none is
     /// stopped by the escalation ([`crate::claude_host::escalate_stop`]).
     pub(crate) async fn stop_through_link(&self, session_uid: &str) -> bool {
-        let inner = self.inner.lock().await;
+        let inner = self.inner.read().await;
         match inner.host_links.get(session_uid) {
             Some(HostLink::Claude(link)) => match protocol::uid::uuid_v4() {
                 Ok(uuid) => link.send(protocol::host::ToHost::Stop { uuid }).is_ok(),
@@ -4075,7 +4182,7 @@ impl Daemon {
         // until it is answered.
         let _moving = self.move_gate(&row.session_uid).await.lock_owned().await;
         if row.agent == protocol::agent::AgentKind::Codex {
-            let commands = match self.inner.lock().await.host_links.get(&row.session_uid) {
+            let commands = match self.inner.read().await.host_links.get(&row.session_uid) {
                 Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
                 _ => None,
             };
@@ -4147,7 +4254,7 @@ impl Daemon {
         };
         let attached: HashSet<String> = self
             .inner
-            .lock()
+            .read()
             .await
             .host_links
             .iter()
@@ -4328,7 +4435,7 @@ impl Daemon {
     /// `exited` (a Claude host reports claude's exit first), and its end is the fact that tells.
     pub(crate) async fn host_link_detached(&self, session_uid: &str) {
         {
-            let mut inner = self.inner.lock().await;
+            let mut inner = self.inner.write().await;
             inner.host_links.remove(session_uid);
             inner.replaying.remove(session_uid);
             inner.host_sends.retain(|_, (uid, _)| uid != session_uid);
@@ -4360,7 +4467,7 @@ impl Daemon {
         effort: Option<String>,
     ) -> tokio::sync::oneshot::Receiver<(bool, Option<String>)> {
         let (tell, told) = tokio::sync::oneshot::channel();
-        self.inner.lock().await.host_settings.insert(
+        self.inner.write().await.host_settings.insert(
             uuid.to_string(),
             PendingSetting {
                 uid: session_uid.to_string(),
@@ -4373,12 +4480,12 @@ impl Daemon {
 
     /// The settings line `uuid`, when this daemon sent it and its outcome has not come.
     pub(crate) async fn take_host_setting(&self, uuid: &str) -> Option<PendingSetting> {
-        self.inner.lock().await.host_settings.remove(uuid)
+        self.inner.write().await.host_settings.remove(uuid)
     }
 
     /// Whether this daemon is attached to the hosted run `session_uid`'s agent host now.
     pub(crate) async fn host_attached(&self, session_uid: &str) -> bool {
-        self.inner.lock().await.host_links.contains_key(session_uid)
+        self.inner.read().await.host_links.contains_key(session_uid)
     }
 
     /// Wait for the outcome of the app's Stop `uuid` this daemon is sending the run
@@ -4390,7 +4497,7 @@ impl Daemon {
     ) -> tokio::sync::oneshot::Receiver<crate::codex_host::InterruptReport> {
         let (tell, told) = tokio::sync::oneshot::channel();
         self.inner
-            .lock()
+            .write()
             .await
             .host_stops
             .insert(uuid.to_string(), (session_uid.to_string(), tell));
@@ -4404,7 +4511,7 @@ impl Daemon {
         uuid: &str,
         report: Option<crate::codex_host::InterruptReport>,
     ) {
-        let waiter = self.inner.lock().await.host_stops.remove(uuid);
+        let waiter = self.inner.write().await.host_stops.remove(uuid);
         if let (Some((_, tell)), Some(report)) = (waiter, report) {
             let _ = tell.send(report);
         }
@@ -4419,7 +4526,7 @@ impl Daemon {
     ) -> tokio::sync::oneshot::Receiver<bool> {
         let (tell, told) = tokio::sync::oneshot::channel();
         self.inner
-            .lock()
+            .write()
             .await
             .host_sends
             .insert(uuid.to_string(), (session_uid.to_string(), tell));
@@ -4429,7 +4536,7 @@ impl Daemon {
     /// The host took the message `uuid` into claude's input (`true`) or refused it, or
     /// nobody waits any more: whoever waits for it hears so.
     pub(crate) async fn host_send_taken(&self, uuid: &str, taken: bool) {
-        if let Some((_, tell)) = self.inner.lock().await.host_sends.remove(uuid) {
+        if let Some((_, tell)) = self.inner.write().await.host_sends.remove(uuid) {
             let _ = tell.send(taken);
         }
     }
@@ -4558,7 +4665,7 @@ impl Daemon {
         let Some(models) = self.db.hosted_models(uid.to_string()).await? else {
             return Ok(None);
         };
-        let inner = self.inner.lock().await;
+        let inner = self.inner.read().await;
         let Some(facts) = inner.session_facts.get(uid) else {
             return Ok(None);
         };
@@ -4677,7 +4784,7 @@ impl Daemon {
         let label = self.effective_project_label(uid).await;
         let id: ApprovalId = (uid.to_string(), request_id.clone());
         let registered = {
-            let mut inner = self.inner.lock().await;
+            let mut inner = self.inner.write().await;
             match inner.pending.entry(id.clone()) {
                 std::collections::hash_map::Entry::Occupied(_) => false,
                 std::collections::hash_map::Entry::Vacant(slot) => {
@@ -4719,7 +4826,7 @@ impl Daemon {
             Ok(Some(filed)) => filed,
             other => {
                 if registered {
-                    self.inner.lock().await.pending.remove(&id);
+                    self.inner.write().await.pending.remove(&id);
                 }
                 return other.map(|_| false);
             }
@@ -4772,7 +4879,7 @@ impl Daemon {
             return Ok(false);
         }
         self.inner
-            .lock()
+            .write()
             .await
             .pending
             .remove(&(uid.to_string(), request_id.to_string()));
@@ -4805,7 +4912,7 @@ impl Daemon {
             .await
             .unwrap_or_default();
         let (gone, released) = {
-            let mut inner = self.inner.lock().await;
+            let mut inner = self.inner.write().await;
             let mut gone = Vec::new();
             let mut released = Vec::new();
             for ((card_uid, request_id), entry) in inner.pending.iter_mut() {
@@ -4875,7 +4982,7 @@ impl Daemon {
     /// to record once the host says the answer reached claude.
     pub(crate) async fn hold_host_answer(&self, uuid: &str, outcome: AnswerOutcome) {
         self.inner
-            .lock()
+            .write()
             .await
             .host_answers
             .insert(uuid.to_string(), outcome);
@@ -4883,7 +4990,7 @@ impl Daemon {
 
     /// The outcome held for the answer `uuid`, if this daemon sent it.
     pub(crate) async fn take_host_answer(&self, uuid: &str) -> Option<AnswerOutcome> {
-        self.inner.lock().await.host_answers.remove(uuid)
+        self.inner.write().await.host_answers.remove(uuid)
     }
 
     /// Mark the hosted run `uid`'s card `request_id` answerable again, its answer
@@ -4891,7 +4998,7 @@ impl Daemon {
     pub(crate) async fn unclaim_host_card(&self, uid: &str, request_id: &str) {
         if let Some(entry) = self
             .inner
-            .lock()
+            .write()
             .await
             .pending
             .get_mut(&(uid.to_string(), request_id.to_string()))
@@ -4910,7 +5017,7 @@ impl Daemon {
         decision: &AnswerDecision,
         answered_on: AnsweredOn,
     ) -> std::result::Result<(SessionKey, protocol::host::Decision), String> {
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.inner.write().await;
         let Some(entry) = inner
             .pending
             .get_mut(&(uid.to_string(), request_id.to_string()))
@@ -4928,7 +5035,7 @@ impl Daemon {
     /// Remove the hosted run `uid`'s card `request_id`, answered.
     pub(crate) async fn answered_host_card(&self, uid: &str, request_id: &str) {
         self.inner
-            .lock()
+            .write()
             .await
             .pending
             .remove(&(uid.to_string(), request_id.to_string()));
@@ -4986,70 +5093,87 @@ impl Daemon {
     /// Split out so the read above is plainly *all* database work and this is plainly
     /// *no* database work — the property the lock ordering cares about, made structural
     /// rather than something the loop has to keep remembering.
-    #[allow(clippy::too_many_arguments)]
     fn assemble_sessions(
         inner: &Inner,
-        rows: Vec<SessionRow>,
-        last_seqs: &HashMap<String, u64>,
+        rows: Vec<crate::store::ListingRow>,
         requests: &HashMap<ApprovalId, (u64, Option<String>)>,
         menus: &HashMap<String, protocol::event::RunMenus>,
-        relaunchable: &HashSet<String>,
-        titles: &HashMap<String, String>,
-        archived: &HashSet<String>,
-        repos: &HashMap<String, (String, protocol::event::RepoFact)>,
     ) -> Vec<SessionSummary> {
+        let pending_by_uid: HashMap<&str, Vec<(&ApprovalId, &PendingApproval)>> =
+            if inner.pending.is_empty() {
+                HashMap::new()
+            } else {
+                let mut grouped: HashMap<&str, Vec<(&ApprovalId, &PendingApproval)>> =
+                    HashMap::new();
+                for (id, entry) in &inner.pending {
+                    grouped.entry(id.0.as_str()).or_default().push((id, entry));
+                }
+                grouped
+            };
         let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
+        for listing_row in rows {
+            let row = listing_row.session;
             // A hosted run's link is its connection to its agent host or app-server,
             // which is there or not.
-            let link = if inner.host_links.contains_key(&row.session_uid) {
+            let host_link = inner.host_links.get(&row.session_uid);
+            let link = if host_link.is_some() {
                 Link::Attached
             } else {
                 Link::Detached
             };
-            let blocked_on = inner
-                .pending
-                .values()
-                .filter(|p| p.session.uid == row.session_uid)
-                .map(|p| p.card.request_id.clone())
-                .collect();
-            // The same cards, by reference. A card whose request event was not
-            // found is not yet in the log, and is left out.
-            let mut pending: Vec<PendingRef> = inner
-                .pending
-                .iter()
-                .filter(|((uid, _), _)| *uid == row.session_uid)
-                .filter_map(|(id, entry)| {
-                    let (seq, turn_id) = requests.get(id)?;
-                    Some(PendingRef {
-                        request_id: id.1.clone(),
-                        seq: *seq,
-                        hold: entry.card.question_hold,
-                        // The request event's own turn: a Codex card's, and none
-                        // on a Claude card, whose request event carries none.
-                        turn_id: turn_id.clone(),
-                    })
-                })
-                .collect();
+            let (blocked_on, mut pending) = match pending_by_uid.get(row.session_uid.as_str()) {
+                None => (Vec::new(), Vec::new()),
+                Some(entries) => {
+                    let mut blocked_on = Vec::with_capacity(entries.len());
+                    // The same cards, by reference. A card whose request event was not
+                    // found is not yet in the log, and is left out.
+                    let mut pending = Vec::with_capacity(entries.len());
+                    for (id, entry) in entries {
+                        blocked_on.push(entry.card.request_id.clone());
+                        if let Some((seq, turn_id)) = requests.get(*id) {
+                            pending.push(PendingRef {
+                                request_id: id.1.clone(),
+                                seq: *seq,
+                                hold: entry.card.question_hold,
+                                // The request event's own turn: a Codex card's, and none
+                                // on a Claude card, whose request event carries none.
+                                turn_id: turn_id.clone(),
+                            });
+                        }
+                    }
+                    (blocked_on, pending)
+                }
+            };
             pending.sort_by_key(|card| card.seq);
             let facts = inner.session_facts.get(&row.session_uid);
             let tree = inner.tree_facts.get(&row.session_uid);
             // A run started on the engine: its own link started or resumed its thread and
             // carries every ask to it, so while that link is attached and the run is live,
             // an ask aimed at it can land.
-            let engine_link = matches!(
-                inner.host_links.get(&row.session_uid),
-                Some(HostLink::Codex(..))
-            ) && row.lifecycle == Lifecycle::Live;
+            let engine_link =
+                matches!(host_link, Some(HostLink::Codex(..))) && row.lifecycle == Lifecycle::Live;
             let codex = row.agent == protocol::agent::AgentKind::Codex;
             // Kept from the last read in the run's folder; one read in a folder it has left is not its.
-            let repo = repos
-                .get(&row.session_uid)
+            let repo = listing_row
+                .repo
                 .filter(|(cwd, _)| *cwd == row.cwd)
-                .map(|(_, repo)| repo.clone());
+                .map(|(_, repo)| repo);
+            // The account its process runs on: Default, or an account still kept; one since removed is not known.
+            let account = match listing_row.account {
+                Some(None) => Some(protocol::event::RunAccount {
+                    id: None,
+                    label: "Default".to_string(),
+                }),
+                Some(Some((id, Some(label)))) => Some(protocol::event::RunAccount {
+                    id: Some(id),
+                    label,
+                }),
+                _ => None,
+            };
+            let menu = menus.get(&row.session_uid).cloned();
             out.push(SessionSummary {
-                session_uid: row.session_uid.clone(),
-                session_id: row.session_id.clone(),
+                session_uid: row.session_uid,
+                session_id: row.session_id,
                 // Resolved here rather than on the phone, because a push has
                 // to be named by something the phone cannot compute — it may
                 // not be running — and two rules for one name produce two
@@ -5057,8 +5181,7 @@ impl Daemon {
                 // `project_label`.
                 project_label: crate::project_label::project_label(&row.cwd),
                 // An archived run's worktree and branch are gone: only a run that keeps them is listed so.
-                in_worktree: !archived.contains(&row.session_uid)
-                    && crate::project_label::in_worktree(&row.cwd),
+                in_worktree: !listing_row.archived && crate::project_label::in_worktree(&row.cwd),
                 cwd: row.cwd,
                 lifecycle: row.lifecycle,
                 link,
@@ -5066,7 +5189,7 @@ impl Daemon {
                 // Antigravity run's ACP session is kept in the same column for its relaunch alone.
                 claude_session_id: row.claude_session_id.filter(|_| row.agent.is_claude()),
                 transcript_path: row.transcript_path,
-                last_seq: last_seqs.get(&row.session_uid).copied().unwrap_or_default(),
+                last_seq: listing_row.last_seq,
                 created_at: row.created_at,
                 updated_at: row.updated_at,
                 blocked_on,
@@ -5087,7 +5210,7 @@ impl Daemon {
                 // it. Both apps offer Stop and the composer on this field.
                 codex_link: if engine_link {
                     protocol::event::CodexLink::Subscribed
-                } else if codex && relaunchable.contains(&row.session_uid) {
+                } else if codex && listing_row.relaunchable {
                     protocol::event::CodexLink::BoundNotStarted
                 } else {
                     protocol::event::CodexLink::None
@@ -5103,18 +5226,18 @@ impl Daemon {
                         facts.effort.clone()
                     }
                 }),
-                menus: menus.get(&row.session_uid).cloned(),
+                menus: menu,
                 model_label: None,
                 // Read from the cache `refresh_tree` fills, never from git here:
                 // this listing is answered on every fleet refresh.
                 git_branch: tree.and_then(|tree| tree.branch.clone()),
                 diff_stat: tree.and_then(|tree| tree.diff_stat),
-                relaunchable: relaunchable.contains(&row.session_uid),
+                relaunchable: listing_row.relaunchable,
                 switching: None,
-                account: None,
-                title: titles.get(&row.session_uid).cloned(),
-                limit: None,
-                archived: archived.contains(&row.session_uid),
+                account,
+                title: listing_row.title,
+                limit: listing_row.limit,
+                archived: listing_row.archived,
                 repo,
             });
         }
@@ -5125,7 +5248,7 @@ impl Daemon {
     /// device may send now (and the send is recorded), or the seconds left.
     pub async fn test_push_gate(&self, device_id: &str) -> Option<u32> {
         const FLOOR: std::time::Duration = std::time::Duration::from_secs(30);
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.inner.write().await;
         let now = std::time::Instant::now();
         if let Some(last) = inner.test_pushes.get(device_id) {
             let elapsed = now.duration_since(*last);
@@ -5163,7 +5286,7 @@ impl Daemon {
         session_uid: &str,
     ) -> Result<protocol::ws::DeleteSessionResult> {
         {
-            let inner = self.inner.lock().await;
+            let inner = self.inner.read().await;
             if inner.pending.keys().any(|(uid, _)| uid == session_uid) {
                 crate::log_info!(
                     "refused to delete {session_uid}: still holding live state for it"
@@ -5219,7 +5342,7 @@ impl Daemon {
     /// and deleting the evidence of it is the worst possible response.
     pub async fn prune_ended_sessions(&self, dry_run: bool) -> Result<Vec<PrunedSession>> {
         let protect: Vec<String> = {
-            let inner = self.inner.lock().await;
+            let inner = self.inner.read().await;
             inner
                 .pending
                 .keys()
@@ -5322,7 +5445,13 @@ impl Daemon {
             ends.base.remote.clone(),
             ends.base.name.clone(),
         );
-        let slot = Arc::clone(self.base_fetches.lock().await.entry(key).or_default());
+        let slot = Arc::clone(
+            self.base_fetches
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .entry(key)
+                .or_default(),
+        );
         let mut last = slot.lock().await;
         if last
             .as_ref()
@@ -6216,7 +6345,7 @@ impl Daemon {
             let Ok(Some(row)) = db.get_session(session_uid.clone()).await else {
                 return;
             };
-            let gate = git_gate_in(&gates, &row.cwd).await;
+            let gate = git_gate_in(&gates, &row.cwd);
             let _one_at_a_time = gate.lock().await;
             let tree = crate::git::tree_facts(&row.cwd, git_bin.as_deref(), timeout).await;
             if let Some(repo) = tree.repo.clone() {
@@ -6224,7 +6353,7 @@ impl Daemon {
                     crate::log_error!("{session_uid}: could not keep its repository: {err:#}");
                 }
             }
-            inner.lock().await.tree_facts.insert(session_uid, tree);
+            inner.write().await.tree_facts.insert(session_uid, tree);
         });
     }
 
@@ -6453,7 +6582,7 @@ impl Daemon {
             return true;
         }
         let window_ms = (self.config.pairing_window_secs as i64).saturating_mul(1_000);
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.inner.write().await;
         // Pruned on every check rather than on a timer: the deque is bounded by
         // `max`, so this is a handful of comparisons and there is no sweeper to
         // forget to schedule.
@@ -6471,7 +6600,7 @@ impl Daemon {
         if self.config.pairing_max_attempts == 0 {
             return;
         }
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.inner.write().await;
         inner.pairing_failures.push_back(at_ms);
         // Only failures are counted, and only `max` of them are ever held: a
         // successful pairing leaves nothing behind, so a phone that pairs
@@ -6853,6 +6982,32 @@ fn declined_from(answered_on: AnsweredOn) -> &'static str {
     }
 }
 
+/// Whether `event` can change any field of [`protocol::facts::SessionFacts`].
+/// Must stay a superset of every event arm in `SessionFacts::observe`.
+fn may_mutate_facts(event: &Event) -> bool {
+    event.source == Source::Hook
+        || matches!(
+            &event.kind,
+            EventKind::SessionStart
+                | EventKind::UserMessage
+                | EventKind::Notification
+                | EventKind::SessionEnd
+        )
+        || matches!(
+            &event.kind,
+            EventKind::Other(kind)
+                if kind == protocol::facts::CODEX_SETTINGS
+                    || kind == protocol::facts::TRANSCRIPT_PERMISSION_MODE
+                    || kind == protocol::facts::ACP_SETTINGS
+        )
+}
+
+/// Whether `event` can mutate `Daemon::inner` during [`Daemon::published`]
+/// (either `session_facts` or an open card's `tool_ran` flag).
+fn may_mutate_inner(event: &Event) -> bool {
+    may_mutate_facts(event) || (event.kind == EventKind::ToolResult && event.item_id.is_some())
+}
+
 /// Mark the approval a tool result belongs to, if any: the result's item id *is*
 /// the approval's request id, so this is an exact join rather than a heuristic.
 fn note_tool_result(inner: &mut Inner, event: &Event) {
@@ -7157,8 +7312,13 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// The git gate of the run folder `cwd` in `gates` ([`Daemon::git_gate`]).
-async fn git_gate_in(gates: &Mutex<HashMap<String, Arc<Mutex<()>>>>, cwd: &str) -> Arc<Mutex<()>> {
-    let mut gates = gates.lock().await;
+fn git_gate_in(
+    gates: &std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    cwd: &str,
+) -> Arc<Mutex<()>> {
+    let mut gates = gates
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     gates.retain(|_, gate| Arc::strong_count(gate) > 1);
     Arc::clone(gates.entry(cwd.to_string()).or_default())
 }
@@ -8827,7 +8987,7 @@ mod tests {
         card.agent = protocol::agent::AgentKind::Codex;
         daemon
             .inner
-            .lock()
+            .write()
             .await
             .pending
             .insert(("other-run".into(), "r-open".into()), card);
@@ -9094,7 +9254,7 @@ mod tests {
 
         daemon
             .inner
-            .lock()
+            .write()
             .await
             .pending
             .insert((uid.into(), "r-card".into()), pending_card(uid, "app"));
@@ -9103,7 +9263,7 @@ mod tests {
             refused(code::BUSY)
         );
         assert_eq!(git_in(&dir, &["diff", "--cached", "--name-only"]), "");
-        daemon.inner.lock().await.pending.clear();
+        daemon.inner.write().await.pending.clear();
 
         assert_eq!(
             daemon.git_action(uid, "r-empty", &commit("  ")).await,
@@ -11664,7 +11824,7 @@ mod tests {
         );
         let open: Vec<String> = daemon
             .inner
-            .lock()
+            .read()
             .await
             .pending
             .keys()
@@ -11749,7 +11909,7 @@ mod tests {
             .store
             .set_lifecycle(TEST_UID, Lifecycle::Exited)
             .unwrap();
-        let held = daemon.inner.lock().await;
+        let held = daemon.inner.write().await;
         let listing = tokio::spawn({
             let daemon = Arc::clone(&daemon);
             async move { daemon.sessions().await.unwrap() }
@@ -11950,7 +12110,7 @@ mod tests {
 
         let (daemon, capture) = capture_daemon();
         let hold = daemon.push_gate.hold_grace();
-        daemon.inner.lock().await.pending.insert(
+        daemon.inner.write().await.pending.insert(
             ("other-run".into(), "r-at-the-computer".into()),
             pending_card("other-run", "Ledger"),
         );
@@ -12339,7 +12499,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(700)).await;
             let request = daemon
                 .inner
-                .lock()
+                .read()
                 .await
                 .pending
                 .keys()
@@ -12394,7 +12554,7 @@ mod tests {
         // Expiry, proven rather than trusted: age the recorded send past the
         // floor by editing the record, not by sleeping 30 wall seconds.
         {
-            let mut inner = daemon.inner.lock().await;
+            let mut inner = daemon.inner.write().await;
             let aged = std::time::Instant::now() - std::time::Duration::from_secs(31);
             inner.test_pushes.insert("dev-a".into(), aged);
         }
@@ -12590,7 +12750,7 @@ mod tests {
         daemon.store.set_lifecycle(uid, Lifecycle::Exited).unwrap();
         assert_eq!(lifecycle_of(&daemon, uid), Lifecycle::Exited);
         assert_eq!(
-            daemon.inner.lock().await.pending.len(),
+            daemon.inner.read().await.pending.len(),
             1,
             "the premise: the card is still open while the row reads Exited"
         );
@@ -15623,7 +15783,7 @@ mod tests {
             question_hold: None,
             allow_for_session: false,
         };
-        daemon.inner.lock().await.pending.insert(
+        daemon.inner.write().await.pending.insert(
             (uid.to_string(), request_id.to_string()),
             PendingApproval {
                 card,
@@ -16002,7 +16162,7 @@ mod tests {
             "the refused card must file no request event: an ApprovalRequest with no \
              card behind it can never be resolved"
         );
-        let pending = daemon.inner.lock().await;
+        let pending = daemon.inner.read().await;
         assert_eq!(pending.pending.len(), 1);
         assert!(pending
             .pending
@@ -16085,7 +16245,7 @@ mod tests {
         );
         // The in-memory card is the stored one too, so nothing on this daemon
         // holds the swapped question.
-        let held = daemon.inner.lock().await;
+        let held = daemon.inner.read().await;
         let entry = held
             .pending
             .get(&(uid.to_string(), "derived-1".to_string()))
@@ -16119,7 +16279,7 @@ mod tests {
             "no card, so no fact claiming there is one"
         );
         assert!(
-            daemon.inner.lock().await.pending.is_empty(),
+            daemon.inner.read().await.pending.is_empty(),
             "an in-memory-only card is a card the rebind path can never find"
         );
         // And the doorbell was never admitted: the gate's key for this request is
@@ -16181,7 +16341,7 @@ mod tests {
         assert!(
             daemon
                 .inner
-                .lock()
+                .read()
                 .await
                 .pending
                 .contains_key(&(uid.to_string(), "derived-1".to_string())),
@@ -16208,7 +16368,7 @@ mod tests {
             .codex_pending_approvals(uid)
             .unwrap()
             .is_empty());
-        assert!(daemon.inner.lock().await.pending.is_empty());
+        assert!(daemon.inner.read().await.pending.is_empty());
 
         // And a third terminal for the same card is `AlreadyGone`, not a second
         // failure and not a second resolution.
@@ -16270,7 +16430,7 @@ mod tests {
         let restarted = daemon_on(Arc::clone(&store), Config::default());
         restarted.recover().await;
         assert!(
-            restarted.inner.lock().await.pending.is_empty(),
+            restarted.inner.read().await.pending.is_empty(),
             "a question that was answered before the restart must not come back \
              asking to be answered again"
         );
@@ -16417,7 +16577,7 @@ mod tests {
             "a refused card files no request event"
         );
         assert!(
-            daemon.inner.lock().await.pending.is_empty(),
+            daemon.inner.read().await.pending.is_empty(),
             "and leaves nothing in memory to ring about"
         );
     }
@@ -16482,14 +16642,14 @@ mod tests {
         )
         .await;
         assert_eq!(
-            daemon.inner.lock().await.pending.len(),
+            daemon.inner.read().await.pending.len(),
             2,
             "the premise: two open cards"
         );
         // As recovery leaves a card whose run's host it could not read.
         daemon
             .inner
-            .lock()
+            .write()
             .await
             .pending
             .get_mut(&(TEST_UID.to_string(), QUESTION_ID.to_string()))
@@ -16511,7 +16671,7 @@ mod tests {
             "the premise: the run ended"
         );
 
-        assert!(daemon.inner.lock().await.pending.is_empty());
+        assert!(daemon.inner.read().await.pending.is_empty());
         assert!(daemon.store.list_pending_approvals().unwrap().is_empty());
         let mut closed: Vec<String> = Vec::new();
         for event in approval_events(&daemon, TEST_UID, EventKind::ApprovalResolved) {
@@ -16534,7 +16694,7 @@ mod tests {
 
     /// The Codex card a run leaves when it ends, retired in Codex's own store.
     fn assert_retired_as_ended(daemon: &Daemon, uid: &str, request_id: &str) {
-        assert!(daemon.inner.try_lock().unwrap().pending.is_empty());
+        assert!(daemon.inner.try_read().unwrap().pending.is_empty());
         assert!(daemon
             .store
             .codex_pending_approvals(uid)
@@ -16950,7 +17110,7 @@ mod tests {
         // Within the store's five-second busy timeout, so the stalled commit is
         // still waiting rather than refused.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while !daemon.inner.lock().await.pending.contains_key(&id) {
+        while !daemon.inner.read().await.pending.contains_key(&id) {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "the raise reached its commit with no card pending"
@@ -16974,7 +17134,7 @@ mod tests {
                 break;
             }
         }
-        assert!(daemon.inner.lock().await.pending.contains_key(&id));
+        assert!(daemon.inner.read().await.pending.contains_key(&id));
         assert!(raising.await.unwrap(), "the card was raised");
     }
 
@@ -17017,13 +17177,13 @@ mod tests {
         raising.abort();
         assert!(raising.await.unwrap_err().is_cancelled());
         assert!(
-            !daemon.inner.lock().await.pending.contains_key(&id),
+            !daemon.inner.read().await.pending.contains_key(&id),
             "an aborted raise left a card with no row and no event"
         );
 
         drop(held);
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let card = daemon.inner.lock().await.pending.contains_key(&id);
+        let card = daemon.inner.read().await.pending.contains_key(&id);
         let event = daemon
             .store
             .events_after(TEST_UID, 0, 100)
@@ -17062,7 +17222,7 @@ mod tests {
     /// The card in memory, its request event in the log, its row in the table.
     async fn card_event_row(daemon: &Arc<Daemon>) -> (bool, bool, bool) {
         let id = (TEST_UID.to_string(), "codex-req-1".to_string());
-        let card = daemon.inner.lock().await.pending.contains_key(&id);
+        let card = daemon.inner.read().await.pending.contains_key(&id);
         let event = daemon
             .store
             .events_after(TEST_UID, 0, 100)
@@ -17092,7 +17252,7 @@ mod tests {
         let id = (TEST_UID.to_string(), "codex-req-1".to_string());
         let raising = raise_in_a_task(daemon);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while !daemon.inner.lock().await.pending.contains_key(&id) {
+        while !daemon.inner.read().await.pending.contains_key(&id) {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "the raise reached its commit with no card pending"
@@ -17189,7 +17349,7 @@ mod tests {
         let writer = rusqlite::Connection::open(&path).unwrap();
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
         let raising = a_raise_stalled_in_its_commit(&daemon).await;
-        let held = daemon.inner.lock().await;
+        let held = daemon.inner.write().await;
         raising.abort();
         assert!(raising.await.unwrap_err().is_cancelled());
         drop(held);
@@ -17217,7 +17377,7 @@ mod tests {
             let writer = rusqlite::Connection::open(&db).unwrap();
             writer.execute_batch("BEGIN IMMEDIATE").unwrap();
             let raising = a_raise_stalled_in_its_commit(&daemon).await;
-            let mut held = daemon.inner.lock().await;
+            let mut held = daemon.inner.write().await;
             let mut replaced = held.pending.remove(&id).unwrap();
             replaced.raise = 0;
             held.pending.insert(id.clone(), replaced);
@@ -17242,10 +17402,144 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert!(
-                daemon.inner.lock().await.pending.contains_key(&id),
+                daemon.inner.read().await.pending.contains_key(&id),
                 "{path}: the raise took back a card it did not put there"
             );
             writer.execute_batch("COMMIT").unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn sessions_handles_orphaned_switching_row_and_rwlock_concurrent_readers() {
+        let daemon = test_daemon();
+        hosted_run(&daemon, TEST_UID, "/tmp");
+
+        // Orphaned run_hosts row with a switching mark must never livelock Daemon::sessions().
+        daemon
+            .store
+            .hold_writer()
+            .execute(
+                "INSERT INTO run_hosts(session_uid, request_id, switching)
+                 VALUES ('01K1ORPHANSWITCH0000000001', 'req-orphan-sw', ?1)",
+                rusqlite::params![crate::store::Store::SWITCH_MOVED],
+            )
+            .unwrap();
+
+        // While a reader holds inner.read(), concurrent Daemon::sessions() calls
+        // must still proceed without blocking on the read lock.
+        let reader_guard = daemon.inner.read().await;
+        let listed = tokio::time::timeout(Duration::from_secs(2), daemon.sessions())
+            .await
+            .expect("sessions() must not block behind inner.read() or livelock on orphaned switching row")
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].session_uid, TEST_UID);
+
+        // CardTakeBack::drop under an active reader (try_write() fails) hands off
+        // removal to a spawned task that completes as soon as the reader drops.
+        let id = (TEST_UID.to_string(), "takeback-under-reader".to_string());
+        drop(reader_guard);
+        {
+            let mut inner = daemon.inner.write().await;
+            let mut entry = pending_card(TEST_UID, "app");
+            entry.raise = 77;
+            inner.pending.insert(id.clone(), entry);
+        }
+        let reader_guard = daemon.inner.read().await;
+        let take_back = CardTakeBack {
+            inner: Arc::clone(&daemon.inner),
+            id: id.clone(),
+            raise: 77,
+            armed: true,
+        };
+        drop(take_back);
+        assert!(
+            daemon.inner.read().await.pending.contains_key(&id),
+            "card stays until reader releases lock"
+        );
+        drop(reader_guard);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while daemon.inner.read().await.pending.contains_key(&id) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("spawned CardTakeBack cleanup must remove the card once reader drops");
+    }
+
+    /// A move starting between `listing_snapshot` (switching = empty) and
+    /// `inner.read()` (where `host_link_detached` has removed `host_links`)
+    /// must trigger a retry via `switch_marks()` rather than returning an
+    /// unlinked (`Detached`) listing for a moving run.
+    #[tokio::test]
+    async fn a_listing_started_before_a_move_retries_when_switch_marks_change() {
+        let daemon = test_daemon();
+        hosted_run(&daemon, TEST_UID, "/tmp");
+        daemon
+            .store
+            .set_lifecycle(TEST_UID, Lifecycle::Live)
+            .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        daemon
+            .inner
+            .write()
+            .await
+            .host_links
+            .insert(TEST_UID.to_string(), HostLink::Claude(tx));
+
+        // Hold exclusive write lock on `inner` so `sessions()` completes
+        // `listing_snapshot` with `switching = {}` and then pauses before
+        // `inner.read()`.
+        let mut held = daemon.inner.write().await;
+        let listing = tokio::spawn({
+            let daemon = Arc::clone(&daemon);
+            async move { daemon.sessions().await.unwrap() }
+        });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // Simulate `switch::moves` starting: mark SWITCH_MOVED and detach host_link.
+        daemon
+            .store
+            .set_switch_state(TEST_UID, Some(crate::store::Store::SWITCH_MOVED))
+            .unwrap();
+        held.host_links.remove(TEST_UID);
+        drop(held);
+
+        let listed = listing.await.unwrap();
+        let run = listed
+            .iter()
+            .find(|run| run.session_uid == TEST_UID)
+            .unwrap();
+        assert_eq!(run.switching, Some(protocol::event::Switching::Moved));
+        assert_eq!(run.link, Link::Attached);
+    }
+
+    #[tokio::test]
+    async fn scalar_modes_on_claude_and_malformed_orphan_do_not_break_sessions() {
+        let daemon = test_daemon();
+        hosted_run(&daemon, TEST_UID, "/tmp");
+        daemon
+            .store
+            .keep_hosted_models(
+                TEST_UID,
+                &serde_json::json!({
+                    "models": [{"value": "default", "displayName": "Default"}],
+                    "modes": 42
+                }),
+            )
+            .unwrap();
+        daemon
+            .store
+            .hold_writer()
+            .execute(
+                "INSERT INTO run_hosts(session_uid, request_id, initialize)
+                 VALUES ('01K1MALFORMEDORPHAN0000001', 'req-bad-orphan', '{broken')",
+                [],
+            )
+            .unwrap();
+
+        let listed = daemon.sessions().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].session_uid, TEST_UID);
     }
 }

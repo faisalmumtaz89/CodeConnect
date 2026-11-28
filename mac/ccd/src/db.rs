@@ -107,6 +107,7 @@ macro_rules! db_ops {
 db_ops! {
     /// Append one fact. `None` means it was a duplicate.
     fn append_event(pending: PendingEvent) -> Option<Event>;
+    #[cfg(test)]
     fn max_seq(session_uid: String) -> u64;
     fn untold_commits(session_uid: String) -> Vec<(u64, String, u64)>;
     fn commits_told(session_uid: String, request_id: String, through: u64) -> ();
@@ -116,8 +117,6 @@ db_ops! {
     fn archived_runs() -> std::collections::HashSet<String>;
     /// Keep a run's repository ([`Store::keep_run_repo`]).
     fn keep_run_repo(session_uid: String, cwd: String, repo: protocol::event::RepoFact) -> ();
-    /// Each run's repository ([`Store::run_repos`]).
-    fn run_repos() -> std::collections::HashMap<String, (String, protocol::event::RepoFact)>;
     fn filed_event(session_uid: String, source: Source, source_event_id: String) -> Option<(u64, Option<String>)>;
     fn session_facts(session_uid: String) -> protocol::facts::SessionFacts;
     /// The settings Codex last named for a Codex run's thread, as filed.
@@ -181,14 +180,70 @@ impl Db {
             .await
     }
 
-    pub async fn events_before(
+    pub async fn history_page(
         &self,
         session_uid: String,
         before_seq: u64,
         limit: u32,
-    ) -> Result<Vec<Event>> {
-        self.run(move |store| store.events_before(&session_uid, before_seq, limit))
+    ) -> Result<crate::store::HistoryPage> {
+        self.run(move |store| store.history_page(&session_uid, before_seq, limit))
             .await
+    }
+
+    pub async fn filed_events(
+        &self,
+        queries: Vec<crate::store::FiledEventQuery>,
+    ) -> Result<crate::store::FiledEvents> {
+        self.run(move |store| store.filed_events(&queries)).await
+    }
+
+    pub async fn resolve_session_for_device(
+        &self,
+        device_id: Option<String>,
+        reference: String,
+    ) -> Result<crate::store::Authorized<Option<SessionRow>>> {
+        let store = Arc::clone(&self.store);
+        let device_for_log = device_id.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.resolve_session_for_device(device_id.as_deref(), &reference)
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(join_err) => {
+                if let Some(device_id) = device_for_log {
+                    crate::log_error!(
+                        "could not check revocation for {device_id} (blocking task failed: {join_err}); \
+                         closing the connection rather than assuming it is still authorised"
+                    );
+                    return Ok(crate::store::Authorized::Revoked);
+                }
+                Err(anyhow::Error::from(join_err).context("a database operation panicked"))
+            }
+        }
+    }
+
+    pub async fn listing_snapshot(
+        &self,
+        device_id: Option<String>,
+    ) -> Result<crate::store::Authorized<crate::store::ListingSnapshot>> {
+        let store = Arc::clone(&self.store);
+        let device_for_log = device_id.clone();
+        match tokio::task::spawn_blocking(move || store.listing_snapshot(device_id.as_deref()))
+            .await
+        {
+            Ok(result) => result,
+            Err(join_err) => {
+                if let Some(device_id) = device_for_log {
+                    crate::log_error!(
+                        "could not check revocation for {device_id} (blocking task failed: {join_err}); \
+                         closing the connection rather than assuming it is still authorised"
+                    );
+                    return Ok(crate::store::Authorized::Revoked);
+                }
+                Err(anyhow::Error::from(join_err).context("a database operation panicked"))
+            }
+        }
     }
 
     pub async fn set_lifecycle(&self, session_uid: String, lifecycle: Lifecycle) -> Result<()> {
@@ -308,6 +363,7 @@ impl Db {
         self.run(|store| store.codex_live_runs()).await
     }
 
+    #[cfg(test)]
     pub async fn relaunchable(&self, session_uid: String) -> Result<bool> {
         self.run(move |store| store.relaunchable(&session_uid))
             .await
@@ -867,10 +923,6 @@ impl Db {
             .await
     }
 
-    pub async fn run_accounts(&self) -> Result<Vec<(String, crate::store::RecordedAccount)>> {
-        self.run(move |store| store.run_accounts()).await
-    }
-
     pub async fn switching_runs(&self) -> Result<Vec<(String, i64)>> {
         self.run(move |store| store.switching_runs()).await
     }
@@ -882,10 +934,6 @@ impl Db {
     ) -> Result<()> {
         self.run(move |store| store.set_run_limit(&session_uid, limit.as_ref()))
             .await
-    }
-
-    pub async fn run_limits(&self) -> Result<Vec<(String, protocol::event::RunLimit)>> {
-        self.run(move |store| store.run_limits()).await
     }
 
     pub async fn switch_state(&self, session_uid: String) -> Result<Option<i64>> {
