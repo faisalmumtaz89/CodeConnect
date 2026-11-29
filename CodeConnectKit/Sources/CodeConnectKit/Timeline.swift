@@ -122,6 +122,9 @@ public struct NoticeItem: Sendable, Hashable {
         public var commits = 0
         public var branch = ""
         public var uncommitted = false
+        /// Sent to the main as mail (`mailed`, absent: true). False for an End whose last message had already come
+        /// back: the notice only brings the main's block row up to date, and draws no row of its own on the Mac.
+        public var mailed = true
     }
 
     init(kind: NoticeKind, symbol: String, title: String, detail: String?, severity: NoticeSeverity) {
@@ -852,7 +855,8 @@ public enum TimelineBuilder {
         notice.report = NoticeItem.Report(
             fromUID: uid, outcome: outcome, at: at, text: event.payload["text"]?.stringValue ?? "",
             commits: event.payload["commits"]?.intValue ?? 0, branch: event.payload["branch"]?.stringValue ?? "",
-            uncommitted: event.payload["uncommitted"]?.boolValue ?? false)
+            uncommitted: event.payload["uncommitted"]?.boolValue ?? false,
+            mailed: event.payload["mailed"]?.boolValue ?? true)
         return notice
     }
 
@@ -865,8 +869,8 @@ public enum TimelineBuilder {
         return latest
     }
 
-    /// The Mac's rows, its report rows standing for their wakes (`reportWakes`). The iPhone, which draws no report row
-    /// of its own, keeps them.
+    /// The Mac's rows, its report rows standing for their wakes (`reportWakes`), and no row for a report never mailed.
+    /// The iPhone, which draws no report row of its own, keeps them.
     public static func withoutReportWakes(_ items: [TimelineItem]) -> [TimelineItem] {
         let hidden = reportWakes(items)
         return items.enumerated().filter { !hidden.contains($0.offset) }.map(\.element)
@@ -874,7 +878,8 @@ public enum TimelineBuilder {
 
     /// The wakes that delivered reports (51): a msg_read row whose every message is a report still awaiting delivery (its
     /// sender named by uid, "Message <id> from <uid>@…", as ccd's msg_read names it), and the mail nudge that led to
-    /// it. Each report is delivered once, by the read that holds it, hidden or not; any other mail keeps its rows.
+    /// it. Each report is delivered once, by the read that holds it, hidden or not; any other mail keeps its rows. A
+    /// report never mailed has no wake: its own row is what goes.
     static func reportWakes(_ items: [TimelineItem]) -> Set<Int> {
         var hidden = Set<Int>()
         var awaiting: [String: Int] = [:]
@@ -883,7 +888,8 @@ public enum TimelineBuilder {
             switch item.content {
             case .notice(let notice):
                 if let report = notice.report {
-                    awaiting[report.fromUID, default: 0] += 1
+                    // A report never mailed has no wake, and draws no row of its own.
+                    if report.mailed { awaiting[report.fromUID, default: 0] += 1 } else { hidden.insert(index) }
                 } else if notice.kind == .taskReport, notice.title == NoticeItem.mailWake.title {
                     nudge = index
                 }
