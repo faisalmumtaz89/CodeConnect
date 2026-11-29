@@ -61,6 +61,17 @@ final class MessageCardTests: XCTestCase {
             ("Antigravity", card("mcp_other_msg_send", message), .antigravity,
              "Antigravity asks to use mcp_other_msg_send"),
             ("Codex", codex("msg_read", server: "other"), .codex, "Codex asks to use MCP tool"),
+            // A server whose name is as long as ours, so only the prefix check tells them apart.
+            ("Claude", card("mcp__codeconnecx__msg_read", .object([:])), .claude,
+             "Claude asks to use mcp__codeconnecx__msg_read"),
+            ("Antigravity", card("mcp_codeconnecx_msg_read", .object([:])), .antigravity,
+             "Antigravity asks to use mcp_codeconnecx_msg_read"),
+            // A Codex card that isn't an MCP card, whose input happens to name our server and tool.
+            ("Codex", card("command", .object(["server": .string("codeconnect"), "tool": .string("msg_read")])), .codex,
+             "Codex asks to run a command"),
+            ("Claude", read, .unsupported("other"), "Claude asks to use mcp__codeconnect__msg_read"),
+            ("Claude", card("mcp_codeconnect_msg_read", .object([:])), .claude, "Claude asks to use mcp_codeconnect_msg_read"),
+            ("Claude", codex("msg_read"), .claude, "Claude asks to use MCP tool"),
             // One agent's spelling on another agent's session, and a session whose agent isn't known.
             ("Codex", read, .codex, "Codex asks to use mcp__codeconnect__msg_read"),
             ("Antigravity", read, .antigravity, "Antigravity asks to use mcp__codeconnect__msg_read"),
@@ -83,11 +94,21 @@ final class MessageCardTests: XCTestCase {
             MessageCard.step(card: try card("mcp__codeconnect__msg_read", .object([:]), hash: String(repeating: "0", count: 64)), agent: .claude))
     }
 
+    func testAMessageCardStillShowsAnyOtherGrant() throws {
+        let both = #"[{"type":"addRules","behavior":"allow","rules":[{"toolName":"mcp__codeconnect__msg_read"},{"toolName":"Bash","ruleContent":"rm -rf"}]}]"#
+        XCTAssertEqual(
+            DecisionCard.sessionRuleCaption(card: try card("mcp__codeconnect__msg_read", .object([:]), suggestions: both)),
+            "Bash(rm -rf)")
+    }
+
     func testAMessageCardShowsNoGrantCaption() throws {
         let suggestions = #"[{"type":"addRules","behavior":"allow","rules":[{"toolName":"mcp__codeconnect__msg_read"}]}]"#
         XCTAssertNil(
             DecisionCard.sessionRuleCaption(
                 card: try card("mcp__codeconnect__msg_read", .object([:]), suggestions: suggestions)))
+        let send = #"[{"type":"addRules","behavior":"allow","rules":[{"toolName":"mcp__codeconnect__msg_send"}]}]"#
+        XCTAssertNil(
+            DecisionCard.sessionRuleCaption(card: try card("mcp__codeconnect__msg_send", message, suggestions: send)))
         // Any other card keeps its caption.
         let bash = #"[{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"ls"}]}]"#
         XCTAssertEqual(

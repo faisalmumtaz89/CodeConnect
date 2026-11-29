@@ -277,7 +277,6 @@ public enum CardWords {
     public static let approvesThoseToo = "Approving this approves those too. Review them at the computer."
 }
 
-/// The ask to start sessions (Release 3, 49), as the Mac words it.
 /// A message between sessions, as its box names the other session (Release 4).
 public enum MessageWords {
     /// On a send card: the session it goes to, or "To a session" for one the app doesn't list. Curly quotes mark a
@@ -289,6 +288,7 @@ public enum MessageWords {
     public static let noNewMessages = "No new messages"
 }
 
+/// The ask to start sessions (Release 3, 49), as the Mac words it.
 public enum StartAskWords {
     public static func heading(_ count: Int) -> String { "Start \(count) session\(count == 1 ? "" : "s")?" }
     public static func start(_ count: Int) -> String { "Start \(count) Session\(count == 1 ? "" : "s")" }
