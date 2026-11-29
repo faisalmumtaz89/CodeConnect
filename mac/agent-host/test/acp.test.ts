@@ -108,19 +108,26 @@ test('listing sessions runs without a card, as on a Claude run in a trusted fold
   });
 }, 15_000);
 
-test('reading a message keeps its card', async () => {
+test('reading a message keeps its card, named by agy\'s name for the tool', async () => {
   const { ccd } = await run({ tool: 'mcp_codeconnect_msg_read' });
   const permission = await ccd.line('the permission request', (line) => line.type === 'permission');
-  expect(permission.request.tool_use_id).toBe(`${antigravityStart.uuid}/101`);
+  expect(permission.request).toMatchObject({
+    tool_use_id: `${antigravityStart.uuid}/101`,
+    tool_name: 'mcp_codeconnect_msg_read',
+  });
 }, 15_000);
 
-test('sending a message, and a tool of any other server, keep their cards', async () => {
-  for (const tool of ['mcp_codeconnect_msg_send', 'mcp_other_msg_read']) {
-    const { ccd } = await run({ tool });
-    const permission = await ccd.line('the permission request', (line) => line.type === 'permission');
-    expect(permission.request.tool_name).toBe(`Run ${tool}`);
-  }
-}, 30_000);
+test('sending a message keeps its card, named by agy\'s name for the tool', async () => {
+  const { ccd } = await run({ tool: 'mcp_codeconnect_msg_send' });
+  const permission = await ccd.line('the permission request', (line) => line.type === 'permission');
+  expect(permission.request.tool_name).toBe('mcp_codeconnect_msg_send');
+}, 15_000);
+
+test('a tool of any other server keeps its card under agy\'s title', async () => {
+  const { ccd } = await run({ tool: 'mcp_other_msg_read' });
+  const permission = await ccd.line('the permission request', (line) => line.type === 'permission');
+  expect(permission.request.tool_name).toBe('Run mcp_other_msg_read');
+}, 15_000);
 
 test('Deny answers with reject_once; a say is done at once and is the next prompt, after the turn before it', async () => {
   const { dir, ccd } = await run();

@@ -148,10 +148,12 @@ export function runAcp(start: Start, send: (body: Unsequenced) => void, finish: 
         return;
       }
       // agy numbers its requests from 1 in each process, so a card is named by this host's start too: a relaunched
-      // run's requests never take its earlier cards' names.
+      // run's requests never take its earlier cards' names. A CodeConnect tool's card is named by agy's name for it, as
+      // Claude's is, since agy's title ("Run mcp_codeconnect_msg_send") says nothing of what it asks; every other card
+      // keeps agy's title.
       const request: PermissionRequest = {
         tool_use_id: `${start.uuid}/${message.id}`,
-        tool_name: String(update.title ?? update.kind ?? 'tool'),
+        tool_name: String(String(update.name).startsWith('mcp_codeconnect_') ? update.name : (update.title ?? update.kind ?? 'tool')),
         input: (update.rawInput ?? {}) as Json,
         options: (message.params?.options ?? []) as Json,
       };
