@@ -25,8 +25,10 @@ struct Conversation: View {
         let shown = model.shown(for: key)
         ConversationTable(
             model: model, key: key,
-            items: Self.withoutStartCalls(
-                TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(shown?.timeline ?? [], keepingMail: true))),
+            items: Self.withoutAnsweredMessageCards(
+                Self.withoutStartCalls(
+                    TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(shown?.timeline ?? [], keepingMail: true))),
+                agent: model.shownSummary(for: key)?.agent),
             drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest, machines: machines,
             openSession: openSession, rowMenu: rowMenu)
             .overlay {
@@ -131,6 +133,15 @@ struct Earlier: View {
 }
 
 extension Conversation {
+    /// A message card once answered draws no row: what it sent or let in is drawn as its own row or box (54–60). The
+    /// one still waiting is the foot's.
+    static func withoutAnsweredMessageCards(_ items: [TimelineItem], agent: AgentKind?) -> [TimelineItem] {
+        items.filter { item in
+            guard case .approval(let approval) = item.content, !approval.isPending else { return true }
+            return MessageCard.step(card: approval.card, agent: agent) == nil
+        }
+    }
+
     /// The Mac's rows draw no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). Why
     /// one started nothing is ccd's result, which only the agent reads. The iPhone keeps them.
     static func withoutStartCalls(_ items: [TimelineItem]) -> [TimelineItem] {
