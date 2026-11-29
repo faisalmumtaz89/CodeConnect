@@ -129,6 +129,15 @@ struct DecisionCardView: View {
     /// there is one: the hold moves while the card is open.
     private var hold: QuestionHold? { (live ?? approval).questionHold }
 
+    /// What Allow and Deny act on, as VoiceOver says it: a message card's step, or the tool's call.
+    private var spokenCall: String {
+        switch MessageCard.step(card: approval.card, agent: sessionAgent) {
+        case .send: "message send"
+        case .read: "message read"
+        case nil: "\(approval.card.toolName) call"
+        }
+    }
+
     /// The Codex option table, or empty for a Claude card.
     private var codexOptions: [CodexCard.Option] {
         if case .codexOptions(let options) = answerSurface { return options }
@@ -218,14 +227,11 @@ struct DecisionCardView: View {
                 // reason" affordance lives, so without the gate an unbacked /
                 // `.unavailable` card would still expose a working deny path at
                 // AX sizes — the same answer surface the bar withholds.
-                // Not on a Codex card: at accessibility sizes this is the only
-                // home of `Deny with a reason`, Claude's denial with a reason —
-                // a decision a Codex card does not take.
-                // Its own `Come back to this` rides in the bar above instead, at
-                // every size, because that one is a queue control and not an
-                // answer.
+                // Not on a card answered by Codex's numbered options: their own
+                // `Come back to this` rides in the bar above instead, at every
+                // size, because that one is a queue control and not an answer.
                 if Self.footerHoldsSubordinates(
-                    agent: sessionAgent, isAccessibilitySize: typeSize.isAccessibilitySize,
+                    surface: answerSurface, isAccessibilitySize: typeSize.isAccessibilitySize,
                     isActionable: isActionable)
                 {
                     subordinateControls
@@ -296,7 +302,7 @@ struct DecisionCardView: View {
             ) {
                 // Its own accessibility element, deliberately: "Bash" is the
                 // first thing a reader — human or automated — looks for.
-                Text(CardWords.asks(sessionAgent?.displayName ?? "The agent", approval.card.toolName))
+                Text(CardWords.asks(sessionAgent?.displayName ?? "The agent", card: approval.card, kind: sessionAgent))
                     .ccType(CC.type.title)
                     .foregroundStyle(CC.text.primary)
                 CCAdaptiveSpacer(minLength: CC.space.xs)
@@ -418,7 +424,8 @@ struct DecisionCardView: View {
     /// measured a block that sometimes does not exist is a gate that sometimes
     /// does not exist.
     private var commandHeader: String {
-        !changes.isEmpty || changesOmitted != nil ? "First file changed" : "Command"
+        if !changes.isEmpty || changesOmitted != nil { return "First file changed" }
+        return approval.card.toolName == CodexCard.mcpToolName ? "Tool call" : "Command"
     }
 
     /// The tool's own description, unless it is the command again in sentence case.
@@ -862,6 +869,11 @@ struct DecisionCardView: View {
     /// carried it. Nothing here is an id or a hash.
     @ViewBuilder
     private var codexDetails: some View {
+        if let arguments = CodexCard.callArguments(approval.card) {
+            CCDisclosure("Full tool input", labelOnContentColumn: false) {
+                CCMonoBlock(arguments).onContainerEdge()
+            }
+        }
         let cwd = CodexCard.cwd(in: approval.card.toolInput)
         if cwd != nil || !changes.isEmpty {
             CCDisclosure("Details", labelOnContentColumn: false) {
@@ -1174,7 +1186,7 @@ struct DecisionCardView: View {
             // Accessibility sizes: the sentence is in the document above, and
             // the bar draws nothing rather than an empty chrome strip.
             EmptyView()
-        } else if isActionable, isCodexCard {
+        } else if isActionable, case .codexOptions = answerSurface {
             // **A Codex card gets no Allow and no Deny**, at any option count.
             // Both are refused by name at the Mac, so a bar offering them would
             // be two controls whose only behaviour is a refusal — and the option
@@ -1328,10 +1340,14 @@ struct DecisionCardView: View {
         isAccessibilitySize && isActionable
     }
 
-    /// Whether the card's footer holds `subordinateControls` at this size: for every card whose action bar holds them
-    /// at the other sizes, so any agent but Codex, whose own bar keeps `Come back to this` at every size.
-    static func footerHoldsSubordinates(agent: AgentKind?, isAccessibilitySize: Bool, isActionable: Bool) -> Bool {
-        agent != .codex && subordinateControlsShown(isAccessibilitySize: isAccessibilitySize, isActionable: isActionable)
+    /// Whether the card's footer holds `subordinateControls` at this size: every card but one answered by Codex's
+    /// numbered options, whose own bar keeps `Come back to this` at every size. A card the phone can't answer keeps it
+    /// here, its only way past in the Deck.
+    static func footerHoldsSubordinates(
+        surface: DecisionCard.AnswerSurface, isAccessibilitySize: Bool, isActionable: Bool
+    ) -> Bool {
+        if case .codexOptions = surface { return false }
+        return subordinateControlsShown(isAccessibilitySize: isAccessibilitySize, isActionable: isActionable)
     }
 
     /// Whether the card draws **only** the queue control and no answer. True for
@@ -1384,7 +1400,7 @@ struct DecisionCardView: View {
                 }
                 .accessibilityIdentifier("allow-for-session")
             }
-            if !denyFieldShown, sessionAgent?.takesDenyReason == true {
+            if !denyFieldShown, sessionAgent?.takesDenyReason == true, case .allowDeny = answerSurface {
                 CCButton(
                     "Deny with a reason", icon: "chat-text", variant: .ghost, size: .md,
                     fullWidth: true,
@@ -1462,7 +1478,7 @@ struct DecisionCardView: View {
         // identical warnings side by side read as two problems.
         .disabled(denyBlockedReason != nil)
         .accessibilityHint(denyBlockedReason ?? "")
-        .accessibilityLabel("Deny this \(approval.card.toolName) call")
+        .accessibilityLabel("Deny this \(spokenCall)")
     }
 
     private var allowControl: some View {
@@ -1478,7 +1494,7 @@ struct DecisionCardView: View {
         }
         // The arming morph: the fill animates in when the gate opens.
         .ccAnimation(CC.motion.medium, value: gate)
-        .accessibilityLabel("Allow this \(approval.card.toolName) call")
+        .accessibilityLabel("Allow this \(spokenCall)")
     }
 
     private var denyReasonField: some View {
@@ -1520,7 +1536,7 @@ struct DecisionCardView: View {
                 .disabled(denyReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
-            Text(CardWords.denyWithReasonTells(sessionAgent?.displayName ?? "the agent"))
+            Text(CardWords.denyWithReasonTells(sessionAgent?.displayName ?? "the agent", kind: sessionAgent))
                 .ccType(CC.type.footnote)
                 .foregroundStyle(CC.text.tertiary)
                 .fixedSize(horizontal: false, vertical: true)

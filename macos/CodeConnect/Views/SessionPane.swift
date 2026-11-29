@@ -207,15 +207,42 @@ private struct Band: View {
     /// not by the worktree folder it runs in.
     private func placeLine(branch: String?, computer: String, live: Bool, word: String?, starter: String?) -> some View {
         let project = ProjectList.projectName(row)
-        return HStack(spacing: 5) {
+        return PlaceLine(
+            project: project, branch: branch, computer: computer, os: model.machineOS, word: word, live: live,
+            branchID: "session.branch"
+        )
+        .help(
+            [starter.map(StartAskWords.startedByHeader), project, FleetGroup.shellPath(row.summary.shownCwd), branch,
+             computer].compactMap { $0 }
+                .joined(separator: " · "))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("session.place")
+    }
+}
+
+/// Where a session is, read as one line, as its header writes it: project › branch · computer, its link's word after
+/// the computer in the header. The computer gives way last, so a long project or branch is what shortens.
+struct PlaceLine: View {
+    let project: String
+    let branch: String?
+    let computer: String
+    let os: String?
+    /// The header's: its link's word after the computer, and whether the link is up.
+    var word: String? = nil
+    var live = true
+    /// The header's identifier for its branch, which is its alone.
+    var branchID: String? = nil
+
+    var body: some View {
+        HStack(spacing: 5) {
             Text(project)
             if let branch {
                 Image(systemName: "chevron.right").font(.system(size: 7, weight: .semibold)).accessibilityHidden(true)
-                Text(branch).font(Theme.mono(11)).accessibilityIdentifier("session.branch")
+                Text(branch).font(Theme.mono(11)).accessibilityIdentifier(branchID ?? "")
             }
             Text(verbatim: "·").accessibilityHidden(true)
             HStack(spacing: 4) {
-                ComputerMark(os: model.machineOS)
+                ComputerMark(os: os)
                 Text(computer)
                 if let word { Text(word).foregroundStyle(Theme.text3) }
             }
@@ -225,12 +252,6 @@ private struct Band: View {
         .font(Theme.ui(11.5))
         .foregroundStyle(Theme.text3)
         .lineLimit(1)
-        .help(
-            [starter.map(StartAskWords.startedByHeader), project, FleetGroup.shellPath(row.summary.shownCwd), branch,
-             computer].compactMap { $0 }
-                .joined(separator: " · "))
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("session.place")
     }
 }
 

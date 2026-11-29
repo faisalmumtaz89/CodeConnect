@@ -111,6 +111,30 @@ public struct NoticeItem: Sendable, Hashable {
     }
     /// A started session's report on its main (`report`): drawn as who, how it ended and when, over its words.
     public var report: Report?
+    /// A message this session sent (`mail_sent`, minor 74), at its latest state (`mail_state`).
+    public var sentMail: SentMail?
+    /// A message this session read (`mail_received`, minor 74).
+    public var receivedMail: MailFact?
+    /// A later state of a message this session sent (`mail_state`): folded into that message's row, never drawn.
+    var mailState: MailStateChange?
+
+    public struct SentMail: Sendable, Hashable {
+        public let messageID: String
+        public let toUID: String
+        public let toComputer: String
+        /// The receiving session's project, when it is on this computer.
+        public let toProject: String?
+        public let text: String
+        public var state: MailLabel
+        /// When it came to stand at `state`.
+        public var at: Date
+    }
+
+    struct MailStateChange: Sendable, Hashable {
+        let messageID: String
+        let state: MailLabel
+        let at: Date
+    }
 
     public struct Report: Sendable, Hashable {
         public let fromUID: String
@@ -125,6 +149,8 @@ public struct NoticeItem: Sendable, Hashable {
         /// Sent to the main as mail (`mailed`, absent: true). False for an End whose last message had already come
         /// back: the notice only brings the main's block row up to date, and draws no row of its own on the Mac.
         public var mailed = true
+        /// The message it went as (minor 74): the received box it stands for.
+        public var messageID: String?
     }
 
     init(kind: NoticeKind, symbol: String, title: String, detail: String?, severity: NoticeSeverity) {
@@ -233,8 +259,13 @@ public enum TimelineBuilder {
     /// that ends on a tool call, a card or nothing at all has no other end on
     /// screen, so its line stays, as does a turn's that failed, which a reply never ends. Only the row goes: the item stays in the timeline, where fleet
     /// status reads it.
-    public static func drawn(_ items: [TimelineItem]) -> [TimelineItem] {
+    /// `keepingMail`: whether the app draws a message as a box or a row (`sentMail`, `receivedMail`). One that doesn't
+    /// draws none of them, and keeps the tool rows that carry its messages.
+    public static func drawn(_ items: [TimelineItem], keepingMail: Bool = false) -> [TimelineItem] {
         items.enumerated().compactMap { index, item in
+            if !keepingMail, case .notice(let notice) = item.content, notice.sentMail != nil || notice.receivedMail != nil {
+                return nil
+            }
             // An ask that started its sessions draws nothing: the started notice and its block stand there (50).
             if case .approval(let ask) = item.content, ask.card.toolName == StartAsk.toolName, let outcome = ask.outcome,
                 case .start = outcome.decision, outcome.detail == nil
@@ -690,6 +721,8 @@ public enum TimelineBuilder {
             if at < brief { items.insert(items.remove(at: brief), at: at + 1) } else { items.insert(items.remove(at: at), at: brief) }
         }
 
+        items = foldingMailStates(items)
+
         // A started notice's block reads each session's latest report, wherever on the timeline it came.
         let reports = latestReports(items)
         if !reports.isEmpty {
@@ -856,8 +889,60 @@ public enum TimelineBuilder {
             fromUID: uid, outcome: outcome, at: at, text: event.payload["text"]?.stringValue ?? "",
             commits: event.payload["commits"]?.intValue ?? 0, branch: event.payload["branch"]?.stringValue ?? "",
             uncommitted: event.payload["uncommitted"]?.boolValue ?? false,
-            mailed: event.payload["mailed"]?.boolValue ?? true)
+            mailed: event.payload["mailed"]?.boolValue ?? true,
+            messageID: event.payload["message_id"]?.stringValue)
         return notice
+    }
+
+    /// A message this run sent (minor 74); nil for one missing its fields, which is drawn as any other notice.
+    private static func sentMailNotice(_ event: Event) -> NoticeItem? {
+        let p = event.payload
+        guard let id = p["message_id"]?.stringValue, let uid = p["to_uid"]?.stringValue,
+            let computer = p["to_computer"]?.stringValue, let text = p["text"]?.stringValue,
+            let state = p["state"]?.stringValue.flatMap(MailLabel.init(rawValue:)),
+            let at = p["at"]?.stringValue.flatMap(ISO8601.parse)
+        else { return nil }
+        var notice = NoticeItem(
+            kind: .other, symbol: "arrow-up-right",
+            title: MessageWords.messageTo(nil, project: p["to_project"]?.stringValue, computer: computer),
+            detail: text, severity: .info)
+        notice.sentMail = NoticeItem.SentMail(
+            messageID: id, toUID: uid, toComputer: computer, toProject: p["to_project"]?.stringValue, text: text,
+            state: state, at: at)
+        return notice
+    }
+
+    private static func mailStateNotice(_ event: Event) -> NoticeItem? {
+        let p = event.payload
+        guard let id = p["message_id"]?.stringValue,
+            let state = p["state"]?.stringValue.flatMap(MailLabel.init(rawValue:)),
+            let at = p["at"]?.stringValue.flatMap(ISO8601.parse)
+        else { return nil }
+        var notice = NoticeItem(kind: .other, symbol: "arrow-up-right", title: "", detail: nil, severity: .info)
+        notice.mailState = NoticeItem.MailStateChange(messageID: id, state: state, at: at)
+        return notice
+    }
+
+    /// Each sent message at its latest state: a `mail_state` updates its message's row and is gone. One whose message
+    /// isn't on these pages stays out too: its row is on a page not loaded.
+    static func foldingMailStates(_ items: [TimelineItem]) -> [TimelineItem] {
+        var items = items
+        var rows: [String: Int] = [:]
+        var gone = Set<Int>()
+        for index in items.indices {
+            guard case .notice(let notice) = items[index].content else { continue }
+            if let sent = notice.sentMail {
+                rows[sent.messageID] = index
+            } else if let change = notice.mailState {
+                gone.insert(index)
+                guard let row = rows[change.messageID], case .notice(var message) = items[row].content else { continue }
+                message.sentMail?.state = change.state
+                message.sentMail?.at = change.at
+                let item = items[row]
+                items[row] = TimelineItem(id: item.id, seq: item.seq, date: item.date, content: .notice(message), notSent: item.notSent)
+            }
+        }
+        return items.enumerated().filter { !gone.contains($0.offset) }.map(\.element)
     }
 
     /// Each started session's latest report, by its uid.
@@ -874,6 +959,71 @@ public enum TimelineBuilder {
     public static func withoutReportWakes(_ items: [TimelineItem]) -> [TimelineItem] {
         let hidden = reportWakes(items)
         return items.enumerated().filter { !hidden.contains($0.offset) }.map(\.element)
+    }
+
+    /// **The rows of a daemon that files its mail (minor 74)**, for an app that draws its messages as boxes and rows:
+    /// each message is drawn by its own `mail_sent` or `mail_received` notice, so a CodeConnect mail row goes unless it
+    /// carries a message no notice carries: its result names a message that was never filed (ccd's "Message <id> …"), as
+    /// a send or read from before minor 74 does. `msg_sessions`, a read with nothing waiting, and a send that was denied
+    /// or is still going name none. A mail wake goes with the read it leads to. A report never mailed draws no row, and a report's own message no box. A conversation
+    /// with no message filed is left as `withoutReportWakes` leaves it.
+    public static func withoutMailRows(_ items: [TimelineItem]) -> [TimelineItem] {
+        // A report that names its message (minor 74) is drawn where that message was read, as its box carrying the
+        // report: a report whose read was denied never reached this session and draws nothing. One that names no
+        // message keeps its own row.
+        var reports: [String: NoticeItem.Report] = [:]
+        for item in items {
+            if case .notice(let notice) = item.content, let report = notice.report, let id = report.messageID {
+                reports[id] = report
+            }
+        }
+        let items = items.compactMap { item -> TimelineItem? in
+            guard case .notice(var notice) = item.content else { return item }
+            if notice.report?.messageID != nil { return nil }
+            guard let id = notice.receivedMail?.messageID, let report = reports[id] else { return item }
+            notice.report = report
+            return TimelineItem(id: item.id, seq: item.seq, date: item.date, content: .notice(notice), notSent: item.notSent)
+        }
+        let filed = Set(items.compactMap { item -> String? in
+            guard case .notice(let notice) = item.content else { return nil }
+            return notice.sentMail?.messageID ?? notice.receivedMail?.messageID
+        })
+        guard !filed.isEmpty else { return withoutReportWakes(items) }
+        /// For a CodeConnect mail row: whether it stays, as the one copy of a message never filed.
+        func mailRowStays(_ item: TimelineItem) -> Bool? {
+            guard case .tool(let tool) = item.content,
+                tool.name.hasPrefix("mcp__codeconnect__msg_") || tool.name.hasPrefix("mcp_codeconnect_msg_")
+            else { return nil }
+            guard let output = tool.output else { return false }
+            // ccd's own lines only (mcp.rs), never a message's words: each read message's header, a send's status at the
+            // start of its result. Any other mail tool carries no message.
+            let named: [String]
+            if tool.name.hasSuffix("msg_read") {
+                named = output.matches(of: #/(?m)^Message (\S+) from /#).map { String($0.1) }
+            } else if tool.name.hasSuffix("msg_send") {
+                named = output.prefixMatch(of: #/Message (\S+) /#).map { [String($0.1)] } ?? []
+            } else {
+                named = []
+            }
+            return named.contains { !filed.contains($0) }
+        }
+        func isWake(_ item: TimelineItem) -> Bool {
+            guard case .notice(let notice) = item.content else { return false }
+            return notice.kind == .taskReport && notice.title == NoticeItem.mailWake.title
+        }
+        let kept = items.indices.compactMap { index -> TimelineItem? in
+            let item = items[index]
+            if let stays = mailRowStays(item) { return stays ? item : nil }
+            if isWake(item) {
+                // The read it leads to: the next mail read before the next wake.
+                let read = items[(index + 1)...].prefix { !isWake($0) }.first { candidate in
+                    if case .tool(let tool) = candidate.content { mailRowStays(candidate) != nil && tool.name.hasSuffix("msg_read") } else { false }
+                }
+                return read.flatMap(mailRowStays) == true ? item : nil
+            }
+            return item
+        }
+        return withoutReportWakes(kept)
     }
 
     /// The wakes that delivered reports (51): a msg_read row whose every message is a report still awaiting delivery (its
@@ -917,6 +1067,14 @@ public enum TimelineBuilder {
         if type == EngineNotice.sessionsStarted, let started = startedNotice(event) { return started }
         if type == EngineNotice.report, let report = reportNotice(event) { return report }
         if type == EngineNotice.startedBy, let startedBy = startedByNotice(event) { return startedBy }
+        if type == EngineNotice.mailSent, let sent = sentMailNotice(event) { return sent }
+        if type == EngineNotice.mailState, let change = mailStateNotice(event) { return change }
+        if type == EngineNotice.mailReceived, let fact = event.payload.decoded(MailFact.self) {
+            var notice = NoticeItem(
+                kind: .other, symbol: "chat-text", title: MessageWords.from(nil), detail: fact.text, severity: .info)
+            notice.receivedMail = fact
+            return notice
+        }
         switch type {
         case EngineNotice.conversationCleared:
             // ccd's own notice that a hosted run's `/clear` reset the conversation: the row a terminal run's clear

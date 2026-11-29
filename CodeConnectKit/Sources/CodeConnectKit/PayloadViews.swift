@@ -577,6 +577,10 @@ public enum ToolSummary {
         case "TodoWrite":
             guard let todos = input["todos"]?.arrayValue else { return nil }
             return "\(todos.count) item\(todos.count == 1 ? "" : "s")"
+        // A Codex MCP-tool card: the tool it would call, on its server.
+        case CodexCard.mcpToolName:
+            guard let called = input["tool"]?.stringValue else { return nil }
+            return input["server"]?.stringValue.map { "\($0) · \(called)" } ?? called
         default:
             return input.firstString(
                 "command", "file_path", "path", "pattern", "url", "query", "description")

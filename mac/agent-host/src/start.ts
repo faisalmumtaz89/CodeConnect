@@ -53,11 +53,12 @@ export function queryOptions(options: StartOptions) {
     // run's real cwd is then the one its init names.
     extraArgs: { 'replay-user-messages': null, ...(options.worktree === undefined ? {} : { worktree: options.worktree }) },
     // Starting a session runs without a card in every folder: ccd asks the person about it itself, as its one ask. In
-    // a trusted folder CodeConnect's two reading tools run without a card too, as Codex runs tools marked as only
-    // reading; sending a message keeps its card, and a folder not trusted keeps every other card.
+    // a trusted folder, listing sessions runs without a card too: it shows no other session's words. Reading and
+    // sending a message each ask as the run's mode and the person's own rules say. A folder not trusted keeps every
+    // other card.
     ...(options.trust === 'not_trusted'
       ? { settingSources: ['user'], strictMcpConfig: true, allowedTools: [SESSION_START_TOOL] }
-      : { allowedTools: ['mcp__codeconnect__msg_sessions', 'mcp__codeconnect__msg_read', SESSION_START_TOOL] }),
+      : { allowedTools: ['mcp__codeconnect__msg_sessions', SESSION_START_TOOL] }),
   };
 }
 

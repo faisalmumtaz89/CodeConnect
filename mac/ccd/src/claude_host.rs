@@ -3038,6 +3038,7 @@ pub(crate) async fn answer(
         return rejected("could not record that this answer is being applied; nothing was sent");
     }
     let uuid = answer_uuid(uid, request_id);
+    let allows = crate::mail::allows(&decision);
     let outcome = AnswerOutcome {
         request_id: request_id.to_string(),
         session_id: session.name.clone(),
@@ -3056,7 +3057,13 @@ pub(crate) async fn answer(
         tool_use_id: request_id.to_string(),
         decision: host_decision,
     };
+    // A read card's messages are its run's next read's before the answer leaves, as the agent may read at once; only
+    // an answer certainly not used takes them back.
+    let queued = allows && daemon.allow_read_card(uid, request_id).await;
     if !daemon.send_to_host(uid, command).await {
+        if queued {
+            daemon.disallow_read_card(uid, request_id).await;
+        }
         daemon.host_send_taken(&uuid, false).await;
         daemon.take_host_answer(&uuid).await;
         if let Err(err) = daemon
@@ -3081,7 +3088,12 @@ pub(crate) async fn answer(
             Ok(Some((_, outcome))) => AnswerResult::Applied { outcome },
             _ => rejected("Claude has the answer, but this computer could not read its record"),
         },
-        Ok(Ok(false)) => rejected("Claude was no longer asking, so the answer was not used."),
+        Ok(Ok(false)) => {
+            if queued {
+                daemon.disallow_read_card(uid, request_id).await;
+            }
+            rejected("Claude was no longer asking, so the answer was not used.")
+        }
         Ok(Err(_)) => rejected(&format!(
             "The computer lost the session before the answer was confirmed; it may or may not \
              have reached {}, and it will not be sent again.",
@@ -6763,6 +6775,433 @@ mod tests {
             });
         assert!(words(&rig, &played.uid).is_empty());
         stop(&played.dir);
+    }
+
+    /// A message `text` to the run `uid` from another run on this computer, taken into its mailbox: the sender's uid.
+    async fn mail_from(daemon: &Arc<Daemon>, uid: &str, text: &str) -> String {
+        let sender = protocol::uid::new().unwrap();
+        let row = crate::store::SessionRow {
+            session_uid: sender.clone(),
+            session_id: sender.clone(),
+            claude_session_id: None,
+            codex_thread_id: None,
+            ..daemon
+                .db
+                .get_session(uid.to_string())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            daemon.store.begin_run(&row, &sender, None, None).unwrap(),
+            None
+        );
+        let status = daemon
+            .send_agent_message_on(None, &sender, &format!("{uid}@this.computer"), text, None)
+            .await;
+        assert_eq!(
+            status.state,
+            protocol::ipc::MailState::Waiting,
+            "{status:?}"
+        );
+        sender
+    }
+
+    /// The stand-in host relays a `msg_read` call `tool_use_id` as message `seq`, and reads the ack.
+    async fn host_asks_to_read(played: &mut Played, seq: u64, tool_use_id: &str) {
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "permission", "seq": seq, "request": {
+                "tool_use_id": tool_use_id, "tool_name": "mcp__codeconnect__msg_read",
+                "input": {}, "options": {}}}),
+        )
+        .await;
+        assert_eq!(
+            past_wakes(&mut played.lines).await,
+            Some(ToHost::Ack { seq })
+        );
+    }
+
+    /// The host's next line past any wake: mail to an idle run wakes it whenever the wake's task runs.
+    async fn past_wakes(lines: &mut Lines<BufReader<OwnedReadHalf>>) -> Option<ToHost> {
+        loop {
+            match next(lines).await {
+                Some(ToHost::Wake { .. }) => continue,
+                other => return other,
+            }
+        }
+    }
+
+    /// [`host_settles`] past any wake.
+    async fn host_settles_past_wakes(
+        lines: &mut Lines<BufReader<OwnedReadHalf>>,
+        write: &mut OwnedWriteHalf,
+        seq: u64,
+    ) {
+        let Some(ToHost::Answer { uuid, .. }) = past_wakes(lines).await else {
+            panic!("no answer reached the host");
+        };
+        say(
+            write,
+            serde_json::json!({"type": "outcome", "seq": seq, "uuid": uuid, "status": "done"}),
+        )
+        .await;
+        assert_eq!(past_wakes(lines).await, Some(ToHost::Ack { seq }));
+    }
+
+    /// The app's answer to the read card `request_id` of the run `uid`.
+    async fn app_answers_read(
+        daemon: &Arc<Daemon>,
+        uid: &str,
+        request_id: &str,
+        decision: AnswerDecision,
+    ) -> AnswerResult {
+        let hash = protocol::hash::approval_payload_hash(
+            "mcp__codeconnect__msg_read",
+            &serde_json::json!({}),
+        );
+        daemon
+            .answer(request_id, &hash, decision, Some(uid), AnsweredOn::Iphone)
+            .await
+    }
+
+    /// The texts the run `uid`'s next read hands over, confirmed as read.
+    async fn reads(daemon: &Arc<Daemon>, uid: &str) -> Vec<String> {
+        let (offer, batch) = daemon.offer_agent_messages(uid).await.unwrap();
+        daemon.read_offered_mail(&offer).await;
+        batch
+            .messages
+            .into_iter()
+            .map(|message| message.text)
+            .collect()
+    }
+
+    /// The `mail` the read card `request_id` of the run in `rig` was filed with: each message's text.
+    fn card_mail(rig: &Rig, uid: &str, request_id: &str) -> Option<Vec<String>> {
+        let card = stored(rig, uid)
+            .into_iter()
+            .find(|event| {
+                event["kind"] == "approval_request"
+                    && event["payload"]["card"]["request_id"] == request_id
+            })
+            .expect("the card's event");
+        card["payload"]["card"]["mail"].as_array().map(|mail| {
+            mail.iter()
+                .map(|message| message["text"].as_str().unwrap().to_string())
+                .collect()
+        })
+    }
+
+    /// **A read card shown with nothing waiting lets nothing in** (Release 4, gate 1): a message that arrives while
+    /// the card is up is not what the person allowed, so the read Allow lets run hands over nothing, and the next read
+    /// hands it over.
+    #[tokio::test]
+    async fn a_read_card_with_nothing_waiting_delivers_nothing() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        host_asks_to_read(&mut played, 3, "toolu_read").await;
+        mail_from(&rig.daemon, &uid, "Arrived after the card.").await;
+        let Played {
+            lines, write, dir, ..
+        } = &mut played;
+        let (result, _) = tokio::join!(
+            app_answers_read(&rig.daemon, &uid, "toolu_read", AnswerDecision::Allow),
+            host_settles_past_wakes(lines, write, 4)
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        assert_eq!(reads(&rig.daemon, &uid).await, Vec::<String>::new());
+        assert_eq!(reads(&rig.daemon, &uid).await, ["Arrived after the card."]);
+        stop(dir);
+    }
+
+    /// **A read card shows exactly what its Allow delivers**: the messages waiting when it is raised are on it, and
+    /// its read hands over those and no later one, even when the read comes before the host says the answer reached
+    /// claude.
+    #[tokio::test]
+    async fn a_read_card_shows_and_delivers_the_same_batch() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        mail_from(&rig.daemon, &uid, "First.").await;
+        mail_from(&rig.daemon, &uid, "Second.").await;
+        host_asks_to_read(&mut played, 3, "toolu_read").await;
+        assert_eq!(
+            card_mail(&rig, &uid, "toolu_read"),
+            Some(vec!["First.".to_string(), "Second.".to_string()])
+        );
+        mail_from(&rig.daemon, &uid, "Third, after the card.").await;
+        let daemon = Arc::clone(&rig.daemon);
+        let Played {
+            lines, write, dir, ..
+        } = &mut played;
+        let (result, read) = tokio::join!(
+            app_answers_read(&daemon, &uid, "toolu_read", AnswerDecision::Allow),
+            async {
+                // claude runs the tool as soon as it has the answer: the read reaches ccd before the host's done.
+                let Some(ToHost::Answer { uuid, .. }) = past_wakes(lines).await else {
+                    panic!("no answer reached the host");
+                };
+                let read = reads(&daemon, &uid).await;
+                say(
+                    write,
+                    serde_json::json!({"type": "outcome", "seq": 4, "uuid": uuid, "status": "done"}),
+                )
+                .await;
+                assert_eq!(past_wakes(lines).await, Some(ToHost::Ack { seq: 4 }));
+                read
+            }
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        assert_eq!(read, ["First.", "Second."]);
+        assert_eq!(reads(&daemon, &uid).await, ["Third, after the card."]);
+        stop(dir);
+    }
+
+    /// **A read card answered any other way leaves its messages not delivered**: denied, or withdrawn when a Stop
+    /// ends its turn, the messages it showed are expired, never read and never waking the run again, and their
+    /// sender is told; mail that came after it is the next read's.
+    #[tokio::test]
+    async fn a_read_card_denied_or_withdrawn_leaves_its_messages_not_delivered() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        let sender = mail_from(&rig.daemon, &uid, "Denied.").await;
+        host_asks_to_read(&mut played, 3, "toolu_deny").await;
+        let Played { lines, write, .. } = &mut played;
+        let (result, _) = tokio::join!(
+            app_answers_read(&rig.daemon, &uid, "toolu_deny", AnswerDecision::Deny),
+            host_settles_past_wakes(lines, write, 4)
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        let withdrawn = mail_from(&rig.daemon, &uid, "Withdrawn.").await;
+        host_asks_to_read(&mut played, 5, "toolu_stop").await;
+        assert_eq!(
+            card_mail(&rig, &uid, "toolu_stop"),
+            Some(vec!["Withdrawn.".to_string()])
+        );
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "withdrawn", "seq": 6, "tool_use_id": "toolu_stop"}),
+        )
+        .await;
+        assert_eq!(
+            past_wakes(&mut played.lines).await,
+            Some(ToHost::Ack { seq: 6 })
+        );
+        mail_from(&rig.daemon, &uid, "After both.").await;
+        assert_eq!(reads(&rig.daemon, &uid).await, ["After both."]);
+        assert!(rig
+            .daemon
+            .db
+            .runs_with_unread_mail(protocol::time::now_unix_ms())
+            .await
+            .unwrap()
+            .is_empty());
+        for sender in [sender, withdrawn] {
+            let told = rig.daemon.offer_agent_messages(&sender).await.unwrap().1;
+            assert_eq!(
+                told.updates
+                    .iter()
+                    .map(|update| update.state)
+                    .collect::<Vec<_>>(),
+                [protocol::ipc::MailState::Expired],
+                "its sender reads that it expired unread"
+            );
+        }
+        stop(&played.dir);
+    }
+
+    /// **A read allowed in a turn that ended without reading is no later card's**: the next card's read hands over
+    /// what that card showed.
+    #[tokio::test]
+    async fn a_read_allowed_in_an_ended_turn_is_not_the_next_cards() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        mail_from(&rig.daemon, &uid, "One.").await;
+        host_asks_to_read(&mut played, 3, "toolu_one").await;
+        let Played { lines, write, .. } = &mut played;
+        let (result, _) = tokio::join!(
+            app_answers_read(&rig.daemon, &uid, "toolu_one", AnswerDecision::Allow),
+            host_settles_past_wakes(lines, write, 4)
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        // The person stops the turn before claude reads: its turn ends.
+        rig.daemon
+            .ingest(PendingEvent::new(
+                &SessionKey::new(&uid, &uid),
+                EventKind::TurnComplete,
+                serde_json::json!({}),
+                Source::Daemon,
+            ))
+            .await
+            .unwrap();
+        mail_from(&rig.daemon, &uid, "Two.").await;
+        host_asks_to_read(&mut played, 5, "toolu_two").await;
+        assert_eq!(
+            card_mail(&rig, &uid, "toolu_two"),
+            Some(vec!["Two.".to_string()])
+        );
+        let Played {
+            lines, write, dir, ..
+        } = &mut played;
+        let (result, _) = tokio::join!(
+            app_answers_read(&rig.daemon, &uid, "toolu_two", AnswerDecision::Allow),
+            host_settles_past_wakes(lines, write, 6)
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        assert_eq!(reads(&rig.daemon, &uid).await, ["Two."]);
+        stop(dir);
+    }
+
+    /// **An allow sent but not confirmed still delivers its card's messages**: the host link is lost after the
+    /// answer left, so it may have reached claude, and claude's read gets what the card showed.
+    #[tokio::test]
+    async fn an_allow_sent_but_not_confirmed_still_delivers_its_cards_messages() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        mail_from(&rig.daemon, &uid, "Shown.").await;
+        host_asks_to_read(&mut played, 3, "toolu_read").await;
+        mail_from(&rig.daemon, &uid, "After the card.").await;
+        let Played {
+            lines, write, dir, ..
+        } = &mut played;
+        let (result, _) = tokio::join!(
+            app_answers_read(&rig.daemon, &uid, "toolu_read", AnswerDecision::Allow),
+            async {
+                let Some(ToHost::Answer { .. }) = past_wakes(lines).await else {
+                    panic!("no answer reached the host");
+                };
+                write.shutdown().await.unwrap();
+            }
+        );
+        assert!(
+            matches!(result, AnswerResult::Rejected { .. }),
+            "{result:?}"
+        );
+        assert_eq!(reads(&rig.daemon, &uid).await, ["Shown."]);
+        stop(dir);
+    }
+
+    /// **A read card's messages, handed to a read that never confirmed, are unread again after a restart**, as any
+    /// read's are: they are the read's own offer's, not the card's.
+    #[tokio::test]
+    async fn a_read_card_s_messages_handed_over_are_unread_again_after_a_restart() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        mail_from(&rig.daemon, &uid, "Handed over.").await;
+        host_asks_to_read(&mut played, 3, "toolu_read").await;
+        let Played {
+            lines, write, dir, ..
+        } = &mut played;
+        let (result, _) = tokio::join!(
+            app_answers_read(&rig.daemon, &uid, "toolu_read", AnswerDecision::Allow),
+            host_settles_past_wakes(lines, write, 4)
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        let (_, handed) = rig.daemon.offer_agent_messages(&uid).await.unwrap();
+        assert_eq!(handed.messages.len(), 1);
+        // ccd stops before the read is confirmed; at its start every read's offer is unread again.
+        rig.daemon.db.recover_mail().await.unwrap();
+        assert_eq!(reads(&rig.daemon, &uid).await, ["Handed over."]);
+        stop(dir);
+    }
+
+    /// **A read card held again shows every message its offer holds**: a card raised again after a restart, whose
+    /// messages its offer kept, shows them, and its Allow delivers what it shows.
+    #[tokio::test]
+    async fn a_read_card_raised_again_shows_what_its_offer_holds() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        mail_from(&rig.daemon, &uid, "Kept across the restart.").await;
+        // Its offer holds the message from before ccd's restart, the card itself not yet filed.
+        rig.daemon
+            .db
+            .offer_mail(
+                uid.clone(),
+                crate::store::card_offer(&uid, "toolu_read"),
+                protocol::time::now_unix_ms(),
+            )
+            .await
+            .unwrap();
+        host_asks_to_read(&mut played, 3, "toolu_read").await;
+        assert_eq!(
+            card_mail(&rig, &uid, "toolu_read"),
+            Some(vec!["Kept across the restart.".to_string()])
+        );
+        let Played {
+            lines, write, dir, ..
+        } = &mut played;
+        let (result, _) = tokio::join!(
+            app_answers_read(&rig.daemon, &uid, "toolu_read", AnswerDecision::Allow),
+            host_settles_past_wakes(lines, write, 4)
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        assert_eq!(reads(&rig.daemon, &uid).await, ["Kept across the restart."]);
+        stop(dir);
+    }
+
+    /// **A send card answered any other way says its message was not sent**: the run's log has `mail_sent` for it,
+    /// named by the card, with its address and words, standing at not sent.
+    #[tokio::test]
+    async fn a_send_card_denied_says_its_message_was_not_sent() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        let input = serde_json::json!({"to": "01K1B3XQ8ZC0DE5FGH7JKMR4B0@this.computer", "text": "Hi there."});
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "permission", "seq": 3, "request": {
+                "tool_use_id": "toolu_send", "tool_name": "mcp__codeconnect__msg_send",
+                "input": input, "options": {}}}),
+        )
+        .await;
+        assert_eq!(
+            past_wakes(&mut played.lines).await,
+            Some(ToHost::Ack { seq: 3 })
+        );
+        let hash = protocol::hash::approval_payload_hash("mcp__codeconnect__msg_send", &input);
+        let Played {
+            lines, write, dir, ..
+        } = &mut played;
+        let (result, _) = tokio::join!(
+            rig.daemon.answer(
+                "toolu_send",
+                &hash,
+                AnswerDecision::Deny,
+                Some(&uid),
+                AnsweredOn::Iphone
+            ),
+            host_settles_past_wakes(lines, write, 4)
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        let sent: Vec<_> = stored(&rig, &uid)
+            .into_iter()
+            .filter(|event| {
+                event["payload"]["notification_type"] == protocol::event::notice::MAIL_SENT
+            })
+            .map(|event| event["payload"].clone())
+            .collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(
+            (
+                &sent[0]["message_id"],
+                &sent[0]["to_uid"],
+                &sent[0]["text"],
+                &sent[0]["state"]
+            ),
+            (
+                &serde_json::json!("card:toolu_send"),
+                &serde_json::json!("01K1B3XQ8ZC0DE5FGH7JKMR4B0"),
+                &serde_json::json!("Hi there."),
+                &serde_json::json!("not_sent")
+            )
+        );
+        stop(dir);
     }
 
     /// What an agent's message to the run `uid`, from another run on this computer (`studio`,

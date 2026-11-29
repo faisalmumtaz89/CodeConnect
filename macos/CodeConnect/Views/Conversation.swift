@@ -25,7 +25,10 @@ struct Conversation: View {
         let shown = model.shown(for: key)
         ConversationTable(
             model: model, key: key,
-            items: Self.withoutStartCalls(TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(shown?.timeline ?? []))),
+            items: Self.withoutAnsweredMessageCards(
+                Self.withoutStartCalls(
+                    TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(shown?.timeline ?? [], keepingMail: true))),
+                agent: model.shownSummary(for: key)?.agent),
             drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest, machines: machines,
             openSession: openSession, rowMenu: rowMenu)
             .overlay {
@@ -130,6 +133,15 @@ struct Earlier: View {
 }
 
 extension Conversation {
+    /// A message card once answered draws no row: what it sent or let in is drawn as its own row or box (54–60). The
+    /// one still waiting is the foot's.
+    static func withoutAnsweredMessageCards(_ items: [TimelineItem], agent: AgentKind?) -> [TimelineItem] {
+        items.filter { item in
+            guard case .approval(let approval) = item.content, !approval.isPending else { return true }
+            return MessageCard.step(card: approval.card, agent: agent) == nil
+        }
+    }
+
     /// The Mac's rows draw no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). Why
     /// one started nothing is ccd's result, which only the agent reads. The iPhone keeps them.
     static func withoutStartCalls(_ items: [TimelineItem]) -> [TimelineItem] {
@@ -159,7 +171,11 @@ struct ConversationRow: View {
     @ViewBuilder private var content: some View {
         switch item.content {
         case .userMessage(let text, let isCommand):
-            Prompt(text: text, isCommand: isCommand, notSent: item.notSent, briefFrom: item.briefFrom)
+            if let main = item.briefFrom {
+                BriefBox(text: text, mainUID: main, id: "session.brief.\(item.id)")
+            } else {
+                Prompt(text: text, isCommand: isCommand, notSent: item.notSent)
+            }
         case .agentMessage(let text, let isInterrupted):
             Prose(text: text, isInterrupted: isInterrupted)
         case .tool(let tool):
@@ -169,8 +185,17 @@ struct ConversationRow: View {
         case .notice(let notice):
             // One column, leading: a notice and the block of what it started.
             VStack(alignment: .leading, spacing: 0) {
-                if let report = notice.report {
-                    ReportLine(report: report)
+                if let sent = notice.sentMail {
+                    SentRow(mail: sent, here: model.machineName, id: "session.sent.\(sent.messageID)")
+                } else if let received = notice.receivedMail {
+                    // A report's own message carries its report: how its turn ended, and its words without the
+                    // envelope ccd mailed the agent.
+                    ReceivedBox(
+                        mail: received, outcome: notice.report?.outcome, words: notice.report?.text,
+                        here: model.machineName,
+                        id: "session.received.\(received.messageID)")
+                } else if let report = notice.report {
+                    ReportBox(report: report)
                 } else if let startedBy = notice.startedBy {
                     StartedByLine(startedBy: startedBy)
                 } else {
@@ -203,18 +228,10 @@ private struct Prompt: View {
     let text: String
     let isCommand: Bool
     let notSent: Bool
-    /// A started session's brief: the uid of the session that sent it, named above it (52).
-    var briefFrom: String? = nil
-    @Environment(Machines.self) private var machines
 
     var body: some View {
         let sent = AttachedFiles.split(text)
         VStack(alignment: .leading, spacing: 6) {
-            if let briefFrom {
-                Text(StartAskWords.briefFrom(machines.title(ofSession: briefFrom)))
-                    .font(Theme.ui(11.5)).foregroundStyle(Theme.text3).padding(.leading, 2)
-                    .accessibilityIdentifier("session.briefFrom")
-            }
             if !sent.words.isEmpty { block(sent.words) }
             if !sent.paths.isEmpty { SentFiles(paths: sent.paths) }
             if notSent {

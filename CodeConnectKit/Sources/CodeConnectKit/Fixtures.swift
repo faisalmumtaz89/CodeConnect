@@ -131,6 +131,17 @@ enum Fixtures {
         /// **`started` with a report that carries its words** (51): the recording, whose reports predate `text`, and
         /// ccd's own report notice (`reportJSON`) filed on the main after its last event, from `alpha`.
         case reported
+        /// **Messages between sessions** (Release 4, 54–60), from ccd's own recording (`fixtures/wire/r4-mail.json`,
+        /// `mailRecording`), on a computer at minor 74. Each card waits alone on its session: Claude's send card
+        /// (54), Codex's with and without Allow for this session, Claude's read card with three messages (55, 58) and
+        /// with none, Codex's read card. `msgLog` is the main's whole log: the report, one read's three messages (a
+        /// 60-line one, the report's, one from a session no computer here lists) and its sends in every state (56, 59,
+        /// 60), with the session it wrote to listed.
+        /// `msgLogDenied` is that log as a denied read leaves it: without the report's message, which never came in.
+        /// `msgReadDenied` is composed: Claude's read card, then ccd's own resolution of an ask by Deny
+        /// (`keptAskJSON`, as `askKept` files it) given that card's request id, so the card is answered.
+        case msgSend, msgSendCodex, msgSendCodexNoSession, msgRead, msgReadEmpty, msgReadCodex, msgLog, msgLogDenied,
+            msgReadDenied
 
         init?(_ raw: String?) {
             guard let raw, let value = Variant(rawValue: raw) else { return nil }
@@ -143,7 +154,8 @@ enum Fixtures {
             case .stacked, .wideTool, .mcpApproval: return deckCards + [stackedCard]
             case .spoofedCommand: return [spoofedCard]
             case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started, .startAsk, .askKept,
-                .reported:
+                .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex,
+                .msgLog, .msgLogDenied, .msgReadDenied:
                 return []
             case .single: return deckCards.filter { $0.sessionID == "fx-1" }
             case .sessionGrant: return [sessionGrantCard]
@@ -162,7 +174,8 @@ enum Fixtures {
             case .ended45: return 45
             case .deck, .stacked, .longOutput, .wideTool, .mcpApproval, .spoofedCommand, .empty,
                 .single, .timeline, .timelineLongName, .hostedSettings, .sessionGrant, .antigravity, .started, .startAsk,
-                .askKept, .reported:
+                .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty,
+                .msgReadCodex, .msgLog, .msgLogDenied, .msgReadDenied:
                 return 0
             }
         }
@@ -180,6 +193,9 @@ enum Fixtures {
             case .hostedSettings: return 5
             case .antigravity, .startAsk, .askKept: return 1
             case .started, .reported: return 3
+            case .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex, .msgLog,
+                .msgLogDenied, .msgReadDenied:
+                return 4
             case .timeline, .timelineLongName: return 7
             }
         }
@@ -322,6 +338,7 @@ enum Fixtures {
         if variant == .startAsk { return recordedFrames(startedRunsJSON, now: now, askOpen: true) }
         if variant == .askKept { return recordedFrames(startedRunsJSON, now: now, askOpen: true, kept: true) }
         if variant == .reported { return recordedFrames(startedRunsJSON, now: now, reported: true) }
+        if let mail = mailFrames(variant, now: now) { return mail }
         let cards = (variant.cards + (site && variant == .stacked ? [mcpCard] : [])).map(sited)
         let held = variant.heldCard.map { [$0] } ?? []
         var messages: [ServerMessage] = []
@@ -609,6 +626,93 @@ enum Fixtures {
     private static let reportJSON = #"""
         {"kind":"notification","payload":{"at":"2026-11-28T12:00:00.000Z","branch":"cc/settings-devices","commits":1,"from_uid":"01K1B3XQ8ZC0DE5FGH7JKMR3B1","notification_type":"report","outcome":"finished","text":"Done: the devices pane.","uncommitted":true},"seq":1,"session_id":"01K1B3XQ8ZC0DE5FGH7JKMR3B0","session_uid":"01K1B3XQ8ZC0DE5FGH7JKMR3B0","source":"daemon","ts":"2026-11-28T12:00:00.000Z"}
         """#
+
+    /// A Release 4 fixture's frames (`msgSend` … `msgLog`), or nil for any other: a minor-74 ack, the four sessions the
+    /// recording's mail names (the main, the session it wrote to, the started session whose report it read, the Codex
+    /// session), and the chosen events, each session's numbered from 1 and stamped `now`. A card's session is blocked
+    /// on it. The recording's fourth sender, on lumen5090, is listed by no computer here.
+    private static func mailFrames(_ variant: Variant, now: Date) -> [ServerMessage]? {
+        let card: String?
+        switch variant {
+        case .msgSend: card = "claude_msg_send"
+        case .msgSendCodex: card = "codex_msg_send"
+        case .msgSendCodexNoSession: card = "codex_msg_send_no_session"
+        case .msgRead, .msgReadDenied: card = "claude_msg_read"
+        case .msgReadEmpty: card = "claude_msg_read_empty"
+        case .msgReadCodex: card = "codex_msg_read"
+        case .msgLog, .msgLogDenied: card = nil
+        default: return nil
+        }
+        guard let recording = mailRecording else { return [] }
+        let report = (recording["main_session_log"]?.arrayValue ?? [])
+            .first { $0["payload"]?["notification_type"]?.stringValue == "report" }?["payload"]?["message_id"]
+        let chosen: [JSONValue] =
+            card.flatMap { recording["cards"]?[$0] }.map { [$0] }
+            ?? ((recording["main_session_log"]?.arrayValue ?? []) + (recording["other_session_log"]?.arrayValue ?? []))
+            .filter {
+                variant != .msgLogDenied || $0["payload"]?["notification_type"]?.stringValue != "mail_received"
+                    || $0["payload"]?["message_id"] != report
+            }
+        var next: [String: Int64] = [:]
+        var answered = chosen
+        if variant == .msgReadDenied, let card = chosen.first,
+            var resolved = (try? JSONDecoder().decode(JSONValue.self, from: Data(keptAskJSON.utf8)))?.objectValue,
+            var payload = resolved["payload"]?.objectValue
+        {
+            payload["request_id"] = card["payload"]?["card"]?["request_id"]
+            payload["session_id"] = card["session_uid"]
+            resolved["payload"] = .object(payload)
+            resolved["session_id"] = card["session_uid"]
+            resolved["session_uid"] = card["session_uid"]
+            resolved["source_event_id"] =
+                card["payload"]?["card"]?["request_id"]?.stringValue.map { .string("resolved:\($0)") }
+            answered.append(.object(resolved))
+        }
+        let events: [JSONValue] = answered.compactMap { event in
+            guard var e = event.objectValue, let uid = e["session_uid"]?.stringValue else { return nil }
+            next[uid, default: 0] += 1
+            e["seq"] = .int(next[uid]!)
+            e["ts"] = .string(rfc3339(now))
+            return .object(e)
+        }
+        let blocked = variant == .msgReadDenied ? nil : card.flatMap { recording["cards"]?[$0] }
+        let sessions = [
+            ("01K1B3XQ8ZC0DE5FGH7JKMR3B0", "claude", "Rebuild Settings to the new design", "codeconnect", nil),
+            ("01K1B3XQ8ZC0DE5FGH7JKMR4C0", "codex", "Retry the router on 5xx", "router", nil),
+            ("01K1B3XQ8ZC0DE5FGH7JKMR3B1", "claude", "Devices pane", "devices", "01K1B3XQ8ZC0DE5FGH7JKMR3B0"),
+            ("01K1B3XQ8ZC0DE5FGH7JKMR4E0", "codex", "Default checkpoint for the router", "router", nil),
+        ].map { uid, agent, title, folder, startedBy -> JSONValue in
+            let held = blocked?["session_uid"]?.stringValue == uid
+            let request = held ? blocked?["payload"]?["card"]?["request_id"]?.stringValue : nil
+            let summary = """
+                {"agent":"\(agent)","blocked_on":\(request.map { "[\"\($0)\"]" } ?? "[]"),"codex_link":\(
+                    agent == "codex" ? "\"subscribed\"" : "\"none\""),"created_at":"\(rfc3339(now))",\
+                "cwd":"/Users/dev/\(folder)","last_seq":\(next[uid] ?? 0),"lifecycle":"live","link":"attached",\
+                "permission_mode":{"seq":1,"value":"default"},"session_id":"\(uid)","session_uid":"\(uid)",\
+                \(startedBy.map { "\"started_by\":{\"session_uid\":\"\($0)\"}," } ?? "")\
+                "title":"\(title)","updated_at":"\(rfc3339(now))"}
+                """
+            return (try? JSONDecoder().decode(JSONValue.self, from: Data(summary.utf8))) ?? .null
+        }
+        let ack = helloAckJSON.replacingOccurrences(of: #""protocol_minor":14"#, with: #""protocol_minor":74"#)
+            .replacingOccurrences(
+                of: #""browse_folders":true}"#,
+                with: #""browse_folders":true,"claude_interrupt":true,"codex_compose":true,"codex_interrupt":true,"stop_run":true}"#)
+        let frames: [JSONValue] =
+            [.object(["type": .string("sessions"), "sessions": .array(sessions)])]
+            + events.map { .object(["type": .string("event"), "event": $0]) }
+        return ([ack] + frames.map(\.canonicalJSONString)).compactMap(decode)
+    }
+
+    /// ccd's own recording of messages between sessions (`fixtures/wire/r4-mail.json`, written by ccd's
+    /// `regenerate_the_r4_mail_fixture`), copied into the Mac's resources: the cards, and the main's and the other
+    /// session's logs. Nil where the app carries no copy.
+    private static let mailRecording: JSONValue? = {
+        guard let url = Bundle.main.url(forResource: "r4-mail", withExtension: "json"),
+            let data = try? Data(contentsOf: url)
+        else { return nil }
+        return try? JSONDecoder().decode(JSONValue.self, from: data)
+    }()
 
     /// ccd's resolution of a start ask by Keep in This Session (`fixtures/wire/r3-start-ask.json`'s
     /// `resolved_after_keep_in_this_session`); `askKept` gives it the recorded card's request id, run and next seq.

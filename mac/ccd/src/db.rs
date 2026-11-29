@@ -164,6 +164,8 @@ db_ops! {
     fn mail_context(session_uid: String, message_id: String) -> Option<String>;
     fn read_mail(offer: String) -> usize;
     fn release_mail(offer: String) -> ();
+    fn refuse_offered_mail(offer: String) -> usize;
+    fn mail_state_changes() -> Vec<(String, String, String)>;
     fn recover_mail() -> usize;
     fn end_mail(session_uid: String) -> usize;
     fn sent_mail_computer(message_id: String) -> Option<String>;
@@ -665,6 +667,17 @@ impl Db {
         now_ms: i64,
     ) -> Result<crate::store::MailOffer> {
         self.run(move |store| store.offer_mail(&session_uid, &offer, now_ms))
+            .await
+    }
+
+    pub async fn hand_over_mail(
+        &self,
+        session_uid: String,
+        card: String,
+        offer: String,
+        now_ms: i64,
+    ) -> Result<crate::store::MailOffer> {
+        self.run(move |store| store.hand_over_mail(&session_uid, &card, &offer, now_ms))
             .await
     }
 

@@ -49,6 +49,12 @@ public enum CodexHash {
         digest(tag: "codeconnect.compose.v1", fields: [sessionRef, text] + attachments)
     }
 
+    /// A card's own mark on the words a Deny of it sends as the next message, so the same words after two cards are
+    /// two messages, never one replayed.
+    static func afterDeny(card requestID: String) -> String {
+        String(digest(tag: "codeconnect.deny-words.v1", fields: [requestID]).prefix(16))
+    }
+
     private static func digest(tag: String, fields: [String]) -> String {
         var material = tag
         for field in fields {
@@ -73,6 +79,19 @@ public enum CodexHash {
 /// Nothing here throws and nothing force-unwraps: a reshaped field means
 /// "absent", which the card renders as absent rather than guessing.
 public enum CodexCard {
+    /// The `tool_name` ccd gives a Codex MCP-tool approval; the tool itself is in the card's input.
+    public static let mcpToolName = "MCP tool"
+
+    /// **What an MCP-tool card's call would be called with**: its arguments, as a Claude card's tool input is, for the
+    /// reader to check before Allow. Only from a card whose text is its hashed text and is what its input renders to;
+    /// nil for any other card, or a call with no arguments.
+    public static func callArguments(_ card: ApprovalCard) -> String? {
+        let verification = card.verification
+        guard card.toolName == mcpToolName, verification.hashMatchesDisplayText, verification.renderMatchesDisplayText,
+            let arguments = card.toolInput["arguments"], arguments != .null, arguments != .object([:])
+        else { return nil }
+        return arguments.prettyJSONString
+    }
 
     /// One option exactly as the card offered it.
     ///

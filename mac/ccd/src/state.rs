@@ -202,6 +202,9 @@ pub struct Daemon {
     /// The tailnet [`Daemon::read_tailnet`] reads in a test.
     #[cfg(test)]
     pub(crate) test_tailnet: std::sync::Mutex<Option<protocol::tailnet::Tailnet>>,
+    /// Held while a message is kept and its `mail_sent` filed, and while what changed is filed as `mail_state`, so a
+    /// session's log says a message's states in the order they came, after its `mail_sent`.
+    pub(crate) mail_notices: tokio::sync::Mutex<()>,
     /// One gate per session, its read side held across a phone answer's passage
     /// through a Codex run's link. Nothing takes its write side.
     ///
@@ -310,6 +313,9 @@ pub(crate) struct PendingSetting {
 
 #[derive(Default)]
 struct Inner {
+    /// Read cards answered with an allow whose read has not come yet, by run, oldest first: each its card's offer
+    /// ([`crate::store::card_offer`]), which that run's next read hands over ([`Daemon::offer_agent_messages`]).
+    pub(crate) allowed_reads: HashMap<String, std::collections::VecDeque<String>>,
     /// Per-device floor between deliberate test pushes. A stolen credential
     /// must not become an APNs harassment primitive, and 30 seconds costs a
     /// legitimate tester nothing.
@@ -566,6 +572,7 @@ impl Daemon {
             registration_gates: Mutex::new(HashMap::new()),
             #[cfg(test)]
             test_tailnet: std::sync::Mutex::new(None),
+            mail_notices: tokio::sync::Mutex::new(()),
             actuation_gates: Mutex::new(HashMap::new()),
             starts: crate::start_session::Starts::default(),
             uploads: crate::uploads::Uploads::default(),
@@ -1179,7 +1186,8 @@ impl Daemon {
     }
 
     /// What follows filing a run's events, once they are broadcast: its facts, the
-    /// calls their results end, and its tree after a turn.
+    /// calls their results end, a read card's messages when the card closed without an allow, and its tree after a
+    /// turn.
     async fn published(&self, session_uid: &str, events: &[Event]) {
         if events.is_empty() {
             return;
@@ -1192,8 +1200,26 @@ impl Daemon {
                 .or_default()
                 .observe(event);
             note_tool_result(&mut inner, event);
+            // A read allowed in a turn that ended without reading is no later turn's.
+            if matches!(event.kind, EventKind::TurnComplete | EventKind::SessionEnd) {
+                inner.allowed_reads.remove(session_uid);
+            }
         }
         drop(inner);
+        for event in events {
+            if event.kind != EventKind::ApprovalResolved {
+                continue;
+            }
+            // A host card's close: its answer as the app gave it, or a withdrawal (`deny` by timeout).
+            if let Ok(outcome) = serde_json::from_value::<AnswerOutcome>(event.payload.clone()) {
+                self.close_mail_card(
+                    session_uid,
+                    &outcome.request_id,
+                    crate::mail::allows(&outcome.decision),
+                )
+                .await;
+            }
+        }
         if events
             .iter()
             .any(|event| event.kind == EventKind::TurnComplete)
@@ -1580,6 +1606,27 @@ impl Daemon {
     pub(crate) async fn raise_codex_approval(
         self: &Arc<Self>,
         session: &SessionKey,
+        mut card: ApprovalCard,
+        thread_id: &str,
+        turn_id: &str,
+        item_id: &str,
+        family: &str,
+    ) -> bool {
+        // A read card holds its messages from here; one not raised gives them back.
+        let reserved = self.reserve_read_card(&session.uid, &mut card).await;
+        let raised = self
+            .raise_codex_card(session, card, thread_id, turn_id, item_id, family)
+            .await;
+        if let (false, Some(offer)) = (raised, reserved) {
+            self.release_offered_mail(&offer).await;
+        }
+        raised
+    }
+
+    /// [`Daemon::raise_codex_approval`]'s card, raised.
+    async fn raise_codex_card(
+        self: &Arc<Self>,
+        session: &SessionKey,
         card: ApprovalCard,
         thread_id: &str,
         turn_id: &str,
@@ -1963,6 +2010,21 @@ impl Daemon {
             session.name,
             resolved.resolution
         );
+        // Allowed, or allowed with its write unsettled (the tool may have run): a read card's messages wait for its
+        // read. Anything else (decline, cancel, Stop's cleared turn) leaves them not delivered.
+        let allowed = match &resolved.resolution {
+            protocol::ws::CodexResolution::Answered {
+                decision: Some(decision),
+                ..
+            }
+            | protocol::ws::CodexResolution::Unknown {
+                attempted_decision: Some(decision),
+                ..
+            } => crate::mail::allows(decision),
+            _ => false,
+        };
+        self.close_mail_card(&session.uid, request_id, allowed)
+            .await;
         Retirement::Retired
     }
 
@@ -2404,6 +2466,11 @@ impl Daemon {
             Some(HostLink::Codex(answers, _)) => Some(answers.clone()),
             _ => None,
         };
+        // A read card's messages are its run's next read's before the answer is written, as Codex may read at once;
+        // only an answer certainly not written takes them back.
+        let queued = crate::mail::allows(&decision)
+            && link.is_some()
+            && self.allow_read_card(&session.uid, request_id).await;
         let report = match link {
             Some(answers) => {
                 answers
@@ -2425,6 +2492,9 @@ impl Daemon {
                     .into(),
             ),
         };
+        if queued && matches!(report, crate::codex_host::AnswerReport::NotApplied(_)) {
+            self.disallow_read_card(&session.uid, request_id).await;
+        }
         match report.reason() {
             Some(reason) => AnswerResult::Rejected {
                 reason: reason.to_string(),
@@ -4767,7 +4837,7 @@ impl Daemon {
         // A question takes answers, never an allow.
         let question = request.tool_name == protocol::host::ASK_USER_QUESTION;
         let allow_for_session = !question && session_rules(suggestions.as_ref()).is_some();
-        let card = ApprovalCard {
+        let mut card = ApprovalCard {
             request_id: request_id.clone(),
             payload_hash: approval_payload_hash(&request.tool_name, &request.input),
             display_text: approval_payload_text(&request.tool_name, &request.input),
@@ -4781,7 +4851,10 @@ impl Daemon {
             identity_bound: !question,
             question_hold: Some(QuestionHold::Held),
             allow_for_session,
+            mail: None,
         };
+        // A read card holds its messages from here; one not raised gives them back.
+        let reserved = self.reserve_read_card(uid, &mut card).await;
         let payload = serde_json::json!({ "card": card });
         if payload.to_string().len() > self.config.max_payload_bytes {
             crate::log_info!(
@@ -4789,6 +4862,9 @@ impl Daemon {
                  limit, which no app could show",
                 self.config.max_payload_bytes
             );
+            if let Some(offer) = &reserved {
+                self.release_offered_mail(offer).await;
+            }
             if self
                 .commit_host_card(uid, host, seq, &request_id, None, Vec::new())
                 .await?
@@ -4854,6 +4930,9 @@ impl Daemon {
             other => {
                 if registered {
                     self.inner.lock().await.pending.remove(&id);
+                }
+                if let Some(offer) = &reserved {
+                    self.release_offered_mail(offer).await;
                 }
                 return other.map(|_| false);
             }
@@ -5057,6 +5136,138 @@ impl Daemon {
         let host_decision = host_decision(entry, decision, answered_on)?;
         entry.claimed = true;
         Ok((entry.session.clone(), host_decision))
+    }
+
+    /// **A read card about to be raised for the run `uid`** holds the messages its read would hand over: reserved
+    /// under the card's own offer and put on the card, unless the card is already held (a request replayed, or one
+    /// held again after a restart, already carries its messages). Returns the offer it reserved, which a card that is
+    /// then not raised gives back ([`Daemon::release_offered_mail`]).
+    pub(crate) async fn reserve_read_card(
+        &self,
+        uid: &str,
+        card: &mut protocol::ws::ApprovalCard,
+    ) -> Option<String> {
+        if !crate::mail::is_read_card(card) {
+            return None;
+        }
+        let id = (uid.to_string(), card.request_id.clone());
+        if self.inner.lock().await.pending.contains_key(&id) {
+            return None;
+        }
+        let offer = crate::store::card_offer(uid, &card.request_id);
+        match self
+            .db
+            .offer_mail(
+                uid.to_string(),
+                offer.clone(),
+                protocol::time::now_unix_ms(),
+            )
+            .await
+        {
+            // Everything its offer holds: what a replay of it held before a restart too.
+            Ok(batch) => {
+                card.mail = Some(batch.facts);
+                Some(offer)
+            }
+            Err(err) => {
+                crate::log_error!(
+                    "{uid}: could not hold the messages of the read card {}: {err:#}",
+                    card.request_id
+                );
+                None
+            }
+        }
+    }
+
+    /// The person allowed the card `request_id` of the run `uid`: when it is a read card, its messages are the
+    /// run's next read's, queued now, before the answer reaches the agent, which may read at once. Returns whether
+    /// it queued them, so an answer the agent's side then refuses takes them back ([`Daemon::disallow_read_card`]).
+    pub(crate) async fn allow_read_card(&self, uid: &str, request_id: &str) -> bool {
+        let mut inner = self.inner.lock().await;
+        let id = (uid.to_string(), request_id.to_string());
+        if !inner
+            .pending
+            .get(&id)
+            .is_some_and(|held| held.card.mail.is_some())
+        {
+            return false;
+        }
+        let offer = crate::store::card_offer(uid, request_id);
+        let queue = inner.allowed_reads.entry(uid.to_string()).or_default();
+        if queue.contains(&offer) {
+            return false;
+        }
+        queue.push_back(offer);
+        true
+    }
+
+    /// An allow [`Daemon::allow_read_card`] queued was refused: the read card's messages are its own again.
+    pub(crate) async fn disallow_read_card(&self, uid: &str, request_id: &str) {
+        let offer = crate::store::card_offer(uid, request_id);
+        if let Some(queue) = self.inner.lock().await.allowed_reads.get_mut(uid) {
+            queue.retain(|queued| *queued != offer);
+        }
+    }
+
+    /// The card `request_id` of the run `uid` closed, `allowed` or not. Answered any other way (Deny, words, a Stop
+    /// that ends its turn, the call withdrawn), a read card leaves its messages not delivered, and they never wake the
+    /// run again; a send card's message was never sent, and the run's log says so. Nothing for any other card.
+    pub(crate) async fn close_mail_card(&self, uid: &str, request_id: &str, allowed: bool) {
+        if allowed {
+            return;
+        }
+        self.disallow_read_card(uid, request_id).await;
+        let offer = crate::store::card_offer(uid, request_id);
+        match self.db.refuse_offered_mail(offer).await {
+            Ok(0) => {}
+            Ok(_) => self.note_mail_states().await,
+            Err(err) => crate::log_error!(
+                "{uid}: could not settle the messages of the read card {request_id}: {err:#}"
+            ),
+        }
+        if let Some((to, text, reply_to)) = self
+            .filed_card(uid, request_id)
+            .await
+            .as_ref()
+            .and_then(crate::mail::sent_by_card)
+        {
+            self.note_mail_sent(
+                uid,
+                &format!("card:{request_id}"),
+                &to,
+                None,
+                &text,
+                reply_to.as_deref(),
+                protocol::event::MailLabel::NotSent,
+            )
+            .await;
+        }
+    }
+
+    /// The card `request_id` of the run `uid` as its `approval_request` filed it.
+    async fn filed_card(&self, uid: &str, request_id: &str) -> Option<ApprovalCard> {
+        let (seq, _) = self
+            .db
+            .filed_event(
+                uid.to_string(),
+                Source::Daemon,
+                format!("perm:{request_id}"),
+            )
+            .await
+            .ok()??;
+        let event = self.store.events_before(uid, seq + 1, 1).ok()?.pop()?;
+        serde_json::from_value(event.payload["card"].clone()).ok()
+    }
+
+    /// The oldest read card's offer allowed for the run `uid` whose read has not come yet
+    /// ([`Daemon::allow_read_card`]), taken by that read.
+    pub(crate) async fn take_allowed_read(&self, uid: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .await
+            .allowed_reads
+            .get_mut(uid)
+            .and_then(std::collections::VecDeque::pop_front)
     }
 
     /// Remove the hosted run `uid`'s card `request_id`, answered.
@@ -11568,6 +11779,309 @@ mod tests {
         .unwrap();
     }
 
+    const R4_MAIL_WIRE: &str = include_str!("../../../fixtures/wire/r4-mail.json");
+    const REGENERATE_R4_MAIL: &str =
+        "cargo test -p ccd --bin ccd -- --ignored regenerate_the_r4_mail_fixture";
+
+    /// What ccd emits for messages between sessions, each as an app reads it, with folders, times and ids written as
+    /// fixed values (each id its own): the cards, a Claude send card, a Claude read card with nothing waiting and one
+    /// with three messages, Codex send cards with and without Allow for this session and a Codex read card; the main
+    /// session's log, what it read (a 60-line message, the report of a session it started with that report's notice,
+    /// and a message from a session on another computer) and what it sent, through every state; and the other
+    /// session's log of what it read.
+    async fn r4_mail_wire() -> serde_json::Value {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        let other = "01K1B3XQ8ZC0DE5FGH7JKMR4C0";
+        hosted_run(&daemon, other, "/tmp/r4/router");
+        daemon
+            .store
+            .note_mail_minor(other, protocol::PROTOCOL_MINOR)
+            .unwrap();
+        let to_other = format!("{other}@this.computer");
+        let to_main = format!("{main_uid}@this.computer");
+
+        // Claude's cards: a send card, and a read card while nothing waits.
+        hosted_card(
+            &daemon,
+            main_uid,
+            10,
+            "toolu_send",
+            "mcp__codeconnect__msg_send",
+            json!({"to": to_other, "text": "Which checkpoint should the router use?"}),
+        )
+        .await;
+        hosted_card(
+            &daemon,
+            main_uid,
+            11,
+            "toolu_read_empty",
+            "mcp__codeconnect__msg_read",
+            json!({}),
+        )
+        .await;
+
+        // Three messages for the main session, and the read card that shows them.
+        let long = (1..=60)
+            .map(|n| format!("Line {n} of the checkpoint notes."))
+            .collect::<Vec<_>>()
+            .join("\n");
+        daemon
+            .send_agent_message(other, &to_main, &long, None)
+            .await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        daemon
+            .store
+            .take_mail(
+                &crate::store::MailIntake {
+                    message_id: "01K1B3XQ8ZC0DE5FGH7JKMR4M9".into(),
+                    context_id: "01K1B3XQ8ZC0DE5FGH7JKMR4N9".into(),
+                    in_reply_to: None,
+                    session_uid: main_uid.into(),
+                    sender_computer: "lumen5090".into(),
+                    sender_uid: "01K1B3XQ8ZC0DE5FGH7JKMR4D0".into(),
+                    sender: "01K1B3XQ8ZC0DE5FGH7JKMR4D0@lumen5090".into(),
+                    sender_label: "cc-4@lumen5090".into(),
+                    sender_agent: "Codex".into(),
+                    sender_project: "qwen-image".into(),
+                    text: "The default checkpoint is ready.".into(),
+                },
+                protocol::time::now_unix_ms(),
+                crate::mail::LIMITS,
+            )
+            .unwrap();
+        hosted_card(
+            &daemon,
+            main_uid,
+            12,
+            "toolu_read",
+            "mcp__codeconnect__msg_read",
+            json!({}),
+        )
+        .await;
+        // Allowed, its read hands them over, as the socket does.
+        assert!(daemon.allow_read_card(main_uid, "toolu_read").await);
+        let (offer, batch) = daemon.offer_agent_messages(main_uid).await.unwrap();
+        assert_eq!(batch.messages.len(), 3);
+        daemon.read_offered_mail(&offer).await;
+        daemon.note_mail_received(main_uid, &batch.facts).await;
+
+        // What the main session sends: read, never read, refused, and the send card denied.
+        daemon
+            .send_agent_message(main_uid, &to_other, "Retry the router on 5xx?", None)
+            .await;
+        let (offer, batch) = daemon.offer_agent_messages(other).await.unwrap();
+        daemon.read_offered_mail(&offer).await;
+        daemon.note_mail_received(other, &batch.facts).await;
+        daemon
+            .send_agent_message(main_uid, &to_other, "Is the default ready?", None)
+            .await;
+        daemon
+            .send_agent_message(main_uid, "nobody", "Lost.", None)
+            .await;
+        daemon.close_mail_card(main_uid, "toolu_send", false).await;
+        let later = protocol::time::now_unix_ms() + 3 * crate::mail::LIMITS.unread_ms;
+        daemon.store.sweep_mail(later, crate::mail::LIMITS).unwrap();
+        daemon.note_mail_states().await;
+
+        // Codex's cards, on a Codex run with a message waiting.
+        let codex = "01K1B3XQ8ZC0DE5FGH7JKMR4E0";
+        seed_codex_session(&daemon, codex, "cc-5");
+        daemon.mail_run_live(codex).await;
+        daemon
+            .send_agent_message(
+                other,
+                &format!("{codex}@this.computer"),
+                "Shown on the card.",
+                None,
+            )
+            .await;
+        let session = SessionKey::new(codex, "cc-5");
+        let approval: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/codex/mcp-tool-approval-0.167.0.json"
+        ))
+        .unwrap();
+        let mut codex_cards = Vec::new();
+        for (name, tool, session_too) in [
+            ("codex_msg_send", "msg_send", true),
+            ("codex_msg_send_no_session", "msg_send", false),
+            ("codex_msg_read", "msg_read", true),
+        ] {
+            let mut params = approval["params"].clone();
+            params["_meta"]["tool_name"] = json!(tool);
+            if tool == "msg_read" {
+                params["_meta"]["tool_params"] = json!({});
+                params["_meta"]["tool_params_display"] = json!([]);
+            } else {
+                params["_meta"]["tool_params"] =
+                    json!({"to": to_other, "text": "Default or the new checkpoint?"});
+            }
+            if !session_too {
+                params["_meta"]["persist"] = json!(["always"]);
+            }
+            let card = crate::codex_approval::Approval::read(
+                crate::codex_approval::Family::McpTool,
+                &params,
+                None,
+            )
+            .expect("the production parser reads codex's MCP approval")
+            .card(format!("codex-{name}"), 1);
+            assert!(
+                daemon
+                    .raise_codex_approval(
+                        &session,
+                        card,
+                        params["threadId"].as_str().unwrap(),
+                        params["turnId"].as_str().unwrap(),
+                        // Codex asks one at a time; the three stand open together here, each its own.
+                        &format!("item-{name}"),
+                        "mcpToolCall",
+                    )
+                    .await
+            );
+            codex_cards.push((name, format!("codex-{name}")));
+        }
+
+        let card_of = |uid: &str, request_id: &str| {
+            daemon
+                .store
+                .events_after(uid, 0, 1000)
+                .unwrap()
+                .into_iter()
+                .find(|event| {
+                    event.kind == EventKind::ApprovalRequest
+                        && event.payload["card"]["request_id"] == request_id
+                })
+                .map(|event| serde_json::to_value(event).unwrap())
+                .unwrap()
+        };
+        let log = |uid: &str| {
+            daemon
+                .store
+                .events_after(uid, 0, 1000)
+                .unwrap()
+                .into_iter()
+                .filter(|event| {
+                    [
+                        protocol::event::notice::MAIL_SENT,
+                        protocol::event::notice::MAIL_STATE,
+                        protocol::event::notice::MAIL_RECEIVED,
+                        protocol::event::notice::REPORT,
+                    ]
+                    .contains(&event.payload["notification_type"].as_str().unwrap_or(""))
+                })
+                .map(|event| serde_json::to_value(event).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let mut cards = serde_json::Map::new();
+        for (name, request_id) in [
+            ("claude_msg_send", "toolu_send"),
+            ("claude_msg_read_empty", "toolu_read_empty"),
+            ("claude_msg_read", "toolu_read"),
+        ] {
+            cards.insert(name.into(), card_of(main_uid, request_id));
+        }
+        for (name, request_id) in &codex_cards {
+            cards.insert((*name).into(), card_of(codex, request_id));
+        }
+        let mut wire = json!({
+            "cards": cards,
+            "main_session_log": log(main_uid),
+            "other_session_log": log(other),
+        });
+        let _ = std::fs::remove_dir_all(&main);
+        normalise_r4(&mut wire, &main.to_string_lossy());
+        wire
+    }
+
+    /// `wire` with its folder, clock reads and ids fixed: each distinct ULID ccd made (a message, a context) becomes
+    /// its own stable stand-in, in order of first appearance, wherever it occurs; the tests' own ids stay, so no card's
+    /// hashed text changes.
+    fn normalise_r4(wire: &mut serde_json::Value, folder: &str) {
+        const FIXED: &str = "01K1B3XQ8ZC0DE5FGH7JKMR";
+        fn ids(value: &serde_json::Value, out: &mut Vec<String>) {
+            match value {
+                serde_json::Value::String(text) => {
+                    for word in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+                        // A fixed id is a test's own, and may sit inside a card's hashed text.
+                        if word.len() == 26
+                            && protocol::uid::is_well_formed(word)
+                            && !word.starts_with(FIXED)
+                            && !out.iter().any(|seen| seen == word)
+                        {
+                            out.push(word.to_string());
+                        }
+                    }
+                }
+                serde_json::Value::Array(items) => items.iter().for_each(|item| ids(item, out)),
+                serde_json::Value::Object(fields) => {
+                    fields.values().for_each(|item| ids(item, out))
+                }
+                _ => {}
+            }
+        }
+        fn fix(value: &mut serde_json::Value, folder: &str, map: &[(String, String)]) {
+            match value {
+                serde_json::Value::String(text) => {
+                    *text = text.replace(folder, "/tmp/r4/app");
+                    if let Some(name) = std::path::Path::new(folder).file_name() {
+                        *text = text.replace(&*name.to_string_lossy(), "app");
+                    }
+                    for (from, to) in map {
+                        *text = text.replace(from, to);
+                    }
+                    if text.len() >= 20 && protocol::time::unix_ms_from_rfc3339(text).is_some() {
+                        *text = "2026-11-29T16:13:00.000Z".into();
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter_mut().for_each(|item| fix(item, folder, map))
+                }
+                serde_json::Value::Object(fields) => {
+                    fields.values_mut().for_each(|item| fix(item, folder, map))
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        ids(wire, &mut found);
+        let map: Vec<(String, String)> = found
+            .into_iter()
+            .enumerate()
+            .map(|(n, id)| (id, format!("01K1B3XQ8ZC0DE5FGH7JKMS{:03}", n)))
+            .collect();
+        fix(wire, folder, &map);
+    }
+
+    /// **The R4 mail fixture is what this build emits**, for the apps' decoders.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_r4_mail_fixture_is_what_this_build_emits() {
+        let kept: serde_json::Value = serde_json::from_str(R4_MAIL_WIRE).unwrap();
+        assert_eq!(
+            r4_mail_wire().await,
+            kept,
+            "regenerate with `{REGENERATE_R4_MAIL}`"
+        );
+    }
+
+    /// Rewrite `fixtures/wire/r4-mail.json` with what this build emits.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "generator, not a gate"]
+    async fn regenerate_the_r4_mail_fixture() {
+        let wire = serde_json::to_string_pretty(&r4_mail_wire().await).unwrap();
+        std::fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/wire/r4-mail.json"
+            ),
+            wire + "\n",
+        )
+        .unwrap();
+    }
+
     const R3_ASK_WIRE: &str = include_str!("../../../fixtures/wire/r3-start-ask.json");
     const REGENERATE_R3_ASK: &str =
         "cargo test -p ccd --bin ccd -- --ignored regenerate_the_r3_start_ask_fixture";
@@ -13882,6 +14396,57 @@ mod tests {
         );
     }
 
+    /// **A read card too large to show gives its messages back**: refused for the payload limit, it is never raised,
+    /// so the message it would have held is unread again for the next read.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_read_card_too_large_to_show_gives_its_messages_back() {
+        let _env = crate::ProcessEnvRead::take();
+        let config = Config {
+            max_payload_bytes: 4096,
+            ..Config::default()
+        };
+        let daemon = daemon_on(shared_store(), config);
+        let (reader, sender) = ("01K1B3XQ8ZC0DE5FGH7JKMR4A0", "01K1B3XQ8ZC0DE5FGH7JKMR4A1");
+        hosted_run(&daemon, reader, "/tmp");
+        hosted_run(&daemon, sender, "/tmp");
+        for uid in [reader, sender] {
+            daemon
+                .store
+                .note_mail_minor(uid, protocol::PROTOCOL_MINOR)
+                .unwrap();
+        }
+        let long = "x".repeat(6000);
+        let status = daemon
+            .send_agent_message(sender, &format!("{reader}@this.computer"), &long, None)
+            .await;
+        assert_eq!(
+            status.state,
+            protocol::ipc::MailState::Waiting,
+            "{status:?}"
+        );
+        hosted_card(
+            &daemon,
+            reader,
+            1,
+            "toolu_read",
+            "mcp__codeconnect__msg_read",
+            json!({}),
+        )
+        .await;
+        assert!(
+            !daemon
+                .inner
+                .lock()
+                .await
+                .pending
+                .contains_key(&(reader.to_string(), "toolu_read".to_string())),
+            "a card past the limit is not raised"
+        );
+        let (_, batch) = daemon.offer_agent_messages(reader).await.unwrap();
+        assert_eq!(batch.messages.len(), 1, "its message is unread again");
+    }
+
     /// Raise `ring` the way its agent does.
     async fn raise_ring(daemon: &Arc<Daemon>, ring: Ring) {
         match ring {
@@ -15324,6 +15889,158 @@ mod tests {
         }
     }
 
+    /// The notices `kind` in the run `uid`'s log, oldest first.
+    fn mail_notices(daemon: &Arc<Daemon>, uid: &str, kind: &str) -> Vec<serde_json::Value> {
+        daemon
+            .store
+            .events_after(uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.payload["notification_type"] == kind)
+            .map(|event| event.payload)
+            .collect()
+    }
+
+    /// **A sending session's log says what it sent and where each message stands, in the five states**: refused
+    /// before it was kept, not sent; kept, not yet sent; in the receiver's mailbox, sent; read, delivered; never
+    /// read, not delivered. Each change once.
+    #[tokio::test]
+    async fn a_sending_sessions_log_says_where_each_message_stands() {
+        let daemon = test_daemon();
+        let (a, b) = (protocol::uid::new().unwrap(), protocol::uid::new().unwrap());
+        seed_codex_session(&daemon, &a, "cc-1");
+        daemon.mail_run_live(&a).await;
+        seed_codex_session(&daemon, &b, "cc-2");
+        daemon.mail_run_live(&b).await;
+        let to_b = format!("{b}@this.computer");
+        let refused = daemon
+            .send_agent_message_on(None, &a, "nobody", "lost", None)
+            .await;
+        assert_eq!(refused.state, protocol::ipc::MailState::Refused);
+        let one = daemon
+            .send_agent_message_on(None, &a, &to_b, "one", None)
+            .await;
+        let (offer, _) = daemon.offer_agent_messages(&b).await.unwrap();
+        daemon.read_offered_mail(&offer).await;
+        assert_eq!(
+            mail_notices(&daemon, &a, protocol::event::notice::MAIL_STATE)
+                .last()
+                .map(|n| n["state"].clone()),
+            Some(json!("delivered")),
+            "its read says so at once"
+        );
+        let two = daemon
+            .send_agent_message_on(None, &a, &to_b, "two", None)
+            .await;
+        let later = protocol::time::now_unix_ms() + 3 * 24 * 60 * 60 * 1000;
+        daemon.store.sweep_mail(later, crate::mail::LIMITS).unwrap();
+        daemon.note_mail_states().await;
+
+        let sent = mail_notices(&daemon, &a, protocol::event::notice::MAIL_SENT);
+        let sent: Vec<_> = sent
+            .iter()
+            .map(|n| {
+                (
+                    n["message_id"].clone(),
+                    n["to_uid"].clone(),
+                    n["to_computer"].clone(),
+                    n["text"].clone(),
+                    n["state"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (
+                    json!(refused.message_id),
+                    json!("nobody"),
+                    json!(""),
+                    json!("lost"),
+                    json!("not_sent")
+                ),
+                (
+                    json!(one.message_id),
+                    json!(b),
+                    json!("this.computer"),
+                    json!("one"),
+                    json!("not_yet_sent")
+                ),
+                (
+                    json!(two.message_id),
+                    json!(b),
+                    json!("this.computer"),
+                    json!("two"),
+                    json!("not_yet_sent")
+                ),
+            ]
+        );
+        assert!(
+            mail_notices(&daemon, &a, protocol::event::notice::MAIL_SENT)[1]["to_project"]
+                .is_string()
+        );
+        let states: Vec<_> = mail_notices(&daemon, &a, protocol::event::notice::MAIL_STATE)
+            .iter()
+            .map(|n| {
+                (
+                    n["message_id"].as_str().unwrap().to_string(),
+                    n["state"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        let state = |id: &str, word: &str| (id.to_string(), word.to_string());
+        assert_eq!(
+            states,
+            [
+                state(&one.message_id, "sent"),
+                state(&one.message_id, "delivered"),
+                state(&two.message_id, "sent"),
+                state(&two.message_id, "not_delivered"),
+            ]
+        );
+        assert!(mail_notices(&daemon, &b, protocol::event::notice::MAIL_SENT).is_empty());
+    }
+
+    /// **A report comes from its computer, as any message from it does**: on a computer Tailscale names, the session
+    /// that started it reads it from that name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_comes_from_its_computers_name() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        *daemon.test_tailnet.lock().unwrap() = Some(six_nodes());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        let (_, batch) = daemon.offer_agent_messages(main_uid).await.unwrap();
+        assert_eq!(batch.messages[0].from, format!("{child}@studio"));
+        assert_eq!(batch.facts[0].from_computer, "studio");
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A started run's report is not a message it sent**: its log has no `mail_sent` and no `mail_state` for it, and
+    /// the report notice names the message the session that started it reads.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_is_no_message_its_run_sent() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        let (offer, batch) = daemon.offer_agent_messages(main_uid).await.unwrap();
+        daemon.read_offered_mail(&offer).await;
+        assert_eq!(
+            report_notices(&daemon, main_uid)[0]["message_id"],
+            json!(batch.messages[0].message_id)
+        );
+        for kind in [
+            protocol::event::notice::MAIL_SENT,
+            protocol::event::notice::MAIL_STATE,
+        ] {
+            assert!(mail_notices(&daemon, child, kind).is_empty(), "{kind}");
+        }
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
     /// **Two sessions on one computer message each other without Tailscale.** With no reading this computer's runs
     /// are addressed `<run id>@this.computer`; a reply reaches its sender here whichever name its address carries and
     /// whether Tailscale came up or went down since; an ended run is told apart from Tailscale; a message filed just
@@ -15433,14 +16150,39 @@ mod tests {
             .send_agent_message_on(None, &a, &format!("{elsewhere}@laptop"), "x", None)
             .await;
         assert!(refusal(status).contains("Tailscale"));
+        // A known computer's name goes to that computer: offline now, it is not answering, and the message is kept
+        // and offered again for a day.
         let status = daemon
             .send_agent_message_on(Some(&tailnet), &a, &format!("{b}@linux-box"), "x", None)
             .await;
-        assert!(
-            refusal(status).contains("linux-box is offline"),
-            "a known computer's name goes to that computer"
+        assert_eq!(status.state, MailState::Sent, "{status:?}");
+        assert_eq!(
+            status.reason.as_deref(),
+            Some("linux-box isn't answering; CodeConnect offers it again until it does or a day passes")
         );
         assert!(read(&b, "o6").is_empty());
+        daemon.sweep_mail_on(Some(&tailnet)).await;
+        assert_eq!(
+            daemon
+                .db
+                .unsent_mail()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|m| m.message_id == status.message_id)
+                .count(),
+            1,
+            "still offered after a sweep with it offline"
+        );
+        let later = protocol::time::now_unix_ms() + 2 * crate::mail::LIMITS.unread_ms;
+        daemon.store.sweep_mail(later, crate::mail::LIMITS).unwrap();
+        daemon.note_mail_states().await;
+        let last = mail_notices(&daemon, &a, protocol::event::notice::MAIL_STATE)
+            .into_iter()
+            .filter(|n| n["message_id"] == status.message_id.as_str())
+            .map(|n| n["state"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(last, [json!("not_sent")], "a day on, never taken: not sent");
     }
 
     /// **The refusals a session is shown speak of sessions and messages**: a pair over its hourly limit, and a store
@@ -15504,6 +16246,39 @@ mod tests {
         );
     }
 
+    /// **A message to an offline computer, addressed in other letters' case, still hears where it stands from it**:
+    /// once that computer took and read it, its word on it is taken.
+    #[tokio::test]
+    async fn an_offline_computer_addressed_in_another_case_still_tells_its_sender() {
+        use protocol::peer::{PeerReply, PeerRequest};
+        let daemon = test_daemon();
+        let tailnet = six_nodes();
+        let sender = protocol::uid::new().unwrap();
+        seed_codex_session(&daemon, &sender, "cc-2");
+        daemon.mail_run_live(&sender).await;
+        let run = protocol::uid::new().unwrap();
+        let status = daemon
+            .send_agent_message_on(
+                Some(&tailnet),
+                &sender,
+                &format!("{run}@Linux-Box"),
+                "hi",
+                None,
+            )
+            .await;
+        assert_eq!(status.state, protocol::ipc::MailState::Sent, "{status:?}");
+        let told = PeerRequest::PeerMailState {
+            message_id: status.message_id,
+            state: protocol::ipc::MailState::Read,
+        };
+        assert_eq!(
+            daemon
+                .serve_peer_on(Some(&tailnet), "100.64.0.3".parse().unwrap(), told)
+                .await,
+            PeerReply::PeerMailStateTaken
+        );
+    }
+
     /// **What an agent's message is told, case by case**, on this computer as the
     /// recorded tailnet names it (`studio`; `desktop` online, `linux-box` offline).
     #[tokio::test]
@@ -15538,7 +16313,11 @@ mod tests {
         assert!(refusal(send(to("studio"), long).await).contains("too long"));
         let stranger = format!("{}@nowhere", protocol::uid::new().unwrap());
         assert!(refusal(send(stranger, hi()).await).contains("not a computer"));
-        assert!(refusal(send(to("linux-box"), hi()).await).contains("offline"));
+        // An offline computer of the person's is not a refusal: it isn't answering, and the message waits for it.
+        assert_eq!(
+            send(to("linux-box"), hi()).await.state,
+            protocol::ipc::MailState::Sent
+        );
         for device in ["phone", "desktop"] {
             assert!(
                 refusal(send(to(device), hi()).await).contains("CodeConnect does not run on"),
@@ -17708,6 +18487,7 @@ mod tests {
             identity_bound: false,
             question_hold: None,
             allow_for_session: false,
+            mail: None,
         };
         daemon.inner.lock().await.pending.insert(
             (uid.to_string(), request_id.to_string()),
