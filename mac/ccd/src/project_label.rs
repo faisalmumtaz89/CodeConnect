@@ -4,7 +4,8 @@
 //! lock screen it names nothing the reader recognises.
 //!
 //! The one fact a run carries that a human chose is where it is working. So the
-//! label is the last component of `cwd` and nothing else.
+//! label is the last component of the folder: of its repository's main
+//! checkout once ccd has read one there ([`run_label`]), else of `cwd`.
 //!
 //! **Lexical, and deliberately so.** This touches no filesystem: no `stat`, no
 //! `git`, no subprocess. It is called for every session in every fleet
@@ -58,6 +59,13 @@ pub fn project_label(cwd: &str) -> String {
     // one surface with a fixed bound, the push title, cuts its own
     // ([`crate::apns::alert`]).
     cleaned.trim().to_string()
+}
+
+/// What to call a run working in `cwd`: its repository's name once ccd has read the repository there (`repo`, kept
+/// with the folder it was read in), for the main checkout, a folder below it and a worktree inside or beside it alike;
+/// else its folder's ([`project_label`]). The same characters are kept out of either.
+pub fn run_label(cwd: &str, repo: Option<&protocol::event::RepoFact>) -> String {
+    project_label(repo.map_or(cwd, |repo| repo.main_path.as_str()))
 }
 
 /// Whether `cwd` is a worktree of the run's own: a `.claude/worktrees/<name>` folder, where a start in a new worktree,
