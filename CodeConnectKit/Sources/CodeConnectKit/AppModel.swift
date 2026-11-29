@@ -4016,7 +4016,8 @@ public final class AppModel {
     /// applied. A Codex run takes a message only once the card has left it, and its words are marked with the card, so
     /// the same words after two cards are two messages. Words that surely didn't go (refused, or failed before they
     /// left) return to the reply box, after any draft there, with the composer's own outcome; words that may have
-    /// landed are not offered again, and the reply box says their outcome is unknown.
+    /// landed are not offered again, and no note is put to them: the reply box's own unknown-outcome note says a resend
+    /// is safe, which for these words, sent under the card's own mark, it is not.
     private func sayAfterDeny(_ words: String, card: ApprovalCard, to key: String) {
         Task { @MainActor in
             let result: ComposeAttempt
@@ -4032,8 +4033,7 @@ public final class AppModel {
             }
             switch result {
             case .refused, .failed: keepInReplyBox(words, for: key, outcome: result)
-            case .indeterminate: drafts(for: key)?.lastSend = result
-            case .sent, .alreadyApplied: break
+            case .sent, .alreadyApplied, .indeterminate: break
             }
         }
     }

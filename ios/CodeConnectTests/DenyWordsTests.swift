@@ -193,8 +193,8 @@ final class DenyWordsTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(tried)
         XCTAssertEqual(drafts.reply, "and the docs")
-        // The reply box says their outcome is unknown.
-        guard case .indeterminate = drafts.lastSend else { return XCTFail("\(String(describing: drafts.lastSend))") }
+        // And no note offers them again: the reply box's unknown-outcome note says a resend is safe.
+        XCTAssertNil(drafts.lastSend)
     }
 
     /// The Deny's own answer never came back: it may stand, but its words never left, so they wait in the reply box.
