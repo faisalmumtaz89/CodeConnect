@@ -53,8 +53,11 @@ struct DecisionBlock: View {
 
     /// Why no answer can go now, in Kit's order: refusals stop here.
     private var refusalBlocked: String? { model.answerBlockedReason(for: approval, inFlight: inFlight) }
-    /// …and an answer that says yes also waits for the command to have been on screen.
-    private var assentBlocked: String? { refusalBlocked ?? gate.blockedReason }
+    /// …and an answer that says yes also waits for the command to have been on screen. A message card's Allow works
+    /// at once, as the conversation's own answers do: the card shows the whole message.
+    private var assentBlocked: String? { refusalBlocked ?? (step == nil ? gate.blockedReason : nil) }
+    /// The message step a card is, if it is one: a session sending or reading a message.
+    private var step: MessageCard.Step? { MessageCard.step(card: approval.card, agent: summary?.agent) }
 
     /// This Mac can answer it now, so at the foot its answers take the reply box's place.
     private var answerable: Bool {
@@ -153,11 +156,14 @@ struct DecisionBlock: View {
     private var outgoing: MessageCard.Outgoing? { MessageCard.outgoing(card: approval.card, agent: summary?.agent) }
 
     /// The message to send in its box: to the session it names, where that session is, the text. One the app doesn't
-    /// list is named by its computer, from the address.
+    /// list is named by its computer, from the address: ccd's "this.computer" (no Tailscale reading, mail.rs) is the
+    /// asking session's own computer.
     private func sendBox(_ outgoing: MessageCard.Outgoing) -> some View {
         let to = machines.fleet.first { $0.summary.sessionUID == outgoing.toUID }
+        let own = machines.fleet.first { $0.id == approval.sessionKey }?.machineName
+        let computer = outgoing.computer == "this.computer" ? own ?? outgoing.computer : outgoing.computer
         return MessageBox(
-            header: MessageWords.to(to?.title) + (to == nil ? " · \(outgoing.computer)" : ""), opens: to?.id,
+            header: MessageWords.to(to?.title) + (to == nil ? " · \(computer)" : ""), opens: to?.id,
             place: to.map { PlaceLine($0, machines: machines) }, text: outgoing.text, id: "\(id).message")
     }
 
@@ -177,12 +183,7 @@ struct DecisionBlock: View {
             }
             if let outgoing {
                 // A message to send: in its box, whole, as it will reach the other session.
-                VStack(spacing: 0) {
-                    sendBox(outgoing)
-                    // The box's bottom edge: on screen once, and the message has been.
-                    Color.clear.frame(height: 1)
-                        .onScrollVisibilityChange(threshold: 1) { if $0 { gate.hasSeenCommand = true } }
-                }
+                sendBox(outgoing)
             } else {
                 VStack(spacing: 0) {
                     Text(command)
@@ -269,8 +270,6 @@ struct DecisionBlock: View {
         if let openings { openings.allChanges = true } else { ownAllChanges = true }
     }
 
-    /// Every field a Claude tool was called with, as the iPhone offers it under "Full tool input", and the ids the
-    /// answer is checked against. Codex cards show no wire. Display-safe: JSON leaves direction marks as they are.
     /// What the call is given, for the reader to check before Allow: Claude's and Antigravity's tool input, a Codex
     /// MCP-tool call's arguments; nil for any other card.
     private var inputShown: String? {
@@ -278,6 +277,8 @@ struct DecisionBlock: View {
             ? approval.card.shownToolInput : CodexCard.callArguments(approval.card)
     }
 
+    /// What the call is given (`inputShown`), as the iPhone offers it under "Full tool input", and the ids the answer
+    /// is checked against. Display-safe: JSON leaves direction marks as they are.
     @ViewBuilder private var fullInput: some View {
         Button { toggleInput() } label: {
             HStack(spacing: 6) {
