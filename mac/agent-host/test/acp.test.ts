@@ -99,16 +99,20 @@ test('Allow answers with the request\'s own allow_once option; the turn goes on 
   expect(await ccd.line('the refusal', (line) => line.uuid === 'c-again')).toMatchObject({ status: 'refused' });
 }, 15_000);
 
-test('CodeConnect\'s own reading tools, msg_read and msg_sessions, run without a card, as on a Claude run', async () => {
-  for (const tool of ['mcp_codeconnect_msg_read', 'mcp_codeconnect_msg_sessions']) {
-    const { dir, ccd } = await run({ tool });
-    await ccd.line('the prompt reply', (line) => line.type === 'acp' && line.message.result?.stopReason === 'end_turn');
-    expect(ccd.lines.filter((line) => line.type === 'permission')).toStrictEqual([]);
-    expect(stdin(dir).find((message) => message.id === 101 && message.method === undefined)?.result).toStrictEqual({
-      outcome: { outcome: 'selected', optionId: 'allow-once' },
-    });
-  }
-}, 30_000);
+test('listing sessions runs without a card, as on a Claude run in a trusted folder', async () => {
+  const { dir, ccd } = await run({ tool: 'mcp_codeconnect_msg_sessions' });
+  await ccd.line('the prompt reply', (line) => line.type === 'acp' && line.message.result?.stopReason === 'end_turn');
+  expect(ccd.lines.filter((line) => line.type === 'permission')).toStrictEqual([]);
+  expect(stdin(dir).find((message) => message.id === 101 && message.method === undefined)?.result).toStrictEqual({
+    outcome: { outcome: 'selected', optionId: 'allow-once' },
+  });
+}, 15_000);
+
+test('reading a message keeps its card', async () => {
+  const { ccd } = await run({ tool: 'mcp_codeconnect_msg_read' });
+  const permission = await ccd.line('the permission request', (line) => line.type === 'permission');
+  expect(permission.request.tool_use_id).toBe(`${antigravityStart.uuid}/101`);
+}, 15_000);
 
 test('sending a message, and a tool of any other server, keep their cards', async () => {
   for (const tool of ['mcp_codeconnect_msg_send', 'mcp_other_msg_read']) {

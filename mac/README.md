@@ -1832,9 +1832,9 @@ shared `/tmp` is not yours to change.
   checks hold, archives each session it started whose branch its branch has merged, by that
   session's own Archive, so one that is working or has changes stays; one with commits its
   branch lacks stays too. A refusal of its own archives none.
-* **On a Codex run started from an app, Codex asks before each `msg_send`** until its
-  card is answered "Allow for this session"; `msg_sessions` and `msg_read`, marked as
-  only reading, run without a card (codex 0.170.0).
+* **On a Codex run started from an app, Codex asks before each `msg_send` and each
+  `msg_read`** until its card is answered "Allow for this session"; `msg_sessions`, marked
+  as only reading, runs without a card (codex 0.170.0).
 * **On a Codex run started from an app, a command that finished while ccd restarted during a
   turn is filed after that turn's reply.** ccd attaches again while the turn runs, files the
   reply and the turn's end as they arrive, and reads the command back once the turn has
