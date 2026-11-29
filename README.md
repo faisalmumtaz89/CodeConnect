@@ -26,7 +26,7 @@ It works with Claude Code, Codex and Antigravity.
 - **Approvals you can read.** Each request shows its full command before you answer, and on the iPhone a medium or high risk is tagged.
 - **Questions and messages.** Answer an agent's questions and send it messages from your Mac or your iPhone.
 - **Review and ship.** Read diffs (with word-level highlights on the iPhone) and comment on any hunk. On the Mac, commit, open a pull request and merge it from the Changes panel.
-- **Sessions that talk to each other.** A session can message any other session on your computers, and acts on what it reads unless you run `codeconnect msg-act off`. [SECURITY.md](SECURITY.md) says who can send one.
+- **Sessions that talk to each other.** A session can message any other session on your computers. Sending and reading a message each ask you as that session's permission mode asks, and a session acts on what it reads unless you run `codeconnect msg-act off`. [SECURITY.md](SECURITY.md) says who can send one.
 - **Direct and private.** Sessions go straight from your computers to your devices over Tailscale, and no CodeConnect server sees them. Notifications pass through Apple and, unless your daemon has its own push key, CodeConnect's push relay, which gets no session content.
 
 ## Install
