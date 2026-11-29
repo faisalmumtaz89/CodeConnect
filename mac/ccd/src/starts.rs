@@ -72,7 +72,7 @@ pub(crate) async fn start_sessions(
         _ => fact(facts.model),
     };
     let (mode, effort) = (fact(facts.permission_mode), fact(facts.effort));
-    let title = title_of(daemon, from_uid, &row.session_id).await;
+    let short = short_title(&title_of(daemon, from_uid, &row.session_id).await);
     let mut taken = crate::git::local_branches(&row.cwd, git_bin, GIT_TIMEOUT)
         .await
         .unwrap_or_default();
@@ -83,7 +83,7 @@ pub(crate) async fn start_sessions(
             taken.push(started.clone());
             StartRow {
                 brief: format!(
-                    "{}\n\nCommit your work on {started} as you go; “{title}” merges it from there. Your last \
+                    "{}\n\nCommit your work on {started} as you go; “{short}” merges it from there. Your last \
                      message is your report.",
                     session.brief.trim_end()
                 ),
@@ -355,6 +355,35 @@ async fn title_of(daemon: &Daemon, uid: &str, name: &str) -> String {
         .ok()
         .and_then(|mut titles| titles.remove(uid))
         .unwrap_or_else(|| name.to_string())
+}
+
+/// The longest a run's title is in its short form ([`short_title`]), in characters before its "…".
+const SHORT_TITLE_CHARS: usize = 16;
+
+/// A run's title in its short form, as the header draws it: the whole title when it is 16 characters or fewer; else
+/// its first words while they fit in 16, then "…"; else its first word cut at 16, then "…". The apps follow the same
+/// rule, and `fixtures/wire/short-titles.json` holds the examples all of them are tested against.
+fn short_title(title: &str) -> String {
+    let title = title.trim();
+    if title.chars().count() <= SHORT_TITLE_CHARS {
+        return title.to_string();
+    }
+    let mut short = String::new();
+    for word in title.split_whitespace() {
+        let longer = if short.is_empty() {
+            word.to_string()
+        } else {
+            format!("{short} {word}")
+        };
+        if longer.chars().count() > SHORT_TITLE_CHARS {
+            break;
+        }
+        short = longer;
+    }
+    if short.is_empty() {
+        short = title.chars().take(SHORT_TITLE_CHARS).collect();
+    }
+    short + "…"
 }
 
 /// Each session in a worktree of its own, branched from `oid`, started on its agent: what the asking run's call is
@@ -1036,5 +1065,20 @@ mod tests {
         let long = free_branch("cc/settings", &"word ".repeat(30), &[]);
         assert!(long.len() <= BRANCH_BYTES - 3, "{long}");
         assert!(!long.ends_with('-'));
+    }
+
+    /// **A title's short form is the shared table's**, the examples the apps are tested against too.
+    #[test]
+    fn a_short_title_is_the_shared_tables() {
+        let table: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../fixtures/wire/short-titles.json")).unwrap();
+        assert!(!table.is_empty());
+        for pair in table {
+            let (title, short) = (
+                pair["title"].as_str().unwrap(),
+                pair["short"].as_str().unwrap(),
+            );
+            assert_eq!(short_title(title), short, "{title:?}");
+        }
     }
 }

@@ -10895,6 +10895,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
+    /// **The brief's last line names the main session in its short form** (Release 3, 49): a main titled "Rebuild
+    /// Settings to the new design" is “Rebuild Settings…” there, as the header draws it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_brief_names_its_main_session_in_its_short_form() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA91";
+        let main = asking_run(&daemon, uid);
+        daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(uid, "cc-1"),
+                    EventKind::UserMessage,
+                    json!({"text": "Rebuild Settings to the new design"}),
+                    Source::Daemon,
+                )
+                .with_source_event_id("u-1".to_string()),
+            )
+            .await
+            .unwrap();
+        let call = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![protocol::ipc::SessionToStart {
+                        title: "Devices pane".into(),
+                        brief: "Build the devices pane.".into(),
+                    }],
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+        let card = start_card(&daemon, uid).await;
+        let row: protocol::ws::StartRow =
+            serde_json::from_value(card.tool_input["sessions"][0].clone()).unwrap();
+        assert_eq!(
+            row.brief,
+            "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane as you go; “Rebuild Settings…” \
+             merges it from there. Your last message is your report."
+        );
+        call.abort();
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
     /// **Start commits the asking run's work, then branches each session from that commit** (Release 3, 49/50): a
     /// commit git refuses (its pre-commit hook) closes the card with git's line and starts nothing; once the hook
     /// lets it, Start commits the changed file with the Changes panel's Commit, makes the session's branch at that
