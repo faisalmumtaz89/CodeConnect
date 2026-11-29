@@ -1196,6 +1196,10 @@ impl Daemon {
                 .or_default()
                 .observe(event);
             note_tool_result(&mut inner, event);
+            // A read allowed in a turn that ended without reading is no later turn's.
+            if matches!(event.kind, EventKind::TurnComplete | EventKind::SessionEnd) {
+                inner.allowed_reads.remove(session_uid);
+            }
         }
         drop(inner);
         for event in events {
@@ -2458,6 +2462,11 @@ impl Daemon {
             Some(HostLink::Codex(answers, _)) => Some(answers.clone()),
             _ => None,
         };
+        // A read card's messages are its run's next read's before the answer is written, as Codex may read at once;
+        // only an answer certainly not written takes them back.
+        let queued = crate::mail::allows(&decision)
+            && link.is_some()
+            && self.allow_read_card(&session.uid, request_id).await;
         let report = match link {
             Some(answers) => {
                 answers
@@ -2479,6 +2488,9 @@ impl Daemon {
                     .into(),
             ),
         };
+        if queued && matches!(report, crate::codex_host::AnswerReport::NotApplied(_)) {
+            self.disallow_read_card(&session.uid, request_id).await;
+        }
         match report.reason() {
             Some(reason) => AnswerResult::Rejected {
                 reason: reason.to_string(),
@@ -3438,15 +3450,9 @@ impl Daemon {
         // Claude card do, so the second is a well-formed duplicate that reads the
         // first one's row rather than a race that claims twice.
         if let Some(row) = codex {
-            let queued = crate::mail::allows(&decision)
-                && self.allow_read_card(&session_uid, request_id).await;
-            let result = self
+            return self
                 .answer_codex(&row, request_id, payload_hash, decision, answered_on)
                 .await;
-            if queued && matches!(result, AnswerResult::Rejected { .. }) {
-                self.disallow_read_card(&session_uid, request_id).await;
-            }
-            return result;
         }
 
         // 1. Durable ledger wins over everything: an already-answered request is
@@ -3475,10 +3481,7 @@ impl Daemon {
         // settled by the host's outcome. No other Claude card takes an answer.
         match self.db.hosted_link(session_uid.clone()).await {
             Ok(Some(_)) => {
-                // A read card's messages are its run's next read's before the answer reaches the agent.
-                let queued = crate::mail::allows(&decision)
-                    && self.allow_read_card(&session_uid, request_id).await;
-                let result = crate::claude_host::answer(
+                crate::claude_host::answer(
                     self,
                     &session_uid,
                     request_id,
@@ -3486,11 +3489,7 @@ impl Daemon {
                     decision,
                     answered_on,
                 )
-                .await;
-                if queued && matches!(result, AnswerResult::Rejected { .. }) {
-                    self.disallow_read_card(&session_uid, request_id).await;
-                }
-                result
+                .await
             }
             Ok(None) => AnswerResult::Rejected {
                 reason: "Only a session CodeConnect started takes answers; nothing was sent."
@@ -5161,10 +5160,28 @@ impl Daemon {
             )
             .await
         {
-            Ok(batch) => {
-                card.mail = Some(batch.facts);
-                Some(offer)
-            }
+            // The card shows everything its offer holds: what a replay of it held before a restart too.
+            Ok(_) => match self
+                .db
+                .offered_mail(
+                    uid.to_string(),
+                    offer.clone(),
+                    protocol::time::now_unix_ms(),
+                )
+                .await
+            {
+                Ok(held) => {
+                    card.mail = Some(held.facts);
+                    Some(offer)
+                }
+                Err(err) => {
+                    crate::log_error!(
+                        "{uid}: could not read the messages of the read card {}: {err:#}",
+                        card.request_id
+                    );
+                    None
+                }
+            },
             Err(err) => {
                 crate::log_error!(
                     "{uid}: could not hold the messages of the read card {}: {err:#}",

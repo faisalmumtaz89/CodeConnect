@@ -3038,6 +3038,7 @@ pub(crate) async fn answer(
         return rejected("could not record that this answer is being applied; nothing was sent");
     }
     let uuid = answer_uuid(uid, request_id);
+    let allows = crate::mail::allows(&decision);
     let outcome = AnswerOutcome {
         request_id: request_id.to_string(),
         session_id: session.name.clone(),
@@ -3056,7 +3057,13 @@ pub(crate) async fn answer(
         tool_use_id: request_id.to_string(),
         decision: host_decision,
     };
+    // A read card's messages are its run's next read's before the answer leaves, as the agent may read at once; only
+    // an answer certainly not used takes them back.
+    let queued = allows && daemon.allow_read_card(uid, request_id).await;
     if !daemon.send_to_host(uid, command).await {
+        if queued {
+            daemon.disallow_read_card(uid, request_id).await;
+        }
         daemon.host_send_taken(&uuid, false).await;
         daemon.take_host_answer(&uuid).await;
         if let Err(err) = daemon
@@ -3081,7 +3088,12 @@ pub(crate) async fn answer(
             Ok(Some((_, outcome))) => AnswerResult::Applied { outcome },
             _ => rejected("Claude has the answer, but this computer could not read its record"),
         },
-        Ok(Ok(false)) => rejected("Claude was no longer asking, so the answer was not used."),
+        Ok(Ok(false)) => {
+            if queued {
+                daemon.disallow_read_card(uid, request_id).await;
+            }
+            rejected("Claude was no longer asking, so the answer was not used.")
+        }
         Ok(Err(_)) => rejected(&format!(
             "The computer lost the session before the answer was confirmed; it may or may not \
              have reached {}, and it will not be sent again.",
@@ -6998,6 +7010,139 @@ mod tests {
             );
         }
         stop(&played.dir);
+    }
+
+    /// **A read allowed in a turn that ended without reading is no later card's**: the next card's read hands over
+    /// what that card showed.
+    #[tokio::test]
+    async fn a_read_allowed_in_an_ended_turn_is_not_the_next_cards() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        mail_from(&rig.daemon, &uid, "One.").await;
+        host_asks_to_read(&mut played, 3, "toolu_one").await;
+        let Played { lines, write, .. } = &mut played;
+        let (result, _) = tokio::join!(
+            app_answers_read(&rig.daemon, &uid, "toolu_one", AnswerDecision::Allow),
+            host_settles_past_wakes(lines, write, 4)
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        // The person stops the turn before claude reads: its turn ends.
+        rig.daemon
+            .ingest(PendingEvent::new(
+                &SessionKey::new(&uid, &uid),
+                EventKind::TurnComplete,
+                serde_json::json!({}),
+                Source::Daemon,
+            ))
+            .await
+            .unwrap();
+        mail_from(&rig.daemon, &uid, "Two.").await;
+        host_asks_to_read(&mut played, 5, "toolu_two").await;
+        assert_eq!(
+            card_mail(&rig, &uid, "toolu_two"),
+            Some(vec!["Two.".to_string()])
+        );
+        let Played {
+            lines, write, dir, ..
+        } = &mut played;
+        let (result, _) = tokio::join!(
+            app_answers_read(&rig.daemon, &uid, "toolu_two", AnswerDecision::Allow),
+            host_settles_past_wakes(lines, write, 6)
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        assert_eq!(reads(&rig.daemon, &uid).await, ["Two."]);
+        stop(dir);
+    }
+
+    /// **An allow sent but not confirmed still delivers its card's messages**: the host link is lost after the
+    /// answer left, so it may have reached claude, and claude's read gets what the card showed.
+    #[tokio::test]
+    async fn an_allow_sent_but_not_confirmed_still_delivers_its_cards_messages() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        mail_from(&rig.daemon, &uid, "Shown.").await;
+        host_asks_to_read(&mut played, 3, "toolu_read").await;
+        mail_from(&rig.daemon, &uid, "After the card.").await;
+        let Played {
+            lines, write, dir, ..
+        } = &mut played;
+        let (result, _) = tokio::join!(
+            app_answers_read(&rig.daemon, &uid, "toolu_read", AnswerDecision::Allow),
+            async {
+                let Some(ToHost::Answer { .. }) = past_wakes(lines).await else {
+                    panic!("no answer reached the host");
+                };
+                write.shutdown().await.unwrap();
+            }
+        );
+        assert!(
+            matches!(result, AnswerResult::Rejected { .. }),
+            "{result:?}"
+        );
+        assert_eq!(reads(&rig.daemon, &uid).await, ["Shown."]);
+        stop(dir);
+    }
+
+    /// **A read card's messages, handed to a read that never confirmed, are unread again after a restart**, as any
+    /// read's are: they are the read's own offer's, not the card's.
+    #[tokio::test]
+    async fn a_read_card_s_messages_handed_over_are_unread_again_after_a_restart() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        mail_from(&rig.daemon, &uid, "Handed over.").await;
+        host_asks_to_read(&mut played, 3, "toolu_read").await;
+        let Played {
+            lines, write, dir, ..
+        } = &mut played;
+        let (result, _) = tokio::join!(
+            app_answers_read(&rig.daemon, &uid, "toolu_read", AnswerDecision::Allow),
+            host_settles_past_wakes(lines, write, 4)
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        let (_, handed) = rig.daemon.offer_agent_messages(&uid).await.unwrap();
+        assert_eq!(handed.messages.len(), 1);
+        // ccd stops before the read is confirmed; at its start every read's offer is unread again.
+        rig.daemon.db.recover_mail().await.unwrap();
+        assert_eq!(reads(&rig.daemon, &uid).await, ["Handed over."]);
+        stop(dir);
+    }
+
+    /// **A read card held again shows every message its offer holds**: a card raised again after a restart, whose
+    /// messages its offer kept, shows them, and its Allow delivers what it shows.
+    #[tokio::test]
+    async fn a_read_card_raised_again_shows_what_its_offer_holds() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        mail_from(&rig.daemon, &uid, "Kept across the restart.").await;
+        // Its offer holds the message from before ccd's restart, the card itself not yet filed.
+        rig.daemon
+            .db
+            .offer_mail(
+                uid.clone(),
+                crate::store::card_offer(&uid, "toolu_read"),
+                protocol::time::now_unix_ms(),
+            )
+            .await
+            .unwrap();
+        host_asks_to_read(&mut played, 3, "toolu_read").await;
+        assert_eq!(
+            card_mail(&rig, &uid, "toolu_read"),
+            Some(vec!["Kept across the restart.".to_string()])
+        );
+        let Played {
+            lines, write, dir, ..
+        } = &mut played;
+        let (result, _) = tokio::join!(
+            app_answers_read(&rig.daemon, &uid, "toolu_read", AnswerDecision::Allow),
+            host_settles_past_wakes(lines, write, 4)
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        assert_eq!(reads(&rig.daemon, &uid).await, ["Kept across the restart."]);
+        stop(dir);
     }
 
     /// What an agent's message to the run `uid`, from another run on this computer (`studio`,

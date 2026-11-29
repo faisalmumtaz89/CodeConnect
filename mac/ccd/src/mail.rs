@@ -401,17 +401,23 @@ impl Daemon {
     }
 
     /// **Offer `from_uid` its unread messages** and the changes in where its own
-    /// sent messages stand. After a read card's allow, exactly what that card showed, under its offer; otherwise
-    /// what waits now, under a new offer id. Nothing is read until [`Daemon::read_offered_mail`] names the offer.
+    /// sent messages stand, under a new offer id: after a read card's allow, exactly what that card showed, handed
+    /// over from its card; otherwise what waits now. Nothing is read until [`Daemon::read_offered_mail`] names the
+    /// offer.
     pub async fn offer_agent_messages(
         &self,
         from_uid: &str,
     ) -> Result<(String, MailOffer), String> {
-        if let Some(offer) = self.take_allowed_read(from_uid).await {
+        let offer = protocol::uid::new().map_err(|err| {
+            crate::log_error!("read_messages for {from_uid}: no offer id: {err:#}");
+            "CodeConnect could not read its messages".to_string()
+        })?;
+        if let Some(card) = self.take_allowed_read(from_uid).await {
             return self
                 .db
-                .offered_mail(
+                .hand_over_mail(
                     from_uid.to_string(),
+                    card,
                     offer.clone(),
                     protocol::time::now_unix_ms(),
                 )
@@ -422,10 +428,6 @@ impl Daemon {
                     "CodeConnect could not read its messages".to_string()
                 });
         }
-        let offer = protocol::uid::new().map_err(|err| {
-            crate::log_error!("read_messages for {from_uid}: no offer id: {err:#}");
-            "CodeConnect could not read its messages".to_string()
-        })?;
         let batch = self
             .db
             .offer_mail(

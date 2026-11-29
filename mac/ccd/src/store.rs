@@ -5637,32 +5637,34 @@ impl Store {
     pub fn offered_mail(&self, session_uid: &str, offer: &str, now_ms: i64) -> Result<MailOffer> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let (mut messages, mut facts) = (Vec::new(), Vec::new());
-        {
-            let mut stmt = tx.prepare(&format!(
-                "SELECT {UNREAD_COLUMNS} FROM mail
-                  WHERE session_uid = ?1 AND offer = ?2 AND state = 'offered'
-                  ORDER BY seq ASC"
-            ))?;
-            for row in stmt.query_map(params![session_uid, offer], unread_row)? {
-                let (_, envelope, fact) = row?;
-                messages.push(envelope);
-                facts.push(fact);
-            }
-        }
-        let more_pending = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM mail WHERE session_uid = ?1 AND state = 'waiting' AND expires_ms > ?2)",
-            params![session_uid, now_ms],
-            |row| row.get(0),
-        )?;
-        let updates = offered_updates(&tx, offer)?;
+        let held = offered_in(&tx, session_uid, offer, now_ms)?;
         tx.commit()?;
-        Ok(MailOffer {
-            messages,
-            facts,
-            updates,
-            more_pending,
-        })
+        Ok(held)
+    }
+
+    /// **A read card's messages, handed to its read**: what the card's offer `card` holds moves to the read's own
+    /// offer `offer`, which the read confirms or gives back like any other ([`Store::read_mail`],
+    /// [`Store::release_mail`], and at start-up [`Store::recover_mail`]).
+    pub fn hand_over_mail(
+        &self,
+        session_uid: &str,
+        card: &str,
+        offer: &str,
+        now_ms: i64,
+    ) -> Result<MailOffer> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE mail SET offer = ?2 WHERE offer = ?1 AND state = 'offered'",
+            params![card, offer],
+        )?;
+        tx.execute(
+            "UPDATE mail_sent SET offer = ?2 WHERE offer = ?1",
+            params![card, offer],
+        )?;
+        let held = offered_in(&tx, session_uid, offer, now_ms)?;
+        tx.commit()?;
+        Ok(held)
     }
 
     /// **A read card was answered with anything but an allow:** the messages it held under `offer` are not delivered
@@ -7998,6 +8000,39 @@ fn unread_mail(tx: &rusqlite::Transaction<'_>, session_uid: &str, now_ms: i64) -
 /// A `mail` or `mail_sent` state as stored. Only this file writes them.
 fn mail_state(text: &str) -> protocol::ipc::MailState {
     protocol::ipc::MailState::parse(text).unwrap_or(protocol::ipc::MailState::Waiting)
+}
+
+/// What the offer `offer` holds for `session_uid` ([`Store::offered_mail`]).
+fn offered_in(
+    tx: &rusqlite::Transaction<'_>,
+    session_uid: &str,
+    offer: &str,
+    now_ms: i64,
+) -> Result<MailOffer> {
+    let (mut messages, mut facts) = (Vec::new(), Vec::new());
+    {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT {UNREAD_COLUMNS} FROM mail
+              WHERE session_uid = ?1 AND offer = ?2 AND state = 'offered'
+              ORDER BY seq ASC"
+        ))?;
+        for row in stmt.query_map(params![session_uid, offer], unread_row)? {
+            let (_, envelope, fact) = row?;
+            messages.push(envelope);
+            facts.push(fact);
+        }
+    }
+    let more_pending = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM mail WHERE session_uid = ?1 AND state = 'waiting' AND expires_ms > ?2)",
+        params![session_uid, now_ms],
+        |row| row.get(0),
+    )?;
+    Ok(MailOffer {
+        messages,
+        facts,
+        updates: offered_updates(tx, offer)?,
+        more_pending,
+    })
 }
 
 /// The changes in where its sent messages stand that the offer `offer` carries, oldest first.

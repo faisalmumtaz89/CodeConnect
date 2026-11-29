@@ -679,6 +679,17 @@ impl Db {
             .await
     }
 
+    pub async fn hand_over_mail(
+        &self,
+        session_uid: String,
+        card: String,
+        offer: String,
+        now_ms: i64,
+    ) -> Result<crate::store::MailOffer> {
+        self.run(move |store| store.hand_over_mail(&session_uid, &card, &offer, now_ms))
+            .await
+    }
+
     pub async fn sweep_mail(&self, now_ms: i64, limits: crate::store::MailLimits) -> Result<()> {
         self.run(move |store| store.sweep_mail(now_ms, limits))
             .await
