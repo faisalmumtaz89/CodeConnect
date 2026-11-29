@@ -3062,9 +3062,9 @@ async fn resolve_agent_paths_with_env(
     agy_bin: Option<&str>,
 ) -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
     let launcher = crate::state::codex_launcher().ok();
-    let mut codex = configured_runnable(codex_bin, launcher.as_deref());
-    let mut claude = configured_runnable(claude_bin, launcher.as_deref());
-    let mut agy = configured_runnable(agy_bin, None);
+    let codex = configured_runnable(codex_bin, launcher.as_deref());
+    let claude = configured_runnable(claude_bin, launcher.as_deref());
+    let agy = configured_runnable(agy_bin, None);
     if codex.is_some() && claude.is_some() && agy.is_some() {
         return (codex, claude, agy);
     }
@@ -3073,26 +3073,32 @@ async fn resolve_agent_paths_with_env(
         Some(path) => Some(path),
         None => login_shell_path(environment).await,
     };
-    if codex.is_none() {
-        codex = codex_path_from_login_path(
-            &home,
-            codex_bin,
-            login_path.as_deref(),
-            launcher.as_deref(),
-        );
-    }
-    if claude.is_none() {
-        claude = claude_path_from_login_path(
-            &home,
-            claude_bin,
-            login_path.as_deref(),
-            launcher.as_deref(),
-        );
-    }
-    if agy.is_none() {
-        agy = agy_path_from_login_path(&home, agy_bin, login_path.as_deref());
-    }
-    (codex, claude, agy)
+    let codex_bin = codex_bin.map(str::to_string);
+    let claude_bin = claude_bin.map(str::to_string);
+    let agy_bin = agy_bin.map(str::to_string);
+    tokio::task::spawn_blocking(move || {
+        let codex = codex.or_else(|| {
+            codex_path_from_login_path(
+                &home,
+                codex_bin.as_deref(),
+                login_path.as_deref(),
+                launcher.as_deref(),
+            )
+        });
+        let claude = claude.or_else(|| {
+            claude_path_from_login_path(
+                &home,
+                claude_bin.as_deref(),
+                login_path.as_deref(),
+                launcher.as_deref(),
+            )
+        });
+        let agy = agy
+            .or_else(|| agy_path_from_login_path(&home, agy_bin.as_deref(), login_path.as_deref()));
+        (codex, claude, agy)
+    })
+    .await
+    .unwrap_or((None, None, None))
 }
 
 /// Where the claude a start runs is, from [`protocol::claude_bin`]'s list with the login
@@ -10229,7 +10235,7 @@ esac"#;
         );
 
         // Creating an ambiguous tag matching the branch name in repo #17 must
-        // immediately invalidate via O_PATH+fstatat on `refs/tags`.
+        // immediately invalidate via live `lstat` on `refs/tags`.
         git(&repos[17], &["tag", "main"]);
         assert!(
             try_fast_list_projects(&daemon).await.is_none(),
@@ -10237,7 +10243,7 @@ esac"#;
         );
 
         // Remove the tag, let timestamps settle, repopulate, and verify a `.git/config`
-        // mutation in repo #0 also invalidates immediately via O_PATH+fstatat.
+        // mutation in repo #0 also invalidates immediately via live `lstat`.
         git(&repos[17], &["tag", "-d", "main"]);
         tokio::time::sleep(Duration::from_millis(2100)).await;
         let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel();

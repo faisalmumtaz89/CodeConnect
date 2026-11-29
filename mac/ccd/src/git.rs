@@ -1000,24 +1000,6 @@ impl FileStamp {
         Some(Self::from_stat(&st))
     }
 
-    #[cfg(target_os = "linux")]
-    fn from_fd(fd: libc::c_int) -> Option<Self> {
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstat(fd, &mut st) } != 0 {
-            return None;
-        }
-        Some(Self::from_stat(&st))
-    }
-
-    #[cfg(target_os = "linux")]
-    fn from_fstatat(dirfd: libc::c_int, rel: &std::ffi::CStr) -> Option<Self> {
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstatat(dirfd, rel.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
-            return None;
-        }
-        Some(Self::from_stat(&st))
-    }
-
     pub(crate) fn from_path_lstat(path: &Path) -> std::io::Result<Self> {
         use std::os::unix::ffi::OsStrExt;
         let cstr = std::ffi::CString::new(path.as_os_str().as_bytes())
@@ -1052,19 +1034,6 @@ impl FileStamp {
     }
 }
 
-#[cfg(target_os = "linux")]
-struct FdGuard(libc::c_int);
-
-#[cfg(target_os = "linux")]
-impl Drop for FdGuard {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is an owned file descriptor returned by `open(2)`.
-        unsafe {
-            libc::close(self.0);
-        }
-    }
-}
-
 #[cfg(unix)]
 struct CachedBranchEntry {
     /// Index of `.git/HEAD` inside `checks` (always validated via `lstat`, even
@@ -1075,14 +1044,6 @@ struct CachedBranchEntry {
     /// (`cwd`, `.git`, `.git/HEAD`, `.git/config`, `.git/objects`, `.git/refs`,
     /// `.git/refs/tags`, plus optional `packed-refs` and `refs/remotes`).
     checks: Vec<(std::ffi::CString, FileStamp)>,
-    /// True on Linux when `checks[1]` (`git_dir`) is `<cwd>/.git`, allowing
-    /// `is_valid_full` to open `git_dir` once with `O_PATH | O_DIRECTORY |
-    /// O_NOFOLLOW | O_CLOEXEC` and validate all interior paths via relative
-    /// `fstatat(..., AT_SYMLINK_NOFOLLOW)` before verifying `lstat(cwd)`.
-    #[cfg(target_os = "linux")]
-    git_dir_direct_child: bool,
-    #[cfg(target_os = "linux")]
-    git_rel_checks: Vec<(std::ffi::CString, FileStamp)>,
     /// True only on Linux local kernel filesystems when all `checks` paths have
     /// active `inotify` watches registered *before* a final `is_valid_full` check.
     inotify_watched: bool,
@@ -1102,45 +1063,6 @@ impl CachedBranchEntry {
     }
 
     fn is_valid_full(&self, euid: u32) -> bool {
-        #[cfg(target_os = "linux")]
-        if self.git_dir_direct_child && self.checks.len() >= 2 {
-            // SAFETY: `checks[1].0` is a NUL-terminated path; `O_PATH | O_DIRECTORY |
-            // O_NOFOLLOW | O_CLOEXEC` traverses full ancestor permissions, rejects
-            // symlinks and non-directories (`ENOTDIR`/`ELOOP`), and requires no
-            // read permission on `.git` itself (matching `lstat`).
-            let raw_fd = unsafe {
-                libc::open(
-                    self.checks[1].0.as_ptr(),
-                    libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                )
-            };
-            if raw_fd < 0 {
-                return false;
-            }
-            {
-                let fd = FdGuard(raw_fd);
-                let Some(git_cur) = FileStamp::from_fd(fd.0) else {
-                    return false;
-                };
-                if git_cur != self.checks[1].1 || git_cur.uid != euid {
-                    return false;
-                }
-                for (rel, expected) in &self.git_rel_checks {
-                    let Some(cur) = FileStamp::from_fstatat(fd.0, rel) else {
-                        return false;
-                    };
-                    if cur != *expected || cur.uid != euid {
-                        return false;
-                    }
-                }
-            }
-            // Validate `cwd` strictly AFTER `open(git_dir)` so any concurrent rename
-            // of `.git` inside `cwd` or any ancestor directory replacement/chmod is caught.
-            let Some(cwd_cur) = FileStamp::from_cstr(&self.checks[0].0) else {
-                return false;
-            };
-            return cwd_cur == self.checks[0].1 && cwd_cur.uid == euid;
-        }
         for (path, expected) in &self.checks {
             let Some(cur) = FileStamp::from_cstr(path) else {
                 return false;
@@ -1564,8 +1486,9 @@ pub(crate) async fn validate_projects_snapshot_at_gen(
             return false;
         }
 
-        // Parallelize multi-stat validation across 2..=4 pooled blocking workers
-        // on non-inotify filesystems (Linux overlayfs/NFS/FUSE, macOS APFS).
+        // Parallelize multi-lstat validation across 2..=4 pooled blocking workers
+        // on non-inotify filesystems (Linux overlayfs/NFS/FUSE, macOS APFS) so
+        // slow mounts never stall Tokio async worker threads or block cancellation.
         struct CancelGuard(Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
         impl Drop for CancelGuard {
             fn drop(&mut self) {
@@ -1574,9 +1497,11 @@ pub(crate) async fn validate_projects_snapshot_at_gen(
                 }
             }
         }
-        let workers = std::thread::available_parallelism()
-            .map_or(2, |n| n.get().clamp(2, 4))
-            .min(len);
+        static MAX_WORKERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let workers = (*MAX_WORKERS.get_or_init(|| {
+            std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4))
+        }))
+        .min(len);
         let chunk_size = len.div_ceil(workers);
         let all_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let mut cancel_guard = CancelGuard(Some(std::sync::Arc::clone(&all_ok)));
@@ -1736,22 +1661,24 @@ fn build_cached_branch_entry(
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs() as i64;
-    let mut rel_names: Vec<&'static str> = vec!["HEAD", "config", "objects", "refs", "refs/tags"];
+    let mut paths = vec![
+        cwd.to_path_buf(),
+        git_dir.to_path_buf(),
+        git_dir.join("HEAD"),
+        git_dir.join("config"),
+        git_dir.join("objects"),
+        git_dir.join("refs"),
+        git_dir.join("refs/tags"),
+    ];
+    let head_idx = 2;
     let packed = git_dir.join("packed-refs");
     if matches!(probe_lstat(&packed), Probe::Present(_)) {
-        rel_names.push("packed-refs");
+        paths.push(packed);
     }
     let remotes = git_dir.join("refs/remotes");
     if matches!(probe_lstat(&remotes), Probe::Present(_)) {
-        rel_names.push("refs/remotes");
+        paths.push(remotes);
     }
-    let mut paths = Vec::with_capacity(2 + rel_names.len());
-    paths.push(cwd.to_path_buf());
-    paths.push(git_dir.to_path_buf());
-    for rel in &rel_names {
-        paths.push(git_dir.join(rel));
-    }
-    let head_idx = 2;
     let mut checks = Vec::with_capacity(paths.len());
     for p in paths {
         let cstr = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
@@ -1765,29 +1692,9 @@ fn build_cached_branch_entry(
         }
         checks.push((cstr, stamp));
     }
-    #[cfg(target_os = "linux")]
-    let (git_dir_direct_child, git_rel_checks) = {
-        #[allow(clippy::unnecessary_cast)]
-        let git_is_dir = (checks[1].1.mode & (libc::S_IFMT as u32)) == (libc::S_IFDIR as u32);
-        let direct = git_is_dir && git_dir == cwd.join(".git");
-        let rel_checks = if direct {
-            let mut out = Vec::with_capacity(rel_names.len());
-            for (rel, (_, stamp)) in rel_names.iter().zip(&checks[2..]) {
-                out.push((std::ffi::CString::new(*rel).ok()?, *stamp));
-            }
-            out
-        } else {
-            Vec::new()
-        };
-        (direct, rel_checks)
-    };
     Some(CachedBranchEntry {
         head_idx,
         checks,
-        #[cfg(target_os = "linux")]
-        git_dir_direct_child,
-        #[cfg(target_os = "linux")]
-        git_rel_checks,
         inotify_watched: false,
         #[cfg(target_os = "linux")]
         wds: Vec::new(),
