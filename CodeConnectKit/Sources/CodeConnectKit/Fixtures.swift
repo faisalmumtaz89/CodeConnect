@@ -135,6 +135,9 @@ enum Fixtures {
         /// as ccd files it (`fixtures/codex/phone-turn-stream-0.153.4.json`'s, through the computer's shell), numbered on
         /// from beta's last event, so its row in the main's block says what it is doing.
         case startedWorking
+        /// **`startedWorking` once that command has finished**: Codex's own `tool_result` for it (the same recording's),
+        /// filed after the call while beta's turn goes on.
+        case startedWorked
         /// **Messages between sessions** (Release 4, 54–60), from ccd's own recording (`fixtures/wire/r4-mail.json`,
         /// `mailRecording`), on a computer at minor 74. Each card waits alone on its session: Claude's send card
         /// (54), Codex's with and without Allow for this session, Claude's read card with three messages (55, 58) and
@@ -158,7 +161,7 @@ enum Fixtures {
             case .stacked, .wideTool, .mcpApproval: return deckCards + [stackedCard]
             case .spoofedCommand: return [spoofedCard]
             case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started, .startedWorking,
-                .startAsk, .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex,
+                .startedWorked, .startAsk, .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex,
                 .msgLog, .msgLogDenied, .msgReadDenied:
                 return []
             case .single: return deckCards.filter { $0.sessionID == "fx-1" }
@@ -178,7 +181,7 @@ enum Fixtures {
             case .ended45: return 45
             case .deck, .stacked, .longOutput, .wideTool, .mcpApproval, .spoofedCommand, .empty,
                 .single, .timeline, .timelineLongName, .hostedSettings, .sessionGrant, .antigravity, .started,
-                .startedWorking, .startAsk, .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty,
+                .startedWorking, .startedWorked, .startAsk, .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty,
                 .msgReadCodex, .msgLog, .msgLogDenied, .msgReadDenied:
                 return 0
             }
@@ -196,7 +199,7 @@ enum Fixtures {
             case .empty: return 0
             case .hostedSettings: return 5
             case .antigravity, .startAsk, .askKept: return 1
-            case .started, .startedWorking, .reported: return 3
+            case .started, .startedWorking, .startedWorked, .reported: return 3
             case .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex, .msgLog,
                 .msgLogDenied, .msgReadDenied:
                 return 4
@@ -343,6 +346,7 @@ enum Fixtures {
         if variant == .askKept { return recordedFrames(startedRunsJSON, now: now, askOpen: true, kept: true) }
         if variant == .reported { return recordedFrames(startedRunsJSON, now: now, reported: true) }
         if variant == .startedWorking { return recordedFrames(startedRunsJSON, now: now, working: true) }
+        if variant == .startedWorked { return recordedFrames(startedRunsJSON, now: now, working: true, worked: true) }
         if let mail = mailFrames(variant, now: now) { return mail }
         let cards = (variant.cards + (site && variant == .stacked ? [mcpCard] : [])).map(sited)
         let held = variant.heldCard.map { [$0] } ?? []
@@ -562,7 +566,8 @@ enum Fixtures {
     /// `reported` files ccd's own report notice (`reportJSON`) on the run that started the others, after its last event,
     /// from the first session it started, at `now`.
     private static func recordedFrames(
-        _ json: String, now: Date, askOpen: Bool = false, kept: Bool = false, reported: Bool = false, working: Bool = false
+        _ json: String, now: Date, askOpen: Bool = false, kept: Bool = false, reported: Bool = false, working: Bool = false,
+        worked: Bool = false
     ) -> [ServerMessage] {
         let ack = helloAckJSON.replacingOccurrences(
             of: #""browse_folders":true}"#,
@@ -634,6 +639,19 @@ enum Fixtures {
             ])
             events.append(call)
             child["last_seq"] = .int(Int64(last + 1))
+            if worked {
+                events.append(.object([
+                    "item_id": .string("exec-fx-cat"), "kind": .string("tool_result"),
+                    "payload": .object([
+                        "aggregated_output": .null, "command": .string("/bin/zsh -lc 'cat README.md'"),
+                        "duration_ms": .int(0), "exit_code": .int(0), "interrupted": .bool(false),
+                        "status": .string("completed"), "tool": .string("command_execution"),
+                    ]),
+                    "seq": .int(Int64(last + 2)), "session_id": uid, "session_uid": uid, "source": .string("codex"),
+                    "source_event_id": .string("post:exec-fx-cat"), "ts": .string(rfc3339(now)), "turn_id": turn,
+                ]))
+                child["last_seq"] = .int(Int64(last + 2))
+            }
             list[at] = .object(child)
             sessions = .array(list)
         }
