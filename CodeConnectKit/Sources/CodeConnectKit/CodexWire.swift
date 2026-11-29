@@ -76,6 +76,16 @@ public enum CodexCard {
     /// The `tool_name` ccd gives a Codex MCP-tool approval; the tool itself is in the card's input.
     public static let mcpToolName = "MCP tool"
 
+    /// **What an MCP-tool card's call would be called with**: its arguments, as a Claude card's tool input is, for the
+    /// reader to check before Allow. Only from a card whose input renders to its hashed text; nil for any other card,
+    /// or a call with no arguments.
+    public static func callArguments(_ card: ApprovalCard) -> String? {
+        guard card.toolName == mcpToolName, card.verification.renderMatchesDisplayText,
+            let arguments = card.toolInput["arguments"], arguments != .null
+        else { return nil }
+        return arguments.prettyJSONString
+    }
+
     /// One option exactly as the card offered it.
     ///
     /// `id` is **opaque and verbatim** — the daemon validates it against its own
