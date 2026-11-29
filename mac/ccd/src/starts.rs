@@ -600,11 +600,9 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     };
     let (text, words) = report_text(&header, &reply);
     let to = format!("{}@this.computer", started.main_uid);
-    let mut mailed = false;
     if !quiet {
         let status = daemon.send_agent_message(uid, &to, &text, None).await;
-        mailed = !matches!(status.state, protocol::ipc::MailState::Refused);
-        if !mailed {
+        if matches!(status.state, protocol::ipc::MailState::Refused) {
             crate::log_error!(
                 "{uid}: its report to {} was refused: {:?}",
                 started.main_uid,
@@ -632,7 +630,7 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
             "commits": commits,
             "branch": started.branch,
             "uncommitted": uncommitted,
-            "mailed": mailed,
+            "mailed": !quiet,
             // Read with `get`: a header past the whole's bound (a title of thousands of characters) puts `words` past
             // its end or inside its cut line, never a reason to fail the report.
             "text": text.get(words..).unwrap_or_default(),

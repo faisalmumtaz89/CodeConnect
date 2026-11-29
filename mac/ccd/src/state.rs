@@ -10953,7 +10953,7 @@ mod tests {
 
     /// **A report reaches the starter's timeline even when its agent can no longer read mail** (Release 3, 53): the
     /// starter ended first, as its End ends the sessions it started, so the mail is refused, and the `report` notice
-    /// still says how the started session ended, unmailed.
+    /// still says how the started session ended, with its words.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_report_to_an_ended_starter_still_reaches_its_timeline() {
@@ -10967,7 +10967,10 @@ mod tests {
         crate::starts::report(&daemon, child, crate::starts::Ending::Ended, None).await;
         let notices = report_notices(&daemon, main_uid);
         assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0]["mailed"], false, "the mail was refused");
+        assert_eq!(
+            notices[0]["mailed"], true,
+            "its words are new to the main session's timeline"
+        );
         let _ = std::fs::remove_dir_all(&main);
     }
 
