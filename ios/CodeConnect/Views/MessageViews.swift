@@ -243,9 +243,10 @@ struct StartedByRow: View {
 
 /// The rows a session's conversation draws, as the Mac draws them (`TimelineBuilder.drawn`, then `withoutMailRows`):
 /// each message between sessions once, in its box or its sent row, a report where its message was read and nothing
-/// for one whose read was denied, and none of the CodeConnect mail calls and wakes that carried them.
+/// for one whose read was denied, and none of the CodeConnect mail calls and wakes that carried them; and no
+/// `sessions_start` call, which its ask stands in for (`withoutStartCalls`).
 enum PhoneRows {
     static func drawn(_ items: [TimelineItem]) -> [TimelineItem] {
-        TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(items, keepingMail: true))
+        TimelineBuilder.withoutStartCalls(TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(items, keepingMail: true)))
     }
 }

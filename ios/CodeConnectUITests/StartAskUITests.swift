@@ -52,6 +52,13 @@ final class StartAskUITests: XCTestCase {
         XCTAssertFalse(labelled(app, beginningWith: "Claude asks to use").exists, "no tool heading")
     }
 
+    /// The conversation draws no `sessions_start` call: the ask stands in for it (P3).
+    func testTheConversationDrawsNoStartCall() {
+        let app = launch("startAsk", deeplink: "codeconnect://session/\(main)")
+        XCTAssertTrue(labelled(app, beginningWith: "Start 2 sessions?").waitForExistence(timeout: 25), "the ask's row")
+        XCTAssertFalse(labelled(app, beginningWith: "mcp__codeconnect__sessions_start").exists)
+    }
+
     /// Kept in the session on a Mac, the ask's row says so, and not "Denied".
     func testAKeptAsksRowSaysNothingStartedAndWhere() {
         let app = launch("askKept", deeplink: "codeconnect://session/\(main)")

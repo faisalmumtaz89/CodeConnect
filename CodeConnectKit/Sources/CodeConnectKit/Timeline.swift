@@ -267,6 +267,15 @@ public enum TimelineBuilder {
     /// status reads it.
     /// `keepingMail`: whether the app draws a message as a box or a row (`sentMail`, `receivedMail`). One that doesn't
     /// draws none of them, and keeps the tool rows that carry its messages.
+    /// A conversation draws no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). Why
+    /// one started nothing is ccd's result, which only the agent reads.
+    public static func withoutStartCalls(_ items: [TimelineItem]) -> [TimelineItem] {
+        items.filter { item in
+            guard case .tool(let tool) = item.content else { return true }
+            return !tool.name.hasSuffix(StartAsk.toolName)
+        }
+    }
+
     public static func drawn(_ items: [TimelineItem], keepingMail: Bool = false) -> [TimelineItem] {
         items.enumerated().compactMap { index, item in
             if !keepingMail, case .notice(let notice) = item.content, notice.sentMail != nil || notice.receivedMail != nil {
