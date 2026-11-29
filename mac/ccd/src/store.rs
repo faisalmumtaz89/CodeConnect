@@ -128,6 +128,18 @@ use rusqlite::{params, Connection, OptionalExtension};
 ///     ended. A version gate, as `6` is. No schema changes.
 const SCHEMA_VERSION: i64 = 7;
 
+/// Generation-stamped cache of active (`revoked_at IS NULL`) device IDs.
+///
+/// Invalidated under the store's writer lock on every mutation to `devices`
+/// membership or revocation status (including `break_device_lookups_for_tests`),
+/// and repopulated only when the generation is unchanged across the read so a
+/// concurrent revoke can never be overwritten by a stale reader snapshot.
+#[derive(Default)]
+struct ActiveDevicesCache {
+    generation: u64,
+    ids: Option<std::collections::HashSet<String>>,
+}
+
 pub struct Store {
     /// Read-only connections, taken by whichever is free. Declared before
     /// `writer` so every reader closes before the writer drops and can
@@ -139,6 +151,10 @@ pub struct Store {
     /// Round-robin start point, so `read()` does not always probe reader 0 and
     /// serialise everything behind it under light load.
     next_reader: std::sync::atomic::AtomicUsize,
+    /// Write-invalidated cache of active device IDs so live WebSocket frames
+    /// avoid a `spawn_blocking` + SQLite read hop while remaining fail-closed
+    /// on errors and immediately consistent with every `Store` mutation.
+    active_devices: std::sync::RwLock<ActiveDevicesCache>,
     /// A test's database, set by [`Store::open_temp`]. Last, so the connections
     /// close before it goes.
     #[cfg(test)]
@@ -1516,9 +1532,23 @@ impl Store {
             readers,
             writer: Mutex::new(writer),
             next_reader: std::sync::atomic::AtomicUsize::new(0),
+            active_devices: std::sync::RwLock::new(ActiveDevicesCache::default()),
             #[cfg(test)]
             temp: None,
         })
+    }
+
+    /// Drop any cached active-device snapshot and advance its generation so an
+    /// in-flight reader snapshot from before this mutation cannot reinstall stale
+    /// device status. Must be called while holding `self.write()` (or after the
+    /// mutation commits) so the cache never outlives a revocation.
+    fn invalidate_active_devices(&self) {
+        let mut cache = self
+            .active_devices
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.ids = None;
     }
 
     /// A store on a fresh test database named after `prefix` (see
@@ -1666,6 +1696,7 @@ impl Store {
         let conn = self.write();
         conn.execute_batch("DROP TABLE devices")
             .expect("test fixture");
+        self.invalidate_active_devices();
     }
 
     /// Make every Codex card write fail, on the same terms and for the same
@@ -2307,35 +2338,55 @@ impl Store {
         device_id: Option<&str>,
         reference: &str,
     ) -> Result<Authorized<Option<SessionRow>>> {
-        let mut conn = self.read();
-        let tx = match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred) {
-            Ok(tx) => tx,
-            Err(err) => {
-                if let Some(device_id) = device_id {
-                    crate::log_error!(
-                        "could not check revocation for {device_id} ({err:#}); closing the connection \
-                         rather than assuming it is still authorised"
-                    );
-                    return Ok(Authorized::Revoked);
-                }
-                return Err(err.into());
-            }
-        };
-        if let Some(device_id) = device_id {
-            match check_device_active_in(&tx, device_id) {
-                Ok(true) => {}
-                Ok(false) => return Ok(Authorized::Revoked),
+        let mut invalidate = false;
+        let outcome = {
+            let mut conn = self.read();
+            let res = match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+            {
                 Err(err) => {
-                    crate::log_error!(
-                        "could not check revocation for {device_id} ({err:#}); closing the connection \
-                         rather than assuming it is still authorised"
-                    );
-                    return Ok(Authorized::Revoked);
+                    if let Some(device_id) = device_id {
+                        invalidate = true;
+                        crate::log_error!(
+                            "could not check revocation for {device_id} ({err:#}); closing the connection \
+                             rather than assuming it is still authorised"
+                        );
+                        Ok(Authorized::Revoked)
+                    } else {
+                        Err(err.into())
+                    }
                 }
-            }
+                Ok(tx) => {
+                    let mut authorized = true;
+                    if let Some(device_id) = device_id {
+                        match check_device_active_in(&tx, device_id) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                invalidate = true;
+                                authorized = false;
+                            }
+                            Err(err) => {
+                                invalidate = true;
+                                authorized = false;
+                                crate::log_error!(
+                                    "could not check revocation for {device_id} ({err:#}); closing the connection \
+                                     rather than assuming it is still authorised"
+                                );
+                            }
+                        }
+                    }
+                    if authorized {
+                        find_session_in(&tx, reference).map(Authorized::Allowed)
+                    } else {
+                        Ok(Authorized::Revoked)
+                    }
+                }
+            };
+            res
+        };
+        if invalidate {
+            self.invalidate_active_devices();
         }
-        let row = find_session_in(&tx, reference)?;
-        Ok(Authorized::Allowed(row))
+        outcome
     }
 
     /// Read the entire database-backed state needed for one fleet listing in a
@@ -2343,6 +2394,19 @@ impl Store {
     /// revocation check for `device_id`. Any failure while checking `device_id`
     /// fails closed as [`Authorized::Revoked`].
     pub fn listing_snapshot(&self, device_id: Option<&str>) -> Result<Authorized<ListingSnapshot>> {
+        let mut invalidate = false;
+        let outcome = self.listing_snapshot_inner(device_id, &mut invalidate);
+        if invalidate {
+            self.invalidate_active_devices();
+        }
+        outcome
+    }
+
+    fn listing_snapshot_inner(
+        &self,
+        device_id: Option<&str>,
+        invalidate: &mut bool,
+    ) -> Result<Authorized<ListingSnapshot>> {
         struct HostMeta {
             account: RecordedAccount,
             switching: Option<i64>,
@@ -2357,6 +2421,7 @@ impl Store {
             Ok(tx) => tx,
             Err(err) => {
                 if let Some(device_id) = device_id {
+                    *invalidate = true;
                     crate::log_error!(
                         "could not check revocation for {device_id} ({err:#}); closing the connection \
                          rather than assuming it is still authorised"
@@ -2369,8 +2434,12 @@ impl Store {
         if let Some(device_id) = device_id {
             match check_device_active_in(&tx, device_id) {
                 Ok(true) => {}
-                Ok(false) => return Ok(Authorized::Revoked),
+                Ok(false) => {
+                    *invalidate = true;
+                    return Ok(Authorized::Revoked);
+                }
                 Err(err) => {
+                    *invalidate = true;
                     crate::log_error!(
                         "could not check revocation for {device_id} ({err:#}); closing the connection \
                          rather than assuming it is still authorised"
@@ -5224,7 +5293,9 @@ impl Store {
         tailnet_node: Option<&str>,
     ) -> Result<()> {
         let conn = self.write();
-        insert_device_row(&conn, device_id, name, token_hash, created_at, tailnet_node)
+        let res = insert_device_row(&conn, device_id, name, token_hash, created_at, tailnet_node);
+        self.invalidate_active_devices();
+        res
     }
 
     /// **Pair a device Tailscale vouched for, unless that device is kept out.**
@@ -5242,34 +5313,40 @@ impl Store {
         tailnet_node: &str,
     ) -> Result<Admission> {
         let mut conn = self.write();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let blocked: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM devices WHERE tailnet_node = ?1 AND revoked_at IS NOT NULL",
-            params![tailnet_node],
-            |row| row.get(0),
-        )?;
-        if blocked > 0 {
-            return Ok(Admission::Blocked);
+        let res: Result<Admission> = (|| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let blocked: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM devices WHERE tailnet_node = ?1 AND revoked_at IS NOT NULL",
+                params![tailnet_node],
+                |row| row.get(0),
+            )?;
+            if blocked > 0 {
+                return Ok(Admission::Blocked);
+            }
+            let paused: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM devices
+                  WHERE paired_before_nodes = 1 AND tailnet_node IS NULL AND revoked_at IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            if paused > 0 {
+                return Ok(Admission::Paused);
+            }
+            insert_device_row(
+                &tx,
+                device_id,
+                name,
+                token_hash,
+                created_at,
+                Some(tailnet_node),
+            )?;
+            tx.commit()?;
+            Ok(Admission::Admitted)
+        })();
+        if matches!(res, Ok(Admission::Admitted) | Err(_)) {
+            self.invalidate_active_devices();
         }
-        let paused: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM devices
-              WHERE paired_before_nodes = 1 AND tailnet_node IS NULL AND revoked_at IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )?;
-        if paused > 0 {
-            return Ok(Admission::Paused);
-        }
-        insert_device_row(
-            &tx,
-            device_id,
-            name,
-            token_hash,
-            created_at,
-            Some(tailnet_node),
-        )?;
-        tx.commit()?;
-        Ok(Admission::Admitted)
+        res
     }
 
     /// Record the Tailscale device a token was presented from, on the row that
@@ -5303,28 +5380,34 @@ impl Store {
     /// when the device is not revoked, which is refused rather than restored.
     pub fn unblock_device(&self, device_id: &str) -> Result<usize> {
         let mut conn = self.write();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let node: Option<Option<String>> = tx
-            .query_row(
-                "SELECT tailnet_node FROM devices WHERE device_id = ?1 AND revoked_at IS NOT NULL",
-                params![device_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let restored = match node {
-            None => 0,
-            Some(None) => tx.execute(
-                "UPDATE devices SET revoked_at = NULL WHERE device_id = ?1",
-                params![device_id],
-            )?,
-            Some(Some(node)) => tx.execute(
-                "UPDATE devices SET revoked_at = NULL
-                  WHERE tailnet_node = ?1 AND revoked_at IS NOT NULL",
-                params![node],
-            )?,
-        };
-        tx.commit()?;
-        Ok(restored)
+        let res: Result<usize> = (|| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let node: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT tailnet_node FROM devices WHERE device_id = ?1 AND revoked_at IS NOT NULL",
+                    params![device_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let restored = match node {
+                None => 0,
+                Some(None) => tx.execute(
+                    "UPDATE devices SET revoked_at = NULL WHERE device_id = ?1",
+                    params![device_id],
+                )?,
+                Some(Some(node)) => tx.execute(
+                    "UPDATE devices SET revoked_at = NULL
+                      WHERE tailnet_node = ?1 AND revoked_at IS NOT NULL",
+                    params![node],
+                )?,
+            };
+            tx.commit()?;
+            Ok(restored)
+        })();
+        if !matches!(res, Ok(0)) {
+            self.invalidate_active_devices();
+        }
+        res
     }
 
     /// Authenticate a presented token in one read: the active device it names, a pairing the
@@ -5350,14 +5433,81 @@ impl Store {
         })
     }
 
+    /// Lock-light in-memory check against the write-invalidated active-device set.
+    /// Returns `None` when the cache is cold, invalidated, or poisoned so the caller
+    /// falls through to SQLite on the blocking pool.
+    pub fn device_is_active_cached(&self, device_id: &str) -> Option<bool> {
+        let cache = self.active_devices.read().ok()?;
+        cache.ids.as_ref().map(|ids| ids.contains(device_id))
+    }
+
     /// Is this device still allowed to act?
     ///
     /// Separate from [`Store::device_by_token_hash`] because it is asked on a
     /// live connection that authenticated some time ago: revocation has to take
     /// effect on sockets that are *already open*, not only on the next hello.
     pub fn device_is_active(&self, device_id: &str) -> Result<bool> {
-        let conn = self.read();
-        check_device_active_in(&conn, device_id)
+        let gen_before = match self.active_devices.read() {
+            Ok(cache) => {
+                if let Some(ids) = cache.ids.as_ref() {
+                    return Ok(ids.contains(device_id));
+                }
+                Some(cache.generation)
+            }
+            // Poisoned lock: never trust cached state and never repopulate.
+            Err(_) => None,
+        };
+        let ids_res: Result<std::collections::HashSet<String>> = {
+            let conn = self.read();
+            let res = (|| -> rusqlite::Result<std::collections::HashSet<String>> {
+                let mut stmt =
+                    conn.prepare_cached("SELECT device_id FROM devices WHERE revoked_at IS NULL")?;
+                let ids = stmt
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<std::collections::HashSet<String>>>()?;
+                Ok(ids)
+            })();
+            res.map_err(Into::into)
+        };
+        let ids = match ids_res {
+            Ok(ids) => ids,
+            Err(err) => {
+                self.invalidate_active_devices();
+                return Err(err);
+            }
+        };
+        let active = ids.contains(device_id);
+        if let Some(gen_before) = gen_before {
+            if let Ok(mut cache) = self.active_devices.write() {
+                if cache.generation == gen_before {
+                    cache.ids = Some(ids);
+                }
+            }
+        }
+        Ok(active)
+    }
+
+    /// Direct SQLite check bypassing the in-memory active-device cache, used by
+    /// periodic idle keepalives as a defense-in-depth check against out-of-band
+    /// database changes or storage faults. Invalidates the cache on any error or
+    /// mismatch with the cached view.
+    pub fn device_is_active_uncached(&self, device_id: &str) -> Result<bool> {
+        let result = {
+            let conn = self.read();
+            check_device_active_in(&conn, device_id)
+        };
+        match result {
+            Ok(active) => {
+                if self.device_is_active_cached(device_id) == Some(!active) {
+                    self.invalidate_active_devices();
+                }
+                Ok(active)
+            }
+            Err(err) => {
+                self.invalidate_active_devices();
+                Err(err)
+            }
+        }
     }
 
     /// Record where a device wants its pushes sent.
@@ -5559,10 +5709,14 @@ impl Store {
 
     pub fn touch_device(&self, device_id: &str, at: &str) -> Result<()> {
         let conn = self.write();
-        conn.execute(
+        let res = conn.execute(
             "UPDATE devices SET last_seen_at = ?2 WHERE device_id = ?1",
             params![device_id, at],
-        )?;
+        );
+        if res.is_err() {
+            self.invalidate_active_devices();
+        }
+        res?;
         Ok(())
     }
 
@@ -5645,21 +5799,25 @@ impl Store {
     /// instant in which one holds without the other.
     pub fn revoke_device(&self, device_id: &str, at: &str) -> Result<Vec<String>> {
         let conn = self.write();
-        let mut stmt = conn.prepare(
-            "UPDATE devices
-                SET revoked_at = ?2,
-                    push_token = NULL,
-                    push_environment = NULL,
-                    push_credential = NULL
-              WHERE revoked_at IS NULL
-                AND (device_id = ?1
-                     OR tailnet_node = (SELECT tailnet_node FROM devices WHERE device_id = ?1))
-              RETURNING device_id",
-        )?;
-        let revoked = stmt
-            .query_map(params![device_id, at], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
-        Ok(revoked)
+        let res: rusqlite::Result<Vec<String>> = (|| {
+            let mut stmt = conn.prepare(
+                "UPDATE devices
+                    SET revoked_at = ?2,
+                        push_token = NULL,
+                        push_environment = NULL,
+                        push_credential = NULL
+                  WHERE revoked_at IS NULL
+                    AND (device_id = ?1
+                         OR tailnet_node = (SELECT tailnet_node FROM devices WHERE device_id = ?1))
+                  RETURNING device_id",
+            )?;
+            let revoked = stmt
+                .query_map(params![device_id, at], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(revoked)
+        })();
+        self.invalidate_active_devices();
+        Ok(res?)
     }
 
     // ----------------------------------------------------- pending approvals
@@ -17986,5 +18144,103 @@ mod tests {
             .append_host_message_batch(uid, &host, 4, 5, vec![mk_ev("e5", "after-del")])
             .unwrap();
         assert_eq!(after_del.map(|v| v.len()), Some(0));
+    }
+
+    #[test]
+    fn active_devices_cache_tracks_mutations_and_fails_closed() {
+        let store = Store::open_temp("ccd-active-dev-cache");
+        assert_eq!(store.device_is_active_cached("d1"), None);
+        assert!(!store.device_is_active("d1").unwrap());
+        assert_eq!(store.device_is_active_cached("d1"), Some(false));
+
+        store
+            .insert_device("d1", "Phone", "hash-d1", "2026-11-01T00:00:00Z", None)
+            .unwrap();
+        assert_eq!(store.device_is_active_cached("d1"), None);
+        assert!(store.device_is_active("d1").unwrap());
+        assert_eq!(store.device_is_active_cached("d1"), Some(true));
+
+        // Revocation invalidates immediately.
+        store.revoke_device("d1", "2026-11-02T00:00:00Z").unwrap();
+        assert_eq!(store.device_is_active_cached("d1"), None);
+        assert!(!store.device_is_active("d1").unwrap());
+        assert_eq!(store.device_is_active_cached("d1"), Some(false));
+
+        // Unblock invalidates immediately.
+        assert_eq!(store.unblock_device("d1").unwrap(), 1);
+        assert_eq!(store.device_is_active_cached("d1"), None);
+        assert!(store.device_is_active("d1").unwrap());
+        assert_eq!(store.device_is_active_cached("d1"), Some(true));
+
+        // Tailnet admission invalidates immediately.
+        assert_eq!(
+            store
+                .admit_tailnet_device(
+                    "d2",
+                    "iPad",
+                    "hash-d2",
+                    "2026-11-03T00:00:00Z",
+                    "node-tail-1",
+                )
+                .unwrap(),
+            Admission::Admitted
+        );
+        assert_eq!(store.device_is_active_cached("d2"), None);
+        assert!(store.device_is_active("d2").unwrap());
+        assert_eq!(store.device_is_active_cached("d2"), Some(true));
+
+        // Out-of-band SQLite edit caught by uncached lookup invalidates cache.
+        store
+            .write()
+            .execute(
+                "UPDATE devices SET revoked_at = '2026-11-04T00:00:00Z' WHERE device_id = 'd2'",
+                [],
+            )
+            .unwrap();
+        assert!(!store.device_is_active_uncached("d2").unwrap());
+        assert_eq!(store.device_is_active_cached("d2"), None);
+        assert!(!store.device_is_active("d2").unwrap());
+
+        // Sibling device on the same tailnet_node is invalidated when either is revoked.
+        store
+            .insert_device("d3", "Mac1", "hash-d3", "2026-11-05T00:00:00Z", Some("node-sib"))
+            .unwrap();
+        store
+            .insert_device("d4", "Mac2", "hash-d4", "2026-11-05T00:00:01Z", Some("node-sib"))
+            .unwrap();
+        assert!(store.device_is_active("d3").unwrap());
+        assert!(store.device_is_active("d4").unwrap());
+        store.revoke_device("d3", "2026-11-05T00:00:02Z").unwrap();
+        assert_eq!(store.device_is_active_cached("d4"), None);
+        assert!(!store.device_is_active("d4").unwrap());
+
+        // Out-of-band SQLite edit caught by folded listing_snapshot invalidates cache.
+        store
+            .insert_device("d5", "Watch", "hash-d5", "2026-11-06T00:00:00Z", None)
+            .unwrap();
+        assert!(store.device_is_active("d5").unwrap());
+        assert_eq!(store.device_is_active_cached("d5"), Some(true));
+        store
+            .write()
+            .execute(
+                "UPDATE devices SET revoked_at = '2026-11-06T00:00:01Z' WHERE device_id = 'd5'",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            store.listing_snapshot(Some("d5")).unwrap(),
+            Authorized::Revoked
+        ));
+        assert_eq!(store.device_is_active_cached("d5"), None);
+
+        // Broken DB invalidates cache and fails closed with Err (including erroring revoke_device).
+        assert!(store.device_is_active("d1").unwrap());
+        assert_eq!(store.device_is_active_cached("d1"), Some(true));
+        store.break_device_lookups_for_tests();
+        assert_eq!(store.device_is_active_cached("d1"), None);
+        assert!(store.device_is_active("d1").is_err());
+        assert!(store.device_is_active_uncached("d1").is_err());
+        assert!(store.revoke_device("d1", "2026-11-07T00:00:00Z").is_err());
+        assert_eq!(store.device_is_active_cached("d1"), None);
     }
 }

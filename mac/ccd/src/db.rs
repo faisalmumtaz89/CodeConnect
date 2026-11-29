@@ -151,7 +151,6 @@ db_ops! {
     fn unresolved_answer_claims() -> Vec<AnswerClaim>;
     fn find_device(needle: String) -> DeviceLookup;
     fn device_by_token_hash(token_hash: String) -> TokenAuth;
-    fn device_is_active(device_id: String) -> bool;
     /// Where this device's token is registered, or `None` when it has none.
     fn push_environment_for(device_id: String) -> Option<String>;
     /// One device's push registration, or `None` when it has nothing to offer.
@@ -1327,6 +1326,33 @@ impl Db {
 
     pub async fn revoke_device(&self, device_id: String, at: String) -> Result<Vec<String>> {
         self.run(move |store| store.revoke_device(&device_id, &at))
+            .await
+    }
+
+    #[cfg(test)]
+    pub async fn device_is_active(&self, device_id: String) -> Result<bool> {
+        if let Some(active) = self.store.device_is_active_cached(&device_id) {
+            return Ok(active);
+        }
+        self.run(move |store| store.device_is_active(&device_id))
+            .await
+    }
+
+    /// Borrowed fast path for [`Db::device_is_active`]: avoids allocating a
+    /// `String` or hopping to the blocking pool when the write-invalidated
+    /// active-device set is warm.
+    pub async fn device_is_active_str(&self, device_id: &str) -> Result<bool> {
+        if let Some(active) = self.store.device_is_active_cached(device_id) {
+            return Ok(active);
+        }
+        let device_id = device_id.to_string();
+        self.run(move |store| store.device_is_active(&device_id))
+            .await
+    }
+
+    /// See [`crate::store::Store::device_is_active_uncached`].
+    pub async fn device_is_active_uncached(&self, device_id: String) -> Result<bool> {
+        self.run(move |store| store.device_is_active_uncached(&device_id))
             .await
     }
 

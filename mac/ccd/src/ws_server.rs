@@ -449,6 +449,7 @@ where
     let auth_deadline = tokio::time::sleep(HANDSHAKE_TIMEOUT);
     tokio::pin!(auth_deadline);
     let mut client_burst: u8 = 0;
+    let mut last_ping_touch: Option<std::time::Instant> = None;
     let mut live_frames: Vec<String> = Vec::new();
     let mut live_pending_wms: Vec<(Arc<crate::state::BroadcastEvent>, u64)> = Vec::new();
 
@@ -739,7 +740,7 @@ where
                         // at once; re-checking the store is exact and costs one
                         // indexed lookup.
                         Err(broadcast::error::RecvError::Lagged(_)) => {
-                            if authed && revoked(&daemon, device_id.as_deref()).await {
+                            if authed && revoked_uncached(&daemon, device_id.as_deref()).await {
                                 return Ok(());
                             }
                         }
@@ -860,8 +861,10 @@ where
                         // An idle connection sends nothing, so the per-message check
                         // above would never fire on it. Revocation has to reach a
                         // phone that is merely listening, not only one that is
-                        // asking for something.
-                        if revoked(&daemon, device_id.as_deref()).await {
+                        // asking for something. The periodic keepalive reads SQLite
+                        // directly as a defense-in-depth check against out-of-band
+                        // changes or storage faults.
+                        if revoked_uncached(&daemon, device_id.as_deref()).await {
                             crate::log_warn!(
                                 "ws: closing an idle connection for revoked device {:?}",
                                 device_id.as_deref().unwrap_or("?")
@@ -894,6 +897,28 @@ where
             // tungstenite answers Ping frames itself.
             Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
         };
+
+        // Fast path for canonical authenticated `{"type":"ping"}`: skips
+        // `serde_json` parse and serialize while preserving identical
+        // revocation enforcement, bounded write deadline, and `last_seen_at`
+        // updates. Trims strictly RFC 8259 §2 JSON whitespace so non-JSON
+        // whitespace (e.g. \x0C, NBSP) still fails decoding as `bad_request`.
+        if authed
+            && text.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) == r#"{"type":"ping"}"#
+        {
+            if revoked(&daemon, device_id.as_deref()).await {
+                close_revoked(&mut sink, device_id.as_deref()).await?;
+                return Ok(());
+            }
+            reply_ping(
+                &daemon,
+                &mut sink,
+                device_id.as_deref(),
+                &mut last_ping_touch,
+            )
+            .await?;
+            continue;
+        }
 
         let parsed: ClientMessage = match serde_json::from_str(&text) {
             Ok(parsed) => parsed,
@@ -1116,6 +1141,17 @@ where
         if !folds_revocation && revoked(&daemon, device_id.as_deref()).await {
             close_revoked(&mut sink, device_id.as_deref()).await?;
             return Ok(());
+        }
+
+        if matches!(parsed, ClientMessage::Ping) {
+            reply_ping(
+                &daemon,
+                &mut sink,
+                device_id.as_deref(),
+                &mut last_ping_touch,
+            )
+            .await?;
+            continue;
         }
 
         // Off the loop: the sample waits half a second for the CPU, and
@@ -1434,25 +1470,9 @@ where
         | ClientMessage::TerminalDetach { .. } => {
             unreachable!("a terminal frame is served by handle_terminal")
         }
-        ClientMessage::Ping => {
-            send(sink, &ServerMessage::Pong).await?;
-            // Each ping is the device reaching this computer. The apps send one every ten
-            // seconds, so the Mac's list of devices reads a connected one as seen seconds
-            // ago, not as "Connected". Spawned, so the answer above never waits for the
-            // store.
-            if let Some(device_id) = device_id {
-                let daemon = Arc::clone(daemon);
-                let device_id = device_id.to_string();
-                tokio::spawn(async move {
-                    let _ = daemon
-                        .db
-                        .touch_device(device_id, protocol::time::now_rfc3339())
-                        .await;
-                });
-            }
-        }
-        // Answered off the loop by `handle_client`, which never passes them here.
-        ClientMessage::GetDiff { .. }
+        // Answered by `handle_client`, which never passes them here.
+        ClientMessage::Ping
+        | ClientMessage::GetDiff { .. }
         | ClientMessage::GetRunGit { .. }
         | ClientMessage::GetConflicts { .. }
         | ClientMessage::GetConflict { .. }
@@ -2231,11 +2251,70 @@ fn peers_frame(
     )
 }
 
+/// Minimum interval between `last_seen_at` database writes triggered by pings
+/// on a single connection. Real clients ping every 10 seconds, so every normal
+/// keepalive ping still stamps the store while rapid sub-second ping bursts
+/// cannot saturate the single SQLite writer.
+const PING_TOUCH_MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+async fn reply_ping<S>(
+    daemon: &Arc<Daemon>,
+    sink: &mut S,
+    device_id: Option<&str>,
+    last_ping_touch: &mut Option<std::time::Instant>,
+) -> Result<()>
+where
+    S: SinkExt<Message> + Unpin,
+    <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
+{
+    write_bounded(sink, Message::Text(r#"{"type":"pong"}"#.to_owned())).await?;
+    // Each ping is the device reaching this computer. The apps send one every ten
+    // seconds, so the Mac's list of devices reads a connected one as seen seconds
+    // ago, not as "Connected". Spawned, so the answer above never waits for the
+    // store; coalesced per connection to at most once per second so rapid ping
+    // bursts cannot flood the SQLite writer.
+    if let Some(device_id) = device_id {
+        let now = std::time::Instant::now();
+        if last_ping_touch.is_none_or(|last| now.duration_since(last) >= PING_TOUCH_MIN_INTERVAL) {
+            *last_ping_touch = Some(now);
+            let daemon = Arc::clone(daemon);
+            let device_id = device_id.to_string();
+            tokio::spawn(async move {
+                let _ = daemon
+                    .db
+                    .touch_device(device_id, protocol::time::now_rfc3339())
+                    .await;
+            });
+        }
+    }
+    Ok(())
+}
+
 async fn revoked(daemon: &Arc<Daemon>, device_id: Option<&str>) -> bool {
     let Some(device_id) = device_id else {
         return false;
     };
-    match daemon.db.device_is_active(device_id.to_string()).await {
+    match daemon.db.device_is_active_str(device_id).await {
+        Ok(active) => !active,
+        Err(err) => {
+            crate::log_error!(
+                "could not check revocation for {device_id} ({err:#}); closing the connection \
+                 rather than assuming it is still authorised"
+            );
+            true
+        }
+    }
+}
+
+async fn revoked_uncached(daemon: &Arc<Daemon>, device_id: Option<&str>) -> bool {
+    let Some(device_id) = device_id else {
+        return false;
+    };
+    match daemon
+        .db
+        .device_is_active_uncached(device_id.to_string())
+        .await
+    {
         Ok(active) => !active,
         Err(err) => {
             crate::log_error!(
@@ -9862,5 +9941,68 @@ mod tests {
             ),
             "expected SESSION_REMOVED HistoryEnd: {end:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn ping_fast_path_enforces_revocation_and_handles_canonical_and_spaced_frames() {
+        let (server, device) = live_server(protocol::config::Config::default()).await;
+
+        // Unauthenticated canonical ping must NOT take the fast path; it must fail hello-first.
+        {
+            let stream = TcpStream::connect(server.addr).await.unwrap();
+            let (mut unauthed, _) =
+                tokio_tungstenite::client_async(format!("ws://{}", server.addr), stream)
+                    .await
+                    .unwrap();
+            unauthed
+                .send(Message::Text(r#"{"type":"ping"}"#.into()))
+                .await
+                .unwrap();
+            let err = next_json(&mut unauthed).await.expect("unauthorized error");
+            assert_eq!(err["type"], "error");
+            assert_eq!(err["code"], "unauthorized");
+        }
+
+        let (mut socket, ack) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        assert_eq!(ack["type"], "hello_ack", "{ack}");
+
+        // Canonical ping (and RFC 8259 ASCII JSON whitespace) hits fast path and returns exact pong.
+        for frame in [
+            Message::Text(r#"{"type":"ping"}"#.into()),
+            Message::Text(" \t\r\n{\"type\":\"ping\"}\n ".into()),
+            Message::Binary(br#"{"type":"ping"}"#.to_vec()),
+            Message::Text(r#"{ "type" : "ping" }"#.into()),
+            Message::Text(r#"{"type":"ping","extra":1}"#.into()),
+        ] {
+            socket.send(frame).await.unwrap();
+            assert_eq!(
+                next_json(&mut socket).await.expect("pong")["type"],
+                "pong"
+            );
+        }
+
+        // Non-JSON whitespace (form feed \x0C and NBSP \u{00A0}) must NOT bypass serde_json:
+        // RFC 8259 only allows SP, HTAB, LF, CR, so these must return `bad_request`.
+        for bad in ["\x0c{\"type\":\"ping\"}", "\u{00A0}{\"type\":\"ping\"}"] {
+            socket.send(Message::Text(bad.into())).await.unwrap();
+            let err = next_json(&mut socket).await.expect("bad_request error");
+            assert_eq!(err["type"], "error", "expected bad_request for {bad:?}: {err}");
+            assert_eq!(err["code"], "bad_request", "expected bad_request for {bad:?}: {err}");
+        }
+
+        // Revoking directly in Store immediately closes the socket on the next canonical ping.
+        server
+            .store
+            .revoke_device(&device, &protocol::time::now_rfc3339())
+            .unwrap();
+        socket
+            .send(Message::Text(r#"{"type":"ping"}"#.into()))
+            .await
+            .unwrap();
+        let closed = next_json(&mut socket).await.expect("revoked error frame");
+        assert_eq!(closed["type"], "error");
+        assert_eq!(closed["code"], "revoked");
     }
 }
