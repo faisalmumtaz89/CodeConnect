@@ -20,7 +20,8 @@ struct MessagePlace: Equatable {
 /// then how a report's turn ended and when, small and to the right, and a chevron when the phone lists that session;
 /// under it, indented to the title, where that session is and then the text, folded when long in the conversation.
 struct MessageBox: View {
-    /// "From “T”", or "From a session" for one the phone doesn't list.
+    /// "From “T”", the sender by its short title (`StartAskWords.shortTitle`, as the Mac's brief box names it), or
+    /// "From a session" for one the phone doesn't list.
     let header: String
     /// The session the header names, which a tap opens; nil for one the phone doesn't list, and in a card.
     let opens: String?
@@ -86,7 +87,7 @@ struct MessageBox: View {
                 .accessibilityHidden(true)
             // A long title shortens; how it ended and when stay whole.
             Text(verbatim: header)
-                .ccType(CC.type.callout.weight(.semibold))
+                .ccType(CC.type.readingHeading)
                 .foregroundStyle(CC.text.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -162,7 +163,7 @@ struct ReadMailBoxes: View {
                 ForEach(Array(mail.enumerated()), id: \.offset) { index, fact in
                     let from = machines.fleet.first { $0.summary.sessionUID == fact.fromUID }
                     MessageBox(
-                        header: MessageWords.from(from?.title), opens: nil,
+                        header: MessageWords.from(from.map { StartAskWords.shortTitle($0.title) }), opens: nil,
                         place: from.map(messagePlace)
                             ?? MessagePlace(
                                 project: fact.fromProject.displaySafe, branch: nil,
@@ -198,7 +199,7 @@ struct ReceivedBox: View {
     var body: some View {
         let from = machines.fleet.first { $0.summary.sessionUID == mail.fromUID }
         MessageBox(
-            header: MessageWords.from(from?.title), opens: from?.summary.sessionKey,
+            header: MessageWords.from(from.map { StartAskWords.shortTitle($0.title) }), opens: from?.summary.sessionKey,
             place: from.map(messagePlace)
                 ?? MessagePlace(
                     project: mail.fromProject.displaySafe, branch: nil,
@@ -217,7 +218,7 @@ struct ReportBox: View {
     var body: some View {
         let from = machines.fleet.first { $0.summary.sessionUID == report.fromUID }
         MessageBox(
-            header: MessageWords.from(from?.title), opens: from?.summary.sessionKey, place: from.map(messagePlace),
+            header: MessageWords.from(from.map { StartAskWords.shortTitle($0.title) }), opens: from?.summary.sessionKey, place: from.map(messagePlace),
             text: report.text, id: "session.report.\(report.fromUID).\(Int(report.at.timeIntervalSince1970))",
             time: report.at, outcome: report.outcome)
         .timelineInset()
@@ -236,7 +237,7 @@ struct BriefBox: View {
     var body: some View {
         let main = machines.fleet.first { $0.summary.sessionUID == mainUID }
         MessageBox(
-            header: MessageWords.from(main?.title), opens: main?.summary.sessionKey, place: main.map(messagePlace),
+            header: MessageWords.from(main.map { StartAskWords.shortTitle($0.title) }), opens: main?.summary.sessionKey, place: main.map(messagePlace),
             text: text, id: id, time: date)
         .timelineInset()
     }

@@ -76,7 +76,8 @@ final class MessageBoxUITests: XCTestCase {
         let line = app.descendants(matching: .any)["session.startedByLine"]
         XCTAssertTrue(line.waitForExistence(timeout: 25), "the opening line")
         XCTAssertTrue(line.label.hasPrefix("Started by “KIT-MAIN pass 3: start two sessions.” · you approved at "), line.label)
-        XCTAssertTrue(any(app, "label BEGINSWITH %@", "From “KIT-MAIN pass 3: start two sessions.”").exists, "the brief")
+        // The sender by its short title, as the Mac's brief box names it.
+        XCTAssertTrue(any(app, "label BEGINSWITH %@", "From “KIT-MAIN pass 3:…”").exists, "the brief")
         XCTAssertFalse(app.staticTexts["YOU"].exists, "no YOU on the brief")
     }
 }

@@ -28,7 +28,9 @@ final class ReadCardUITests: XCTestCase {
         let app = openCard("msgRead")
         XCTAssertTrue(app.staticTexts["Claude asks to read a message"].waitForExistence(timeout: 10), "the heading")
         let boxes = app.descendants(matching: .any)
-        XCTAssertTrue(boxes["card.toolu_read.mail.0.header"].label.hasPrefix("From “Retry the router on 5xx”"))
+        XCTAssertTrue(
+            boxes["card.toolu_read.mail.0.header"].label.hasPrefix("From “Retry the router…”"),
+            boxes["card.toolu_read.mail.0.header"].label)
         XCTAssertTrue(boxes["card.toolu_read.mail.1.header"].label.hasPrefix("From “Devices pane”"))
         XCTAssertTrue(boxes["card.toolu_read.mail.2.header"].label.hasPrefix("From a session"))
         // Whole: the 60-line message is never folded in the card, so Allow can't hand over lines it didn't show.
