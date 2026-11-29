@@ -52,27 +52,33 @@ pub fn git_bin(configured: Option<&str>) -> Option<PathBuf> {
         .find(|path| path.is_file() && (path != Path::new(SHIM_GIT) || shim_has_git()))
 }
 
+/// Apple's active developer tools folder (`xcode-select -p`), queried once per daemon.
+#[cfg(target_os = "macos")]
+fn xcode_dev_dir() -> Option<&'static Path> {
+    static DEV_DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DEV_DIR
+        .get_or_init(|| {
+            let out = crate::spawn::output_std(
+                std::process::Command::new("/usr/bin/xcode-select")
+                    .arg("-p")
+                    .stdin(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null()),
+            )
+            .ok()
+            .filter(|out| out.status.success())?;
+            let text = String::from_utf8(out.stdout).ok()?;
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+        })
+        .as_deref()
+}
+
 /// Whether Apple's developer tools are installed with a git for `/usr/bin/git`
 /// to run. Asked once per daemon: `xcode-select -p` names their folder, and
 /// without them it fails and opens nothing.
 #[cfg(target_os = "macos")]
 fn shim_has_git() -> bool {
-    static HAS_GIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *HAS_GIT.get_or_init(|| {
-        crate::spawn::output_std(
-            std::process::Command::new("/usr/bin/xcode-select")
-                .arg("-p")
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null()),
-        )
-        .ok()
-        .filter(|out| out.status.success())
-        .is_some_and(|out| {
-            Path::new(String::from_utf8_lossy(&out.stdout).trim())
-                .join("usr/bin/git")
-                .is_file()
-        })
-    })
+    xcode_dev_dir().is_some_and(|dir| dir.join("usr/bin/git").is_file())
 }
 
 /// Elsewhere `/usr/bin/git` is git itself.
@@ -163,6 +169,7 @@ pub(crate) fn has_git_discovery_env_override() -> bool {
         "GIT_OBJECT_DIRECTORY",
         "GIT_CEILING_DIRECTORIES",
         "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_NAMESPACE",
         "GIT_CONFIG_GLOBAL",
         "GIT_CONFIG_SYSTEM",
         "GIT_CONFIG_NOSYSTEM",
@@ -227,8 +234,13 @@ fn is_valid_git_config_key(key: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+fn trim_ascii_hspace(s: &str) -> &str {
+    s.trim_matches(|c| matches!(c, ' ' | '\t'))
+}
+
 /// Strip an unquoted trailing `#` or `;` comment from a config value and reject
-/// unclosed quotes or backslash line continuations so git handles complex files.
+/// unclosed quotes, invalid escape sequences, or backslash line continuations so
+/// git handles complex or malformed files.
 fn parse_simple_config_value(raw: &str) -> Option<&str> {
     if raw.ends_with('\\') {
         return None;
@@ -238,6 +250,10 @@ fn parse_simple_config_value(raw: &str) -> Option<&str> {
     let mut comment_at = None;
     for (idx, ch) in raw.char_indices() {
         if escaped {
+            // Git only recognizes `\\`, `\"`, `\n`, `\t`, `\b`; any other escape is a syntax error.
+            if !matches!(ch, '\\' | '"' | 'n' | 't' | 'b') {
+                return None;
+            }
             escaped = false;
             continue;
         }
@@ -258,31 +274,114 @@ fn parse_simple_config_value(raw: &str) -> Option<&str> {
         Some(idx) => &raw[..idx],
         None => raw,
     };
-    Some(body.trim())
+    Some(trim_ascii_hspace(body))
 }
 
-/// Conservative check on `<common_dir>/config`: only proceed in-process when
-/// `config` is a normal format-version-0 file without `[extensions]`, `[include]`,
-/// `[includeIf]`, or structural/syntax anomalies. Returns `None` to fall back to git.
-fn config_allows_fast_path(common_dir: &Path) -> Option<bool> {
+#[derive(Debug, Clone, Copy, Default)]
+struct ParsedGitConfig {
+    exists: bool,
+    has_remote_section: bool,
+    has_branch_section: bool,
+    has_core_bare_non_false: bool,
+    has_core_worktree: bool,
+}
+
+impl ParsedGitConfig {
+    fn merge(&mut self, other: Self) {
+        self.exists |= other.exists;
+        self.has_remote_section |= other.has_remote_section;
+        self.has_branch_section |= other.has_branch_section;
+        self.has_core_bare_non_false |= other.has_core_bare_non_false;
+        self.has_core_worktree |= other.has_core_worktree;
+    }
+}
+
+/// Parse a strict git section header inside `[...]` returning `(section, has_subsection)`.
+/// Accepts only `[section]`, `[section.sub]`, and `[section "sub"]` (ASCII space/tab only).
+fn parse_strict_section_header(header: &str) -> Option<(&str, bool)> {
+    let sec_len = header
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        .count();
+    let section = &header[..sec_len];
+    if !is_valid_git_config_key(section) {
+        return None;
+    }
+    let rest = &header[sec_len..];
+    if rest.is_empty() {
+        return Some((section, false));
+    }
+    if let Some(dot_sub) = rest.strip_prefix('.') {
+        if dot_sub.is_empty()
+            || !dot_sub
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        {
+            return None;
+        }
+        return Some((section, true));
+    }
+    let ws_len = rest
+        .bytes()
+        .take_while(|b| matches!(*b, b' ' | b'\t'))
+        .count();
+    if ws_len == 0 {
+        return None;
+    }
+    let quoted = &rest[ws_len..];
+    let inner = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    let mut escaped = false;
+    for ch in inner.chars() {
+        if escaped {
+            if matches!(ch, '\n' | '\r' | '\0') {
+                return None;
+            }
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '"' | '\n' | '\r' | '\0' => return None,
+            _ => {}
+        }
+    }
+    if escaped {
+        return None;
+    }
+    Some((section, true))
+}
+
+/// Conservative parser for a git config file: returns `None` (fall back to `git`)
+/// on symlinks, oversized files, ownership mismatch (when `require_owner`),
+/// `[extensions]`, `[include]`, `[includeIf]`, non-0 `repositoryformatversion`,
+/// or any structural/syntax anomaly.
+fn parse_safe_git_config(config_path: &Path, require_owner: bool) -> Option<ParsedGitConfig> {
     const MAX_CONFIG_BYTES: usize = 64 * 1024;
-    let config_path = common_dir.join("config");
-    match probe_lstat(&config_path) {
-        Probe::Missing => return Some(false),
+    match probe_lstat(config_path) {
+        Probe::Missing => return Some(ParsedGitConfig::default()),
         Probe::Error => return None,
         Probe::Present(meta) => {
             if !meta.file_type().is_file()
                 || meta.len() > MAX_CONFIG_BYTES as u64
-                || !owned_by_current_euid(&meta)
+                || (require_owner && !owned_by_current_euid(&meta))
             {
                 return None;
             }
         }
     }
-    let content = read_small_regular_file(&config_path, MAX_CONFIG_BYTES)?;
+    let content = read_small_regular_file(config_path, MAX_CONFIG_BYTES)?;
+    let mut parsed = ParsedGitConfig {
+        exists: true,
+        ..ParsedGitConfig::default()
+    };
     let mut seen_section = false;
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
+    let mut in_core = false;
+    for raw_line in content.split('\n') {
+        let raw_line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if raw_line.contains('\r') {
+            return None;
+        }
+        let line = trim_ascii_hspace(raw_line);
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
@@ -291,39 +390,19 @@ fn config_allows_fast_path(common_dir: &Path) -> Option<bool> {
                 return None;
             }
             let header = &line[1..line.len() - 1];
-            if header.is_empty() {
-                return None;
-            }
-            // Reject stray brackets or unclosed/malformed subsection quotes.
-            let mut in_quotes = false;
-            let mut escaped = false;
-            for ch in header.chars() {
-                if escaped {
-                    escaped = false;
-                    continue;
-                }
-                match ch {
-                    '\\' if in_quotes => escaped = true,
-                    '"' => in_quotes = !in_quotes,
-                    '[' | ']' if !in_quotes => return None,
-                    _ => {}
-                }
-            }
-            if in_quotes || escaped {
-                return None;
-            }
-            // Split on both ASCII whitespace (`[section "sub"]`) and `.` (`[section.sub]`).
-            let section = header
-                .split(|c: char| c.is_ascii_whitespace() || c == '.')
-                .next()
-                .unwrap_or("");
-            if !is_valid_git_config_key(section)
-                || section.eq_ignore_ascii_case("extensions")
+            let (section, has_subsection) = parse_strict_section_header(header)?;
+            if section.eq_ignore_ascii_case("extensions")
                 || section.eq_ignore_ascii_case("include")
                 || section.eq_ignore_ascii_case("includeif")
             {
                 return None;
             }
+            if section.eq_ignore_ascii_case("remote") {
+                parsed.has_remote_section = true;
+            } else if section.eq_ignore_ascii_case("branch") {
+                parsed.has_branch_section = true;
+            }
+            in_core = section.eq_ignore_ascii_case("core") && !has_subsection;
             seen_section = true;
             continue;
         }
@@ -331,13 +410,20 @@ fn config_allows_fast_path(common_dir: &Path) -> Option<bool> {
             return None;
         }
         if let Some((key, val)) = line.split_once('=') {
-            let key = key.trim();
+            let key = trim_ascii_hspace(key);
             if !is_valid_git_config_key(key) {
                 return None;
             }
-            let ver = parse_simple_config_value(val)?;
-            if key.eq_ignore_ascii_case("repositoryformatversion") && ver != "0" {
+            let val = parse_simple_config_value(val)?;
+            if key.eq_ignore_ascii_case("repositoryformatversion") && val != "0" {
                 return None;
+            }
+            if in_core {
+                if key.eq_ignore_ascii_case("bare") && !val.eq_ignore_ascii_case("false") {
+                    parsed.has_core_bare_non_false = true;
+                } else if key.eq_ignore_ascii_case("worktree") {
+                    parsed.has_core_worktree = true;
+                }
             }
         } else {
             // Valueless boolean key (e.g. `bare` or `bare # comment`).
@@ -347,9 +433,434 @@ fn config_allows_fast_path(common_dir: &Path) -> Option<bool> {
             {
                 return None;
             }
+            if in_core {
+                if key.eq_ignore_ascii_case("bare") {
+                    parsed.has_core_bare_non_false = true;
+                } else if key.eq_ignore_ascii_case("worktree") {
+                    parsed.has_core_worktree = true;
+                }
+            }
         }
     }
-    Some(true)
+    Some(parsed)
+}
+
+/// Conservative check on `<common_dir>/config`: only proceed in-process when
+/// `config` is a normal format-version-0 file without `[extensions]`, `[include]`,
+/// `[includeIf]`, or structural/syntax anomalies. Returns `None` to fall back to git.
+fn config_allows_fast_path(common_dir: &Path) -> Option<bool> {
+    parse_safe_git_config(&common_dir.join("config"), true).map(|cfg| cfg.exists)
+}
+
+/// Parse system and user-global gitconfig files (`/etc/gitconfig`, prefix `etc/gitconfig`,
+/// Xcode/CLT gitconfig on macOS, XDG `git/config`, and `$HOME/.gitconfig`), returning `None`
+/// if any file uses `[include]`/`[includeIf]`/`[extensions]`, is unreadable/symlinked, or
+/// `HOME` / `XDG_CONFIG_HOME` is missing or relative.
+fn parse_global_git_configs() -> Option<ParsedGitConfig> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    let home_path = PathBuf::from(home);
+    if !home_path.is_absolute() {
+        return None;
+    }
+    let xdg_path = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(xdg) => {
+            let p = PathBuf::from(xdg);
+            if !p.is_absolute() {
+                return None;
+            }
+            p.join("git/config")
+        }
+        None => home_path.join(".config/git/config"),
+    };
+    let mut combined = ParsedGitConfig::default();
+    let system_paths: &[&str] = &[
+        "/etc/gitconfig",
+        "/usr/local/etc/gitconfig",
+        "/opt/homebrew/etc/gitconfig",
+    ];
+    for p in system_paths {
+        combined.merge(parse_safe_git_config(Path::new(p), false)?);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(dev_dir) = xcode_dev_dir() {
+        combined.merge(parse_safe_git_config(
+            &dev_dir.join("usr/share/git-core/gitconfig"),
+            false,
+        )?);
+        combined.merge(parse_safe_git_config(&dev_dir.join("usr/etc/gitconfig"), false)?);
+    }
+    combined.merge(parse_safe_git_config(&xdg_path, false)?);
+    combined.merge(parse_safe_git_config(&home_path.join(".gitconfig"), false)?);
+    Some(combined)
+}
+
+fn dir_missing_or_empty(path: &Path) -> bool {
+    match probe_lstat(path) {
+        Probe::Missing => true,
+        Probe::Error => false,
+        Probe::Present(meta) => {
+            if !meta.file_type().is_dir() {
+                return false;
+            }
+            match std::fs::read_dir(path) {
+                Ok(mut entries) => entries.next().is_none(),
+                Err(_) => false,
+            }
+        }
+    }
+}
+
+const MAX_PACKED_REFS_BYTES: usize = 256 * 1024;
+
+fn packed_refs_has_no_remotes(common_dir: &Path) -> bool {
+    let packed = common_dir.join("packed-refs");
+    match probe_lstat(&packed) {
+        Probe::Missing => true,
+        Probe::Error => false,
+        Probe::Present(_) => {
+            let Some(content) = read_small_regular_file(&packed, MAX_PACKED_REFS_BYTES) else {
+                return false;
+            };
+            for line in content.split('\n') {
+                if line.is_empty() {
+                    continue;
+                }
+                if line.contains('\r') {
+                    return false;
+                }
+                if line.starts_with('#') || line.starts_with('^') {
+                    continue;
+                }
+                let Some((_, refname)) = line.split_once(' ') else {
+                    return false;
+                };
+                if refname.starts_with("refs/remotes/") {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+}
+
+/// Strictly validates a non-null 40-char SHA-1 hex OID (git's `files-backend`
+/// treats the all-zero null OID as `REF_ISBROKEN`).
+fn is_hex_oid_40(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes().all(|b| b.is_ascii_hexdigit())
+        && s.bytes().any(|b| b != b'0')
+}
+
+/// Lexically normalize an absolute path without resolving symlinks.
+fn normalize_lexical_abs(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::RootDir => out.push(comp.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            std::path::Component::Normal(seg) => out.push(seg),
+            std::path::Component::Prefix(_) => return None,
+        }
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone)]
+enum FastHead {
+    Branch(String),
+    Detached,
+}
+
+#[derive(Debug, Clone)]
+struct FastWorktree {
+    top: PathBuf,
+    prefix: String,
+    common_dir: PathBuf,
+    head: FastHead,
+    remotes_empty: bool,
+}
+
+/// Discover worktree root, prefix, git dir, common dir, and whether remotes are
+/// guaranteed empty purely in-process. Returns `None` on any non-standard layout,
+/// `GIT_*` override, bare repo, `core.worktree`, non-owner repo, missing/corrupt
+/// `HEAD`, global `[include]`, or non-repo directory so callers fall back to `git rev-parse`.
+fn discover_worktree_fast(cwd: &str) -> Option<FastWorktree> {
+    if cwd.is_empty() || has_git_discovery_env_override() {
+        return None;
+    }
+    let global_cfg = parse_global_git_configs()?;
+    discover_worktree_fast_with_global_cfg(cwd, global_cfg)
+}
+
+fn discover_worktree_fast_with_global_cfg(
+    cwd: &str,
+    global_cfg: ParsedGitConfig,
+) -> Option<FastWorktree> {
+    if cwd.is_empty() || global_cfg.has_core_bare_non_false || global_cfg.has_core_worktree {
+        return None;
+    }
+    let start = Path::new(cwd);
+    if start
+        .components()
+        .any(|c| is_dot_git_component(c.as_os_str()))
+    {
+        return None;
+    }
+    let canon = std::fs::canonicalize(start).ok()?;
+    // On macOS with `core.precomposeUnicode = true`, git normalizes non-ASCII paths to NFC.
+    #[cfg(target_os = "macos")]
+    if !canon.as_os_str().as_encoded_bytes().is_ascii() {
+        return None;
+    }
+    if canon
+        .components()
+        .any(|c| is_dot_git_component(c.as_os_str()))
+    {
+        return None;
+    }
+    let canon_meta = std::fs::metadata(&canon).ok()?;
+    if !canon_meta.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    let start_dev = {
+        use std::os::unix::fs::MetadataExt;
+        canon_meta.dev()
+    };
+
+    let mut found = None;
+    let mut cur = canon.as_path();
+    loop {
+        let cur_meta = std::fs::metadata(cur).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if cur_meta.dev() != start_dev {
+                break;
+            }
+        }
+        // Any directory with `HEAD` directly might be a bare repository: let git decide.
+        if !matches!(probe_lstat(&cur.join("HEAD")), Probe::Missing) {
+            return None;
+        }
+        let dot_git = cur.join(".git");
+        match probe_lstat(&dot_git) {
+            Probe::Present(dot_meta) => {
+                found = Some((cur.to_path_buf(), dot_git, cur_meta, dot_meta));
+                break;
+            }
+            Probe::Error => return None,
+            Probe::Missing => {}
+        }
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        if parent == cur {
+            break;
+        }
+        cur = parent;
+    }
+    let (worktree_top, dot_git, top_meta, dot_meta) = found?;
+    if !owned_by_current_euid(&top_meta) || !owned_by_current_euid(&dot_meta) {
+        return None;
+    }
+
+    let git_dir = if dot_meta.file_type().is_dir() {
+        dot_git
+    } else if dot_meta.file_type().is_file() {
+        let content = read_small_regular_file(&dot_git, PROBE_CAP)?;
+        let rest = content.strip_prefix("gitdir: ")?;
+        let raw_target = rest.trim_end_matches(['\r', '\n']);
+        if raw_target.is_empty()
+            || raw_target.starts_with([' ', '\t'])
+            || raw_target.ends_with('/')
+        {
+            return None;
+        }
+        let target_path = Path::new(raw_target);
+        let gd = if target_path.is_absolute() {
+            target_path.to_path_buf()
+        } else {
+            worktree_top.join(target_path)
+        };
+        let Probe::Present(gd_meta) = probe_lstat(&gd) else {
+            return None;
+        };
+        if !gd_meta.file_type().is_dir() || !owned_by_current_euid(&gd_meta) {
+            return None;
+        }
+        // Ensure lexical normalization matches real path (no symlink components),
+        // preserving exact parity with `git rev-parse --path-format=absolute`.
+        let canon_gd = std::fs::canonicalize(&gd).ok()?;
+        if normalize_lexical_abs(&gd).as_ref() != Some(&canon_gd) {
+            return None;
+        }
+        canon_gd
+    } else {
+        return None;
+    };
+
+    let commondir_file = git_dir.join("commondir");
+    let common_dir = match probe_lstat(&commondir_file) {
+        Probe::Missing => git_dir.clone(),
+        Probe::Error => return None,
+        Probe::Present(_) => {
+            let rel = read_small_regular_file(&commondir_file, PROBE_CAP)?;
+            let rel = rel.trim_end_matches(['\r', '\n']);
+            if rel.is_empty() || rel.ends_with('/') {
+                return None;
+            }
+            let rel_path = Path::new(rel);
+            let cd = if rel_path.is_absolute() {
+                rel_path.to_path_buf()
+            } else {
+                git_dir.join(rel_path)
+            };
+            let Probe::Present(cd_meta) = probe_lstat(&cd) else {
+                return None;
+            };
+            if !cd_meta.file_type().is_dir() || !owned_by_current_euid(&cd_meta) {
+                return None;
+            }
+            let canon_cd = std::fs::canonicalize(&cd).ok()?;
+            if normalize_lexical_abs(&cd).as_ref() != Some(&canon_cd) {
+                return None;
+            }
+            canon_cd
+        }
+    };
+
+    // Match git's `is_git_directory()`: require valid `objects/`, `refs/`, AND `<git_dir>/HEAD`.
+    if !verify_files_git_directory(&common_dir) {
+        return None;
+    }
+    let head_raw = read_small_regular_file(&git_dir.join("HEAD"), PROBE_CAP)?;
+    let head_trimmed = head_raw.trim_end_matches(['\r', '\n']);
+    let head = if let Some(rest) = head_trimmed.strip_prefix("ref:") {
+        let target = rest.trim_start_matches([' ', '\t']);
+        let branch = target.strip_prefix("refs/heads/")?;
+        if !is_simple_valid_branch_name(branch) {
+            return None;
+        }
+        FastHead::Branch(target.to_string())
+    } else if is_hex_oid_40(head_trimmed) {
+        FastHead::Detached
+    } else {
+        return None;
+    };
+
+    if git_dir != common_dir
+        && !matches!(probe_lstat(&git_dir.join("config.worktree")), Probe::Missing)
+    {
+        return None;
+    }
+    let repo_cfg = parse_safe_git_config(&common_dir.join("config"), true)?;
+    if !repo_cfg.exists || repo_cfg.has_core_bare_non_false || repo_cfg.has_core_worktree {
+        return None;
+    }
+
+    // Match `rev-parse` UTF-8 & PROBE_CAP constraints.
+    let top_str = worktree_top.to_str()?;
+    let common_str = common_dir.to_str()?;
+    let rel = canon.strip_prefix(&worktree_top).ok()?;
+    let prefix = if rel.as_os_str().is_empty() {
+        String::new()
+    } else {
+        let mut buf = String::new();
+        for comp in rel.components() {
+            match comp {
+                std::path::Component::Normal(seg) => {
+                    buf.push_str(seg.to_str()?);
+                    buf.push('/');
+                }
+                _ => return None,
+            }
+        }
+        buf
+    };
+    if top_str
+        .len()
+        .saturating_add(common_str.len())
+        .saturating_add(prefix.len())
+        .saturating_add(64)
+        >= PROBE_CAP
+    {
+        return None;
+    }
+
+    let remotes_empty = !repo_cfg.has_remote_section
+        && !repo_cfg.has_branch_section
+        && !global_cfg.has_remote_section
+        && !global_cfg.has_branch_section
+        && matches!(probe_lstat(&common_dir.join("remotes")), Probe::Missing)
+        && dir_missing_or_empty(&common_dir.join("branches"))
+        && dir_missing_or_empty(&common_dir.join("refs/remotes"))
+        && (git_dir == common_dir
+            || matches!(probe_lstat(&git_dir.join("refs/remotes")), Probe::Missing))
+        && packed_refs_has_no_remotes(&common_dir);
+
+    Some(FastWorktree {
+        top: worktree_top,
+        prefix,
+        common_dir,
+        head,
+        remotes_empty,
+    })
+}
+
+/// Resolve whether `HEAD` points to a valid non-null 40-char SHA-1 OID in a
+/// format-version-0 repo discovered by [`discover_worktree_fast`]. Returns `None`
+/// on any unusual or corrupt ref so callers fall back to `git rev-parse`.
+fn fast_has_head(wt: &FastWorktree) -> Option<bool> {
+    match &wt.head {
+        FastHead::Detached => Some(true),
+        FastHead::Branch(target) => match probe_lstat(&wt.common_dir.join(target)) {
+            Probe::Present(_) => {
+                let raw = read_small_regular_file(&wt.common_dir.join(target), PROBE_CAP)?;
+                let oid = raw.trim_end_matches(['\r', '\n']);
+                is_hex_oid_40(oid).then_some(true)
+            }
+            Probe::Error => None,
+            Probe::Missing => {
+                let packed = wt.common_dir.join("packed-refs");
+                match probe_lstat(&packed) {
+                    Probe::Missing => Some(false),
+                    Probe::Error => None,
+                    Probe::Present(_) => {
+                        let content = read_small_regular_file(&packed, MAX_PACKED_REFS_BYTES)?;
+                        let mut found_oid: Option<&str> = None;
+                        for line in content.split('\n') {
+                            if line.is_empty() {
+                                continue;
+                            }
+                            if line.contains('\r') {
+                                return None;
+                            }
+                            if line.starts_with('#') || line.starts_with('^') {
+                                continue;
+                            }
+                            let (oid, refname) = line.split_once(' ')?;
+                            if refname == target {
+                                if !is_hex_oid_40(oid) {
+                                    return None;
+                                }
+                                found_oid = Some(oid);
+                            }
+                        }
+                        Some(found_oid.is_some())
+                    }
+                }
+            }
+        },
+    }
 }
 
 /// Check whether `refs/heads/<branch>` could be shortened ambiguously by
@@ -1241,6 +1752,14 @@ pub async fn toplevel(
     timeout: Duration,
 ) -> Option<PathBuf> {
     let git = git_bin(configured_bin)?;
+    if configured_bin.is_none() {
+        let cwd_owned = cwd.to_string();
+        if let Ok(Some(wt)) =
+            tokio::task::spawn_blocking(move || discover_worktree_fast(&cwd_owned)).await
+        {
+            return Some(wt.top);
+        }
+    }
     let out = run(
         &git,
         cwd,
@@ -1269,35 +1788,47 @@ pub async fn tree_facts(cwd: &str, configured_bin: Option<&str>, timeout: Durati
     let Some(git) = git_bin(configured_bin) else {
         return TreeFacts::default();
     };
-    let Some(dirs) = run(
-        &git,
-        cwd,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-            "--show-toplevel",
-        ],
-        timeout,
-        PROBE_CAP,
-    )
-    .await
-    .ok()
-    .filter(|out| out.ok && !out.stdout_truncated) else {
-        return TreeFacts::default();
+    let fast_wt = if configured_bin.is_none() {
+        let cwd_owned = cwd.to_string();
+        tokio::task::spawn_blocking(move || discover_worktree_fast(&cwd_owned))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
     };
-    let mut lines = dirs.stdout.lines();
-    let (Some(common_str), Some(top_str)) = (lines.next(), lines.next()) else {
-        return TreeFacts::default();
+    let (common_path, top_path, remotes_empty) = if let Some(wt) = fast_wt {
+        (wt.common_dir, wt.top, wt.remotes_empty)
+    } else {
+        let Some(dirs) = run(
+            &git,
+            cwd,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+                "--show-toplevel",
+            ],
+            timeout,
+            PROBE_CAP,
+        )
+        .await
+        .ok()
+        .filter(|out| out.ok && !out.stdout_truncated) else {
+            return TreeFacts::default();
+        };
+        let mut lines = dirs.stdout.lines();
+        let (Some(common_str), Some(top_str)) = (lines.next(), lines.next()) else {
+            return TreeFacts::default();
+        };
+        (PathBuf::from(common_str), PathBuf::from(top_str), false)
     };
-    let common = Path::new(common_str);
-    let main_path = match common.parent() {
-        Some(main) if common.file_name() == Some(".git".as_ref()) => {
+    let main_path = match common_path.parent() {
+        Some(main) if common_path.file_name() == Some(".git".as_ref()) => {
             main.to_str().map(str::to_string)
         }
-        _ => Some(top_str.to_string()),
+        _ => top_path.to_str().map(str::to_string),
     };
-    let top_path = PathBuf::from(top_str);
 
     let (branch, tracked_stat, untracked_task) =
         match run(&git, cwd, STATUS_ALL_ARGS, timeout, LISTING_CAP).await {
@@ -1347,20 +1878,28 @@ pub async fn tree_facts(cwd: &str, configured_bin: Option<&str>, timeout: Durati
         Some(main_path) => match Path::new(&main_path).file_name().and_then(|n| n.to_str()) {
             Some(name) => {
                 let name = name.to_string();
-                let origin = run(
-                    &git,
-                    cwd,
-                    &["remote", "get-url", "origin"],
-                    timeout,
-                    PROBE_CAP,
-                )
-                .await
-                .ok();
-                origin.map(|origin| protocol::event::RepoFact {
-                    name,
-                    remote: origin.ok.then(|| remote_key(&origin.stdout)).flatten(),
-                    main_path,
-                })
+                if remotes_empty {
+                    Some(protocol::event::RepoFact {
+                        name,
+                        remote: None,
+                        main_path,
+                    })
+                } else {
+                    let origin = run(
+                        &git,
+                        cwd,
+                        &["remote", "get-url", "origin"],
+                        timeout,
+                        PROBE_CAP,
+                    )
+                    .await
+                    .ok();
+                    origin.map(|origin| protocol::event::RepoFact {
+                        name,
+                        remote: origin.ok.then(|| remote_key(&origin.stdout)).flatten(),
+                        main_path,
+                    })
+                }
             }
             None => None,
         },
@@ -1398,39 +1937,58 @@ pub async fn repo_fact(
     timeout: Duration,
 ) -> Option<protocol::event::RepoFact> {
     let git = git_bin(configured_bin)?;
-    let dirs = run(
-        &git,
-        cwd,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-            "--show-toplevel",
-        ],
-        timeout,
-        PROBE_CAP,
-    )
-    .await
-    .ok()?;
-    if !dirs.ok || dirs.stdout_truncated {
-        return None;
-    }
-    let mut lines = dirs.stdout.lines();
-    let (common, top) = (Path::new(lines.next()?), lines.next()?);
-    let main_path = match common.parent() {
-        Some(main) if common.file_name() == Some(".git".as_ref()) => main.to_str()?.to_string(),
-        _ => top.to_string(),
+    let fast_wt = if configured_bin.is_none() {
+        let cwd_owned = cwd.to_string();
+        tokio::task::spawn_blocking(move || discover_worktree_fast(&cwd_owned))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
     };
-    let origin = run(
-        &git,
-        cwd,
-        &["remote", "get-url", "origin"],
-        timeout,
-        PROBE_CAP,
-    )
-    .await
-    .ok()?;
-    let remote = origin.ok.then(|| remote_key(&origin.stdout)).flatten();
+    let (common_path, top_path, remotes_empty) = if let Some(wt) = fast_wt {
+        (wt.common_dir, wt.top, wt.remotes_empty)
+    } else {
+        let dirs = run(
+            &git,
+            cwd,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+                "--show-toplevel",
+            ],
+            timeout,
+            PROBE_CAP,
+        )
+        .await
+        .ok()?;
+        if !dirs.ok || dirs.stdout_truncated {
+            return None;
+        }
+        let mut lines = dirs.stdout.lines();
+        (PathBuf::from(lines.next()?), PathBuf::from(lines.next()?), false)
+    };
+    let main_path = match common_path.parent() {
+        Some(main) if common_path.file_name() == Some(".git".as_ref()) => {
+            main.to_str()?.to_string()
+        }
+        _ => top_path.to_str()?.to_string(),
+    };
+    let remote = if remotes_empty {
+        None
+    } else {
+        let origin = run(
+            &git,
+            cwd,
+            &["remote", "get-url", "origin"],
+            timeout,
+            PROBE_CAP,
+        )
+        .await
+        .ok()?;
+        origin.ok.then(|| remote_key(&origin.stdout)).flatten()
+    };
     Some(protocol::event::RepoFact {
         name: Path::new(&main_path).file_name()?.to_str()?.to_string(),
         remote,
@@ -1532,7 +2090,7 @@ pub async fn run_git(
             RUN_GIT_DEADLINE.as_secs()
         ))
     })
-    .map(|(read, _)| read)
+    .map(|(read, _, _)| read)
 }
 
 /// Like [`run_git`], and when on a branch also resolves [`PrRemotes`] sequentially by
@@ -1555,19 +2113,23 @@ pub(crate) async fn run_git_with_pr_remotes(
         ))
     });
     match read {
-        Ok((run_git, push_remote)) => {
-            let urls = match (&run_git.branch, git_bin(configured_bin)) {
-                (Some(branch), Some(git)) => {
-                    let push = match push_remote {
-                        Some(push) => Some(push),
-                        None => push_remote_name(&git, cwd, branch, timeout).await,
-                    };
-                    match push {
-                        Some(push) => resolve_pr_remotes(&git, cwd, push, timeout).await,
-                        None => None,
+        Ok((run_git, push_remote, remotes_empty)) => {
+            let urls = if remotes_empty {
+                None
+            } else {
+                match (&run_git.branch, git_bin(configured_bin)) {
+                    (Some(branch), Some(git)) => {
+                        let push = match push_remote {
+                            Some(push) => Some(push),
+                            None => push_remote_name(&git, cwd, branch, timeout).await,
+                        };
+                        match push {
+                            Some(push) => resolve_pr_remotes(&git, cwd, push, timeout).await,
+                            None => None,
+                        }
                     }
+                    _ => None,
                 }
-                _ => None,
             };
             (Ok(run_git), urls)
         }
@@ -1579,31 +2141,45 @@ async fn run_git_inner(
     cwd: &str,
     configured_bin: Option<&str>,
     timeout: Duration,
-) -> Result<(protocol::ws::RunGit, Option<String>), String> {
+) -> Result<(protocol::ws::RunGit, Option<String>, bool), String> {
     if cwd.is_empty() || !Path::new(cwd).is_dir() {
         return Err(format!("session directory {cwd:?} is not readable"));
     }
     let git = git_bin(configured_bin).ok_or("git is not installed at a known location")?;
     let failed = |err: anyhow::Error| format!("could not read git: {err:#}");
-    let inside = run(
-        &git,
-        cwd,
-        &["rev-parse", "--is-inside-work-tree", "--show-toplevel"],
-        timeout,
-        PROBE_CAP,
-    )
-    .await
-    .map_err(failed)?;
-    let mut inside_lines = inside.stdout.lines();
-    let is_inside =
-        inside.ok && !inside.stdout_truncated && inside_lines.next().map(str::trim) == Some("true");
-    let Some(top_str) = inside_lines.next().filter(|top| !top.is_empty()) else {
-        return Err("not a git repository".into());
+    let fast_wt = if configured_bin.is_none() {
+        let cwd_owned = cwd.to_string();
+        tokio::task::spawn_blocking(move || discover_worktree_fast(&cwd_owned))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
     };
-    if !is_inside {
-        return Err("not a git repository".into());
-    }
-    let top = PathBuf::from(top_str);
+    let (top, remotes_empty) = if let Some(wt) = fast_wt {
+        (wt.top, wt.remotes_empty)
+    } else {
+        let inside = run(
+            &git,
+            cwd,
+            &["rev-parse", "--is-inside-work-tree", "--show-toplevel"],
+            timeout,
+            PROBE_CAP,
+        )
+        .await
+        .map_err(failed)?;
+        let mut inside_lines = inside.stdout.lines();
+        let is_inside = inside.ok
+            && !inside.stdout_truncated
+            && inside_lines.next().map(str::trim) == Some("true");
+        let Some(top_str) = inside_lines.next().filter(|top| !top.is_empty()) else {
+            return Err("not a git repository".into());
+        };
+        if !is_inside {
+            return Err("not a git repository".into());
+        }
+        (PathBuf::from(top_str), false)
+    };
 
     let status = run(&git, cwd, STATUS_ALL_ARGS, timeout, LISTING_CAP)
         .await
@@ -1657,14 +2233,22 @@ async fn run_git_inner(
         base,
         pushed,
         push_remote,
-    } = remotes(
-        &git,
-        cwd,
-        head.branch.as_deref(),
-        head.oid.as_deref(),
-        timeout,
-    )
-    .await;
+    } = if remotes_empty {
+        Remotes {
+            base: None,
+            pushed: false,
+            push_remote: Some("origin".to_string()),
+        }
+    } else {
+        remotes(
+            &git,
+            cwd,
+            head.branch.as_deref(),
+            head.oid.as_deref(),
+            timeout,
+        )
+        .await
+    };
     // Counted from the commit status read, so a commit made during the read cannot make
     // `ahead` disagree with `head_oid`.
     let ahead = match (&head.oid, &base) {
@@ -1738,6 +2322,7 @@ async fn run_git_inner(
             from_base,
         },
         push_remote,
+        remotes_empty,
     ))
 }
 
@@ -3623,6 +4208,30 @@ async fn collect_inner(
     let diff_cap = max_bytes.saturating_add(1024);
     let combined_cap = diff_cap.saturating_add(RAW_DIFF_HEADROOM);
 
+    let fast_probe = if configured_bin.is_none() {
+        let cwd_owned = cwd.to_string();
+        tokio::task::spawn_blocking(move || {
+            let wt = discover_worktree_fast(&cwd_owned)?;
+            let has_head = fast_has_head(&wt);
+            Some((wt, has_head))
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let launch_speculative = !from_base
+        && match &fast_probe {
+            Some((wt, Some(has_head))) => wt.prefix.is_empty() && *has_head,
+            Some((wt, None)) => wt.prefix.is_empty(),
+            None => true,
+        };
+    let (fast_repo, fast_remotes_empty) = match fast_probe {
+        Some((wt, Some(has_head))) => (Some((wt.top, wt.prefix, has_head)), wt.remotes_empty),
+        _ => (None, false),
+    };
+
     // `--is-inside-work-tree` rather than looking for a `.git` entry: it is
     // correct for worktrees, submodules and a cwd well below the root.
     //
@@ -3634,17 +4243,27 @@ async fn collect_inner(
     let mut speculative_args = diff_args(None);
     speculative_args.extend(["--no-relative", "-z", "--raw", "-p", "HEAD"]);
     let (probe, untracked_full, remote_heads, speculative_diff) = tokio::join!(
-        probe_repo(&git, cwd, timeout),
+        async {
+            if let Some(resolved) = fast_repo {
+                Ok(Some(resolved))
+            } else {
+                probe_repo(&git, cwd, timeout).await
+            }
+        },
         run(&git, cwd, UNTRACKED_ARGS, timeout, LISTING_CAP),
         async {
             if from_base {
-                Some(remote_heads_only(&git, cwd, timeout).await)
+                if fast_remotes_empty {
+                    Some(Some(Vec::new()))
+                } else {
+                    Some(remote_heads_only(&git, cwd, timeout).await)
+                }
             } else {
                 None
             }
         },
         async {
-            if !from_base {
+            if launch_speculative {
                 Some(run(&git, cwd, &speculative_args, timeout, combined_cap).await)
             } else {
                 None
@@ -3743,11 +4362,11 @@ async fn collect_inner(
     };
 
     let (unified, tracked_truncated, tracked_files, untracked_unified) = if prefix.is_empty() {
-        let (combined, untracked_unified) = if !from_base && has_head {
-            let combined = speculative_diff.expect("launched for !from_base");
-            let untracked_unified = untracked_unified_fut.await;
-            (combined, untracked_unified)
-        } else {
+        let (combined, untracked_unified) =
+            if let Some(combined) = speculative_diff.filter(|_| !from_base && has_head) {
+                let untracked_unified = untracked_unified_fut.await;
+                (combined, untracked_unified)
+            } else {
             let mut combined_args = diff_args(None);
             combined_args.extend(["--no-relative", "-z", "--raw", "-p"]);
             combined_args.extend(against.as_deref());
@@ -6937,6 +7556,400 @@ lint-only-in-bashrc
                 build_cached_branch_entry(&info_repo, &info_repo.join(".git"), Some("info/foo"), true)
                     .is_none(),
                 "must not cache branch whose first component exists under .git/"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn discover_worktree_fast_and_empty_remotes_match_git_parity() {
+        let base = std::env::temp_dir().join(format!(
+            "cc-fast-wt-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let timeout = Duration::from_secs(10);
+        let git_path = git_bin(None).expect("git installed");
+        let git_path_str = git_path.to_str().unwrap();
+
+        let git_sync = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new(&git_path)
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let fast_hermetic = |p: &Path| {
+            discover_worktree_fast_with_global_cfg(p.to_str().unwrap(), ParsedGitConfig::default())
+        };
+
+        // 1. Fresh unborn repo with no remotes: hermetic fast-path + live git parity.
+        let repo = base.join("local-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_sync(&repo, &["init", "-q", "-b", "main"]);
+        let wt = fast_hermetic(&repo).expect("normal repo fast-path");
+        assert_eq!(wt.top, std::fs::canonicalize(&repo).unwrap());
+        assert_eq!(wt.prefix, "");
+        assert!(wt.remotes_empty, "fresh local repo has no remotes");
+        assert_eq!(fast_has_head(&wt), Some(false), "unborn repo has no HEAD");
+        let (rg_fast, pr_fast) =
+            run_git_with_pr_remotes(repo.to_str().unwrap(), None, timeout).await;
+        let (rg_slow, pr_slow) =
+            run_git_with_pr_remotes(repo.to_str().unwrap(), Some(git_path_str), timeout).await;
+        let (rg_fast, rg_slow) = (rg_fast.unwrap(), rg_slow.unwrap());
+        assert_eq!(rg_fast.branch, rg_slow.branch);
+        assert_eq!(rg_fast.head_oid, rg_slow.head_oid);
+        assert_eq!(rg_fast.base, rg_slow.base);
+        assert_eq!(rg_fast.pushed, rg_slow.pushed);
+        assert!(pr_fast.is_none() && pr_slow.is_none());
+        let d_unborn_fast = collect(repo.to_str().unwrap(), None, false, 64 * 1024, timeout).await;
+        let d_unborn_slow = collect(
+            repo.to_str().unwrap(),
+            Some(git_path_str),
+            false,
+            64 * 1024,
+            timeout,
+        )
+        .await;
+        assert_eq!(d_unborn_fast.note, d_unborn_slow.note);
+        assert_eq!(d_unborn_fast.unified, d_unborn_slow.unified);
+
+        // 2. Committed repo: root speculative diff, nested subdir, symlink, and from_base=true.
+        std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+        git_sync(&repo, &["add", "a.txt"]);
+        git_sync(&repo, &["commit", "-q", "-m", "init"]);
+        std::fs::write(repo.join("a.txt"), "hello\nworld\n").unwrap();
+        let sub = repo.join("dir1/dir2");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("new.txt"), "one\ntwo\n").unwrap();
+
+        for from_base in [false, true] {
+            let d_root_fast =
+                collect(repo.to_str().unwrap(), None, from_base, 64 * 1024, timeout).await;
+            let d_root_slow = collect(
+                repo.to_str().unwrap(),
+                Some(git_path_str),
+                from_base,
+                64 * 1024,
+                timeout,
+            )
+            .await;
+            assert_eq!(d_root_fast.unified, d_root_slow.unified);
+            assert_eq!(d_root_fast.files, d_root_slow.files);
+            assert_eq!(d_root_fast.note, d_root_slow.note);
+        }
+
+        let wt_sub = fast_hermetic(&sub).expect("subdir fast-path");
+        assert_eq!(wt_sub.top, std::fs::canonicalize(&repo).unwrap());
+        assert_eq!(wt_sub.prefix, "dir1/dir2/");
+        assert!(wt_sub.remotes_empty);
+        assert_eq!(fast_has_head(&wt_sub), Some(true));
+        assert_eq!(
+            toplevel(sub.to_str().unwrap(), None, timeout).await,
+            toplevel(sub.to_str().unwrap(), Some(git_path_str), timeout).await
+        );
+        let d_fast = collect(sub.to_str().unwrap(), None, false, 64 * 1024, timeout).await;
+        let d_slow = collect(
+            sub.to_str().unwrap(),
+            Some(git_path_str),
+            false,
+            64 * 1024,
+            timeout,
+        )
+        .await;
+        assert_eq!(d_fast.unified, d_slow.unified);
+        assert_eq!(d_fast.files, d_slow.files);
+        assert_eq!(d_fast.note, d_slow.note);
+
+        #[cfg(unix)]
+        {
+            let link = base.join("symlink-to-repo");
+            std::os::unix::fs::symlink(&repo, &link).unwrap();
+            let wt_link = fast_hermetic(&link).expect("symlinked worktree fast-path");
+            assert_eq!(wt_link.top, std::fs::canonicalize(&repo).unwrap());
+            assert_eq!(wt_link.prefix, "");
+            assert_eq!(
+                toplevel(link.to_str().unwrap(), None, timeout).await,
+                toplevel(link.to_str().unwrap(), Some(git_path_str), timeout).await
+            );
+        }
+
+        // 3. Packed refs (`git pack-refs --all`) still detects HEAD = true.
+        git_sync(&repo, &["pack-refs", "--all", "--prune"]);
+        let wt_packed = fast_hermetic(&repo).unwrap();
+        assert_eq!(fast_has_head(&wt_packed), Some(true));
+        assert!(wt_packed.remotes_empty);
+
+        // 4. Linked worktree resolves shared common_dir and own top.
+        let linked = base.join("linked-wt");
+        git_sync(
+            &repo,
+            &["worktree", "add", "-q", "-b", "feat", linked.to_str().unwrap()],
+        );
+        let wt_linked = fast_hermetic(&linked).expect("linked worktree");
+        assert_eq!(wt_linked.top, std::fs::canonicalize(&linked).unwrap());
+        assert_eq!(
+            wt_linked.common_dir,
+            std::fs::canonicalize(repo.join(".git")).unwrap()
+        );
+        assert!(wt_linked.remotes_empty);
+        assert_eq!(fast_has_head(&wt_linked), Some(true));
+        assert_eq!(
+            tree_facts(linked.to_str().unwrap(), None, timeout).await,
+            tree_facts(linked.to_str().unwrap(), Some(git_path_str), timeout).await
+        );
+
+        // 5. Detached HEAD resolves `has_head == Some(true)`, while all-zero null OID falls back.
+        git_sync(&linked, &["checkout", "-q", "--detach", "HEAD"]);
+        let wt_det = fast_hermetic(&linked).unwrap();
+        assert_eq!(fast_has_head(&wt_det), Some(true));
+        let null_oid_repo = base.join("null-oid");
+        std::fs::create_dir_all(&null_oid_repo).unwrap();
+        git_sync(&null_oid_repo, &["init", "-q", "-b", "main"]);
+        let zeros = "0".repeat(40);
+        std::fs::write(null_oid_repo.join(".git/refs/heads/main"), format!("{zeros}\n")).unwrap();
+        let wt_null_branch = fast_hermetic(&null_oid_repo).unwrap();
+        assert_eq!(
+            fast_has_head(&wt_null_branch),
+            None,
+            "all-zero loose ref must fall back to git"
+        );
+        std::fs::write(null_oid_repo.join(".git/HEAD"), format!("{zeros}\n")).unwrap();
+        assert!(
+            fast_hermetic(&null_oid_repo).is_none(),
+            "all-zero detached HEAD must fall back to git"
+        );
+        // Symbolic branch ref (`refs/heads/main -> ref: refs/heads/other`) must fall back.
+        std::fs::write(null_oid_repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            null_oid_repo.join(".git/refs/heads/main"),
+            "ref: refs/heads/other\n",
+        )
+        .unwrap();
+        let wt_sym = fast_hermetic(&null_oid_repo).unwrap();
+        assert_eq!(
+            fast_has_head(&wt_sym),
+            None,
+            "symbolic branch ref must fall back to git"
+        );
+
+        // 6. Legacy `.git/remotes/` or `.git/branches/` files disable `remotes_empty`.
+        let legacy_remotes = repo.join(".git/remotes");
+        std::fs::create_dir_all(&legacy_remotes).unwrap();
+        std::fs::write(
+            legacy_remotes.join("origin"),
+            "URL: https://example.com/a/b.git\n",
+        )
+        .unwrap();
+        assert!(!fast_hermetic(&repo).unwrap().remotes_empty);
+        std::fs::remove_dir_all(&legacy_remotes).unwrap();
+
+        let legacy_branches = repo.join(".git/branches");
+        std::fs::create_dir_all(&legacy_branches).unwrap();
+        std::fs::write(
+            legacy_branches.join("origin"),
+            "https://example.com/a/b.git\n",
+        )
+        .unwrap();
+        assert!(!fast_hermetic(&repo).unwrap().remotes_empty);
+        std::fs::remove_file(legacy_branches.join("origin")).unwrap();
+        assert!(fast_hermetic(&repo).unwrap().remotes_empty);
+
+        // 7. Packed `refs/remotes/...` without `[remote]` section disables `remotes_empty`.
+        let head_oid = std::process::Command::new(&git_path)
+            .arg("-C")
+            .arg(&repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let oid = String::from_utf8(head_oid.stdout)
+            .unwrap()
+            .trim()
+            .to_string();
+        std::fs::write(
+            repo.join(".git/packed-refs"),
+            format!("# pack-refs with: peeled fully-peeled sorted \n{oid} refs/heads/main\n{oid} refs/remotes/origin/main\n"),
+        )
+        .unwrap();
+        assert!(!fast_hermetic(&repo).unwrap().remotes_empty);
+        std::fs::write(
+            repo.join(".git/packed-refs"),
+            format!("# pack-refs with: peeled fully-peeled sorted \n{oid} refs/heads/main\n"),
+        )
+        .unwrap();
+        assert!(fast_hermetic(&repo).unwrap().remotes_empty);
+
+        // 8. Adding `[remote]` disables `remotes_empty`, and remote base branch matches `from_base=true`.
+        git_sync(
+            &repo,
+            &["remote", "add", "origin", "https://github.com/acme/demo.git"],
+        );
+        let wt_rem = fast_hermetic(&repo).unwrap();
+        assert!(!wt_rem.remotes_empty);
+        let (_, pr_fast) = run_git_with_pr_remotes(repo.to_str().unwrap(), None, timeout).await;
+        let (_, pr_slow) =
+            run_git_with_pr_remotes(repo.to_str().unwrap(), Some(git_path_str), timeout).await;
+        assert_eq!(
+            pr_fast.as_ref().map(|p| (&p.push, &p.head, &p.target)),
+            pr_slow.as_ref().map(|p| (&p.push, &p.head, &p.target))
+        );
+        assert_eq!(
+            repo_fact(repo.to_str().unwrap(), None, timeout).await,
+            repo_fact(repo.to_str().unwrap(), Some(git_path_str), timeout).await
+        );
+
+        // 9. Broken `.git` missing `HEAD` (both standalone and nested inside a real repo with remotes).
+        let broken_standalone = base.join("broken-standalone");
+        std::fs::create_dir_all(broken_standalone.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(broken_standalone.join(".git/refs")).unwrap();
+        std::fs::write(
+            broken_standalone.join(".git/config"),
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
+        )
+        .unwrap();
+        assert!(
+            fast_hermetic(&broken_standalone).is_none(),
+            "incomplete .git without HEAD must fall back"
+        );
+        assert_eq!(
+            toplevel(broken_standalone.to_str().unwrap(), None, timeout).await,
+            None
+        );
+        assert_eq!(
+            repo_fact(broken_standalone.to_str().unwrap(), None, timeout).await,
+            None
+        );
+        assert_eq!(
+            tree_facts(broken_standalone.to_str().unwrap(), None, timeout).await,
+            TreeFacts::default()
+        );
+        assert_eq!(
+            run_git(broken_standalone.to_str().unwrap(), None, timeout).await,
+            Err("not a git repository".into())
+        );
+
+        // Nested broken `.git` inside a parent repo with a real remote base branch.
+        let parent_remote = base.join("parent-origin.git");
+        std::fs::create_dir_all(&parent_remote).unwrap();
+        git_sync(&parent_remote, &["init", "-q", "--bare", "-b", "main"]);
+        let parent_repo = base.join("parent-repo");
+        std::fs::create_dir_all(&parent_repo).unwrap();
+        git_sync(&parent_repo, &["init", "-q", "-b", "main"]);
+        git_sync(
+            &parent_repo,
+            &["remote", "add", "origin", parent_remote.to_str().unwrap()],
+        );
+        std::fs::write(parent_repo.join("base.txt"), "base\n").unwrap();
+        git_sync(&parent_repo, &["add", "base.txt"]);
+        git_sync(&parent_repo, &["commit", "-q", "-m", "base"]);
+        git_sync(&parent_repo, &["push", "-q", "-u", "origin", "main"]);
+        git_sync(&parent_repo, &["remote", "set-head", "origin", "main"]);
+        git_sync(&parent_repo, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(parent_repo.join("base.txt"), "base\nfeature\n").unwrap();
+        git_sync(&parent_repo, &["add", "base.txt"]);
+        git_sync(&parent_repo, &["commit", "-q", "-m", "feat"]);
+        let nested_broken = parent_repo.join("nested-broken");
+        std::fs::create_dir_all(nested_broken.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(nested_broken.join(".git/refs")).unwrap();
+        std::fs::write(
+            nested_broken.join(".git/config"),
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
+        )
+        .unwrap();
+        assert!(fast_hermetic(&nested_broken).is_none());
+        assert_eq!(
+            toplevel(nested_broken.to_str().unwrap(), None, timeout).await,
+            toplevel(nested_broken.to_str().unwrap(), Some(git_path_str), timeout).await
+        );
+        let d_nested_fast =
+            collect(nested_broken.to_str().unwrap(), None, true, 64 * 1024, timeout).await;
+        let d_nested_slow = collect(
+            nested_broken.to_str().unwrap(),
+            Some(git_path_str),
+            true,
+            64 * 1024,
+            timeout,
+        )
+        .await;
+        assert_eq!(d_nested_fast.unified, d_nested_slow.unified);
+        assert_eq!(d_nested_fast.files, d_nested_slow.files);
+        assert_eq!(d_nested_fast.note, d_nested_slow.note);
+
+        // 10. Bare repo, linked worktree of bare repo, `.git/` dir, and `core.worktree` fall back cleanly.
+        assert!(fast_hermetic(&repo.join(".git")).is_none());
+        let bare = base.join("bare.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        git_sync(&bare, &["init", "-q", "--bare"]);
+        assert!(fast_hermetic(&bare).is_none());
+        let bare_wt = base.join("bare-linked-wt");
+        git_sync(
+            &parent_remote,
+            &["worktree", "add", "-q", bare_wt.to_str().unwrap(), "main"],
+        );
+        assert!(
+            fast_hermetic(&bare_wt).is_none(),
+            "linked worktree of bare repo must fall back to git"
+        );
+        assert_eq!(
+            toplevel(bare_wt.to_str().unwrap(), None, timeout).await,
+            toplevel(bare_wt.to_str().unwrap(), Some(git_path_str), timeout).await
+        );
+
+        let wt_cfg_repo = base.join("worktree-cfg");
+        std::fs::create_dir_all(&wt_cfg_repo).unwrap();
+        git_sync(&wt_cfg_repo, &["init", "-q"]);
+        let mut cfg = std::fs::read_to_string(wt_cfg_repo.join(".git/config")).unwrap();
+        cfg.push_str("\tworktree = /tmp\n");
+        std::fs::write(wt_cfg_repo.join(".git/config"), cfg).unwrap();
+        assert!(
+            fast_hermetic(&wt_cfg_repo).is_none(),
+            "core.worktree must fall back to git"
+        );
+
+        // 11. Strict config parser accepts valid syntax and rejects malformed syntax that git exits 128 on.
+        let cfg_file = base.join("test-gitconfig");
+        std::fs::write(&cfg_file, "[core]\n\tbare\n").unwrap();
+        assert!(parse_safe_git_config(&cfg_file, false)
+            .unwrap()
+            .has_core_bare_non_false);
+        std::fs::write(&cfg_file, "[remote]\n\tpushDefault = upstream\n").unwrap();
+        assert!(parse_safe_git_config(&cfg_file, false)
+            .unwrap()
+            .has_remote_section);
+        std::fs::write(&cfg_file, "[branch \"main\"]\n\tremote = origin\n").unwrap();
+        assert!(parse_safe_git_config(&cfg_file, false)
+            .unwrap()
+            .has_branch_section);
+        for invalid in [
+            "[core ]\n\tbare = false\n",
+            "[foo bar]\n\tx = 1\n",
+            "[foo \"a\" bar]\n\tx = 1\n",
+            "[foo \"a\" \"b\"]\n\tx = 1\n",
+            "[core\x0c\"foo\"]\n\tx = 1\n",
+            "[core]\n\tfoo = a\\xb\n",
+            "[core]\u{00A0}\n\tbare = false\n",
+            "[core]\n\tbare\u{00A0}= false\n",
+        ] {
+            std::fs::write(&cfg_file, invalid).unwrap();
+            assert!(
+                parse_safe_git_config(&cfg_file, false).is_none(),
+                "must reject invalid git config syntax: {invalid:?}"
             );
         }
 
