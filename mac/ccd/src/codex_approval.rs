@@ -1228,7 +1228,7 @@ impl Approval {
                         "changes_omitted".into(),
                         serde_json::json!({
                             "count": changes.len() - shown,
-                            "sha256": protocol::hash::sha256_hex(omitted.to_string().as_bytes()),
+                            "sha256": protocol::hash::sha256_json_hex(&omitted),
                         }),
                     );
                 }
@@ -1313,10 +1313,12 @@ impl Approval {
     pub(crate) fn card(&self, request_id: String, generation: u64) -> protocol::ws::ApprovalCard {
         let tool_name = self.family.tool_name();
         let tool_input = self.tool_input();
+        let (display_text, payload_hash) =
+            protocol::hash::approval_payload_text_and_hash(tool_name, &tool_input);
         protocol::ws::ApprovalCard {
             request_id,
-            payload_hash: protocol::hash::approval_payload_hash(tool_name, &tool_input),
-            display_text: protocol::hash::approval_payload_text(tool_name, &tool_input),
+            payload_hash,
+            display_text,
             // A real classification, not a placeholder: `risk::classify` reads
             // `tool_input.command` verbatim for its destructive patterns, so a
             // Codex `rm -rf` is described exactly as a Claude one is.

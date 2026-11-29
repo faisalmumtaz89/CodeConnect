@@ -829,18 +829,16 @@ impl Run {
     fn raise_card(&mut self, scripted: &script::Run) -> Event {
         let approval = &scripted.approvals[self.cycle % scripted.approvals.len()];
         let request_id = format!("{}_{}", approval.request_id, self.cycle);
+        let (display_text, payload_hash) = protocol::hash::approval_payload_text_and_hash(
+            &approval.tool_name,
+            &approval.tool_input,
+        );
         let card = ApprovalCard {
             request_id: request_id.clone(),
-            payload_hash: protocol::hash::approval_payload_hash(
-                &approval.tool_name,
-                &approval.tool_input,
-            ),
+            payload_hash,
             tool_name: approval.tool_name.clone(),
             tool_input: approval.tool_input.clone(),
-            display_text: protocol::hash::approval_payload_text(
-                &approval.tool_name,
-                &approval.tool_input,
-            ),
+            display_text,
             permission_suggestions: None,
             prompt_id: None,
             permission_mode: Some("default".into()),

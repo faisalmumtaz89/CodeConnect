@@ -93,9 +93,6 @@ const INTERPRETERS: &[&str] = &[
 /// Commands that fetch remote bytes.
 const DOWNLOADERS: &[&str] = &["curl", "wget", "fetch", "httpie", "http", "aria2c"];
 
-/// Tokens that end one command and begin another.
-const SEPARATORS: &[&str] = &["|", "||", "&&", ";", "&", "\n", "(", ")", "`"];
-
 /// Branch names worth naming in `matched_pattern` when they are force-pushed.
 const PROTECTED_BRANCHES: &[&str] = &[
     "main",
@@ -180,142 +177,198 @@ impl RiskAssessment {
     }
 }
 
+#[inline]
+fn is_read_only_tool(tool_name: &str) -> bool {
+    READ_ONLY_TOOLS
+        .iter()
+        .any(|known| tool_name.eq_ignore_ascii_case(known))
+}
+
+#[inline]
+fn is_bulk_content_key(key: &str) -> bool {
+    BULK_CONTENT_KEYS
+        .iter()
+        .any(|known| key.eq_ignore_ascii_case(known))
+}
+
 /// Classify one tool call.
 ///
 /// Order is load-bearing: a destructive pattern beats the read-only allowlist,
 /// so a hypothetical read tool carrying a shell command is still `high`.
+///
+/// A `command` field is the command verbatim — nothing else in the input can
+/// contribute, and only `command` fails closed with [`SCAN_BOUND_EXCEEDED`].
+/// Otherwise the *non-bulk* string values are collected so an MCP tool that
+/// names its shell field something else is still covered; the collected-strings
+/// path also stops at the bound, but what it stops in the middle of is a bag of
+/// unrelated fields from an unrecognised tool (already `medium`) and promoting
+/// every large MCP payload to `high` would spend the loudest signal on payload
+/// size.
 pub fn classify(tool_name: &str, tool_input: &serde_json::Value) -> RiskAssessment {
-    let text = scan_text(tool_name, tool_input);
-    if let Some(pattern) = destructive_pattern(&text) {
+    let command = tool_input.get("command").and_then(|v| v.as_str());
+    let read_only = is_read_only_tool(tool_name);
+    if command.is_none() && read_only {
+        return RiskAssessment::plain(RiskClass::Low);
+    }
+
+    let mut arena = TokenArena::new();
+    let command_exceeded = if let Some(command) = command {
+        arena.feed(truncate_str(command, MAX_SCAN_BYTES));
+        command.len() > MAX_SCAN_BYTES
+    } else {
+        let mut fed_bytes = 0usize;
+        collect_and_feed(tool_input, 0, &mut fed_bytes, &mut arena);
+        false
+    };
+
+    if let Some(pattern) = destructive_pattern(&arena) {
         return RiskAssessment::high(pattern);
     }
     // Nothing was found in what could be read. If there was more command than
     // that, "nothing was found" is not a finding — see [`SCAN_BOUND_EXCEEDED`].
     // Named second so a pattern that DID match still names itself: a person is
     // better served by `rm -rf` than by the reason the rest went unread.
-    if command_exceeds_scan_bound(tool_input) {
+    if command_exceeded {
         return RiskAssessment::high(SCAN_BOUND_EXCEEDED);
     }
-    if READ_ONLY_TOOLS.contains(&tool_name.to_ascii_lowercase().as_str()) {
+    if read_only {
         return RiskAssessment::plain(RiskClass::Low);
     }
     RiskAssessment::plain(RiskClass::Medium)
 }
 
-/// Was there more explicit command than [`scan_text`] could read?
-///
-/// Only the `command` key, and deliberately: that key is a command verbatim, so
-/// its unread tail is unread COMMAND. The collected-strings path can also stop at
-/// the bound, but what it stops in the middle of is a bag of unrelated fields
-/// from a tool nobody here recognises — already `medium` for that reason — and
-/// promoting every large MCP payload to `high` would spend the loudest signal
-/// this classifier has on payload size.
-fn command_exceeds_scan_bound(tool_input: &serde_json::Value) -> bool {
-    tool_input
-        .get("command")
-        .and_then(|value| value.as_str())
-        .is_some_and(|command| command.len() > MAX_SCAN_BYTES)
-}
-
-/// The text a destructive pattern could hide in.
-///
-/// A `command` field is the command verbatim — nothing else in the input can
-/// contribute. Otherwise the *non-bulk* string values are collected, so an MCP
-/// tool that names its shell field something else is still covered.
-fn scan_text(tool_name: &str, tool_input: &serde_json::Value) -> String {
-    if let Some(command) = tool_input.get("command").and_then(|v| v.as_str()) {
-        return truncate_chars(command, MAX_SCAN_BYTES);
-    }
-    if READ_ONLY_TOOLS.contains(&tool_name.to_ascii_lowercase().as_str()) {
-        return String::new();
-    }
-    let mut out = String::new();
-    collect_strings(tool_input, 0, &mut out);
-    out
-}
-
-fn collect_strings(value: &serde_json::Value, depth: u32, out: &mut String) {
-    if depth > MAX_SCAN_DEPTH || out.len() >= MAX_SCAN_BYTES {
+fn collect_and_feed(
+    value: &serde_json::Value,
+    depth: u32,
+    fed_bytes: &mut usize,
+    arena: &mut TokenArena,
+) {
+    if depth > MAX_SCAN_DEPTH || *fed_bytes >= MAX_SCAN_BYTES {
         return;
     }
     match value {
         serde_json::Value::String(s) => {
-            out.push_str(s);
-            out.push('\n');
+            arena.feed(s);
+            *fed_bytes = fed_bytes.saturating_add(s.len() + 1);
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                collect_strings(item, depth + 1, out);
+                collect_and_feed(item, depth + 1, fed_bytes, arena);
             }
         }
         serde_json::Value::Object(map) => {
             for (key, item) in map {
-                if BULK_CONTENT_KEYS.contains(&key.to_ascii_lowercase().as_str()) {
+                if is_bulk_content_key(key) {
                     continue;
                 }
-                collect_strings(item, depth + 1, out);
+                collect_and_feed(item, depth + 1, fed_bytes, arena);
             }
         }
         _ => {}
     }
 }
 
-fn truncate_chars(text: &str, max: usize) -> String {
+/// Prefix of `text` at most `max` bytes long on a valid UTF-8 char boundary.
+fn truncate_str(text: &str, max: usize) -> &str {
     if text.len() <= max {
-        return text.to_string();
+        return text;
     }
-    // Never split a UTF-8 sequence: `String` must stay valid.
-    let end = text
-        .char_indices()
-        .map(|(index, _)| index)
-        .take_while(|index| *index <= max)
-        .last()
-        .unwrap_or(0);
-    text[..end].to_string()
+    let mut end = max;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
+const MASK_RM: u16 = 1 << 0;
+const MASK_DEV: u16 = 1 << 1;
+const MASK_MKFS: u16 = 1 << 2;
+const MASK_GIT: u16 = 1 << 3;
+const MASK_PUSH: u16 = 1 << 4;
+const MASK_DOWNLOADER: u16 = 1 << 5;
+const MASK_SQL: u16 = 1 << 6;
+const MASK_CHMOD: u16 = 1 << 7;
+const MASK_SUDO: u16 = 1 << 8;
+const MASK_POWER: u16 = 1 << 9;
+
 /// Returns the name of the first destructive pattern found, if any.
-fn destructive_pattern(text: &str) -> Option<String> {
-    if text.is_empty() {
+fn destructive_pattern(arena: &TokenArena) -> Option<String> {
+    let mask = arena.seen_mask;
+    if mask == 0 {
         return None;
     }
-    let tokens = tokenize(text);
+    let tokens = arena.spans();
     if tokens.is_empty() {
         return None;
     }
+    let buf = std::str::from_utf8(arena.bytes()).expect("TokenArena only stores valid UTF-8");
 
     // Ordered most-severe first, so `sudo rm -rf` reports the recursive delete
     // (the thing that destroys data) rather than the privilege escalation.
-    rm_recursive_force(&tokens)
-        .or_else(|| device_write(&tokens))
-        .or_else(|| mkfs_like(&tokens))
-        .or_else(|| forced_git_push(&tokens))
-        .or_else(|| pipe_to_shell(&tokens))
-        .or_else(|| destructive_sql(&tokens))
-        .or_else(|| recursive_world_writable(&tokens))
-        .or_else(|| privilege_escalation(&tokens))
-        .or_else(|| power_control(&tokens))
+    if mask & MASK_RM != 0 {
+        if let Some(p) = rm_recursive_force(buf, tokens) {
+            return Some(p);
+        }
+    }
+    if mask & MASK_DEV != 0 {
+        if let Some(p) = device_write(buf, tokens) {
+            return Some(p);
+        }
+    }
+    if mask & MASK_MKFS != 0 {
+        if let Some(p) = mkfs_like(buf, tokens) {
+            return Some(p);
+        }
+    }
+    if (mask & (MASK_GIT | MASK_PUSH)) == (MASK_GIT | MASK_PUSH) {
+        if let Some(p) = forced_git_push(buf, tokens) {
+            return Some(p);
+        }
+    }
+    if mask & MASK_DOWNLOADER != 0 {
+        if let Some(p) = pipe_to_shell(buf, tokens) {
+            return Some(p);
+        }
+    }
+    if mask & MASK_SQL != 0 {
+        if let Some(p) = destructive_sql(buf, tokens) {
+            return Some(p);
+        }
+    }
+    if mask & MASK_CHMOD != 0 {
+        if let Some(p) = recursive_world_writable(buf, tokens) {
+            return Some(p);
+        }
+    }
+    if mask & MASK_SUDO != 0 {
+        return Some("sudo".to_string());
+    }
+    if mask & MASK_POWER != 0 {
+        return power_control(buf, tokens);
+    }
+    None
 }
 
 // ------------------------------------------------------------------ patterns
 
-fn rm_recursive_force(tokens: &[Token]) -> Option<String> {
+fn rm_recursive_force(buf: &str, tokens: &[TokenSpan]) -> Option<String> {
     for (index, token) in tokens.iter().enumerate() {
-        if token.command != "rm" {
+        if token.command(buf) != "rm" {
             continue;
         }
         let (mut recursive, mut force) = (false, false);
         for later in tokens[index + 1..].iter().take_while(|t| !t.is_separator()) {
-            if later.raw == "--recursive" {
+            let raw = later.raw(buf);
+            if raw == "--recursive" {
                 recursive = true;
-            } else if later.raw == "--force" {
+            } else if raw == "--force" {
                 force = true;
             } else if later.is_short_flag() {
                 // Tokens are already lowercased, so this covers `-R` and `-RF`
                 // as well; testing for 'R' here would be dead code that reads
                 // as though it were doing something.
-                recursive |= later.raw.contains('r');
-                force |= later.raw.contains('f');
+                recursive |= raw.as_bytes().contains(&b'r');
+                force |= raw.as_bytes().contains(&b'f');
             }
         }
         if recursive && force {
@@ -326,14 +379,15 @@ fn rm_recursive_force(tokens: &[Token]) -> Option<String> {
 }
 
 /// A redirect into a device node, or `dd of=/dev/…`. Benign nodes excluded.
-fn device_write(tokens: &[Token]) -> Option<String> {
+fn device_write(buf: &str, tokens: &[TokenSpan]) -> Option<String> {
     for (index, token) in tokens.iter().enumerate() {
-        let target = if let Some(rest) = token.raw.strip_prefix("of=") {
+        let raw = token.raw(buf);
+        let target = if let Some(rest) = raw.strip_prefix("of=") {
             rest
         } else if token.is_redirect() {
             // Skip any run of redirect tokens (`>>` may tokenise as two).
             let next = tokens[index + 1..].iter().find(|t| !t.is_redirect())?;
-            next.raw.as_str()
+            next.raw(buf)
         } else {
             continue;
         };
@@ -348,16 +402,20 @@ fn device_write(tokens: &[Token]) -> Option<String> {
     None
 }
 
-fn mkfs_like(tokens: &[Token]) -> Option<String> {
+fn mkfs_like(buf: &str, tokens: &[TokenSpan]) -> Option<String> {
     for (index, token) in tokens.iter().enumerate() {
-        if token.command.starts_with("mkfs") || token.command == "newfs" {
+        let cmd = token.command(buf);
+        if cmd.starts_with("mkfs") || cmd == "newfs" {
             return Some("mkfs".into());
         }
-        if token.command == "diskutil" {
+        if cmd == "diskutil" {
             let erases = tokens[index + 1..]
                 .iter()
                 .take_while(|t| !t.is_separator())
-                .any(|t| t.raw.starts_with("erase") || t.raw == "partitiondisk");
+                .any(|t| {
+                    let raw = t.raw(buf);
+                    raw.starts_with("erase") || raw == "partitiondisk"
+                });
             if erases {
                 return Some("diskutil erase".into());
             }
@@ -366,24 +424,23 @@ fn mkfs_like(tokens: &[Token]) -> Option<String> {
     None
 }
 
-fn forced_git_push(tokens: &[Token]) -> Option<String> {
-    let uses_git = tokens.iter().any(|t| t.command == "git");
-    if !uses_git {
-        return None;
-    }
-    let push_at = tokens.iter().position(|t| t.raw == "push")?;
-    let segment: Vec<&Token> = tokens[push_at + 1..]
+fn forced_git_push(buf: &str, tokens: &[TokenSpan]) -> Option<String> {
+    let push_at = tokens.iter().position(|t| t.raw(buf) == "push")?;
+    let tail = &tokens[push_at + 1..];
+    let seg_len = tail
         .iter()
-        .take_while(|t| !t.is_separator())
-        .collect();
+        .position(|t| t.is_separator())
+        .unwrap_or(tail.len());
+    let segment = &tail[..seg_len];
 
     // `+refspec` is a force push spelled without a flag.
     let forced = segment.iter().any(|t| {
-        t.raw == "--force"
-            || t.raw.starts_with("--force-with-lease")
-            || t.raw.starts_with("--force-if-includes")
-            || (t.is_short_flag() && t.raw.contains('f'))
-            || t.raw.starts_with('+')
+        let raw = t.raw(buf);
+        raw == "--force"
+            || raw.starts_with("--force-with-lease")
+            || raw.starts_with("--force-if-includes")
+            || (t.is_short_flag() && raw.as_bytes().contains(&b'f'))
+            || raw.starts_with('+')
     });
     if !forced {
         return None;
@@ -391,33 +448,34 @@ fn forced_git_push(tokens: &[Token]) -> Option<String> {
     // The branch is only resolvable when it is named; a bare `git push --force`
     // targets whatever is checked out, so force is treated as high regardless
     // and the branch, when known, is reported for the human to weigh.
-    let branch = segment
-        .iter()
-        .find(|t| PROTECTED_BRANCHES.contains(&t.raw.trim_start_matches('+')))
-        .map(|t| t.raw.trim_start_matches('+').to_string());
+    let branch = segment.iter().find_map(|t| {
+        let trimmed = t.raw(buf).trim_start_matches('+');
+        PROTECTED_BRANCHES.contains(&trimmed).then_some(trimmed)
+    });
     Some(match branch {
         Some(branch) => format!("git push --force {branch}"),
         None => "git push --force".into(),
     })
 }
 
-fn pipe_to_shell(tokens: &[Token]) -> Option<String> {
+fn pipe_to_shell(buf: &str, tokens: &[TokenSpan]) -> Option<String> {
     let downloader_at = tokens
         .iter()
-        .position(|t| DOWNLOADERS.contains(&t.command.as_str()))?;
+        .position(|t| DOWNLOADERS.contains(&t.command(buf)))?;
 
     // `curl … | sh`
     for (index, token) in tokens.iter().enumerate().skip(downloader_at) {
-        if token.raw != "|" && token.raw != "|&" {
+        let raw = token.raw(buf);
+        if raw != "|" && raw != "|&" {
             continue;
         }
         if let Some(next) = tokens.get(index + 1) {
-            let target = if next.command == "sudo" {
+            let target = if next.command(buf) == "sudo" {
                 tokens.get(index + 2)
             } else {
                 Some(next)
             };
-            if target.is_some_and(|t| INTERPRETERS.contains(&t.command.as_str())) {
+            if target.is_some_and(|t| INTERPRETERS.contains(&t.command(buf))) {
                 return Some("pipe to shell".into());
             }
         }
@@ -428,25 +486,24 @@ fn pipe_to_shell(tokens: &[Token]) -> Option<String> {
     // somewhere an interpreter will run them; only the punctuation differs.
     let interpreter_before = tokens[..downloader_at]
         .iter()
-        .any(|t| INTERPRETERS.contains(&t.command.as_str()));
-    let substitution = tokens[..downloader_at]
-        .iter()
-        .rev()
-        .take(3)
-        .any(|t| t.is_redirect() || t.raw == "(" || t.raw == "`");
+        .any(|t| INTERPRETERS.contains(&t.command(buf)));
+    let substitution = tokens[..downloader_at].iter().rev().take(3).any(|t| {
+        let raw = t.raw(buf);
+        t.is_redirect() || raw == "(" || raw == "`"
+    });
     if interpreter_before && substitution {
         return Some("pipe to shell".into());
     }
     None
 }
 
-fn destructive_sql(tokens: &[Token]) -> Option<String> {
+fn destructive_sql(buf: &str, tokens: &[TokenSpan]) -> Option<String> {
     for (index, token) in tokens.iter().enumerate() {
-        let next = tokens.get(index + 1).map(|t| t.raw.as_str()).unwrap_or("");
-        match (token.raw.as_str(), next) {
-            ("drop", "table") | ("drop", "database") | ("drop", "schema") => {
-                return Some(format!("DROP {}", next.to_uppercase()));
-            }
+        let next = tokens.get(index + 1).map(|t| t.raw(buf)).unwrap_or("");
+        match (token.raw(buf), next) {
+            ("drop", "table") => return Some("DROP TABLE".into()),
+            ("drop", "database") => return Some("DROP DATABASE".into()),
+            ("drop", "schema") => return Some("DROP SCHEMA".into()),
             ("truncate", "table") => return Some("TRUNCATE TABLE".into()),
             _ => {}
         }
@@ -454,21 +511,24 @@ fn destructive_sql(tokens: &[Token]) -> Option<String> {
     None
 }
 
-fn recursive_world_writable(tokens: &[Token]) -> Option<String> {
+fn recursive_world_writable(buf: &str, tokens: &[TokenSpan]) -> Option<String> {
     for (index, token) in tokens.iter().enumerate() {
-        if token.command != "chmod" {
+        if token.command(buf) != "chmod" {
             continue;
         }
-        let segment: Vec<&Token> = tokens[index + 1..]
+        let tail = &tokens[index + 1..];
+        let seg_len = tail
             .iter()
-            .take_while(|t| !t.is_separator())
-            .collect();
-        let recursive = segment
-            .iter()
-            .any(|t| t.raw == "--recursive" || (t.is_short_flag() && t.raw.contains('r')));
+            .position(|t| t.is_separator())
+            .unwrap_or(tail.len());
+        let segment = &tail[..seg_len];
+        let recursive = segment.iter().any(|t| {
+            let raw = t.raw(buf);
+            raw == "--recursive" || (t.is_short_flag() && raw.as_bytes().contains(&b'r'))
+        });
         let world_writable = segment
             .iter()
-            .any(|t| matches!(t.raw.as_str(), "777" | "0777" | "a+rwx" | "ugo+rwx"));
+            .any(|t| matches!(t.raw(buf), "777" | "0777" | "a+rwx" | "ugo+rwx"));
         if recursive && world_writable {
             return Some("chmod -R 777".into());
         }
@@ -476,26 +536,17 @@ fn recursive_world_writable(tokens: &[Token]) -> Option<String> {
     None
 }
 
-fn privilege_escalation(tokens: &[Token]) -> Option<String> {
-    tokens
-        .iter()
-        .any(|t| t.command == "sudo" || t.command == "doas")
-        .then(|| "sudo".to_string())
-}
-
 /// Only in command position: "shutdown" is an ordinary English word, and these
 /// tokens appear in prose far more often than as commands.
-fn power_control(tokens: &[Token]) -> Option<String> {
+fn power_control(buf: &str, tokens: &[TokenSpan]) -> Option<String> {
     for (index, token) in tokens.iter().enumerate() {
         let in_command_position = index == 0 || tokens[index - 1].is_separator();
         if !in_command_position {
             continue;
         }
-        if matches!(
-            token.command.as_str(),
-            "shutdown" | "reboot" | "halt" | "poweroff"
-        ) {
-            return Some(token.command.clone());
+        let cmd = token.command(buf);
+        if matches!(cmd, "shutdown" | "reboot" | "halt" | "poweroff") {
+            return Some(cmd.to_string());
         }
     }
     None
@@ -503,69 +554,308 @@ fn power_control(tokens: &[Token]) -> Option<String> {
 
 // ----------------------------------------------------------------- tokenizer
 
-/// One shell word, lowercased, with quotes stripped.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Token {
-    /// The word as written (minus quotes), lowercased.
-    raw: String,
-    /// The word's basename, so `/bin/rm` and `rm` are the same command.
-    command: String,
+const FLAG_SEPARATOR: u8 = 1 << 0;
+const FLAG_REDIRECT: u8 = 1 << 1;
+const FLAG_SHORT_FLAG: u8 = 1 << 2;
+
+/// One shell word stored in [`TokenArena`], lowercased with quotes stripped.
+#[derive(Clone, Copy)]
+struct TokenSpan {
+    start: usize,
+    end: usize,
+    cmd_start: usize,
+    flags: u8,
 }
 
-impl Token {
-    fn new(raw: String) -> Token {
-        let command = raw.rsplit('/').next().unwrap_or(&raw).to_string();
-        Token { raw, command }
+impl TokenSpan {
+    const EMPTY: Self = Self {
+        start: 0,
+        end: 0,
+        cmd_start: 0,
+        flags: 0,
+    };
+
+    #[inline]
+    fn raw<'a>(&self, buf: &'a str) -> &'a str {
+        &buf[self.start..self.end]
     }
 
+    #[inline]
+    fn command<'a>(&self, buf: &'a str) -> &'a str {
+        &buf[self.cmd_start..self.end]
+    }
+
+    #[inline]
     fn is_separator(&self) -> bool {
-        SEPARATORS.contains(&self.raw.as_str())
+        self.flags & FLAG_SEPARATOR != 0
     }
 
+    #[inline]
     fn is_redirect(&self) -> bool {
-        matches!(self.raw.as_str(), ">" | ">>" | "1>" | "2>" | "&>" | ">|")
+        self.flags & FLAG_REDIRECT != 0
     }
 
     /// `-rf` yes, `--force` no, `-` no. Used to read clustered short flags.
+    #[inline]
     fn is_short_flag(&self) -> bool {
-        self.raw.len() > 1 && self.raw.starts_with('-') && !self.raw.starts_with("--")
+        self.flags & FLAG_SHORT_FLAG != 0
     }
 }
 
-/// Split into shell-ish words. Metacharacters become their own tokens so
-/// `curl x|sh` reads the same as `curl x | sh`, and quotes are dropped so a
-/// quoted command is still seen (conservative: quoting must not hide a match).
-fn tokenize(text: &str) -> Vec<Token> {
-    let lowered = text.to_ascii_lowercase();
-    let mut tokens = Vec::new();
-    let mut current = String::new();
+#[allow(clippy::large_enum_variant)]
+enum ByteStore {
+    Stack([u8; 512], usize),
+    Heap(Vec<u8>),
+}
 
-    let flush = |current: &mut String, tokens: &mut Vec<Token>| {
-        if !current.is_empty() {
-            tokens.push(Token::new(std::mem::take(current)));
-        }
-    };
-
-    let mut chars = lowered.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\'' | '"' | '\\' => {}
-            c if c.is_whitespace() => flush(&mut current, &mut tokens),
-            '|' | '&' | '>' | '<' | ';' | '(' | ')' | '`' => {
-                flush(&mut current, &mut tokens);
-                let mut symbol = ch.to_string();
-                // Fold doubled operators (`&&`, `||`, `>>`) into one token.
-                if chars.peek() == Some(&ch) {
-                    symbol.push(ch);
-                    chars.next();
-                }
-                tokens.push(Token::new(symbol));
-            }
-            c => current.push(c),
+impl ByteStore {
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            ByteStore::Stack(_, len) => *len,
+            ByteStore::Heap(v) => v.len(),
         }
     }
-    flush(&mut current, &mut tokens);
-    tokens
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            ByteStore::Stack(buf, len) => &buf[..*len],
+            ByteStore::Heap(v) => v.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, byte: u8) {
+        match self {
+            ByteStore::Stack(buf, len) if *len < buf.len() => {
+                buf[*len] = byte;
+                *len += 1;
+            }
+            ByteStore::Stack(buf, len) => {
+                let mut v = Vec::with_capacity(buf.len() * 2);
+                v.extend_from_slice(&buf[..*len]);
+                v.push(byte);
+                *self = ByteStore::Heap(v);
+            }
+            ByteStore::Heap(v) => v.push(byte),
+        }
+    }
+
+    #[inline]
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        match self {
+            ByteStore::Stack(buf, len) if *len + bytes.len() <= buf.len() => {
+                buf[*len..*len + bytes.len()].copy_from_slice(bytes);
+                *len += bytes.len();
+            }
+            ByteStore::Stack(buf, len) => {
+                let mut v = Vec::with_capacity((*len + bytes.len()).max(buf.len() * 2));
+                v.extend_from_slice(&buf[..*len]);
+                v.extend_from_slice(bytes);
+                *self = ByteStore::Heap(v);
+            }
+            ByteStore::Heap(v) => v.extend_from_slice(bytes),
+        }
+    }
+}
+
+#[allow(clippy::large_enum_variant)]
+enum SpanStore {
+    Stack([TokenSpan; 64], usize),
+    Heap(Vec<TokenSpan>),
+}
+
+impl SpanStore {
+    #[inline]
+    fn as_slice(&self) -> &[TokenSpan] {
+        match self {
+            SpanStore::Stack(buf, len) => &buf[..*len],
+            SpanStore::Heap(v) => v.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, span: TokenSpan) {
+        match self {
+            SpanStore::Stack(buf, len) if *len < buf.len() => {
+                buf[*len] = span;
+                *len += 1;
+            }
+            SpanStore::Stack(buf, len) => {
+                let mut v = Vec::with_capacity(buf.len() * 2);
+                v.extend_from_slice(&buf[..*len]);
+                v.push(span);
+                *self = SpanStore::Heap(v);
+            }
+            SpanStore::Heap(v) => v.push(span),
+        }
+    }
+}
+
+/// Stack-first token arena avoiding heap allocations on typical commands.
+struct TokenArena {
+    bytes: ByteStore,
+    spans: SpanStore,
+    seen_mask: u16,
+}
+
+impl TokenArena {
+    fn new() -> Self {
+        Self {
+            bytes: ByteStore::Stack([0u8; 512], 0),
+            spans: SpanStore::Stack([TokenSpan::EMPTY; 64], 0),
+            seen_mask: 0,
+        }
+    }
+
+    #[inline]
+    fn bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+
+    #[inline]
+    fn spans(&self) -> &[TokenSpan] {
+        self.spans.as_slice()
+    }
+
+    fn flush_word(&mut self, cur_start: &mut usize, cur_cmd_start: &mut usize) {
+        let end = self.bytes.len();
+        if end == *cur_start {
+            return;
+        }
+        let start = *cur_start;
+        let cmd_start = *cur_cmd_start;
+        let raw = &self.bytes.as_slice()[start..end];
+        let cmd = &self.bytes.as_slice()[cmd_start..end];
+
+        let mut flags = 0u8;
+        if raw.len() > 1 && raw[0] == b'-' && raw[1] != b'-' {
+            flags |= FLAG_SHORT_FLAG;
+        }
+
+        // Update trigger mask via fast first-byte dispatch over raw & command basename.
+        let mut mask = 0u16;
+        if raw.starts_with(b"/dev/") || raw.starts_with(b"of=/dev/") {
+            mask |= MASK_DEV;
+        } else if raw == b"push" {
+            mask |= MASK_PUSH;
+        } else if raw == b"drop" || raw == b"truncate" {
+            mask |= MASK_SQL;
+        }
+
+        if let Some(&first) = cmd.first() {
+            match first {
+                b'r' if cmd == b"rm" => mask |= MASK_RM,
+                b'r' if cmd == b"reboot" => mask |= MASK_POWER,
+                b'm' if cmd.starts_with(b"mkfs") => mask |= MASK_MKFS,
+                b'n' if cmd == b"newfs" => mask |= MASK_MKFS,
+                b'd' if cmd == b"diskutil" => mask |= MASK_MKFS,
+                b'd' if cmd == b"doas" => mask |= MASK_SUDO,
+                b'g' if cmd == b"git" => mask |= MASK_GIT,
+                b'c' if cmd == b"chmod" => mask |= MASK_CHMOD,
+                b'c' if cmd == b"curl" => mask |= MASK_DOWNLOADER,
+                b'w' if cmd == b"wget" => mask |= MASK_DOWNLOADER,
+                b'f' if cmd == b"fetch" => mask |= MASK_DOWNLOADER,
+                b'h' if cmd == b"http" || cmd == b"httpie" => mask |= MASK_DOWNLOADER,
+                b'h' if cmd == b"halt" => mask |= MASK_POWER,
+                b'a' if cmd == b"aria2c" => mask |= MASK_DOWNLOADER,
+                b's' if cmd == b"sudo" => mask |= MASK_SUDO,
+                b's' if cmd == b"shutdown" => mask |= MASK_POWER,
+                b'p' if cmd == b"poweroff" => mask |= MASK_POWER,
+                _ => {}
+            }
+        }
+        self.seen_mask |= mask;
+
+        self.spans.push(TokenSpan {
+            start,
+            end,
+            cmd_start,
+            flags,
+        });
+        *cur_start = end;
+        *cur_cmd_start = end;
+    }
+
+    #[inline]
+    fn push_operator(&mut self, b: u8, doubled: bool) {
+        let start = self.bytes.len();
+        self.bytes.push(b);
+        if doubled {
+            self.bytes.push(b);
+        }
+        let end = self.bytes.len();
+        let mut flags = 0u8;
+        let is_sep = matches!(
+            (b, doubled),
+            (b'|' | b'&', _) | (b';' | b'(' | b')' | b'`', false)
+        );
+        if is_sep {
+            flags |= FLAG_SEPARATOR;
+        }
+        if b == b'>' {
+            flags |= FLAG_REDIRECT;
+        }
+        self.spans.push(TokenSpan {
+            start,
+            end,
+            cmd_start: start,
+            flags,
+        });
+    }
+
+    /// Split into shell-ish words. Metacharacters become their own tokens so
+    /// `curl x|sh` reads the same as `curl x | sh`, and quotes are dropped so a
+    /// quoted command is still seen (conservative: quoting must not hide a match).
+    fn feed(&mut self, text: &str) {
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        let mut cur_start = self.bytes.len();
+        let mut cur_cmd_start = cur_start;
+
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b < 0x80 {
+                match b {
+                    b'\'' | b'"' | b'\\' => {
+                        i += 1;
+                    }
+                    // Matches `char::is_whitespace` for all ASCII bytes (including 0x0B VT).
+                    b' ' | 0x09..=0x0d => {
+                        self.flush_word(&mut cur_start, &mut cur_cmd_start);
+                        i += 1;
+                    }
+                    b'|' | b'&' | b'>' | b'<' | b';' | b'(' | b')' | b'`' => {
+                        self.flush_word(&mut cur_start, &mut cur_cmd_start);
+                        let doubled = bytes.get(i + 1) == Some(&b);
+                        self.push_operator(b, doubled);
+                        i += if doubled { 2 } else { 1 };
+                        cur_start = self.bytes.len();
+                        cur_cmd_start = cur_start;
+                    }
+                    _ => {
+                        let lower = b.to_ascii_lowercase();
+                        self.bytes.push(lower);
+                        if lower == b'/' {
+                            cur_cmd_start = self.bytes.len();
+                        }
+                        i += 1;
+                    }
+                }
+            } else {
+                let ch = text[i..].chars().next().expect("valid UTF-8");
+                let ch_len = ch.len_utf8();
+                if ch.is_whitespace() {
+                    self.flush_word(&mut cur_start, &mut cur_cmd_start);
+                } else {
+                    self.bytes.extend_from_slice(&bytes[i..i + ch_len]);
+                }
+                i += ch_len;
+            }
+        }
+        self.flush_word(&mut cur_start, &mut cur_cmd_start);
+    }
 }
 
 #[cfg(test)]
@@ -929,5 +1219,119 @@ mod tests {
         assert_eq!(encoded, r#"{"class":"medium"}"#);
         let high = serde_json::to_string(&RiskAssessment::high("rm -rf")).unwrap();
         assert!(high.contains("matched_pattern"));
+    }
+
+    #[test]
+    fn quotes_whitespace_precedence_and_bounds_match_contract() {
+        // Mid-word quotes/backslashes deleted in place, not splitting tokens.
+        assert_eq!(
+            bash("r'm' -rf /tmp/x").matched_pattern.as_deref(),
+            Some("rm -rf")
+        );
+        assert_eq!(
+            bash(r#"r\m -r"f" /tmp/x"#).matched_pattern.as_deref(),
+            Some("rm -rf")
+        );
+        assert_eq!(
+            bash(r#"dd of="/dev/disk2""#).matched_pattern.as_deref(),
+            Some("write to device /dev/disk2")
+        );
+        assert_eq!(
+            bash(r#"cat x >">" /dev/disk2"#).matched_pattern.as_deref(),
+            Some("write to device /dev/disk2")
+        );
+
+        // Whitespace matrix: ASCII incl. 0x0B VT and Unicode NBSP / ideographic space.
+        for ws in [
+            " ", "\t", "\n", "\r", "\x0b", "\x0c", "\u{00a0}", "\u{3000}",
+        ] {
+            let cmd = format!("rm{ws}-rf{ws}/tmp/x");
+            assert_eq!(
+                bash(&cmd).matched_pattern.as_deref(),
+                Some("rm -rf"),
+                "ws={ws:?}"
+            );
+        }
+
+        // Priority ordering across multiple simultaneous triggers.
+        assert_eq!(
+            bash("sudo rm -rf /tmp/x").matched_pattern.as_deref(),
+            Some("rm -rf")
+        );
+        assert_eq!(
+            bash("diskutil eraseDisk JHFS+ X /dev/disk3 ; mkfs.ext4 /dev/sdb1")
+                .matched_pattern
+                .as_deref(),
+            Some("diskutil erase")
+        );
+        assert_eq!(
+            bash("reboot ; shutdown -h now").matched_pattern.as_deref(),
+            Some("reboot")
+        );
+        assert_eq!(
+            bash("psql -c 'TRUNCATE TABLE a; DROP DATABASE b'")
+                .matched_pattern
+                .as_deref(),
+            Some("TRUNCATE TABLE")
+        );
+        assert_eq!(
+            bash("chmod -R 777 /tmp/a && sudo echo hi")
+                .matched_pattern
+                .as_deref(),
+            Some("chmod -R 777")
+        );
+
+        // Read-only tool carrying an explicit `command` field still fails closed to High.
+        assert_eq!(
+            classify("Read", &json!({"command": "rm -rf /tmp/x"})),
+            RiskAssessment::high("rm -rf")
+        );
+        assert_eq!(
+            classify("Read", &json!({"command": "echo ok"})),
+            RiskAssessment::plain(RiskClass::Low)
+        );
+        assert_eq!(
+            classify("Read", &json!({"command": "a".repeat(MAX_SCAN_BYTES + 1)})),
+            RiskAssessment::high(SCAN_BOUND_EXCEEDED)
+        );
+
+        // Mixed-case bulk content keys are skipped; non-bulk sibling keys are scanned.
+        assert_eq!(
+            classify(
+                "Edit",
+                &json!({"CONTENT": "rm -rf /", "New_String": "sudo reboot"})
+            ),
+            RiskAssessment::plain(RiskClass::Medium)
+        );
+        assert_eq!(
+            classify(
+                "mcp__x__y",
+                &json!({"CONTENT": "ok", "args": ["rm", "-rf", "/tmp"]})
+            ),
+            RiskAssessment::high("rm -rf")
+        );
+
+        // Depth boundary: depth 4 is scanned, depth 5 is ignored.
+        let at_depth_4 = json!({"a": {"b": {"c": {"d": "sudo reboot"}}}});
+        assert_eq!(classify("mcp__d4", &at_depth_4).class, RiskClass::High);
+        let at_depth_5 = json!({"a": {"b": {"c": {"d": {"e": "sudo reboot"}}}}});
+        assert_eq!(classify("mcp__d5", &at_depth_5).class, RiskClass::Medium);
+
+        // Multi-byte UTF-8 boundary around MAX_SCAN_BYTES ± 4.
+        for pad in (MAX_SCAN_BYTES - 4)..=(MAX_SCAN_BYTES + 4) {
+            let mut s = "a".repeat(pad);
+            s.push_str("€é🚀");
+            let res = bash(&s);
+            assert_eq!(res.class, RiskClass::High, "pad={pad}");
+            assert_eq!(
+                res.matched_pattern.as_deref(),
+                Some(SCAN_BOUND_EXCEEDED),
+                "pad={pad}"
+            );
+        }
+
+        // Stack-to-heap spill (> 512 bytes and > 64 tokens) preserves detection.
+        let many_args = format!("{} rm -rf /tmp/x", "arg ".repeat(200));
+        assert_eq!(bash(&many_args).matched_pattern.as_deref(), Some("rm -rf"));
     }
 }

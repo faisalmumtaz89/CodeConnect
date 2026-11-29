@@ -36,7 +36,9 @@ use anyhow::{anyhow, Context, Result};
 use protocol::event::{
     Event, EventKind, Lifecycle, Link, PendingEvent, PendingRef, SessionKey, SessionSummary, Source,
 };
-use protocol::hash::{approval_payload_hash, approval_payload_text, sha256_hex};
+#[cfg(test)]
+use protocol::hash::{approval_payload_hash, approval_payload_text};
+use protocol::hash::{approval_payload_text_and_hash, sha256_hex};
 use protocol::pairing::DeviceSummary;
 use protocol::ws::{
     AnswerDecision, AnswerOutcome, AnswerPath, AnswerResult, AnsweredOn, ApprovalCard,
@@ -5090,10 +5092,12 @@ impl Daemon {
         // A question takes answers, never an allow.
         let question = request.tool_name == protocol::host::ASK_USER_QUESTION;
         let allow_for_session = !question && session_rules(suggestions.as_ref()).is_some();
+        let (display_text, payload_hash) =
+            approval_payload_text_and_hash(&request.tool_name, &request.input);
         let card = ApprovalCard {
             request_id: request_id.clone(),
-            payload_hash: approval_payload_hash(&request.tool_name, &request.input),
-            display_text: approval_payload_text(&request.tool_name, &request.input),
+            payload_hash,
+            display_text,
             risk: Some(protocol::risk::classify(&request.tool_name, &request.input)),
             tool_name: request.tool_name,
             tool_input: request.input,
@@ -5105,8 +5109,11 @@ impl Daemon {
             question_hold: Some(QuestionHold::Held),
             allow_for_session,
         };
-        let payload = serde_json::json!({ "card": card });
-        if payload.to_string().len() > self.config.max_payload_bytes {
+        let encoded = serde_json::to_string(&card)?;
+        // `{"card":<encoded>}` has the exact same compact UTF-8 byte length as
+        // `serde_json::json!({ "card": card }).to_string()`, avoiding a second
+        // full card serialization on every approval.
+        if encoded.len() + r#"{"card":}"#.len() > self.config.max_payload_bytes {
             crate::log_info!(
                 "{uid}: {request_id} is refused: its card would be past the {}-byte payload \
                  limit, which no app could show",
@@ -5130,6 +5137,7 @@ impl Daemon {
             self.send_to_host(uid, refusal).await;
             return Ok(true);
         }
+        let payload = serde_json::json!({ "card": card });
         let created_ms = protocol::time::now_unix_ms();
         let label = self.effective_project_label(uid).await;
         let id: ApprovalId = (uid.to_string(), request_id.clone());
@@ -5161,7 +5169,6 @@ impl Daemon {
             Source::Daemon,
         )
         .with_source_event_id(format!("perm:{request_id}"));
-        let encoded = serde_json::to_string(&card)?;
         let filed = match self
             .commit_host_card(
                 uid,

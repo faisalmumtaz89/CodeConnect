@@ -180,7 +180,7 @@ pub enum Decision {
 }
 
 /// A line the host sends ccd. Each carries its sequence number.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FromHost {
     /// A message the SDK yielded, untouched but for a `system/commands_changed`'s
@@ -244,6 +244,500 @@ pub enum FromHost {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         signal: Option<String>,
     },
+}
+
+/// Single-pass streaming deserializer for [`FromHost`].
+///
+/// Serde's derived `#[serde(tag = "type")]` buffers the entire JSON object —
+/// including nested `message: Value` subtrees — into an intermediate `Content`
+/// tree before replaying it into the target variant. Because every field name
+/// across all seven variants has a single unambiguous Rust type, deserializing
+/// directly from `MapAccess` accepts keys in any order with zero `Content`
+/// buffering and smaller generated code.
+impl<'de> Deserialize<'de> for FromHost {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::{Error as DeError, IgnoredAny, MapAccess, Visitor as DeVisitor};
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Tag {
+            Sdk,
+            Acp,
+            Permission,
+            Withdrawn,
+            Outcome,
+            State,
+            Exited,
+        }
+
+        const VARIANTS: &[&str] = &[
+            "sdk",
+            "acp",
+            "permission",
+            "withdrawn",
+            "outcome",
+            "state",
+            "exited",
+        ];
+
+        impl<'de> Deserialize<'de> for Tag {
+            fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+                struct TagVisitor;
+                impl<'de> DeVisitor<'de> for TagVisitor {
+                    type Value = Tag;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a FromHost type tag")
+                    }
+                    fn visit_str<E: DeError>(self, v: &str) -> Result<Tag, E> {
+                        match v {
+                            "sdk" => Ok(Tag::Sdk),
+                            "acp" => Ok(Tag::Acp),
+                            "permission" => Ok(Tag::Permission),
+                            "withdrawn" => Ok(Tag::Withdrawn),
+                            "outcome" => Ok(Tag::Outcome),
+                            "state" => Ok(Tag::State),
+                            "exited" => Ok(Tag::Exited),
+                            other => Err(E::unknown_variant(other, VARIANTS)),
+                        }
+                    }
+                }
+                d.deserialize_str(TagVisitor)
+            }
+        }
+
+        enum Field {
+            Type,
+            Seq,
+            Message,
+            Turn,
+            Request,
+            ToolUseId,
+            Uuid,
+            Status,
+            Detail,
+            Initialize,
+            Cancelled,
+            TerminalReason,
+            SessionId,
+            Model,
+            Effort,
+            PermissionMode,
+            Pending,
+            Code,
+            Signal,
+            Ignore,
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+                struct FieldVisitor;
+                impl<'de> DeVisitor<'de> for FieldVisitor {
+                    type Value = Field;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a FromHost field name")
+                    }
+                    fn visit_str<E: DeError>(self, v: &str) -> Result<Field, E> {
+                        Ok(match v {
+                            "type" => Field::Type,
+                            "seq" => Field::Seq,
+                            "message" => Field::Message,
+                            "turn" => Field::Turn,
+                            "request" => Field::Request,
+                            "tool_use_id" => Field::ToolUseId,
+                            "uuid" => Field::Uuid,
+                            "status" => Field::Status,
+                            "detail" => Field::Detail,
+                            "initialize" => Field::Initialize,
+                            "cancelled" => Field::Cancelled,
+                            "terminal_reason" => Field::TerminalReason,
+                            "session_id" => Field::SessionId,
+                            "model" => Field::Model,
+                            "effort" => Field::Effort,
+                            "permission_mode" => Field::PermissionMode,
+                            "pending" => Field::Pending,
+                            "code" => Field::Code,
+                            "signal" => Field::Signal,
+                            _ => Field::Ignore,
+                        })
+                    }
+                }
+                d.deserialize_identifier(FieldVisitor)
+            }
+        }
+
+        #[derive(Default)]
+        struct Slots {
+            message: Option<Value>,
+            turn: Option<Option<String>>,
+            request: Option<PermissionRequest>,
+            tool_use_id: Option<String>,
+            uuid: Option<String>,
+            status: Option<OutcomeStatus>,
+            detail: Option<Option<String>>,
+            initialize: Option<Option<InitializeAnswer>>,
+            cancelled: Option<Option<Vec<String>>>,
+            terminal_reason: Option<Option<String>>,
+            session_id: Option<Option<String>>,
+            model: Option<Option<String>>,
+            effort: Option<Option<String>>,
+            permission_mode: Option<Option<String>>,
+            pending: Option<Vec<PermissionRequest>>,
+            code: Option<Option<i32>>,
+            signal: Option<Option<String>>,
+        }
+
+        enum DeferredErr {
+            Duplicate(&'static str),
+            Json(serde_json::Error),
+        }
+
+        #[cold]
+        #[inline(never)]
+        fn apply_deferred(
+            tag: Tag,
+            deferred: Vec<(Field, Value)>,
+            slots: &mut Slots,
+        ) -> Result<(), DeferredErr> {
+            for (field, val) in deferred {
+                match (tag, field) {
+                    (Tag::Sdk | Tag::Acp, Field::Message) => {
+                        if slots.message.is_some() {
+                            return Err(DeferredErr::Duplicate("message"));
+                        }
+                        slots.message = Some(val);
+                    }
+                    (Tag::Acp, Field::Turn) => {
+                        if slots.turn.is_some() {
+                            return Err(DeferredErr::Duplicate("turn"));
+                        }
+                        slots.turn = Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::Permission, Field::Request) => {
+                        if slots.request.is_some() {
+                            return Err(DeferredErr::Duplicate("request"));
+                        }
+                        slots.request =
+                            Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::Withdrawn, Field::ToolUseId) => {
+                        if slots.tool_use_id.is_some() {
+                            return Err(DeferredErr::Duplicate("tool_use_id"));
+                        }
+                        slots.tool_use_id =
+                            Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::Outcome, Field::Uuid) => {
+                        if slots.uuid.is_some() {
+                            return Err(DeferredErr::Duplicate("uuid"));
+                        }
+                        slots.uuid = Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::Outcome, Field::Status) => {
+                        if slots.status.is_some() {
+                            return Err(DeferredErr::Duplicate("status"));
+                        }
+                        slots.status =
+                            Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::Outcome, Field::Detail) => {
+                        if slots.detail.is_some() {
+                            return Err(DeferredErr::Duplicate("detail"));
+                        }
+                        slots.detail =
+                            Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::Outcome, Field::Initialize) => {
+                        if slots.initialize.is_some() {
+                            return Err(DeferredErr::Duplicate("initialize"));
+                        }
+                        slots.initialize =
+                            Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::Outcome, Field::Cancelled) => {
+                        if slots.cancelled.is_some() {
+                            return Err(DeferredErr::Duplicate("cancelled"));
+                        }
+                        slots.cancelled =
+                            Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::Outcome, Field::TerminalReason) => {
+                        if slots.terminal_reason.is_some() {
+                            return Err(DeferredErr::Duplicate("terminal_reason"));
+                        }
+                        slots.terminal_reason =
+                            Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::State, Field::SessionId) => {
+                        if slots.session_id.is_some() {
+                            return Err(DeferredErr::Duplicate("session_id"));
+                        }
+                        slots.session_id =
+                            Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::State, Field::Model) => {
+                        if slots.model.is_some() {
+                            return Err(DeferredErr::Duplicate("model"));
+                        }
+                        slots.model = Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::State, Field::Effort) => {
+                        if slots.effort.is_some() {
+                            return Err(DeferredErr::Duplicate("effort"));
+                        }
+                        slots.effort =
+                            Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::State, Field::PermissionMode) => {
+                        if slots.permission_mode.is_some() {
+                            return Err(DeferredErr::Duplicate("permission_mode"));
+                        }
+                        slots.permission_mode =
+                            Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::State, Field::Pending) => {
+                        if slots.pending.is_some() {
+                            return Err(DeferredErr::Duplicate("pending"));
+                        }
+                        slots.pending =
+                            Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::Exited, Field::Code) => {
+                        if slots.code.is_some() {
+                            return Err(DeferredErr::Duplicate("code"));
+                        }
+                        slots.code = Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    (Tag::Exited, Field::Signal) => {
+                        if slots.signal.is_some() {
+                            return Err(DeferredErr::Duplicate("signal"));
+                        }
+                        slots.signal =
+                            Some(serde_json::from_value(val).map_err(DeferredErr::Json)?);
+                    }
+                    // Foreign fields belonging to other variants are ignored.
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+
+        struct FromHostVisitor;
+
+        impl<'de> DeVisitor<'de> for FromHostVisitor {
+            type Value = FromHost;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a FromHost JSON object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut tag: Option<Tag> = None;
+                let mut seq: Option<u64> = None;
+                let mut slots = Slots::default();
+                // Only populated when a variant-specific field arrives before `"type"`
+                // (e.g., `serde_json::from_value` whose `BTreeMap` sorts keys alphabetically).
+                // On wire JSON where `"type"` is emitted first, this stays empty (zero alloc).
+                let mut deferred: Vec<(Field, Value)> = Vec::new();
+
+                while let Some(field) = map.next_key::<Field>()? {
+                    match field {
+                        Field::Type => {
+                            if tag.is_some() {
+                                return Err(DeError::duplicate_field("type"));
+                            }
+                            tag = Some(map.next_value()?);
+                        }
+                        Field::Seq => {
+                            if seq.is_some() {
+                                return Err(DeError::duplicate_field("seq"));
+                            }
+                            seq = Some(map.next_value()?);
+                        }
+                        Field::Ignore => {
+                            let _: IgnoredAny = map.next_value()?;
+                        }
+                        other if tag.is_none() => {
+                            deferred.push((other, map.next_value()?));
+                        }
+                        Field::Message if matches!(tag, Some(Tag::Sdk | Tag::Acp)) => {
+                            if slots.message.is_some() {
+                                return Err(DeError::duplicate_field("message"));
+                            }
+                            slots.message = Some(map.next_value()?);
+                        }
+                        Field::Turn if matches!(tag, Some(Tag::Acp)) => {
+                            if slots.turn.is_some() {
+                                return Err(DeError::duplicate_field("turn"));
+                            }
+                            slots.turn = Some(map.next_value()?);
+                        }
+                        Field::Request if matches!(tag, Some(Tag::Permission)) => {
+                            if slots.request.is_some() {
+                                return Err(DeError::duplicate_field("request"));
+                            }
+                            slots.request = Some(map.next_value()?);
+                        }
+                        Field::ToolUseId if matches!(tag, Some(Tag::Withdrawn)) => {
+                            if slots.tool_use_id.is_some() {
+                                return Err(DeError::duplicate_field("tool_use_id"));
+                            }
+                            slots.tool_use_id = Some(map.next_value()?);
+                        }
+                        Field::Uuid if matches!(tag, Some(Tag::Outcome)) => {
+                            if slots.uuid.is_some() {
+                                return Err(DeError::duplicate_field("uuid"));
+                            }
+                            slots.uuid = Some(map.next_value()?);
+                        }
+                        Field::Status if matches!(tag, Some(Tag::Outcome)) => {
+                            if slots.status.is_some() {
+                                return Err(DeError::duplicate_field("status"));
+                            }
+                            slots.status = Some(map.next_value()?);
+                        }
+                        Field::Detail if matches!(tag, Some(Tag::Outcome)) => {
+                            if slots.detail.is_some() {
+                                return Err(DeError::duplicate_field("detail"));
+                            }
+                            slots.detail = Some(map.next_value()?);
+                        }
+                        Field::Initialize if matches!(tag, Some(Tag::Outcome)) => {
+                            if slots.initialize.is_some() {
+                                return Err(DeError::duplicate_field("initialize"));
+                            }
+                            slots.initialize = Some(map.next_value()?);
+                        }
+                        Field::Cancelled if matches!(tag, Some(Tag::Outcome)) => {
+                            if slots.cancelled.is_some() {
+                                return Err(DeError::duplicate_field("cancelled"));
+                            }
+                            slots.cancelled = Some(map.next_value()?);
+                        }
+                        Field::TerminalReason if matches!(tag, Some(Tag::Outcome)) => {
+                            if slots.terminal_reason.is_some() {
+                                return Err(DeError::duplicate_field("terminal_reason"));
+                            }
+                            slots.terminal_reason = Some(map.next_value()?);
+                        }
+                        Field::SessionId if matches!(tag, Some(Tag::State)) => {
+                            if slots.session_id.is_some() {
+                                return Err(DeError::duplicate_field("session_id"));
+                            }
+                            slots.session_id = Some(map.next_value()?);
+                        }
+                        Field::Model if matches!(tag, Some(Tag::State)) => {
+                            if slots.model.is_some() {
+                                return Err(DeError::duplicate_field("model"));
+                            }
+                            slots.model = Some(map.next_value()?);
+                        }
+                        Field::Effort if matches!(tag, Some(Tag::State)) => {
+                            if slots.effort.is_some() {
+                                return Err(DeError::duplicate_field("effort"));
+                            }
+                            slots.effort = Some(map.next_value()?);
+                        }
+                        Field::PermissionMode if matches!(tag, Some(Tag::State)) => {
+                            if slots.permission_mode.is_some() {
+                                return Err(DeError::duplicate_field("permission_mode"));
+                            }
+                            slots.permission_mode = Some(map.next_value()?);
+                        }
+                        Field::Pending if matches!(tag, Some(Tag::State)) => {
+                            if slots.pending.is_some() {
+                                return Err(DeError::duplicate_field("pending"));
+                            }
+                            slots.pending = Some(map.next_value()?);
+                        }
+                        Field::Code if matches!(tag, Some(Tag::Exited)) => {
+                            if slots.code.is_some() {
+                                return Err(DeError::duplicate_field("code"));
+                            }
+                            slots.code = Some(map.next_value()?);
+                        }
+                        Field::Signal if matches!(tag, Some(Tag::Exited)) => {
+                            if slots.signal.is_some() {
+                                return Err(DeError::duplicate_field("signal"));
+                            }
+                            slots.signal = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _: IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+
+                let tag = tag.ok_or_else(|| DeError::missing_field("type"))?;
+                if !deferred.is_empty() {
+                    apply_deferred(tag, deferred, &mut slots).map_err(|err| match err {
+                        DeferredErr::Duplicate(field) => DeError::duplicate_field(field),
+                        DeferredErr::Json(err) => DeError::custom(err),
+                    })?;
+                }
+                let seq = seq.ok_or_else(|| DeError::missing_field("seq"))?;
+                Ok(match tag {
+                    Tag::Sdk => FromHost::Sdk {
+                        seq,
+                        message: slots
+                            .message
+                            .ok_or_else(|| DeError::missing_field("message"))?,
+                    },
+                    Tag::Acp => FromHost::Acp {
+                        seq,
+                        turn: slots.turn.flatten(),
+                        message: slots
+                            .message
+                            .ok_or_else(|| DeError::missing_field("message"))?,
+                    },
+                    Tag::Permission => FromHost::Permission {
+                        seq,
+                        request: slots
+                            .request
+                            .ok_or_else(|| DeError::missing_field("request"))?,
+                    },
+                    Tag::Withdrawn => FromHost::Withdrawn {
+                        seq,
+                        tool_use_id: slots
+                            .tool_use_id
+                            .ok_or_else(|| DeError::missing_field("tool_use_id"))?,
+                    },
+                    Tag::Outcome => FromHost::Outcome {
+                        seq,
+                        uuid: slots.uuid.ok_or_else(|| DeError::missing_field("uuid"))?,
+                        status: slots
+                            .status
+                            .ok_or_else(|| DeError::missing_field("status"))?,
+                        detail: slots.detail.flatten(),
+                        initialize: slots.initialize.flatten(),
+                        cancelled: slots.cancelled.flatten(),
+                        terminal_reason: slots.terminal_reason.flatten(),
+                    },
+                    Tag::State => FromHost::State {
+                        seq,
+                        session_id: slots.session_id.flatten(),
+                        model: slots.model.flatten(),
+                        effort: slots.effort.flatten(),
+                        permission_mode: slots.permission_mode.flatten(),
+                        pending: slots
+                            .pending
+                            .ok_or_else(|| DeError::missing_field("pending"))?,
+                    },
+                    Tag::Exited => FromHost::Exited {
+                        seq,
+                        code: slots.code.flatten(),
+                        signal: slots.signal.flatten(),
+                    },
+                })
+            }
+        }
+
+        deserializer.deserialize_map(FromHostVisitor)
+    }
 }
 
 /// A `canUseTool` call. `input` is the one the card's hash covers. `options` is the
@@ -694,5 +1188,137 @@ mod tests {
             text,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn from_host_streaming_deserialize_handles_key_order_unknowns_nulls_and_errors() {
+        // Every golden FromHost message decodes identically whether `"type"` is first or last,
+        // and with extra unknown fields placed before and after `"type"`.
+        for line in golden() {
+            if line["dir"] != "from_host" {
+                continue;
+            }
+            let obj = line["message"].as_object().unwrap();
+            let expected: FromHost = serde_json::from_value(line["message"].clone()).unwrap();
+
+            // Put `"type"` last with unknown fields before and after.
+            let mut entries: Vec<String> = vec![r#""future_before":{"nested":[1,2,3]}"#.into()];
+            for (k, v) in obj {
+                if k != "type" {
+                    entries.push(format!(
+                        "{}:{}",
+                        serde_json::to_string(k).unwrap(),
+                        serde_json::to_string(v).unwrap()
+                    ));
+                }
+            }
+            entries.push(format!(
+                r#""type":{}"#,
+                serde_json::to_string(&obj["type"]).unwrap()
+            ));
+            entries.push(r#""future_after":true"#.into());
+            let reordered = format!("{{{}}}", entries.join(","));
+            let decoded: FromHost = serde_json::from_str(&reordered)
+                .unwrap_or_else(|e| panic!("failed on {reordered}: {e}"));
+            assert_eq!(decoded, expected);
+        }
+
+        // Escaped key/tag strings decode cleanly.
+        let escaped = r#"{"\u0074ype":"\u0073dk","seq":42,"message":{"ok":true}}"#;
+        assert_eq!(
+            serde_json::from_str::<FromHost>(escaped).unwrap(),
+            FromHost::Sdk {
+                seq: 42,
+                message: json!({"ok": true}),
+            }
+        );
+
+        // Explicit null optional fields decode to None.
+        let explicit_nulls = r#"{"type":"state","seq":1,"session_id":null,"model":null,"effort":null,"permission_mode":null,"pending":[]}"#;
+        assert_eq!(
+            serde_json::from_str::<FromHost>(explicit_nulls).unwrap(),
+            FromHost::State {
+                seq: 1,
+                session_id: None,
+                model: None,
+                effort: None,
+                permission_mode: None,
+                pending: Vec::new(),
+            }
+        );
+
+        // Foreign variant field after OR before `"type"` (including incompatible type,
+        // duplicated foreign field, and `serde_json::from_value` alphabetical BTreeMap order)
+        // is ignored rather than failing type/duplicate checks.
+        for valid in [
+            r#"{"type":"sdk","seq":1,"code":"not-an-int","message":{}}"#,
+            r#"{"code":"ECONNRESET","type":"sdk","seq":1,"message":{}}"#,
+            r#"{"code":1,"code":2,"type":"sdk","seq":1,"message":{}}"#,
+        ] {
+            assert_eq!(
+                serde_json::from_str::<FromHost>(valid).unwrap(),
+                FromHost::Sdk {
+                    seq: 1,
+                    message: json!({}),
+                },
+                "expected Ok for {valid}"
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<FromHost>(
+                r#"{"status":"idle","type":"state","seq":1,"pending":[]}"#
+            )
+            .unwrap(),
+            FromHost::State {
+                seq: 1,
+                session_id: None,
+                model: None,
+                effort: None,
+                permission_mode: None,
+                pending: Vec::new(),
+            }
+        );
+        assert_eq!(
+            serde_json::from_value::<FromHost>(
+                json!({"type": "sdk", "seq": 1, "message": {}, "code": "not-an-int"})
+            )
+            .unwrap(),
+            FromHost::Sdk {
+                seq: 1,
+                message: json!({}),
+            }
+        );
+        assert_eq!(
+            serde_json::from_value::<FromHost>(
+                json!({"type": "exited", "seq": 1, "request": "user_stop"})
+            )
+            .unwrap(),
+            FromHost::Exited {
+                seq: 1,
+                code: None,
+                signal: None,
+            }
+        );
+
+        // Error cases: missing type, missing seq, missing required field, duplicate field
+        // (both before, after, and straddling `"type"`), unknown variant, non-object.
+        for bad in [
+            r#"{"seq":1,"message":{}}"#,
+            r#"{"type":"sdk","message":{}}"#,
+            r#"{"type":"sdk","seq":1}"#,
+            r#"{"type":"state","seq":1}"#,
+            r#"{"type":"sdk","type":"sdk","seq":1,"message":{}}"#,
+            r#"{"type":"sdk","seq":1,"seq":2,"message":{}}"#,
+            r#"{"type":"sdk","seq":1,"message":{},"message":{}}"#,
+            r#"{"message":{},"type":"sdk","seq":1,"message":{}}"#,
+            r#"{"message":{},"message":{},"type":"sdk","seq":1}"#,
+            r#"{"type":"unknown_variant","seq":1}"#,
+            r#"[]"#,
+        ] {
+            assert!(
+                serde_json::from_str::<FromHost>(bad).is_err(),
+                "expected error for {bad}"
+            );
+        }
     }
 }

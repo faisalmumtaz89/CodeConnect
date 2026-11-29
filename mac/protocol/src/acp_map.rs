@@ -18,9 +18,9 @@
 //! its line's turn, the uuid of the command whose prompt was running, which is what an app
 //! names to stop it.
 
-use serde_json::{json, Value};
+use serde_json::{Map, Value};
 
-use crate::event::{EventKind, PendingEvent, SessionKey, Source};
+use crate::event::{push_u64_dec, EventKind, PendingEvent, SessionKey, Source};
 use crate::facts::ACP_SETTINGS;
 
 /// What one forwarded message is.
@@ -32,6 +32,31 @@ pub enum Read {
     Events(Vec<PendingEvent>),
 }
 
+/// Borrowed fast-path check for a text/thought streaming chunk (`agent_message_chunk`
+/// or `agent_thought_chunk` with `content.type == "text"`), avoiding a per-chunk
+/// `String` allocation when callers append directly into a coalescing buffer.
+pub fn read_chunk(message: &Value) -> Option<(bool, &str)> {
+    let obj = message.as_object()?;
+    if obj.get("method").and_then(Value::as_str) != Some("session/update") {
+        return None;
+    }
+    let update = obj
+        .get("params")
+        .and_then(Value::as_object)?
+        .get("update")
+        .and_then(Value::as_object)?;
+    let thought = match update.get("sessionUpdate").and_then(Value::as_str)? {
+        "agent_message_chunk" => false,
+        "agent_thought_chunk" => true,
+        _ => return None,
+    };
+    let content = update.get("content").and_then(Value::as_object)?;
+    if content.get("type").and_then(Value::as_str) != Some("text") {
+        return None;
+    }
+    Some((thought, content.get("text").and_then(Value::as_str)?))
+}
+
 /// What `message`, the line `seq` of the host started as `run`, of the turn `turn`, is.
 pub fn read(
     session: &SessionKey,
@@ -40,125 +65,342 @@ pub fn read(
     turn: Option<&str>,
     message: &Value,
 ) -> Read {
+    match message {
+        Value::Object(obj) => read_impl(session, run, seq, turn, ObjRef::Borrowed(obj)),
+        _ => Read::Events(Vec::new()),
+    }
+}
+
+/// Owned twin of [`read`] that moves `rawInput` and chunk text instead of cloning.
+pub fn read_owned(
+    session: &SessionKey,
+    run: &str,
+    seq: u64,
+    turn: Option<&str>,
+    mut message: Value,
+) -> Read {
+    match &mut message {
+        Value::Object(obj) => read_impl(session, run, seq, turn, ObjRef::Owned(obj)),
+        _ => Read::Events(Vec::new()),
+    }
+}
+
+enum ObjRef<'a> {
+    Borrowed(&'a Map<String, Value>),
+    Owned(&'a mut Map<String, Value>),
+}
+
+impl<'a> ObjRef<'a> {
+    #[inline]
+    fn as_map(&self) -> &Map<String, Value> {
+        match self {
+            ObjRef::Borrowed(m) => m,
+            ObjRef::Owned(m) => m,
+        }
+    }
+
+    fn take_or_clone(&mut self, key: &str) -> Option<Value> {
+        match self {
+            ObjRef::Borrowed(m) => m.get(key).cloned(),
+            ObjRef::Owned(m) => m.remove(key),
+        }
+    }
+}
+
+fn acp_id_str(run: &str, segment: &str, tail: &str) -> String {
+    let mut out = String::with_capacity(run.len() + segment.len() + tail.len() + 2);
+    out.push_str(run);
+    out.push('/');
+    out.push_str(segment);
+    out.push('/');
+    out.push_str(tail);
+    out
+}
+
+fn acp_id_seq(run: &str, segment: &str, seq: u64) -> String {
+    let mut out = String::with_capacity(run.len() + segment.len() + 12);
+    out.push_str(run);
+    out.push('/');
+    out.push_str(segment);
+    out.push('/');
+    push_u64_dec(&mut out, seq);
+    out
+}
+
+fn read_impl(
+    session: &SessionKey,
+    run: &str,
+    seq: u64,
+    turn: Option<&str>,
+    mut msg: ObjRef<'_>,
+) -> Read {
     let event = |kind: EventKind, id: String, payload: Value| {
         PendingEvent::new(session, kind, payload, Source::Acp)
             .with_source_event_id(id)
             .with_turn_id(turn.map(str::to_string))
     };
-    if message.get("method").and_then(Value::as_str) == Some("session/update") {
-        let update = &message["params"]["update"];
-        let text = |key: &str| update.get(key).and_then(Value::as_str);
-        let call = text("toolCallId").unwrap_or_default();
-        return match text("sessionUpdate") {
-            Some(kind @ ("agent_message_chunk" | "agent_thought_chunk")) => {
-                match update["content"]["text"].as_str() {
-                    Some(words) if update["content"]["type"] == "text" => Read::Chunk {
-                        thought: kind == "agent_thought_chunk",
-                        text: words.to_string(),
-                    },
-                    _ => Read::Events(Vec::new()),
+
+    if msg.as_map().get("method").and_then(Value::as_str) == Some("session/update") {
+        let mut update = match &mut msg {
+            ObjRef::Borrowed(m) => match m
+                .get("params")
+                .and_then(Value::as_object)
+                .and_then(|p| p.get("update"))
+                .and_then(Value::as_object)
+            {
+                Some(u) => ObjRef::Borrowed(u),
+                None => return Read::Events(Vec::new()),
+            },
+            ObjRef::Owned(m) => match m
+                .get_mut("params")
+                .and_then(Value::as_object_mut)
+                .and_then(|p| p.get_mut("update"))
+                .and_then(Value::as_object_mut)
+            {
+                Some(u) => ObjRef::Owned(u),
+                None => return Read::Events(Vec::new()),
+            },
+        };
+
+        let Some(kind) = update.as_map().get("sessionUpdate").and_then(Value::as_str) else {
+            return Read::Events(Vec::new());
+        };
+
+        return match kind {
+            "agent_message_chunk" | "agent_thought_chunk" => {
+                let thought = kind == "agent_thought_chunk";
+                match &mut update {
+                    ObjRef::Borrowed(u) => {
+                        let Some(content) = u.get("content").and_then(Value::as_object) else {
+                            return Read::Events(Vec::new());
+                        };
+                        if content.get("type").and_then(Value::as_str) == Some("text") {
+                            if let Some(words) = content.get("text").and_then(Value::as_str) {
+                                return Read::Chunk {
+                                    thought,
+                                    text: words.to_string(),
+                                };
+                            }
+                        }
+                        Read::Events(Vec::new())
+                    }
+                    ObjRef::Owned(u) => {
+                        let Some(content) = u.get_mut("content").and_then(Value::as_object_mut)
+                        else {
+                            return Read::Events(Vec::new());
+                        };
+                        if content.get("type").and_then(Value::as_str) == Some("text")
+                            && matches!(content.get("text"), Some(Value::String(_)))
+                        {
+                            if let Some(Value::String(text)) = content.remove("text") {
+                                return Read::Chunk { thought, text };
+                            }
+                        }
+                        Read::Events(Vec::new())
+                    }
                 }
             }
-            Some("tool_call") => {
-                let mut events = vec![event(
-                    EventKind::ToolCall,
-                    format!("{run}/tool_call/{call}"),
-                    json!({
-                        "tool_use_id": call,
-                        "tool_name": tool_name(update).unwrap_or("tool"),
-                        "tool_input": update.get("rawInput").cloned().unwrap_or_else(|| json!({})),
-                    }),
-                )];
-                events.extend(result(update, call).map(|payload| {
-                    event(
-                        EventKind::ToolResult,
-                        format!("{run}/tool_result/{call}"),
-                        payload,
+            "tool_call" => {
+                let call = update
+                    .as_map()
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let kind_str = update.as_map().get("kind").and_then(Value::as_str);
+                let resolved_name = tool_name_from(update.as_map(), kind_str).map(str::to_string);
+                let finished = matches!(
+                    update.as_map().get("status").and_then(Value::as_str),
+                    Some("completed" | "failed")
+                );
+                // When finished, BOTH ToolCall and ToolResult carry `rawInput`.
+                let result_payload = if finished {
+                    result_with(
+                        update.as_map(),
+                        &call,
+                        kind_str,
+                        resolved_name.as_deref(),
+                        update.as_map().get("rawInput").cloned(),
                     )
-                }));
-                Read::Events(events)
+                } else {
+                    None
+                };
+                let tool_input = update
+                    .take_or_clone("rawInput")
+                    .unwrap_or_else(|| Value::Object(Map::new()));
+                let mut call_payload = Map::new();
+                call_payload.insert("tool_use_id".to_string(), Value::String(call.clone()));
+                call_payload.insert(
+                    "tool_name".to_string(),
+                    Value::String(resolved_name.unwrap_or_else(|| "tool".to_string())),
+                );
+                call_payload.insert("tool_input".to_string(), tool_input);
+
+                if let Some(res_payload) = result_payload {
+                    let ts = crate::time::now_rfc3339();
+                    let turn_owned = turn.map(str::to_string);
+                    let ev_call = PendingEvent::new_with_ts(
+                        session,
+                        ts.clone(),
+                        EventKind::ToolCall,
+                        Value::Object(call_payload),
+                        Source::Acp,
+                    )
+                    .with_source_event_id(acp_id_str(run, "tool_call", &call))
+                    .with_turn_id(turn_owned.clone());
+                    let ev_res = PendingEvent::new_with_ts(
+                        session,
+                        ts,
+                        EventKind::ToolResult,
+                        res_payload,
+                        Source::Acp,
+                    )
+                    .with_source_event_id(acp_id_str(run, "tool_result", &call))
+                    .with_turn_id(turn_owned);
+                    Read::Events(vec![ev_call, ev_res])
+                } else {
+                    Read::Events(vec![event(
+                        EventKind::ToolCall,
+                        acp_id_str(run, "tool_call", &call),
+                        Value::Object(call_payload),
+                    )])
+                }
             }
-            Some("config_option_update") => Read::Events(
-                settings(&update["configOptions"])
+            "config_option_update" => Read::Events(
+                update
+                    .as_map()
+                    .get("configOptions")
+                    .and_then(settings)
                     .map(|payload| {
-                        event(
+                        vec![event(
                             EventKind::Other(ACP_SETTINGS.into()),
-                            format!("{run}/settings/{seq}"),
+                            acp_id_seq(run, "settings", seq),
                             payload,
-                        )
+                        )]
                     })
-                    .into_iter()
-                    .collect(),
+                    .unwrap_or_default(),
             ),
-            Some("current_mode_update") => Read::Events(
-                text("currentModeId")
+            "current_mode_update" => Read::Events(
+                update
+                    .as_map()
+                    .get("currentModeId")
+                    .and_then(Value::as_str)
                     .map(|mode| {
-                        event(
+                        let mut payload = Map::new();
+                        payload.insert("mode".to_string(), Value::String(mode.to_string()));
+                        vec![event(
                             EventKind::Other(ACP_SETTINGS.into()),
-                            format!("{run}/settings/{seq}"),
-                            json!({ "mode": mode }),
-                        )
+                            acp_id_seq(run, "settings", seq),
+                            Value::Object(payload),
+                        )]
                     })
-                    .into_iter()
-                    .collect(),
+                    .unwrap_or_default(),
             ),
-            Some("tool_call_update") => Read::Events(
-                result(update, call)
-                    .map(|payload| {
-                        event(
-                            EventKind::ToolResult,
-                            format!("{run}/tool_result/{call}"),
-                            payload,
-                        )
-                    })
-                    .into_iter()
-                    .collect(),
-            ),
+            "tool_call_update" => {
+                let status = update.as_map().get("status").and_then(Value::as_str);
+                if !matches!(status, Some("completed" | "failed")) {
+                    return Read::Events(Vec::new());
+                }
+                let call = update
+                    .as_map()
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let raw_input = update.take_or_clone("rawInput");
+                let u_map = update.as_map();
+                let kind_str = u_map.get("kind").and_then(Value::as_str);
+                let resolved_name = tool_name_from(u_map, kind_str);
+                Read::Events(
+                    result_with(u_map, &call, kind_str, resolved_name, raw_input)
+                        .map(|payload| {
+                            vec![event(
+                                EventKind::ToolResult,
+                                acp_id_str(run, "tool_result", &call),
+                                payload,
+                            )]
+                        })
+                        .unwrap_or_default(),
+                )
+            }
             _ => Read::Events(Vec::new()),
         };
     }
-    let turn_end = |reason: &str| {
-        event(
-            EventKind::TurnComplete,
-            format!("{run}/turn/{seq}"),
-            json!({ "stop_reason": reason }),
-        )
-    };
+
     // The reply to the session's opening (`session/new`, `session/resume`), which the host forwards: its settings.
-    if let Some(payload) = settings(&message["result"]["configOptions"]) {
-        return Read::Events(vec![event(
-            EventKind::Other(ACP_SETTINGS.into()),
-            format!("{run}/settings/{seq}"),
-            payload,
-        )]);
+    if let Some(res_obj) = msg.as_map().get("result").and_then(Value::as_object) {
+        if let Some(payload) = res_obj.get("configOptions").and_then(settings) {
+            return Read::Events(vec![event(
+                EventKind::Other(ACP_SETTINGS.into()),
+                acp_id_seq(run, "settings", seq),
+                payload,
+            )]);
+        }
+        if let Some(reason) = res_obj.get("stopReason").and_then(Value::as_str) {
+            let mut payload = Map::new();
+            payload.insert("stop_reason".to_string(), Value::String(reason.to_string()));
+            return Read::Events(vec![event(
+                EventKind::TurnComplete,
+                acp_id_seq(run, "turn", seq),
+                Value::Object(payload),
+            )]);
+        }
     }
-    if let Some(reason) = message["result"]["stopReason"].as_str() {
-        return Read::Events(vec![turn_end(reason)]);
-    }
-    if let Some(error) = message.get("error") {
-        let words = error["message"]
-            .as_str()
-            .unwrap_or("the agent refused the prompt");
-        let mut end = turn_end("error");
-        end.payload["failed"] = json!({ "message": error["message"].as_str() });
-        return Read::Events(vec![
-            event(
-                EventKind::Error,
-                format!("{run}/error/{seq}"),
-                json!({ "message": words }),
-            ),
-            end,
-        ]);
+    if let Some(error) = msg.as_map().get("error") {
+        let raw_msg = error.get("message").and_then(Value::as_str);
+        let words = raw_msg.unwrap_or("the agent refused the prompt");
+        let mut err_payload = Map::new();
+        err_payload.insert("message".to_string(), Value::String(words.to_string()));
+
+        let mut failed_obj = Map::new();
+        failed_obj.insert(
+            "message".to_string(),
+            raw_msg.map_or(Value::Null, |s| Value::String(s.to_string())),
+        );
+        let mut end_payload = Map::new();
+        end_payload.insert(
+            "stop_reason".to_string(),
+            Value::String("error".to_string()),
+        );
+        end_payload.insert("failed".to_string(), Value::Object(failed_obj));
+
+        let ts = crate::time::now_rfc3339();
+        let turn_owned = turn.map(str::to_string);
+        let ev_err = PendingEvent::new_with_ts(
+            session,
+            ts.clone(),
+            EventKind::Error,
+            Value::Object(err_payload),
+            Source::Acp,
+        )
+        .with_source_event_id(acp_id_seq(run, "error", seq))
+        .with_turn_id(turn_owned.clone());
+        let ev_end = PendingEvent::new_with_ts(
+            session,
+            ts,
+            EventKind::TurnComplete,
+            Value::Object(end_payload),
+            Source::Acp,
+        )
+        .with_source_event_id(acp_id_seq(run, "turn", seq))
+        .with_turn_id(turn_owned);
+        return Read::Events(vec![ev_err, ev_end]);
     }
     Read::Events(Vec::new())
 }
 
 /// The context a `usage_update` reports: the tokens in use and the window's size. None for any other message.
 pub fn usage_of(message: &Value) -> Option<(u64, u64)> {
-    let update = &message["params"]["update"];
-    (update["sessionUpdate"] == "usage_update")
-        .then(|| Some((update["used"].as_u64()?, update["size"].as_u64()?)))
-        .flatten()
+    let update = message
+        .as_object()?
+        .get("params")?
+        .as_object()?
+        .get("update")?
+        .as_object()?;
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("usage_update") {
+        return None;
+    }
+    Some((update.get("used")?.as_u64()?, update.get("size")?.as_u64()?))
 }
 
 /// The `usage` event of the turn that ends at the line `seq` of the host started as `run`: its newest context, in the
@@ -171,32 +413,45 @@ pub fn usage(
     used: u64,
     size: u64,
 ) -> PendingEvent {
+    let mut last = Map::new();
+    last.insert("totalTokens".to_string(), Value::from(used));
+    let mut payload = Map::new();
+    payload.insert("last".to_string(), Value::Object(last));
+    payload.insert("modelContextWindow".to_string(), Value::from(size));
     PendingEvent::new(
         session,
         EventKind::Usage,
-        json!({ "last": { "totalTokens": used }, "modelContextWindow": size }),
+        Value::Object(payload),
         Source::Acp,
     )
-    .with_source_event_id(format!("{run}/usage/{seq}"))
+    .with_source_event_id(acp_id_seq(run, "usage", seq))
     .with_turn_id(turn.map(str::to_string))
 }
 
 /// The settings agy's `configOptions` say are current, as the run's settings are filed ([`ACP_SETTINGS`]): each
 /// option's `currentValue` by its category (`model`, `thought_level` as `effort`, `mode`). None when they name none.
 fn settings(options: &Value) -> Option<Value> {
-    let current: serde_json::Map<String, Value> = options
-        .as_array()?
-        .iter()
-        .filter_map(|option| {
-            let key = match option["category"].as_str()? {
-                "model" => "model",
-                "thought_level" => "effort",
-                "mode" => "mode",
-                _ => return None,
-            };
-            Some((key.to_string(), option["currentValue"].as_str()?.into()))
-        })
-        .collect();
+    let mut current = Map::new();
+    for option in options.as_array()? {
+        let Some(obj) = option.as_object() else {
+            continue;
+        };
+        let Some(key) = obj
+            .get("category")
+            .and_then(Value::as_str)
+            .and_then(|cat| match cat {
+                "model" => Some("model"),
+                "thought_level" => Some("effort"),
+                "mode" => Some("mode"),
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        if let Some(val) = obj.get("currentValue").and_then(Value::as_str) {
+            current.insert(key.to_string(), Value::String(val.to_string()));
+        }
+    }
     (!current.is_empty()).then_some(Value::Object(current))
 }
 
@@ -206,7 +461,18 @@ pub fn joined(
     session: &SessionKey,
     run: &str,
     thought: bool,
-    text: &str,
+    text: impl Into<String>,
+    first: u64,
+    turn: Option<&str>,
+) -> PendingEvent {
+    joined_inner(session, run, thought, text.into(), first, turn)
+}
+
+fn joined_inner(
+    session: &SessionKey,
+    run: &str,
+    thought: bool,
+    text: String,
     first: u64,
     turn: Option<&str>,
 ) -> PendingEvent {
@@ -215,15 +481,17 @@ pub fn joined(
     } else {
         EventKind::AgentMessage
     };
-    PendingEvent::new(session, kind, json!({ "text": text }), Source::Acp)
-        .with_source_event_id(format!("{run}/text/{first}"))
+    let mut payload = Map::new();
+    payload.insert("text".to_string(), Value::String(text));
+    PendingEvent::new(session, kind, Value::Object(payload), Source::Acp)
+        .with_source_event_id(acp_id_seq(run, "text", first))
         .with_turn_id(turn.map(str::to_string))
 }
 
 /// A tool's name on its row: the word for its ACP `kind`, as the row's argument already shows what agy's title
 /// repeats (a command, a path); a tool of no known kind (`other`, or none) by its title.
-fn tool_name(update: &Value) -> Option<&str> {
-    let named = match update.get("kind").and_then(Value::as_str) {
+fn tool_name_from<'a>(update: &'a Map<String, Value>, kind: Option<&str>) -> Option<&'a str> {
+    let named = match kind {
         Some("execute") => "Run",
         Some("read") => "Read",
         Some("edit") => "Edit",
@@ -239,44 +507,78 @@ fn tool_name(update: &Value) -> Option<&str> {
 
 /// A finished tool's result: its status, and what it printed or wrote as text. Nothing
 /// while it is still running.
-fn result(update: &Value, call: &str) -> Option<Value> {
+fn result_with(
+    update: &Map<String, Value>,
+    call: &str,
+    kind: Option<&str>,
+    resolved_name: Option<&str>,
+    raw_input: Option<Value>,
+) -> Option<Value> {
     let status = update.get("status").and_then(Value::as_str)?;
     if status != "completed" && status != "failed" {
         return None;
     }
-    let output: Vec<String> = update["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| match item["type"].as_str() {
-            Some("content") => item["content"]["text"].as_str().map(str::to_string),
-            // A new file's diff has no old text: its path and its whole new text.
-            Some("diff") => Some(format!(
-                "{}\n{}",
-                item["path"].as_str().unwrap_or_default(),
-                item["newText"].as_str().unwrap_or_default()
-            )),
-            _ => None,
-        })
-        .collect();
-    let mut payload = json!({
-        "tool_use_id": call,
-        "tool": update.get("kind").and_then(Value::as_str).unwrap_or("other"),
-        "status": status,
-        "aggregated_output": output.join("\n"),
-    });
-    if let Some(name) = tool_name(update) {
-        payload["tool_name"] = name.into();
+    let mut aggregated = String::new();
+    let mut any_output = false;
+    if let Some(items) = update.get("content").and_then(Value::as_array) {
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            match obj.get("type").and_then(Value::as_str) {
+                Some("content") => {
+                    if let Some(text) = obj
+                        .get("content")
+                        .and_then(Value::as_object)
+                        .and_then(|c| c.get("text"))
+                        .and_then(Value::as_str)
+                    {
+                        if any_output {
+                            aggregated.push('\n');
+                        }
+                        aggregated.push_str(text);
+                        any_output = true;
+                    }
+                }
+                // A new file's diff has no old text: its path and its whole new text.
+                Some("diff") => {
+                    if any_output {
+                        aggregated.push('\n');
+                    }
+                    if let Some(path) = obj.get("path").and_then(Value::as_str) {
+                        aggregated.push_str(path);
+                    }
+                    aggregated.push('\n');
+                    if let Some(new_text) = obj.get("newText").and_then(Value::as_str) {
+                        aggregated.push_str(new_text);
+                    }
+                    any_output = true;
+                }
+                _ => {}
+            }
+        }
     }
-    if let Some(input) = update.get("rawInput") {
-        payload["tool_input"] = input.clone();
+    let mut payload = Map::new();
+    payload.insert("tool_use_id".to_string(), Value::String(call.to_string()));
+    payload.insert(
+        "tool".to_string(),
+        Value::String(kind.unwrap_or("other").to_string()),
+    );
+    payload.insert("status".to_string(), Value::String(status.to_string()));
+    payload.insert("aggregated_output".to_string(), Value::String(aggregated));
+    if let Some(name) = resolved_name {
+        payload.insert("tool_name".to_string(), Value::String(name.to_string()));
     }
-    Some(payload)
+    if let Some(input) = raw_input {
+        payload.insert("tool_input".to_string(), input);
+    }
+    Some(Value::Object(payload))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn session() -> SessionKey {
         SessionKey::new("01RUN", "01RUN")
@@ -511,5 +813,111 @@ mod tests {
         let image = update(json!({"sessionUpdate": "agent_message_chunk",
                                   "content": {"type": "image", "data": "", "mimeType": "image/png"}}));
         assert!(events(read(&session(), "c-start", 13, None, &image)).is_empty());
+    }
+
+    #[test]
+    fn read_owned_and_read_chunk_match_read_across_variants() {
+        let finished_with_input = update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_fin",
+            "title": "Run test",
+            "kind": "execute",
+            "status": "completed",
+            "rawInput": {"command": "cargo test"},
+            "content": [
+                {"type": "content", "content": {"type": "text", "text": "line1"}},
+                {"type": "diff", "path": "/a.rs", "newText": "fn main() {}"},
+                {"type": "diff"},
+                {"type": "content", "content": {"type": "image"}}
+            ]
+        }));
+        let finished_null_input = update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_null",
+            "title": "No input",
+            "kind": "other",
+            "status": "failed",
+            "rawInput": null
+        }));
+        let cases = vec![
+            update(
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
+            ),
+            update(
+                json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hmm"}}),
+            ),
+            update(
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "data": ""}}),
+            ),
+            finished_with_input.clone(),
+            finished_null_input,
+            update(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "completed",
+                "rawInput": {"k": 1}, "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]}),
+            ),
+            update(
+                json!({"sessionUpdate": "config_option_update", "configOptions": options("m1", "low", "plan")}),
+            ),
+            update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"})),
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"stopReason": "end_turn"}}),
+            json!({"jsonrpc": "2.0", "id": 2, "result": {"configOptions": options("m2", "high", "default")}}),
+            json!({"jsonrpc": "2.0", "id": 3, "error": {"code": -1, "message": "boom"}}),
+            json!({"jsonrpc": "2.0", "id": 4, "error": {"code": -1}}),
+            json!({"jsonrpc": "2.0", "id": 5, "error": null}),
+            json!("not an object"),
+        ];
+
+        for (idx, msg) in cases.into_iter().enumerate() {
+            let borrowed = read(&session(), "r1", idx as u64, Some("t1"), &msg);
+            let owned = read_owned(&session(), "r1", idx as u64, Some("t1"), msg.clone());
+            let chunk = read_chunk(&msg);
+            match (&borrowed, &owned) {
+                (
+                    Read::Chunk {
+                        thought: t1,
+                        text: s1,
+                    },
+                    Read::Chunk {
+                        thought: t2,
+                        text: s2,
+                    },
+                ) => {
+                    assert_eq!((t1, s1), (t2, s2));
+                    assert_eq!(chunk, Some((*t1, s1.as_str())));
+                }
+                (Read::Events(e1), Read::Events(e2)) => {
+                    assert_eq!(chunk, None);
+                    assert_eq!(e1.len(), e2.len(), "case {idx}");
+                    for (a, b) in e1.iter().zip(e2.iter()) {
+                        assert_eq!(a.kind, b.kind, "case {idx}");
+                        assert_eq!(a.payload, b.payload, "case {idx}");
+                        assert_eq!(a.source, b.source, "case {idx}");
+                        assert_eq!(a.source_event_id, b.source_event_id, "case {idx}");
+                        assert_eq!(a.turn_id, b.turn_id, "case {idx}");
+                    }
+                }
+                _ => panic!("chunk vs events mismatch at case {idx}"),
+            }
+        }
+
+        // Verify finished tool_call preserves rawInput on BOTH ToolCall and ToolResult in owned path.
+        let both = events(read_owned(&session(), "r1", 99, None, finished_with_input));
+        assert_eq!(both.len(), 2);
+        assert_eq!(
+            both[0].payload["tool_input"],
+            json!({"command": "cargo test"})
+        );
+        assert_eq!(
+            both[1].payload["tool_input"],
+            json!({"command": "cargo test"})
+        );
+        assert_eq!(
+            both[1].payload["aggregated_output"],
+            "line1\n/a.rs\nfn main() {}\n\n"
+        );
+
+        // Verify joined accepts owned String without extra clone.
+        let j = joined(&session(), "r1", false, String::from("owned text"), 5, None);
+        assert_eq!(j.payload, json!({"text": "owned text"}));
     }
 }

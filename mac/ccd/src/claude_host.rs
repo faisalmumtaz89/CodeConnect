@@ -831,14 +831,15 @@ pub(crate) async fn clear_limit(daemon: &Daemon, uid: &str) {
 /// ([`Daemon::push_turn_complete`]), as a Codex turn's is; a stopped turn's is not.
 async fn apply_sdk(
     daemon: &Arc<Daemon>,
-    uid: &str,
+    key: &SessionKey,
     host: ProcessIdentity,
     seq: u64,
-    message: &serde_json::Value,
+    message: serde_json::Value,
     turns: &mut Turns,
     write: &mut OwnedWriteHalf,
 ) -> Result<(), String> {
-    let text = |key: &str| message.get(key).and_then(serde_json::Value::as_str);
+    let uid = key.uid.as_str();
+    let text = |key_name: &str| message.get(key_name).and_then(serde_json::Value::as_str);
     // claude says its plan's limits changed (306 Slice F), on every turn: the accounts are refreshed, so the run's
     // account's are read again, through the host, once what is held is old (at most once a FACTS_FRESH per account,
     // however many runs and turns), and pushed. The event's own figures are not read: their units are not part of
@@ -872,25 +873,31 @@ async fn apply_sdk(
         turns.cleared = true;
     }
     // A top-level call's context (a subagent's, under a `parent_tool_use_id`, and a command's output aside).
-    if let Some(context) = extract_assistant_context(message) {
+    if let Some(context) = extract_assistant_context(&message) {
         turns.context = Some(context);
     }
-    let mut mapped =
-        protocol::sdk_map::map(&SessionKey::new(uid, uid), turns.init.as_deref(), message);
+    // Extract all post-map metadata before moving `message` into `map_owned`.
+    let is_result = text("type") == Some("result");
+    let stopped = text("terminal_reason").is_some_and(|reason| reason.starts_with("aborted"));
+    let result_context = if is_result {
+        turns.context.take().and_then(|(tokens, model)| {
+            message["modelUsage"][model.as_str()]["contextWindow"]
+                .as_u64()
+                .map(|window| (tokens, window))
+        })
+    } else {
+        None
+    };
+    let mut mapped = protocol::sdk_map::map_owned(key, turns.init.as_deref(), message);
     // A result's usage names the context the turn ended with, by the keys a Codex turn's has (minor 49).
-    if text("type") == Some("result") {
-        if let Some((tokens, model)) = turns.context.take() {
-            let window = message["modelUsage"][model.as_str()]["contextWindow"].as_u64();
-            if let (Some(window), Some(usage)) = (
-                window,
-                mapped
-                    .events
-                    .iter_mut()
-                    .find(|event| event.kind == EventKind::Usage),
-            ) {
-                usage.payload["last"] = serde_json::json!({ "totalTokens": tokens });
-                usage.payload["modelContextWindow"] = window.into();
-            }
+    if let Some((tokens, window)) = result_context {
+        if let Some(usage) = mapped
+            .events
+            .iter_mut()
+            .find(|event| event.kind == EventKind::Usage)
+        {
+            usage.payload["last"] = serde_json::json!({ "totalTokens": tokens });
+            usage.payload["modelContextWindow"] = window.into();
         }
     }
     if let Some(source) = source {
@@ -914,7 +921,6 @@ async fn apply_sdk(
         }
     }
     let filed = |kind: EventKind| mapped.events.iter().any(|event| event.kind == kind);
-    let stopped = text("terminal_reason").is_some_and(|reason| reason.starts_with("aborted"));
     let (started, ended) = (
         filed(EventKind::SessionStart),
         filed(EventKind::TurnComplete) && !stopped,
@@ -1128,39 +1134,31 @@ async fn link(
             }
         };
         let read = serde_json::from_str::<FromHost>(&line);
-        let acp = match &read {
-            Ok(FromHost::Acp { seq, turn, message }) if live => Some(protocol::acp_map::read(
-                &key,
-                &start_uuid,
-                *seq,
-                turn.as_deref(),
-                message,
-            )),
-            _ => None,
-        };
-        if let Some(protocol::acp_map::Read::Chunk { thought, text }) = &acp {
-            let Ok(FromHost::Acp { seq, turn, message }) = &read else {
-                unreachable!("a chunk is read from an acp line")
-            };
-            if let Some(open) = joining.take_if(|open| open.thought != *thought) {
-                if let Err(why) =
-                    file_joined(&daemon, &uid, &key, host, open, &mut turns, &mut write).await
-                {
-                    break why;
+        if let Ok(FromHost::Acp { seq, turn, message }) = &read {
+            if live {
+                if let Some((thought, text)) = protocol::acp_map::read_chunk(message) {
+                    if let Some(open) = joining.take_if(|open| open.thought != thought) {
+                        if let Err(why) =
+                            file_joined(&daemon, &uid, &key, host, open, &mut turns, &mut write)
+                                .await
+                        {
+                            break why;
+                        }
+                    }
+                    let open = joining.get_or_insert_with(|| Joining {
+                        thought,
+                        text: String::new(),
+                        first: *seq,
+                        last: *seq,
+                        turn: turn.clone(),
+                        session: acp_session(message),
+                        run: start_uuid.clone(),
+                    });
+                    open.text.push_str(text);
+                    open.last = *seq;
+                    continue;
                 }
             }
-            let open = joining.get_or_insert_with(|| Joining {
-                thought: *thought,
-                text: String::new(),
-                first: *seq,
-                last: *seq,
-                turn: turn.clone(),
-                session: acp_session(message),
-                run: start_uuid.clone(),
-            });
-            open.text.push_str(text);
-            open.last = *seq;
-            continue;
         }
         if let Some(open) = joining.take() {
             if let Err(why) =
@@ -1396,7 +1394,7 @@ async fn link(
                 match lookahead {
                     None => {
                         if let Err(why) =
-                            apply_sdk(&daemon, &uid, host, seq, &message, &mut turns, &mut write)
+                            apply_sdk(&daemon, &key, host, seq, message, &mut turns, &mut write)
                                 .await
                         {
                             break why;
@@ -1405,7 +1403,7 @@ async fn link(
                     Some(Ok(None)) => {
                         deferred_end = Some("the agent host closed the connection".to_string());
                         if let Err(why) =
-                            apply_sdk(&daemon, &uid, host, seq, &message, &mut turns, &mut write)
+                            apply_sdk(&daemon, &key, host, seq, message, &mut turns, &mut write)
                                 .await
                         {
                             break why;
@@ -1414,7 +1412,7 @@ async fn link(
                     Some(Err(err)) => {
                         deferred_end = Some(format!("could not read the agent host: {err}"));
                         if let Err(why) =
-                            apply_sdk(&daemon, &uid, host, seq, &message, &mut turns, &mut write)
+                            apply_sdk(&daemon, &key, host, seq, message, &mut turns, &mut write)
                                 .await
                         {
                             break why;
@@ -1433,43 +1431,50 @@ async fn link(
                             };
                         let Some((second_seq, second_msg)) = second_candidate else {
                             stashed_line = Some(first_next_line);
-                            if let Err(why) = apply_sdk(
-                                &daemon, &uid, host, seq, &message, &mut turns, &mut write,
-                            )
-                            .await
+                            if let Err(why) =
+                                apply_sdk(&daemon, &key, host, seq, message, &mut turns, &mut write)
+                                    .await
                             {
                                 break why;
                             }
                             continue;
                         };
+                        let first_ctx = extract_assistant_context(&message);
+                        let second_ctx = extract_assistant_context(&second_msg);
                         let mapped_first =
-                            protocol::sdk_map::map(&key, turns.init.as_deref(), &message);
+                            protocol::sdk_map::map_owned(&key, turns.init.as_deref(), message);
                         let mapped_second =
-                            protocol::sdk_map::map(&key, turns.init.as_deref(), &second_msg);
+                            protocol::sdk_map::map_owned(&key, turns.init.as_deref(), second_msg);
                         if !can_batch_mapped_sdk(&mapped_first)
                             || !can_batch_mapped_sdk(&mapped_second)
                             || mapped_first.events.len() + mapped_second.events.len()
                                 > MAX_SDK_BATCH_EVENTS
                         {
                             stashed_line = Some(first_next_line);
+                            let Ok(FromHost::Sdk {
+                                seq: orig_seq,
+                                message: orig_msg,
+                            }) = serde_json::from_str::<FromHost>(&line)
+                            else {
+                                unreachable!("already parsed as FromHost::Sdk above");
+                            };
                             if let Err(why) = apply_sdk(
-                                &daemon, &uid, host, seq, &message, &mut turns, &mut write,
+                                &daemon, &key, host, orig_seq, orig_msg, &mut turns, &mut write,
                             )
                             .await
                             {
                                 break why;
                             }
                         } else {
-                            let mut batch_context = extract_assistant_context(&second_msg)
-                                .or_else(|| extract_assistant_context(&message));
+                            let mut batch_context = second_ctx.or(first_ctx);
                             let mut batch_events = mapped_first.events;
                             batch_events.extend(mapped_second.events);
                             let mut batch_seqs = Vec::with_capacity(MAX_SDK_BATCH_MSGS);
                             batch_seqs.push(seq);
                             batch_seqs.push(second_seq);
-                            let mut batch_raw = Vec::with_capacity(MAX_SDK_BATCH_MSGS);
-                            batch_raw.push((seq, message));
-                            batch_raw.push((second_seq, second_msg));
+                            let mut batch_lines = Vec::with_capacity(MAX_SDK_BATCH_MSGS);
+                            batch_lines.push(line);
+                            batch_lines.push(first_next_line);
 
                             let mut candidate = if batch_seqs.len() < MAX_SDK_BATCH_MSGS
                                 && batch_events.len() < MAX_SDK_BATCH_EVENTS
@@ -1503,22 +1508,22 @@ async fn link(
                                     }) if next_seq > last_seq
                                         && is_plain_sdk_message(&next_msg) =>
                                     {
-                                        let mapped = protocol::sdk_map::map(
+                                        let next_ctx = extract_assistant_context(&next_msg);
+                                        let mapped = protocol::sdk_map::map_owned(
                                             &key,
                                             turns.init.as_deref(),
-                                            &next_msg,
+                                            next_msg,
                                         );
                                         if can_batch_mapped_sdk(&mapped)
                                             && batch_events.len() + mapped.events.len()
                                                 <= MAX_SDK_BATCH_EVENTS
                                         {
-                                            if let Some(ctx) = extract_assistant_context(&next_msg)
-                                            {
+                                            if let Some(ctx) = next_ctx {
                                                 batch_context = Some(ctx);
                                             }
                                             batch_seqs.push(next_seq);
                                             batch_events.extend(mapped.events);
-                                            batch_raw.push((next_seq, next_msg));
+                                            batch_lines.push(next_line);
                                             if batch_seqs.len() < MAX_SDK_BATCH_MSGS
                                                 && batch_events.len() < MAX_SDK_BATCH_EVENTS
                                                 && commands.is_empty()
@@ -1580,9 +1585,16 @@ async fn link(
                                     // Batch tx rolled back cleanly; fall back 1-by-1 so
                                     // valid prefix messages commit and ack per H3.
                                     let mut fallback_err = None;
-                                    for (m_seq, m_msg) in &batch_raw {
+                                    for raw_line in batch_lines {
+                                        let Ok(FromHost::Sdk {
+                                            seq: m_seq,
+                                            message: m_msg,
+                                        }) = serde_json::from_str::<FromHost>(&raw_line)
+                                        else {
+                                            unreachable!("already parsed as FromHost::Sdk above");
+                                        };
                                         if let Err(why) = apply_sdk(
-                                            &daemon, &uid, host, *m_seq, m_msg, &mut turns,
+                                            &daemon, &key, host, m_seq, m_msg, &mut turns,
                                             &mut write,
                                         )
                                         .await
@@ -1601,13 +1613,32 @@ async fn link(
                 }
             }
             Ok(FromHost::Acp { seq, turn, message }) if live => {
-                let Some(protocol::acp_map::Read::Events(mut events)) = acp else {
-                    unreachable!("a live run's acp line is read above")
-                };
-                // agy's context, several times a turn: the newest is filed once, as the turn ends.
-                if let Some(context) = protocol::acp_map::usage_of(&message) {
+                // Extract session & usage metadata before moving `message` into `read_owned`.
+                let session = acp_session(&message);
+                let is_usage_only = if let Some(context) = protocol::acp_map::usage_of(&message) {
+                    // agy's context, several times a turn: the newest is filed once, as the turn ends.
                     turns.acp_usage = Some(context);
-                }
+                    message.get("method").and_then(serde_json::Value::as_str)
+                        == Some("session/update")
+                } else {
+                    false
+                };
+                let mut events = if is_usage_only {
+                    Vec::new()
+                } else {
+                    match protocol::acp_map::read_owned(
+                        &key,
+                        &start_uuid,
+                        seq,
+                        turn.as_deref(),
+                        message,
+                    ) {
+                        protocol::acp_map::Read::Events(events) => events,
+                        protocol::acp_map::Read::Chunk { .. } => {
+                            unreachable!("chunks are handled via read_chunk above")
+                        }
+                    }
+                };
                 if let Some(end) = events
                     .iter()
                     .position(|event| event.kind == EventKind::TurnComplete)
@@ -1629,7 +1660,6 @@ async fn link(
                     let daemon = Arc::clone(&daemon);
                     tokio::spawn(async move { crate::start_session::refresh_facts(&daemon).await });
                 }
-                let session = acp_session(&message);
                 if let Err(why) = apply_acp(
                     &daemon, &uid, host, seq, turn, session, events, &mut turns, &mut write,
                 )
@@ -1769,7 +1799,7 @@ async fn file_joined(
         key,
         &open.run,
         open.thought,
-        &open.text,
+        open.text,
         open.first,
         open.turn.as_deref(),
     );

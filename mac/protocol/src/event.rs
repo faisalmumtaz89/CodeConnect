@@ -90,6 +90,20 @@ impl Source {
     }
 }
 
+pub(crate) fn push_u64_dec(out: &mut String, mut value: u64) {
+    let mut digits = [0u8; 20];
+    let mut pos = digits.len();
+    loop {
+        pos -= 1;
+        digits[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    out.push_str(std::str::from_utf8(&digits[pos..]).expect("ASCII digits"));
+}
+
 /// The `source_event_id` of one event filed from an SDK message: the message's
 /// `uuid`, the event's kind and its block position. One message can file several
 /// events (a `result` files `turn_complete` and `usage`), and the dedup key keeps
@@ -97,7 +111,18 @@ impl Source {
 /// rest. The same inputs
 /// give the same id, so a replayed message dedups against its first filing.
 pub fn sdk_event_id(message_uuid: &str, kind: &EventKind, block: usize) -> String {
-    format!("{message_uuid}/{}/{block}", kind.as_str())
+    let kind_str = kind.as_str();
+    let mut out = String::with_capacity(message_uuid.len() + kind_str.len() + 4);
+    out.push_str(message_uuid);
+    out.push('/');
+    out.push_str(kind_str);
+    out.push('/');
+    if block < 10 {
+        out.push((b'0' + block as u8) as char);
+    } else {
+        push_u64_dec(&mut out, block as u64);
+    }
+    out
 }
 
 /// The `notification_type` values of the [`EventKind::Notification`] events the
@@ -320,10 +345,20 @@ impl PendingEvent {
         payload: serde_json::Value,
         source: Source,
     ) -> Self {
+        Self::new_with_ts(session, crate::time::now_rfc3339(), kind, payload, source)
+    }
+
+    pub(crate) fn new_with_ts(
+        session: &SessionKey,
+        ts: String,
+        kind: EventKind,
+        payload: serde_json::Value,
+        source: Source,
+    ) -> Self {
         PendingEvent {
             session_uid: session.uid.clone(),
             session_id: session.name.clone(),
-            ts: crate::time::now_rfc3339(),
+            ts,
             kind,
             payload,
             source,

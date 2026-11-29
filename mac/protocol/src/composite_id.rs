@@ -42,6 +42,13 @@ pub const MAX_TEXT_REQUEST_ID_LEN: usize = 128;
 const MAX_MATERIAL_LEN: usize =
     1 + 1 + 2 + MAX_SESSION_UID_LEN + 2 + MAX_THREAD_ID_LEN + 2 + MAX_TEXT_REQUEST_ID_LEN + 8;
 
+/// Maximum unpadded base64url wire length for [`MAX_MATERIAL_LEN`] bytes.
+const MAX_WIRE_LEN: usize = (MAX_MATERIAL_LEN * 4).div_ceil(3);
+
+/// Decode scratch ceiling matching `base64`'s conservative decoded-length
+/// estimate for inputs of length `<= MAX_WIRE_LEN`.
+const MAX_DECODE_BUF_LEN: usize = MAX_WIRE_LEN.div_ceil(4) * 3;
+
 /// A JSON-RPC request id: a number or a string, kept distinct on purpose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerRequestId {
@@ -102,24 +109,30 @@ impl CompositeId {
         check_len("session_uid", self.session_uid.len(), MAX_SESSION_UID_LEN)?;
         check_len("thread_id", self.thread_id.len(), MAX_THREAD_ID_LEN)?;
 
-        let mut material = Vec::with_capacity(MAX_MATERIAL_LEN);
-        material.push(VERSION);
-        put_bytes(&mut material, self.session_uid.as_bytes());
-        put_bytes(&mut material, self.thread_id.as_bytes());
+        let mut material = [0u8; MAX_MATERIAL_LEN];
+        let mut pos = 0;
+        material[pos] = VERSION;
+        pos += 1;
+        put_bytes(&mut material, &mut pos, self.session_uid.as_bytes());
+        put_bytes(&mut material, &mut pos, self.thread_id.as_bytes());
         match &self.server_request_id {
             ServerRequestId::Number(n) => {
-                material.push(KIND_NUMBER);
-                material.extend_from_slice(&n.to_be_bytes());
+                material[pos] = KIND_NUMBER;
+                pos += 1;
+                material[pos..pos + 8].copy_from_slice(&n.to_be_bytes());
+                pos += 8;
             }
             ServerRequestId::Text(s) => {
                 check_len("server_request_id", s.len(), MAX_TEXT_REQUEST_ID_LEN)?;
-                material.push(KIND_TEXT);
-                put_bytes(&mut material, s.as_bytes());
+                material[pos] = KIND_TEXT;
+                pos += 1;
+                put_bytes(&mut material, &mut pos, s.as_bytes());
             }
         }
-        material.extend_from_slice(&self.generation.to_be_bytes());
+        material[pos..pos + 8].copy_from_slice(&self.generation.to_be_bytes());
+        pos += 8;
 
-        Ok(URL_SAFE_NO_PAD.encode(&material))
+        Ok(URL_SAFE_NO_PAD.encode(&material[..pos]))
     }
 
     /// Read an id back, refusing anything malformed or over-long rather than
@@ -127,15 +140,15 @@ impl CompositeId {
     pub fn decode(wire: &str) -> Result<CompositeId, CompositeIdError> {
         // base64url of the bounded material cannot exceed this; reject before
         // allocating for a hostile string.
-        let max_wire = URL_SAFE_NO_PAD.encode(vec![0u8; MAX_MATERIAL_LEN]).len();
-        if wire.len() > max_wire {
+        if wire.len() > MAX_WIRE_LEN {
             return Err(CompositeIdError::Malformed);
         }
-        let material = URL_SAFE_NO_PAD
-            .decode(wire.as_bytes())
+        let mut material = [0u8; MAX_DECODE_BUF_LEN];
+        let decoded_len = URL_SAFE_NO_PAD
+            .decode_slice(wire.as_bytes(), &mut material)
             .map_err(|_| CompositeIdError::BadBase64)?;
 
-        let mut cur = Cursor::new(&material);
+        let mut cur = Cursor::new(&material[..decoded_len]);
         if cur.u8()? != VERSION {
             return Err(CompositeIdError::Malformed);
         }
@@ -169,9 +182,12 @@ fn check_len(field: &'static str, len: usize, max: usize) -> Result<(), Composit
 
 /// Length-prefixed (u16 BE) — never a separator, so a value containing the
 /// separator can never impersonate a different split.
-fn put_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
-    buf.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
-    buf.extend_from_slice(bytes);
+fn put_bytes(buf: &mut [u8], pos: &mut usize, bytes: &[u8]) {
+    let len_bytes = (bytes.len() as u16).to_be_bytes();
+    buf[*pos..*pos + 2].copy_from_slice(&len_bytes);
+    *pos += 2;
+    buf[*pos..*pos + bytes.len()].copy_from_slice(bytes);
+    *pos += bytes.len();
 }
 
 struct Cursor<'a> {
@@ -443,5 +459,34 @@ mod tests {
             };
             assert_ne!(textual.encode().unwrap(), wire);
         }
+    }
+
+    #[test]
+    fn max_wire_len_matches_base64_and_enforces_malformed_precedence() {
+        assert_eq!(
+            MAX_WIRE_LEN,
+            URL_SAFE_NO_PAD.encode(vec![0u8; MAX_MATERIAL_LEN]).len()
+        );
+        let max_id = CompositeId {
+            session_uid: "a".repeat(MAX_SESSION_UID_LEN),
+            thread_id: "b".repeat(MAX_THREAD_ID_LEN),
+            server_request_id: ServerRequestId::Text("c".repeat(MAX_TEXT_REQUEST_ID_LEN)),
+            generation: u64::MAX,
+        };
+        let wire = max_id.encode().unwrap();
+        assert_eq!(wire.len(), MAX_WIRE_LEN);
+        assert_eq!(CompositeId::decode(&wire).unwrap(), max_id);
+
+        // One byte past MAX_WIRE_LEN must return Malformed BEFORE BadBase64.
+        let over_valid = "A".repeat(MAX_WIRE_LEN + 1);
+        let over_invalid = "!".repeat(MAX_WIRE_LEN + 1);
+        assert_eq!(
+            CompositeId::decode(&over_valid),
+            Err(CompositeIdError::Malformed)
+        );
+        assert_eq!(
+            CompositeId::decode(&over_invalid),
+            Err(CompositeIdError::Malformed)
+        );
     }
 }

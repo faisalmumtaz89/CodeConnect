@@ -22,7 +22,9 @@
 //! commands every `system/init` carries, claude's command list, and a `/clear`. A
 //! subagent's own messages, and every type with no row here, are skipped.
 
-use serde_json::{json, Map, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::{Map, Value};
 
 use crate::event::{notice, sdk_event_id, EventKind, PendingEvent, SessionKey, Source};
 
@@ -72,188 +74,553 @@ pub const BACKGROUND_TASK: &str = "background_task";
 /// The events and signals of `message`, filed under `session`. `turn` is the
 /// uuid of the turn's `system/init`, which an init's own events carry too.
 pub fn map(session: &SessionKey, turn: Option<&str>, message: &Value) -> Mapped {
-    let mut mapped = Mapped::default();
-    let Some(uuid) = message.get("uuid").and_then(Value::as_str) else {
-        return mapped;
-    };
-    if message
+    match message {
+        Value::Object(obj) => map_impl(session, turn, ObjRef::Borrowed(obj)),
+        _ => Mapped::default(),
+    }
+}
+
+/// Owned twin of [`map`] that moves message subtrees (`message`, `content`,
+/// `commands`, `usage`, `uuid`) instead of cloning them.
+pub fn map_owned(session: &SessionKey, turn: Option<&str>, mut message: Value) -> Mapped {
+    match &mut message {
+        Value::Object(obj) => map_impl(session, turn, ObjRef::Owned(obj)),
+        _ => Mapped::default(),
+    }
+}
+
+enum ObjRef<'a> {
+    Borrowed(&'a Map<String, Value>),
+    Owned(&'a mut Map<String, Value>),
+}
+
+impl<'a> ObjRef<'a> {
+    #[inline]
+    fn as_map(&self) -> &Map<String, Value> {
+        match self {
+            ObjRef::Borrowed(m) => m,
+            ObjRef::Owned(m) => m,
+        }
+    }
+
+    #[inline]
+    fn text(&self, key: &str) -> Option<&str> {
+        self.as_map().get(key).and_then(Value::as_str)
+    }
+
+    #[inline]
+    fn flag(&self, key: &str) -> bool {
+        self.as_map().get(key).and_then(Value::as_bool) == Some(true)
+    }
+
+    fn take_or_clone(&mut self, key: &str) -> Option<Value> {
+        match self {
+            ObjRef::Borrowed(m) => m.get(key).cloned(),
+            ObjRef::Owned(m) => m.remove(key),
+        }
+    }
+
+    fn take_or_clone_str(&mut self, key: &str) -> Option<String> {
+        match self {
+            ObjRef::Borrowed(m) => m.get(key).and_then(Value::as_str).map(str::to_string),
+            ObjRef::Owned(m) => {
+                if matches!(m.get(key), Some(Value::String(_))) {
+                    match m.remove(key) {
+                        Some(Value::String(s)) => Some(s),
+                        _ => unreachable!(),
+                    }
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn pick(&mut self, keys: &[&str]) -> Map<String, Value> {
+        let mut out = Map::new();
+        for &key in keys {
+            if let Some(val) = self.take_or_clone(key) {
+                out.insert(key.to_string(), val);
+            }
+        }
+        out
+    }
+
+    fn push_delivered(&mut self, signals: &mut Vec<Signal>) {
+        match self {
+            ObjRef::Borrowed(m) => {
+                if let Some(arr) = m.get("user_message_uuids").and_then(Value::as_array) {
+                    signals.reserve(arr.len());
+                    for item in arr {
+                        if let Some(uuid) = item.as_str() {
+                            signals.push(Signal::Delivered {
+                                uuid: uuid.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            ObjRef::Owned(m) => {
+                if matches!(m.get("user_message_uuids"), Some(Value::Array(_))) {
+                    if let Some(Value::Array(arr)) = m.remove("user_message_uuids") {
+                        signals.reserve(arr.len());
+                        for item in arr {
+                            if let Value::String(uuid) = item {
+                                signals.push(Signal::Delivered { uuid });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn make_event(
+    session: &SessionKey,
+    turn: Option<&str>,
+    uuid: String,
+    kind: EventKind,
+    block: usize,
+    payload: Value,
+) -> PendingEvent {
+    let id = sdk_event_id(&uuid, &kind, block);
+    PendingEvent::new(session, kind, payload, Source::Sdk)
+        .with_source_event_id(id)
+        .with_turn_id(turn.map(str::to_string))
+        .with_item_id(Some(uuid))
+}
+
+#[inline]
+fn message_content_payload(content: Value) -> Value {
+    let mut inner = Map::new();
+    inner.insert("content".to_string(), content);
+    let mut outer = Map::new();
+    outer.insert("message".to_string(), Value::Object(inner));
+    Value::Object(outer)
+}
+
+fn map_impl(session: &SessionKey, turn: Option<&str>, mut msg: ObjRef<'_>) -> Mapped {
+    if !matches!(msg.as_map().get("uuid"), Some(Value::String(_))) {
+        return Mapped::default();
+    }
+    if msg
+        .as_map()
         .get("parent_tool_use_id")
         .is_some_and(|parent| !parent.is_null())
     {
-        return mapped;
+        return Mapped::default();
     }
-    let event = |kind: EventKind, block: usize, payload: Value| {
-        let id = sdk_event_id(uuid, &kind, block);
-        PendingEvent::new(session, kind, payload, Source::Sdk)
-            .with_source_event_id(id)
-            .with_turn_id(turn.map(str::to_string))
-            .with_item_id(Some(uuid.to_string()))
-    };
-    let text = |key: &str| message.get(key).and_then(Value::as_str);
-    let flag = |key: &str| message.get(key).and_then(Value::as_bool) == Some(true);
-    let output = |content: &str| {
-        event(
-            EventKind::UserMessage,
-            0,
-            json!({"message": {"content": content}}),
-        )
+
+    let Some(msg_type) = msg.text("type") else {
+        return Mapped::default();
     };
 
-    match (text("type"), text("subtype")) {
-        (Some("system"), Some("init")) => {
-            mapped.events.push(event(
-                EventKind::SessionStart,
-                0,
-                pick(message, &["model", "permissionMode"]),
-            ));
-            if let Some(id) = text("session_id") {
-                mapped.signals.push(Signal::SessionId { id: id.into() });
+    match msg_type {
+        "system" => match msg.text("subtype") {
+            Some("init") => {
+                let uuid = msg.take_or_clone_str("uuid").expect("checked string");
+                let payload = Value::Object(msg.pick(&["model", "permissionMode"]));
+                let mut signals = Vec::with_capacity(3);
+                if let Some(id) = msg.take_or_clone_str("session_id") {
+                    signals.push(Signal::SessionId { id });
+                }
+                if let Some(path) = msg.take_or_clone_str("cwd") {
+                    signals.push(Signal::Cwd { path });
+                }
+                match &mut msg {
+                    ObjRef::Borrowed(m) => {
+                        if let Some(names) =
+                            m.get("terminal_slash_commands").and_then(Value::as_array)
+                        {
+                            signals.push(Signal::ScreenOnly {
+                                names: names
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_string)
+                                    .collect(),
+                            });
+                        }
+                    }
+                    ObjRef::Owned(m) => {
+                        if matches!(m.get("terminal_slash_commands"), Some(Value::Array(_))) {
+                            if let Some(Value::Array(arr)) = m.remove("terminal_slash_commands") {
+                                signals.push(Signal::ScreenOnly {
+                                    names: arr
+                                        .into_iter()
+                                        .filter_map(|v| match v {
+                                            Value::String(s) => Some(s),
+                                            _ => None,
+                                        })
+                                        .collect(),
+                                });
+                            }
+                        }
+                    }
+                }
+                Mapped {
+                    events: vec![make_event(
+                        session,
+                        turn,
+                        uuid,
+                        EventKind::SessionStart,
+                        0,
+                        payload,
+                    )],
+                    signals,
+                }
             }
-            if let Some(path) = text("cwd") {
-                mapped.signals.push(Signal::Cwd { path: path.into() });
+            Some("commands_changed") => {
+                let commands = match &mut msg {
+                    ObjRef::Borrowed(m) => m.get("commands").and_then(Value::as_array).cloned(),
+                    ObjRef::Owned(m) => {
+                        if matches!(m.get("commands"), Some(Value::Array(_))) {
+                            match m.remove("commands") {
+                                Some(Value::Array(arr)) => Some(arr),
+                                _ => unreachable!(),
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                };
+                match commands {
+                    Some(commands) => Mapped {
+                        events: Vec::new(),
+                        signals: vec![Signal::Commands { commands }],
+                    },
+                    None => Mapped::default(),
+                }
             }
-            if let Some(names) = message
-                .get("terminal_slash_commands")
-                .and_then(Value::as_array)
-            {
-                mapped.signals.push(Signal::ScreenOnly {
-                    names: names
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect(),
-                });
+            Some("local_command_output") => {
+                let Some(content) = msg.text("content") else {
+                    return Mapped::default();
+                };
+                const OPEN: &str = "<local-command-stdout>";
+                const CLOSE: &str = "</local-command-stdout>";
+                let mut wrapped = String::with_capacity(OPEN.len() + content.len() + CLOSE.len());
+                wrapped.push_str(OPEN);
+                wrapped.push_str(content);
+                wrapped.push_str(CLOSE);
+                let uuid = msg.take_or_clone_str("uuid").expect("checked string");
+                Mapped {
+                    events: vec![make_event(
+                        session,
+                        turn,
+                        uuid,
+                        EventKind::UserMessage,
+                        0,
+                        message_content_payload(Value::String(wrapped)),
+                    )],
+                    signals: Vec::new(),
+                }
             }
-        }
-        (Some("system"), Some("commands_changed")) => {
-            if let Some(commands) = message.get("commands").and_then(Value::as_array) {
-                mapped.signals.push(Signal::Commands {
-                    commands: commands.clone(),
-                });
+            Some("status") if msg.as_map().contains_key("permissionMode") => {
+                let uuid = msg.take_or_clone_str("uuid").expect("checked string");
+                let payload = Value::Object(msg.pick(&["permissionMode"]));
+                Mapped {
+                    events: vec![make_event(
+                        session,
+                        turn,
+                        uuid,
+                        EventKind::Other("transcript_permission-mode".into()),
+                        0,
+                        payload,
+                    )],
+                    signals: Vec::new(),
+                }
             }
-        }
-        (Some("system"), Some("local_command_output")) => {
-            if let Some(content) = text("content") {
-                mapped.events.push(output(&format!(
-                    "<local-command-stdout>{content}</local-command-stdout>"
-                )));
-            }
-        }
-        (Some("system"), Some("status")) if message.get("permissionMode").is_some() => {
-            mapped.events.push(event(
-                EventKind::Other("transcript_permission-mode".into()),
-                0,
-                pick(message, &["permissionMode"]),
-            ));
-        }
-        (Some("system"), Some(subtype @ ("task_started" | "task_notification"))) => {
-            if let Some(id) = text("task_id") {
-                mapped.events.push(event(
-                    EventKind::Other(BACKGROUND_TASK.into()),
-                    0,
-                    json!({"task_id": id, "ended": subtype == "task_notification"}),
-                ));
-            }
-        }
-        (Some("system"), Some("compact_boundary")) => {
-            mapped.events.push(event(
-                EventKind::Notification,
-                0,
-                json!({"notification_type": notice::COMPACTED, "message": "Conversation compacted"}),
-            ));
-        }
-        (Some("assistant"), _) => {
-            if let Some(source) = text("local_command_source") {
-                mapped.events.push(output(source));
-            } else {
+            Some(subtype @ ("task_started" | "task_notification")) => {
+                let ended = subtype == "task_notification";
+                let Some(id) = msg.take_or_clone_str("task_id") else {
+                    return Mapped::default();
+                };
+                let uuid = msg.take_or_clone_str("uuid").expect("checked string");
                 let mut payload = Map::new();
-                if let Some(inner) = message.get("message") {
-                    payload.insert("message".into(), pick(inner, &["model", "content"]));
+                payload.insert("task_id".to_string(), Value::String(id));
+                payload.insert("ended".to_string(), Value::Bool(ended));
+                Mapped {
+                    events: vec![make_event(
+                        session,
+                        turn,
+                        uuid,
+                        EventKind::Other(BACKGROUND_TASK.into()),
+                        0,
+                        Value::Object(payload),
+                    )],
+                    signals: Vec::new(),
                 }
-                // An API error's reply: the SDK names it by its `error`; a transcript-era claude flagged it.
-                if flag("isApiErrorMessage") || text("error").is_some() {
-                    payload.insert("isApiErrorMessage".into(), Value::Bool(true));
+            }
+            Some("compact_boundary") => {
+                let uuid = msg.take_or_clone_str("uuid").expect("checked string");
+                let mut payload = Map::new();
+                payload.insert(
+                    "notification_type".to_string(),
+                    Value::String(notice::COMPACTED.to_string()),
+                );
+                payload.insert(
+                    "message".to_string(),
+                    Value::String("Conversation compacted".to_string()),
+                );
+                Mapped {
+                    events: vec![make_event(
+                        session,
+                        turn,
+                        uuid,
+                        EventKind::Notification,
+                        0,
+                        Value::Object(payload),
+                    )],
+                    signals: Vec::new(),
                 }
-                mapped
-                    .events
-                    .push(event(EventKind::AgentMessage, 0, Value::Object(payload)));
             }
-            mapped.signals.extend(delivered(message));
-        }
-        (Some("user"), _) if flag("isReplay") => {
-            if let Some(content) = message
-                .pointer("/message/content")
-                .and_then(Value::as_str)
-                .filter(|content| is_command_output(content))
-            {
-                mapped.events.push(output(content));
-            }
-            mapped.signals.push(Signal::Delivered { uuid: uuid.into() });
-        }
-        (Some("user"), _) => {
-            let content = message.pointer("/message/content");
-            let blocks = content.and_then(Value::as_array);
-            let kind = if blocks.is_some_and(|blocks| blocks.iter().any(is_tool_result)) {
-                Some(EventKind::ToolResult)
-            } else if !flag("isSynthetic") && blocks.is_some_and(|blocks| is_interrupt(blocks)) {
-                Some(EventKind::UserMessage)
+            _ => Mapped::default(),
+        },
+        "assistant" => {
+            let mut signals = Vec::new();
+            msg.push_delivered(&mut signals);
+            let uuid = msg.take_or_clone_str("uuid").expect("checked string");
+            let event = if let Some(source) = msg.take_or_clone_str("local_command_source") {
+                make_event(
+                    session,
+                    turn,
+                    uuid,
+                    EventKind::UserMessage,
+                    0,
+                    message_content_payload(Value::String(source)),
+                )
             } else {
-                None
+                // An API error's reply: the SDK names it by its `error`; a transcript-era claude flagged it.
+                let is_api_error = msg.flag("isApiErrorMessage") || msg.text("error").is_some();
+                let mut payload = Map::new();
+                match &mut msg {
+                    ObjRef::Borrowed(m) => {
+                        if let Some(inner) = m.get("message") {
+                            payload.insert(
+                                "message".to_string(),
+                                pick_borrowed(inner, &["model", "content"]),
+                            );
+                        }
+                    }
+                    ObjRef::Owned(m) => {
+                        if let Some(mut inner) = m.remove("message") {
+                            let picked = match &mut inner {
+                                Value::Object(inner_map) => {
+                                    let mut picked_map = Map::new();
+                                    for key in ["model", "content"] {
+                                        if let Some(v) = inner_map.remove(key) {
+                                            picked_map.insert(key.to_string(), v);
+                                        }
+                                    }
+                                    Value::Object(picked_map)
+                                }
+                                _ => Value::Object(Map::new()),
+                            };
+                            payload.insert("message".to_string(), picked);
+                        }
+                    }
+                }
+                if is_api_error {
+                    payload.insert("isApiErrorMessage".to_string(), Value::Bool(true));
+                }
+                make_event(
+                    session,
+                    turn,
+                    uuid,
+                    EventKind::AgentMessage,
+                    0,
+                    Value::Object(payload),
+                )
             };
-            if let (Some(kind), Some(content)) = (kind, content) {
-                mapped
-                    .events
-                    .push(event(kind, 0, json!({"message": {"content": content}})));
+            Mapped {
+                events: vec![event],
+                signals,
             }
         }
-        (Some("result"), _) => {
+        "user" if msg.flag("isReplay") => {
+            let uuid = msg.take_or_clone_str("uuid").expect("checked string");
+            let command_out = match &mut msg {
+                ObjRef::Borrowed(m) => m
+                    .get("message")
+                    .and_then(Value::as_object)
+                    .and_then(|inner| inner.get("content"))
+                    .and_then(Value::as_str)
+                    .filter(|content| is_command_output(content))
+                    .map(str::to_string),
+                ObjRef::Owned(m) => m
+                    .get_mut("message")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|inner| {
+                        let keep = inner
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .is_some_and(is_command_output);
+                        if keep {
+                            match inner.remove("content") {
+                                Some(Value::String(s)) => Some(s),
+                                _ => unreachable!(),
+                            }
+                        } else {
+                            None
+                        }
+                    }),
+            };
+            let events = match command_out {
+                Some(content) => vec![make_event(
+                    session,
+                    turn,
+                    uuid.clone(),
+                    EventKind::UserMessage,
+                    0,
+                    message_content_payload(Value::String(content)),
+                )],
+                None => Vec::new(),
+            };
+            Mapped {
+                events,
+                signals: vec![Signal::Delivered { uuid }],
+            }
+        }
+        "user" => {
+            let is_synthetic = msg.flag("isSynthetic");
+            let kind = {
+                let content = msg
+                    .as_map()
+                    .get("message")
+                    .and_then(Value::as_object)
+                    .and_then(|inner| inner.get("content"));
+                let blocks = content.and_then(Value::as_array);
+                if blocks.is_some_and(|blocks| blocks.iter().any(is_tool_result)) {
+                    Some(EventKind::ToolResult)
+                } else if !is_synthetic && blocks.is_some_and(|blocks| is_interrupt(blocks)) {
+                    Some(EventKind::UserMessage)
+                } else {
+                    None
+                }
+            };
+            let Some(kind) = kind else {
+                return Mapped::default();
+            };
+            let content = match &mut msg {
+                ObjRef::Borrowed(m) => m
+                    .get("message")
+                    .and_then(Value::as_object)
+                    .and_then(|inner| inner.get("content"))
+                    .cloned(),
+                ObjRef::Owned(m) => m
+                    .get_mut("message")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|inner| inner.remove("content")),
+            };
+            let Some(content) = content else {
+                return Mapped::default();
+            };
+            let uuid = msg.take_or_clone_str("uuid").expect("checked string");
+            Mapped {
+                events: vec![make_event(
+                    session,
+                    turn,
+                    uuid,
+                    kind,
+                    0,
+                    message_content_payload(content),
+                )],
+                signals: Vec::new(),
+            }
+        }
+        "result" => {
+            // Compute `failed` BEFORE `pick` removes `subtype`/`is_error` on the Owned path.
+            let failed_val = failed(msg.as_map());
+            let mut signals = Vec::new();
+            msg.push_delivered(&mut signals);
+            let uuid = msg.take_or_clone_str("uuid").expect("checked string");
             // A command's own turn (/compact, /clear, /effort) names its command in
             // `local_command`; claude's other ends, an agent turn's among them, carry none.
-            let mut end = pick(
-                message,
-                &["subtype", "is_error", "num_turns", "local_command"],
+            let mut end = msg.pick(&["subtype", "is_error", "num_turns", "local_command"]);
+            if let Some(failed) = failed_val {
+                end.insert("failed".to_string(), failed);
+            }
+            let usage = Value::Object(msg.pick(&["usage", "total_cost_usd"]));
+            let ts = crate::time::now_rfc3339();
+            let turn_owned = turn.map(str::to_string);
+            let id0 = sdk_event_id(&uuid, &EventKind::TurnComplete, 0);
+            let id1 = sdk_event_id(&uuid, &EventKind::Usage, 1);
+            let ev_end = PendingEvent::new_with_ts(
+                session,
+                ts.clone(),
+                EventKind::TurnComplete,
+                Value::Object(end),
+                Source::Sdk,
+            )
+            .with_source_event_id(id0)
+            .with_turn_id(turn_owned.clone())
+            .with_item_id(Some(uuid.clone()));
+            let ev_usage =
+                PendingEvent::new_with_ts(session, ts, EventKind::Usage, usage, Source::Sdk)
+                    .with_source_event_id(id1)
+                    .with_turn_id(turn_owned)
+                    .with_item_id(Some(uuid));
+            Mapped {
+                events: vec![ev_end, ev_usage],
+                signals,
+            }
+        }
+        "command_lifecycle" => {
+            let Some(command_uuid) = msg.take_or_clone_str("command_uuid") else {
+                return Mapped::default();
+            };
+            let Some(state) = msg.take_or_clone_str("state") else {
+                return Mapped::default();
+            };
+            Mapped {
+                events: Vec::new(),
+                signals: vec![Signal::Lifecycle {
+                    command_uuid,
+                    state,
+                }],
+            }
+        }
+        "conversation_reset" => {
+            let uuid = msg.take_or_clone_str("uuid").expect("checked string");
+            let mut payload = Map::new();
+            payload.insert(
+                "notification_type".to_string(),
+                Value::String(notice::CONVERSATION_CLEARED.to_string()),
             );
-            if let Some(failed) = failed(message) {
-                end["failed"] = failed;
-            }
-            mapped.events.push(event(EventKind::TurnComplete, 0, end));
-            mapped.events.push(event(
-                EventKind::Usage,
-                1,
-                pick(message, &["usage", "total_cost_usd"]),
-            ));
-            mapped.signals.extend(delivered(message));
-        }
-        (Some("command_lifecycle"), _) => {
-            if let (Some(command_uuid), Some(state)) = (text("command_uuid"), text("state")) {
-                mapped.signals.push(Signal::Lifecycle {
-                    command_uuid: command_uuid.into(),
-                    state: state.into(),
-                });
-            }
-        }
-        (Some("conversation_reset"), _) => {
-            mapped.events.push(event(
-                EventKind::Notification,
-                0,
-                json!({"notification_type": notice::CONVERSATION_CLEARED, "message": "Conversation cleared"}),
-            ));
-            if let Some(id) = text("new_conversation_id") {
-                mapped.signals.push(Signal::Reset {
-                    new_conversation_id: id.into(),
-                });
+            payload.insert(
+                "message".to_string(),
+                Value::String("Conversation cleared".to_string()),
+            );
+            let signals = msg
+                .take_or_clone_str("new_conversation_id")
+                .map(|id| {
+                    vec![Signal::Reset {
+                        new_conversation_id: id,
+                    }]
+                })
+                .unwrap_or_default();
+            Mapped {
+                events: vec![make_event(
+                    session,
+                    turn,
+                    uuid,
+                    EventKind::Notification,
+                    0,
+                    Value::Object(payload),
+                )],
+                signals,
             }
         }
-        _ => {}
+        _ => Mapped::default(),
     }
-    mapped
 }
 
 /// How a `result` that failed says so ([`EventKind::TurnComplete`]'s `failed`): its HTTP status, when claude gave
 /// one, and its words, its `result` or else its `errors`. None for a result that did not fail, for a turn the person
 /// stopped (`aborted_streaming`, `aborted_tools`), and for an `error_during_execution` that names no reason, which may
 /// be a stop.
-fn failed(result: &Value) -> Option<Value> {
+fn failed(result: &Map<String, Value>) -> Option<Value> {
     if result.get("is_error") != Some(&Value::Bool(true)) {
         return None;
     }
@@ -290,28 +657,16 @@ fn failed(result: &Value) -> Option<Value> {
 }
 
 /// The fields of `value` named in `keys` that it has, and no others.
-fn pick(value: &Value, keys: &[&str]) -> Value {
-    Value::Object(
-        keys.iter()
-            .filter_map(|key| {
-                value
-                    .get(*key)
-                    .map(|field| (key.to_string(), field.clone()))
-            })
-            .collect(),
-    )
-}
-
-/// A `Delivered` for each uuid the message's `user_message_uuids` names.
-fn delivered(message: &Value) -> Vec<Signal> {
-    message
-        .get("user_message_uuids")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(|uuid| Signal::Delivered { uuid: uuid.into() })
-        .collect()
+fn pick_borrowed(value: &Value, keys: &[&str]) -> Value {
+    let mut out = Map::new();
+    if let Some(map) = value.as_object() {
+        for &key in keys {
+            if let Some(field) = map.get(key) {
+                out.insert(key.to_string(), field.clone());
+            }
+        }
+    }
+    Value::Object(out)
 }
 
 /// A command's own output, as claude wraps it.
@@ -761,6 +1116,49 @@ mod tests {
             let mapped = map(&session(), None, &message);
             assert!(mapped.events.is_empty(), "{message}");
             assert!(mapped.signals.is_empty(), "{message}");
+        }
+    }
+
+    #[test]
+    fn map_owned_matches_map_on_capture_and_edge_cases() {
+        let mut turn = None::<String>;
+        let mut all_msgs = messages();
+        all_msgs.extend([
+            json!({"type": "result", "subtype": "success", "uuid": "e1", "is_error": true,
+                "api_error_status": 529, "terminal_reason": "api_error", "result": "Overloaded"}),
+            json!({"type": "result", "subtype": "error_max_turns", "uuid": "e2", "is_error": true,
+                "api_error_status": 500.5, "errors": ["", "second"]}),
+            json!({"type": "result", "subtype": "error_max_turns", "uuid": "e3", "is_error": true,
+                "api_error_status": -1, "errors": []}),
+            json!({"type": "system", "subtype": "status", "uuid": "s1", "permissionMode": null}),
+            json!({"type": "system", "subtype": "status", "uuid": "s2", "permissionMode": "plan"}),
+            json!({"type": "assistant", "uuid": "a1", "message": null}),
+            json!({"type": "assistant", "uuid": "a2", "error": "rate_limit"}),
+            json!({"type": "assistant", "uuid": "a3",
+                "local_command_source": "<local-command-stdout>ok</local-command-stdout>",
+                "message": {"content": []}}),
+            json!({"type": "user", "uuid": "u1", "isSynthetic": true,
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}),
+            json!({"type": "user", "uuid": "u2", "isReplay": true,
+                "message": {"content": "<local-command-stderr>err</local-command-stderr>"}}),
+            json!({"type": "system", "subtype": "init"}),
+            json!({"type": "command_lifecycle", "command_uuid": "c1", "state": "running"}),
+            json!({"type": "conversation_reset", "uuid": "cr1", "new_conversation_id": "n1"}),
+            json!("not an object"),
+        ]);
+
+        for message in all_msgs {
+            if message["type"] == "system" && message["subtype"] == "init" {
+                turn = message["uuid"].as_str().map(str::to_string);
+            }
+            let borrowed = map(&session(), turn.as_deref(), &message);
+            let owned = map_owned(&session(), turn.as_deref(), message.clone());
+            assert_eq!(
+                wire(&owned.events),
+                wire(&borrowed.events),
+                "events for {message}"
+            );
+            assert_eq!(owned.signals, borrowed.signals, "signals for {message}");
         }
     }
 }

@@ -182,15 +182,19 @@ pub fn uuid_named(name: &str) -> String {
 }
 
 fn hyphenated(bytes: &[u8; 16]) -> String {
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
+    let hex = crate::hash::HEX_LOWER;
+    let mut out = [0u8; 36];
+    let mut pos = 0;
+    for (i, &byte) in bytes.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            out[pos] = b'-';
+            pos += 1;
+        }
+        out[pos] = hex[(byte >> 4) as usize];
+        out[pos + 1] = hex[(byte & 0x0f) as usize];
+        pos += 2;
+    }
+    String::from_utf8(out.to_vec()).expect("UUID is ASCII")
 }
 
 /// Mint a uid that sorts as though it were created at `unix_ms`.
@@ -212,13 +216,12 @@ pub fn at(unix_ms: i64) -> std::io::Result<String> {
 /// Is this a syntactically valid uid? Accepts either case; [`new`] always emits
 /// upper case.
 pub fn is_well_formed(value: &str) -> bool {
-    value.len() == UID_LEN
-        && value
-            .bytes()
-            .all(|byte| symbol_value(byte).is_some())
-        // The leading symbol carries 3 bits. Anything above 7 is 129 bits of
-        // "ULID" and decodes to a different value than it displays.
-        && symbol_value(value.as_bytes()[0]).is_some_and(|v| v < 8)
+    let bytes = value.as_bytes();
+    // The leading symbol carries 3 bits. Anything above 7 is 129 bits of
+    // "ULID" and decodes to a different value than it displays.
+    bytes.len() == UID_LEN
+        && symbol_value(bytes[0]).is_some_and(|v| v < 8)
+        && bytes[1..].iter().all(|&byte| symbol_value(byte).is_some())
 }
 
 /// The millisecond the uid was minted, or `None` if it is not a uid.
@@ -241,35 +244,56 @@ fn compose(unix_ms: i64, entropy: [u8; 10]) -> u128 {
     bits
 }
 
-fn encode(bits: u128) -> String {
-    let mut out = String::with_capacity(UID_LEN);
-    for position in (0..UID_LEN).rev() {
-        let shift = position * 5;
-        let index = ((bits >> shift) & 0x1f) as usize;
-        out.push(ALPHABET[index] as char);
+fn encode(mut bits: u128) -> String {
+    let mut out = [0u8; UID_LEN];
+    for slot in out.iter_mut().rev() {
+        *slot = ALPHABET[(bits & 0x1f) as usize];
+        bits >>= 5;
     }
-    out
+    String::from_utf8(out.to_vec()).expect("ULID alphabet is ASCII")
 }
 
 fn decode(value: &str) -> Option<u128> {
-    if value.len() != UID_LEN {
+    let bytes = value.as_bytes();
+    if bytes.len() != UID_LEN {
         return None;
     }
-    let mut bits: u128 = 0;
-    for byte in value.bytes() {
-        bits = bits
-            .checked_mul(32)?
-            .checked_add(symbol_value(byte)? as u128)?;
+    let first = symbol_value(bytes[0])?;
+    if first >= 8 {
+        return None;
+    }
+    let mut bits: u128 = first as u128;
+    for &byte in &bytes[1..] {
+        bits = (bits << 5) | (symbol_value(byte)? as u128);
     }
     Some(bits)
 }
 
+const fn build_decode_lut() -> [u8; 128] {
+    let mut lut = [0xFFu8; 128];
+    let mut i = 0;
+    while i < ALPHABET.len() {
+        let upper = ALPHABET[i];
+        lut[upper as usize] = i as u8;
+        if upper >= b'A' && upper <= b'Z' {
+            lut[(upper + 32) as usize] = i as u8;
+        }
+        i += 1;
+    }
+    lut
+}
+
+const DECODE_LUT: [u8; 128] = build_decode_lut();
+
+#[inline]
 fn symbol_value(byte: u8) -> Option<u8> {
-    let upper = byte.to_ascii_uppercase();
-    ALPHABET
-        .iter()
-        .position(|symbol| *symbol == upper)
-        .map(|index| index as u8)
+    if byte < 128 {
+        let value = DECODE_LUT[byte as usize];
+        if value != 0xFF {
+            return Some(value);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -542,5 +566,57 @@ mod tests {
         assert!(!ALPHABET.contains(&b'L'));
         assert!(!ALPHABET.contains(&b'O'));
         assert!(!ALPHABET.contains(&b'U'));
+    }
+
+    #[test]
+    fn decode_lut_and_hyphenated_match_reference_exhaustively() {
+        for b in 0u8..=255u8 {
+            let expected = ALPHABET
+                .iter()
+                .position(|&sym| sym == b.to_ascii_uppercase())
+                .map(|i| i as u8);
+            assert_eq!(symbol_value(b), expected, "byte {b:#04x}");
+        }
+        for forbidden in *b"IiLlOoUu" {
+            assert_eq!(symbol_value(forbidden), None, "must reject {forbidden}");
+        }
+        // Invalid byte at every single position 0..26 must fail both is_well_formed and timestamp_ms.
+        let valid = encode(12345678901234567890);
+        for pos in 0..UID_LEN {
+            let mut bad = valid.as_bytes().to_vec();
+            bad[pos] = b'I';
+            let s = String::from_utf8(bad).unwrap();
+            assert!(!is_well_formed(&s), "pos {pos}");
+            assert_eq!(timestamp_ms(&s), None, "pos {pos}");
+        }
+        // Leading symbol >= 8 must fail both is_well_formed and decode.
+        for sym in &ALPHABET[8..] {
+            let mut over = valid.as_bytes().to_vec();
+            over[0] = *sym;
+            let s = String::from_utf8(over).unwrap();
+            assert!(!is_well_formed(&s), "leading {}", *sym as char);
+            assert_eq!(decode(&s), None, "leading {}", *sym as char);
+        }
+        // Hyphenated UUID differential check against format! oracle.
+        let mut x: u64 = 0x1234_5678_9abc_def0;
+        for _ in 0..256 {
+            let mut bytes = [0u8; 16];
+            for chunk in bytes.chunks_exact_mut(8) {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                chunk.copy_from_slice(&x.to_le_bytes());
+            }
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            let expected = format!(
+                "{}-{}-{}-{}-{}",
+                &hex[0..8],
+                &hex[8..12],
+                &hex[12..16],
+                &hex[16..20],
+                &hex[20..32]
+            );
+            assert_eq!(hyphenated(&bytes), expected);
+        }
     }
 }

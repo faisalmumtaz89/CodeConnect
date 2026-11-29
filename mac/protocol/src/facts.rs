@@ -73,6 +73,44 @@ pub struct SessionFacts {
     pub ended_with: Option<Fact>,
 }
 
+#[inline]
+fn update_fact(slot: &mut Option<Fact>, seq: u64, value: &str) {
+    match slot {
+        Some(held) if held.seq >= seq => {}
+        Some(held) => {
+            if held.value != value {
+                held.value.clear();
+                held.value.push_str(value);
+            }
+            held.seq = seq;
+        }
+        None => {
+            *slot = Some(Fact {
+                value: value.to_string(),
+                seq,
+            });
+        }
+    }
+}
+
+#[inline]
+fn hook_permission_mode(event: &Event) -> Option<&str> {
+    if event.source != Source::Hook {
+        return None;
+    }
+    // A card files the hook that raised it under `hook`; every other hook
+    // event is the hook's input as it arrived.
+    let input = if event.kind == EventKind::ApprovalRequest {
+        event.payload.get("hook")?
+    } else {
+        &event.payload
+    };
+    if input.get("agent_id").is_some_and(|agent| !agent.is_null()) {
+        return None;
+    }
+    input.get("permission_mode")?.as_str()
+}
+
 impl SessionFacts {
     /// Fold one event in. A fact it decides replaces the one held only when its event is
     /// newer, so the model, the mode and the effort may be folded in any order. `ended_with`
@@ -80,50 +118,204 @@ impl SessionFacts {
     /// folded before an earlier effort leaves it empty where the store's read-back names it.
     /// The live path folds each run's events in the order they are filed, which never does that.
     pub fn observe(&mut self, event: &Event) {
-        if let Some(fact) = model_fact(event) {
-            if event.kind == EventKind::UserMessage
-                && self
-                    .model_receipt
-                    .as_ref()
-                    .is_none_or(|held| held.seq < fact.seq)
-            {
-                self.model_receipt = Some(fact.clone());
+        let seq = event.seq;
+        let need_perm = || self.permission_mode.as_ref().is_none_or(|h| h.seq < seq);
+        match &event.kind {
+            EventKind::SessionStart => {
+                if self.model.as_ref().is_none_or(|h| h.seq < seq) {
+                    if let Some(model) = event
+                        .payload
+                        .get("model")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|m| !m.is_empty())
+                    {
+                        update_fact(&mut self.model, seq, model);
+                    }
+                }
+                if need_perm() {
+                    let mode = match event.source {
+                        Source::Sdk => event
+                            .payload
+                            .get("permissionMode")
+                            .and_then(serde_json::Value::as_str),
+                        Source::Hook => hook_permission_mode(event),
+                        _ => None,
+                    };
+                    if let Some(mode) = mode {
+                        update_fact(&mut self.permission_mode, seq, mode);
+                    }
+                }
             }
-            if self.model.as_ref().is_none_or(|held| held.seq < fact.seq) {
-                self.model = Some(fact);
+            EventKind::UserMessage => {
+                let need_model = self.model.as_ref().is_none_or(|h| h.seq < seq);
+                let need_receipt = self.model_receipt.as_ref().is_none_or(|h| h.seq < seq);
+                let need_effort =
+                    seq > self.ended && self.effort.as_ref().is_none_or(|h| h.seq < seq);
+                if need_model || need_receipt || need_effort {
+                    if let Some(content) = event
+                        .payload
+                        .get("message")
+                        .and_then(|m| m.get("content"))
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        with_local_command_output(content, |line| {
+                            if need_model || need_receipt {
+                                if let Some((_, name)) = parse_model_receipt(line) {
+                                    if need_receipt {
+                                        update_fact(&mut self.model_receipt, seq, name);
+                                    }
+                                    if need_model {
+                                        update_fact(&mut self.model, seq, name);
+                                    }
+                                    return;
+                                }
+                            }
+                            if need_effort {
+                                if let Some(effort) = parse_effort_receipt(line) {
+                                    update_fact(&mut self.effort, seq, effort);
+                                }
+                            }
+                        });
+                    }
+                }
+                if event.source == Source::Hook && need_perm() {
+                    if let Some(mode) = hook_permission_mode(event) {
+                        update_fact(&mut self.permission_mode, seq, mode);
+                    }
+                }
             }
-        }
-        if let Some(fact) = permission_mode_fact(event) {
-            if self
-                .permission_mode
-                .as_ref()
-                .is_none_or(|held| held.seq < fact.seq)
-            {
-                self.permission_mode = Some(fact);
+            EventKind::Notification => {
+                if seq > self.ended
+                    && self.effort.as_ref().is_none_or(|h| h.seq < seq)
+                    && event
+                        .payload
+                        .get("notification_type")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(crate::event::notice::MODEL_SET)
+                {
+                    if let Some(effort) = event
+                        .payload
+                        .get("effort")
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        update_fact(&mut self.effort, seq, effort);
+                    }
+                }
+                if event.source == Source::Hook && need_perm() {
+                    if let Some(mode) = hook_permission_mode(event) {
+                        update_fact(&mut self.permission_mode, seq, mode);
+                    }
+                }
             }
-        }
-        if event.kind == EventKind::SessionEnd && event.seq > self.ended {
-            self.ended = event.seq;
-            self.ended_with = None;
-            if self
-                .effort
-                .as_ref()
-                .is_some_and(|held| held.seq < self.ended)
-            {
-                self.ended_with = if event.payload.get(crate::event::SWITCHED_TO).is_some() {
-                    self.effort.clone()
-                } else {
-                    self.effort.take()
-                };
+            EventKind::SessionEnd => {
+                if event.source == Source::Hook && need_perm() {
+                    if let Some(mode) = hook_permission_mode(event) {
+                        update_fact(&mut self.permission_mode, seq, mode);
+                    }
+                }
+                if seq > self.ended {
+                    self.ended = seq;
+                    self.ended_with = None;
+                    if self
+                        .effort
+                        .as_ref()
+                        .is_some_and(|held| held.seq < self.ended)
+                    {
+                        self.ended_with = if event.payload.get(crate::event::SWITCHED_TO).is_some()
+                        {
+                            self.effort.clone()
+                        } else {
+                            self.effort.take()
+                        };
+                    }
+                }
             }
-        }
-        if let Some(fact) = effort_fact(event) {
-            if fact.seq > self.ended && self.effort.as_ref().is_none_or(|held| held.seq < fact.seq)
-            {
-                self.effort = Some(fact);
+            EventKind::Other(kind) if kind == CODEX_SETTINGS => {
+                if self.model.as_ref().is_none_or(|h| h.seq < seq) {
+                    if let Some(model) = event
+                        .payload
+                        .get("model")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|m| !m.is_empty())
+                    {
+                        update_fact(&mut self.model, seq, model);
+                    }
+                }
+                if need_perm() {
+                    if let Some(mode) = codex_permission_mode(&event.payload) {
+                        update_fact(&mut self.permission_mode, seq, mode);
+                    }
+                }
+                if seq > self.ended && self.effort.as_ref().is_none_or(|h| h.seq < seq) {
+                    if let Some(effort) = event
+                        .payload
+                        .get("effort")
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        update_fact(&mut self.effort, seq, effort);
+                    }
+                }
+            }
+            EventKind::Other(kind) if kind == ACP_SETTINGS => {
+                if self.model.as_ref().is_none_or(|h| h.seq < seq) {
+                    if let Some(model) = event
+                        .payload
+                        .get("model")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|m| !m.is_empty())
+                    {
+                        update_fact(&mut self.model, seq, model);
+                    }
+                }
+                if need_perm() {
+                    if let Some(mode) = event
+                        .payload
+                        .get("mode")
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        update_fact(&mut self.permission_mode, seq, mode);
+                    }
+                }
+                if seq > self.ended && self.effort.as_ref().is_none_or(|h| h.seq < seq) {
+                    if let Some(effort) = event
+                        .payload
+                        .get("effort")
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        update_fact(&mut self.effort, seq, effort);
+                    }
+                }
+            }
+            EventKind::Other(kind) if kind == TRANSCRIPT_PERMISSION_MODE => {
+                if need_perm() {
+                    if let Some(mode) = event
+                        .payload
+                        .get("permissionMode")
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        update_fact(&mut self.permission_mode, seq, mode);
+                    }
+                }
+            }
+            _ => {
+                if event.source == Source::Hook && need_perm() {
+                    if let Some(mode) = hook_permission_mode(event) {
+                        update_fact(&mut self.permission_mode, seq, mode);
+                    }
+                }
             }
         }
     }
+}
+
+#[inline]
+fn codex_permission_mode(payload: &serde_json::Value) -> Option<&'static str> {
+    let text = |key: &str| payload.get(key).and_then(serde_json::Value::as_str);
+    codex_mode(
+        text("approval_policy")?,
+        text("sandbox")?,
+        text("collaboration_mode")?,
+    )
 }
 
 /// What one event says the run's effort is, if anything: the `effort` of a `model_set`
@@ -143,11 +335,10 @@ pub fn effort_fact(event: &Event) -> Option<Fact> {
         }
         EventKind::UserMessage => {
             let content = event.payload.get("message")?.get("content")?.as_str()?;
-            local_command_output(content)?
-                .strip_prefix("Set effort level to ")?
-                .split_whitespace()
-                .next()?
-                .to_string()
+            with_local_command_output(content, |line| {
+                parse_effort_receipt(line).map(str::to_string)
+            })
+            .flatten()?
         }
         _ if settings_report(event) => event.payload.get("effort")?.as_str()?.to_string(),
         _ => return None,
@@ -201,51 +392,37 @@ pub fn model_fact(event: &Event) -> Option<Fact> {
 /// `bubble`) is that agent's, never the run's.
 pub fn permission_mode_fact(event: &Event) -> Option<Fact> {
     if codex_settings(event) {
-        let text = |key: &str| event.payload.get(key).and_then(serde_json::Value::as_str);
         return Some(Fact {
-            value: codex_mode(
-                text("approval_policy")?,
-                text("sandbox")?,
-                text("collaboration_mode")?,
-            )?
-            .to_string(),
+            value: codex_permission_mode(&event.payload)?.to_string(),
             seq: event.seq,
         });
     }
     let mode = match &event.kind {
         EventKind::Other(kind) if kind == TRANSCRIPT_PERMISSION_MODE => {
-            event.payload.get("permissionMode")?
+            event.payload.get("permissionMode")?.as_str()?
         }
-        EventKind::Other(kind) if kind == ACP_SETTINGS => event.payload.get("mode")?,
+        EventKind::Other(kind) if kind == ACP_SETTINGS => event.payload.get("mode")?.as_str()?,
         EventKind::SessionStart if event.source == Source::Sdk => {
-            event.payload.get("permissionMode")?
+            event.payload.get("permissionMode")?.as_str()?
         }
-        _ if event.source == Source::Hook => {
-            // A card files the hook that raised it under `hook`; every other hook
-            // event is the hook's input as it arrived.
-            let input = if event.kind == EventKind::ApprovalRequest {
-                event.payload.get("hook")?
-            } else {
-                &event.payload
-            };
-            if input.get("agent_id").is_some_and(|agent| !agent.is_null()) {
-                return None;
-            }
-            input.get("permission_mode")?
-        }
+        _ if event.source == Source::Hook => hook_permission_mode(event)?,
         _ => return None,
     };
     Some(Fact {
-        value: mode.as_str()?.to_string(),
+        value: mode.to_string(),
         seq: event.seq,
     })
 }
 
-/// The model a `/model` receipt names, and whether it was `Kept` rather than
-/// `Set`, from the content of a transcript user line — `ModelConfirmation.parse`
-/// over the `.output` case of `LocalCommandLine.parse`.
-fn model_receipt(content: &str) -> Option<(bool, String)> {
-    let line = local_command_output(content)?;
+#[inline]
+fn parse_effort_receipt(line: &str) -> Option<&str> {
+    line.strip_prefix("Set effort level to ")?
+        .split_whitespace()
+        .next()
+}
+
+#[inline]
+fn parse_model_receipt(line: &str) -> Option<(bool, &str)> {
     let (kept, name) = if let Some(rest) = line.strip_prefix("Set model to ") {
         let name = match rest.find(" and saved") {
             Some(end) => &rest[..end],
@@ -255,8 +432,17 @@ fn model_receipt(content: &str) -> Option<(bool, String)> {
     } else {
         (true, line.strip_prefix("Kept model as ")?)
     };
-    let name = name.trim_matches(is_whitespace);
-    (!name.is_empty()).then(|| (kept, unwrapped(name).to_string()))
+    let name = trim_foundation_ws(name);
+    (!name.is_empty()).then(|| (kept, unwrapped(name)))
+}
+
+/// The model a `/model` receipt names, and whether it was `Kept` rather than
+/// `Set`, from the content of a transcript user line — `ModelConfirmation.parse`
+/// over the `.output` case of `LocalCommandLine.parse`.
+fn model_receipt(content: &str) -> Option<(bool, String)> {
+    with_local_command_output(content, |line| {
+        parse_model_receipt(line).map(|(kept, name)| (kept, name.to_string()))
+    })?
 }
 
 /// The name out of its code span: Claude Code 2.1.319 writes
@@ -264,49 +450,122 @@ fn model_receipt(content: &str) -> Option<(bool, String)> {
 /// plain. One backtick off each end of a name longer than two characters, and
 /// nothing else, as `ModelConfirmation.unwrapped` does on the phone.
 fn unwrapped(name: &str) -> &str {
-    if name.chars().count() > 2 && name.starts_with('`') && name.ends_with('`') {
+    // Both ends are single-byte ASCII backticks, so byte len > 2 iff >= 3 Unicode scalars.
+    if name.len() > 2 && name.starts_with('`') && name.ends_with('`') {
         &name[1..name.len() - 1]
     } else {
         name
     }
 }
 
-/// The text of a `<local-command-stdout>` line, ANSI stripped and trimmed. An
-/// unclosed tag yields the rest of the line, as on the phone.
-fn local_command_output(content: &str) -> Option<String> {
+/// Pass the ANSI-stripped, trimmed text of a `<local-command-stdout>` line to `f`
+/// without heap allocation on common lines (no CSI or `<= 256` bytes with CSI).
+fn with_local_command_output<R>(content: &str, f: impl FnOnce(&str) -> R) -> Option<R> {
     const OPEN: &str = "<local-command-stdout>";
     const CLOSE: &str = "</local-command-stdout>";
-    let trimmed = content.trim_matches(is_whitespace_or_newline);
-    if !trimmed.starts_with(OPEN) {
-        return None;
+    let trimmed = trim_start_foundation_ws_nl(content);
+    let after = trimmed.strip_prefix(OPEN)?;
+    let inner = match after.find(CLOSE) {
+        Some(end) => &after[..end],
+        None => trim_end_foundation_ws_nl(after),
+    };
+    let Some(first_csi) = inner.find("\x1b[") else {
+        return Some(f(trim_foundation_ws_nl(inner)));
+    };
+    if inner.len() <= 256 {
+        let mut stack = [0u8; 256];
+        let mut len = 0usize;
+        strip_ansi_from(inner, first_csi, |chunk| {
+            stack[len..len + chunk.len()].copy_from_slice(chunk);
+            len += chunk.len();
+        });
+        let stripped = std::str::from_utf8(&stack[..len]).expect("CSI bytes are ASCII");
+        Some(f(trim_foundation_ws_nl(stripped)))
+    } else {
+        let mut heap = Vec::with_capacity(inner.len());
+        strip_ansi_from(inner, first_csi, |chunk| heap.extend_from_slice(chunk));
+        let stripped = std::str::from_utf8(&heap).expect("CSI bytes are ASCII");
+        Some(f(trim_foundation_ws_nl(stripped)))
     }
-    let after = &trimmed[OPEN.len()..];
-    let inner = after.find(CLOSE).map_or(after, |end| &after[..end]);
-    Some(
-        strip_ansi(inner)
-            .trim_matches(is_whitespace_or_newline)
-            .to_string(),
-    )
 }
 
-/// Removes ECMA-48 CSI sequences: `ESC [`, any parameter and intermediate bytes
-/// (0x20-0x3F), then one final byte (0x40-0x7E) if there is one. Anything else
-/// stops the strip and stays — losing styling is fine, losing content is not.
-fn strip_ansi(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\u{1b}' && chars.next_if_eq(&'[').is_some() {
-            while chars
-                .next_if(|c| ('\u{20}'..='\u{3f}').contains(c))
-                .is_some()
-            {}
-            chars.next_if(|c| ('\u{40}'..='\u{7e}').contains(c));
-            continue;
-        }
-        out.push(c);
+/// Removes ECMA-48 CSI sequences starting at `first_csi`: `ESC [`, any parameter
+/// and intermediate bytes (0x20-0x3F), then one final byte (0x40-0x7E) if there
+/// is one. Anything else stops the strip and stays — losing styling is fine,
+/// losing content is not.
+fn strip_ansi_from(text: &str, mut pos: usize, mut write: impl FnMut(&[u8])) {
+    let bytes = text.as_bytes();
+    if pos > 0 {
+        write(&bytes[..pos]);
     }
-    out
+    loop {
+        let mut i = pos + 2;
+        while i < bytes.len() && (0x20..=0x3f).contains(&bytes[i]) {
+            i += 1;
+        }
+        if i < bytes.len() && (0x40..=0x7e).contains(&bytes[i]) {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        match text[i..].find("\x1b[") {
+            Some(rel) => {
+                if rel > 0 {
+                    write(&bytes[i..i + rel]);
+                }
+                pos = i + rel;
+            }
+            None => {
+                write(&bytes[i..]);
+                break;
+            }
+        }
+    }
+}
+
+#[inline]
+fn trim_foundation_ws(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return s;
+    }
+    let first = bytes[0];
+    let last = bytes[bytes.len() - 1];
+    if first > b' ' && first < 0x80 && last > b' ' && last < 0x80 {
+        return s;
+    }
+    s.trim_matches(is_whitespace)
+}
+
+#[inline]
+fn trim_start_foundation_ws_nl(s: &str) -> &str {
+    if s.as_bytes().first().is_some_and(|&b| b > b' ' && b < 0x80) {
+        return s;
+    }
+    s.trim_start_matches(is_whitespace_or_newline)
+}
+
+#[inline]
+fn trim_end_foundation_ws_nl(s: &str) -> &str {
+    if s.as_bytes().last().is_some_and(|&b| b > b' ' && b < 0x80) {
+        return s;
+    }
+    s.trim_end_matches(is_whitespace_or_newline)
+}
+
+#[inline]
+fn trim_foundation_ws_nl(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return s;
+    }
+    let first = bytes[0];
+    let last = bytes[bytes.len() - 1];
+    if first > b' ' && first < 0x80 && last > b' ' && last < 0x80 {
+        return s;
+    }
+    s.trim_matches(is_whitespace_or_newline)
 }
 
 /// Foundation's `CharacterSet.whitespaces`, as enumerated on macOS 26: general
@@ -823,6 +1082,194 @@ mod tests {
             effort_fact(&no_effort),
             None,
             "a report with no effort decides none"
+        );
+    }
+
+    #[test]
+    fn observe_matches_standalone_extractors_across_kinds_sources_and_orders() {
+        fn reference_observe(facts: &mut SessionFacts, ev: &Event) {
+            if let Some(fact) = model_fact(ev) {
+                if ev.kind == EventKind::UserMessage
+                    && facts
+                        .model_receipt
+                        .as_ref()
+                        .is_none_or(|held| held.seq < fact.seq)
+                {
+                    facts.model_receipt = Some(fact.clone());
+                }
+                if facts.model.as_ref().is_none_or(|held| held.seq < fact.seq) {
+                    facts.model = Some(fact);
+                }
+            }
+            if let Some(fact) = permission_mode_fact(ev) {
+                if facts
+                    .permission_mode
+                    .as_ref()
+                    .is_none_or(|held| held.seq < fact.seq)
+                {
+                    facts.permission_mode = Some(fact);
+                }
+            }
+            if ev.kind == EventKind::SessionEnd && ev.seq > facts.ended {
+                facts.ended = ev.seq;
+                facts.ended_with = None;
+                if facts
+                    .effort
+                    .as_ref()
+                    .is_some_and(|held| held.seq < facts.ended)
+                {
+                    facts.ended_with = if ev.payload.get(crate::event::SWITCHED_TO).is_some() {
+                        facts.effort.clone()
+                    } else {
+                        facts.effort.take()
+                    };
+                }
+            }
+            if let Some(fact) = effort_fact(ev) {
+                if fact.seq > facts.ended
+                    && facts.effort.as_ref().is_none_or(|held| held.seq < fact.seq)
+                {
+                    facts.effort = Some(fact);
+                }
+            }
+        }
+
+        let corpus = vec![
+            // seq == 0 edge case
+            event(
+                0,
+                EventKind::SessionStart,
+                Source::Sdk,
+                json!({"model": "claude-0", "permissionMode": "default"}),
+            ),
+            // Hook permission_mode on SessionStart, UserMessage, Notification, SessionEnd, ApprovalRequest
+            event(
+                1,
+                EventKind::SessionStart,
+                Source::Hook,
+                json!({"model": "claude-1", "permission_mode": "plan"}),
+            ),
+            event(
+                2,
+                EventKind::UserMessage,
+                Source::Hook,
+                json!({
+                    "permission_mode": "acceptEdits",
+                    "message": {"content": "<local-command-stdout>Set effort level to medium</local-command-stdout>"}
+                }),
+            ),
+            event(
+                3,
+                EventKind::Notification,
+                Source::Hook,
+                json!({"notification_type": "model_set", "effort": "high", "permission_mode": "default"}),
+            ),
+            // SWITCHED_TO: null still counts as present via `.get(SWITCHED_TO).is_some()`
+            event(
+                4,
+                EventKind::SessionEnd,
+                Source::Hook,
+                json!({"switched_to": null, "permission_mode": "bypassPermissions"}),
+            ),
+            // ApprovalRequest with hook.agent_id: null still applies
+            event(
+                5,
+                EventKind::ApprovalRequest,
+                Source::Hook,
+                json!({"hook": {"agent_id": null, "permission_mode": "plan"}}),
+            ),
+            // CODEX_SETTINGS / ACP_SETTINGS / TRANSCRIPT_PERMISSION_MODE with Source::Hook do NOT fall back to hook permission_mode
+            event(
+                6,
+                EventKind::Other(CODEX_SETTINGS.into()),
+                Source::Hook,
+                json!({"model": "gpt-x", "effort": "low", "permission_mode": "ignored"}),
+            ),
+            event(
+                7,
+                EventKind::Other(ACP_SETTINGS.into()),
+                Source::Hook,
+                json!({"model": "gemini-x", "permission_mode": "ignored"}),
+            ),
+            event(
+                8,
+                EventKind::Other(TRANSCRIPT_PERMISSION_MODE.into()),
+                Source::Hook,
+                json!({"permission_mode": "ignored"}),
+            ),
+            // Receipt updating model_receipt independently when model has newer seq
+            event(
+                12,
+                EventKind::SessionStart,
+                Source::Sdk,
+                json!({"model": "claude-newer", "permissionMode": "default"}),
+            ),
+            user_line(
+                10,
+                "<local-command-stdout>Set model to `claude-older` and saved</local-command-stdout>",
+            ),
+            // Large (>256B) ANSI-decorated local command output exercising heap spill path
+            user_line(
+                15,
+                &format!(
+                    "<local-command-stdout>\x1b[38;2;1;2;3mSet model to {}\x1b[0m</local-command-stdout>",
+                    "m".repeat(300)
+                ),
+            ),
+            // Ordinary SessionEnd clears effort and preserves ended_with
+            event(16, EventKind::SessionEnd, Source::Daemon, json!({"exit_code": 0})),
+            // Repeated same-value updates exercising in-place buffer reuse
+            event(
+                17,
+                EventKind::Notification,
+                Source::Daemon,
+                json!({"notification_type": "model_set", "effort": "high"}),
+            ),
+            event(
+                18,
+                EventKind::Notification,
+                Source::Daemon,
+                json!({"notification_type": "model_set", "effort": "high"}),
+            ),
+            event(
+                19,
+                EventKind::Notification,
+                Source::Daemon,
+                json!({"notification_type": "model_set", "effort": "low"}),
+            ),
+        ];
+
+        // Forward order
+        let mut fast = SessionFacts::default();
+        let mut oracle = SessionFacts::default();
+        for ev in &corpus {
+            fast.observe(ev);
+            reference_observe(&mut oracle, ev);
+            assert_eq!(fast, oracle, "mismatch after forward seq={}", ev.seq);
+        }
+
+        // Reverse order
+        let mut fast_rev = SessionFacts::default();
+        let mut oracle_rev = SessionFacts::default();
+        for ev in corpus.iter().rev() {
+            fast_rev.observe(ev);
+            reference_observe(&mut oracle_rev, ev);
+            assert_eq!(
+                fast_rev, oracle_rev,
+                "mismatch after reverse seq={}",
+                ev.seq
+            );
+        }
+
+        // Long (>256B) ANSI strip with bare ESC, OSC-like, malformed CSI, and UTF-8
+        let long_ansi = format!(
+            "<local-command-stdout>\x1b[1mSet model to {}ü🚀\x1b[12\n\x1b</local-command-stdout>",
+            "x".repeat(270)
+        );
+        let parsed = model_receipt(&long_ansi);
+        assert_eq!(
+            parsed,
+            Some((false, format!("{}ü🚀\n\x1b", "x".repeat(270))))
         );
     }
 }
