@@ -812,7 +812,7 @@ impl Limiter {
                     {
                         wake_flusher = true;
                     }
-                    break count;
+                    break Some(count);
                 }
 
                 // If an eviction occurred while we were reading SQLite, re-read once
@@ -843,18 +843,24 @@ impl Limiter {
                     {
                         wake_flusher = true;
                     }
+                    break Some(total);
                 } else {
                     // Hard cap reached (all entries dirty/flushing under DB stall or flood):
-                    // wake flusher and enforce cap without growing the map unboundedly.
+                    // wake flusher and fail closed rather than dropping the daily increment.
                     wake_flusher = true;
+                    break None;
                 }
-                break total;
             }
         };
 
         if wake_flusher {
             self.dirty_notify.notify_one();
         }
+        let Some(count) = count else {
+            return Ok(Decision::Limited {
+                retry_after_seconds: 5,
+            });
+        };
         if count > cap {
             let remaining_ms = (day_start + DAY_MS - now_ms).max(1_000);
             return Ok(Decision::Limited {
@@ -1686,16 +1692,43 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 0);
 
-        // 3. Hard cap bounds memory even when >HARD_MAX_CACHED_DAILY dirty keys arrive
-        // without any flush succeeding.
+        // 3. Hard cap bounds memory AND fails closed when >HARD_MAX_CACHED_DAILY dirty keys
+        // arrive without any flush succeeding, then recovers once flush() clears dirty state.
+        let mut saw_limited = false;
         for i in 0..(HARD_MAX_CACHED_DAILY + 200) {
             let k = format!("flood:{i}");
-            let _ = lim.check(&conn, &k, rule, NOW).unwrap();
+            let decision = lim.check(&conn, &k, rule, NOW).unwrap();
+            if i >= HARD_MAX_CACHED_DAILY {
+                assert_eq!(
+                    decision,
+                    Decision::Limited {
+                        retry_after_seconds: 5,
+                    },
+                    "saturated dirty daily cache must fail closed at key {i}"
+                );
+                saw_limited = true;
+            }
+        }
+        assert!(saw_limited);
+        // Repeated checks on the same uncached cold key must keep failing closed (no quota bypass).
+        for _ in 0..5 {
+            assert_eq!(
+                lim.check(&conn, "flood:repeated-cold", rule, NOW).unwrap(),
+                Decision::Limited {
+                    retry_after_seconds: 5,
+                }
+            );
         }
         assert!(
             lim.daily_cache_len() <= HARD_MAX_CACHED_DAILY,
             "daily cache exceeded hard cap: {}",
             lim.daily_cache_len()
+        );
+        // Once flush persists dirty entries, clean eviction frees capacity and cold keys succeed.
+        assert!(lim.flush(&conn, NOW).unwrap() > 0);
+        assert_eq!(
+            lim.check(&conn, "flood:after-flush", rule, NOW).unwrap(),
+            Decision::Allowed
         );
     }
 }

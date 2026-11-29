@@ -68,11 +68,11 @@ test('written() handles fast path, Buffer/Uint8Array, multi-line chunks, no trai
 
   // Split partial line across Uint8Array chunks (non-Buffer Uint8Array view with byteOffset).
   const full3 = `${JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'req-3' } })}\n`;
-  const raw3 = new TextEncoder().encode(`PAD${full3}`);
+  const paddedBytes = new TextEncoder().encode(`PAD${full3}`);
   const mid = 3 + Math.floor(full3.length / 2);
-  perms.written(new Uint8Array(raw3.buffer, 3, mid - 3));
+  perms.written(new Uint8Array(paddedBytes.buffer, 3, mid - 3));
   expect(sent.filter((m) => m.type === 'outcome').length).toBe(2);
-  perms.written(new Uint8Array(raw3.buffer, mid, raw3.byteLength - mid));
+  perms.written(new Uint8Array(paddedBytes.buffer, mid, paddedBytes.byteLength - mid));
   expect(sent.filter((m) => m.type === 'outcome').at(-1)).toStrictEqual({
     type: 'outcome',
     uuid: 'ans-3',

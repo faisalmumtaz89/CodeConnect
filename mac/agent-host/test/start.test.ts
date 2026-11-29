@@ -669,9 +669,12 @@ test('start, say, set_model and stop in one socket write refuses every queued co
       .map((m) => JSON.stringify(m))
       .join('\n') + '\n',
   );
-  for (const uuid of [start.uuid, 'c-say-drop', 'c-set-drop']) {
+  const startOut = await ccd.line(`refused ${start.uuid}`, (line) => line.type === 'outcome' && line.uuid === start.uuid);
+  expect(startOut.status).toBe('refused');
+  for (const uuid of ['c-say-drop', 'c-set-drop']) {
     const out = await ccd.line(`refused ${uuid}`, (line) => line.type === 'outcome' && line.uuid === uuid);
     expect(out.status).toBe('refused');
+    expect(out.seq).toBeGreaterThan(startOut.seq);
   }
   // A late setting sent after early stop must still receive a refused outcome (never silently swallowed).
   ccd.send({ type: 'set_model', uuid: 'c-set-after-stop', model: 'haiku' });

@@ -443,8 +443,12 @@ test('Antigravity start, say, set_model and stop in one socket write refuses all
       .map((m) => JSON.stringify(m))
       .join('\n') + '\n',
   );
-  for (const uuid of [start.uuid, 'c-acp-drop-say', 'c-acp-drop-model']) {
-    expect(await ccd.line(`refused ${uuid}`, (l) => l.type === 'outcome' && l.uuid === uuid)).toMatchObject({ status: 'refused' });
+  const startOut = await ccd.line(`refused ${start.uuid}`, (l) => l.type === 'outcome' && l.uuid === start.uuid);
+  expect(startOut).toMatchObject({ status: 'refused' });
+  for (const uuid of ['c-acp-drop-say', 'c-acp-drop-model']) {
+    const out = await ccd.line(`refused ${uuid}`, (l) => l.type === 'outcome' && l.uuid === uuid);
+    expect(out).toMatchObject({ status: 'refused' });
+    expect(out.seq).toBeGreaterThan(startOut.seq);
   }
   // Commands arriving after early stop must also receive refused outcomes instead of hanging.
   ccd.send({ type: 'say', uuid: 'c-acp-after-stop', text: 'late' });

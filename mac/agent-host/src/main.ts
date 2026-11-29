@@ -157,27 +157,28 @@ function begin(start: Start): void {
     let stopQueued = false;
     say = (command) => {
       earlyRefuse.push({ uuid: command.uuid, detail: 'the session is not taking messages' });
-      earlyOps.push((run) => run.say(command));
+      if (!stopQueued) earlyOps.push((run) => run.say(command));
     };
     setting = (command) => {
       earlyRefuse.push({ uuid: command.uuid, detail: 'the session is not taking settings' });
-      earlyOps.push((run) => run.setting(command));
+      if (!stopQueued) earlyOps.push((run) => run.setting(command));
     };
     interrupt = (command) => {
       earlyRefuse.push({ uuid: command.uuid, detail: 'that turn is not running' });
-      earlyOps.push((run) => run.interrupt(command));
+      if (!stopQueued) earlyOps.push((run) => run.interrupt(command));
     };
     permissions = {
       answer: (command) => {
         earlyRefuse.push({ uuid: command.uuid, detail: 'the request is no longer open' });
-        earlyOps.push((run) => run.answer(command));
+        if (!stopQueued) earlyOps.push((run) => run.answer(command));
       },
       pending: () => [],
     };
     stop = () => {
+      stop = undefined;
       if (stopQueued) return;
       stopQueued = true;
-      clearEarlyHandlers();
+      earlyOps.length = 0;
     };
     void (async () => {
       let run: ReturnType<typeof import('./acp.ts').runAcp>;
@@ -263,10 +264,9 @@ function begin(start: Start): void {
   stop = () => {
     stop = undefined;
     stopRequested = true;
-    endInput();
-    if (activeRun === undefined) setting = undefined;
-    refusePendingSettings('the session was stopped');
     if (activeRun !== undefined) {
+      endInput();
+      refusePendingSettings('the session was stopped');
       activeRun.interrupt().catch(() => {});
       activeRun.close();
     }
