@@ -12324,7 +12324,14 @@ mod tests {
         let (started, (mut played, starting)) =
             tokio::join!(start(&daemon, run(&rig, "req-live", &cwd, &host)), async {
                 let mut played = play_to_start(&rig).await;
-                let starting = summary(&rig.daemon, &played.uid).await;
+                let mut starting = summary(&rig.daemon, &played.uid).await;
+                for _ in 0..200 {
+                    if starting.link == protocol::event::Link::Attached && starting.last_seq >= 1 {
+                        break;
+                    }
+                    tokio::time::sleep(POLL).await;
+                    starting = summary(&rig.daemon, &played.uid).await;
+                }
                 let uuid = played.start_uuid();
                 say(
                     &mut played.write,
