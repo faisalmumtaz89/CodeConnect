@@ -409,11 +409,11 @@ struct ThemeEditor: View {
                 onChange: { color in
                     mutateCurrentPalette { pal in
                         pal.window = color
-                        // Cascade unedited derived surfaces and text tiers automatically.
-                        if pal.raised == base.raised { pal.raised = nil }
-                        if pal.sheet == base.sheet { pal.sheet = nil }
-                        if pal.text2 == base.text2 { pal.text2 = nil }
-                        if pal.text3 == base.text3 { pal.text3 = nil }
+                        // In a new theme, unedited derived surfaces and text tiers follow; a saved theme keeps its own.
+                        if session.isNew, pal.raised == base.raised { pal.raised = nil }
+                        if session.isNew, pal.sheet == base.sheet { pal.sheet = nil }
+                        if session.isNew, pal.text2 == base.text2 { pal.text2 = nil }
+                        if session.isNew, pal.text3 == base.text3 { pal.text3 = nil }
                     }
                 },
                 onReset: {
@@ -454,9 +454,9 @@ struct ThemeEditor: View {
                 onChange: { color in
                     mutateCurrentPalette { pal in
                         pal.text = color
-                        if pal.text2 == base.text2 { pal.text2 = nil }
-                        if pal.text3 == base.text3 { pal.text3 = nil }
-                        if pal.terminalText == base.terminalText { pal.terminalText = nil }
+                        if session.isNew, pal.text2 == base.text2 { pal.text2 = nil }
+                        if session.isNew, pal.text3 == base.text3 { pal.text3 = nil }
+                        if session.isNew, pal.terminalText == base.terminalText { pal.terminalText = nil }
                     }
                 },
                 onReset: {
@@ -483,7 +483,7 @@ struct ThemeEditor: View {
                     mutateCurrentPalette { pal in
                         pal.accent = color
                         pal.link = nil
-                        if pal.onAccent == base.onAccent { pal.onAccent = nil }
+                        if session.isNew, pal.onAccent == base.onAccent { pal.onAccent = nil }
                     }
                 },
                 onReset: {
@@ -525,7 +525,7 @@ struct ThemeEditor: View {
                         pal.code = color
                         pal.diffAddBg = nil
                         pal.diffRemoveBg = nil
-                        if pal.terminal == base.terminal { pal.terminal = nil }
+                        if session.isNew, pal.terminal == base.terminal { pal.terminal = nil }
                     }
                 },
                 onReset: {
