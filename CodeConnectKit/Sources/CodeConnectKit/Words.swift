@@ -340,10 +340,11 @@ public enum StartAskWords {
         "Started \(count) session\(count == 1 ? "" : "s") from \(sha.prefix(7)) · you approved at \(at.formatted(.dateTime.hour().minute()))"
     }
     /// A started session's second line in the block (50, 51): what it is doing, said as an act (running a command,
-    /// editing a file by its name), or what it waits on you to let it do; any other tool as it is named; else its own
-    /// sentence, else its status.
+    /// editing a file by its name) while that call runs, or what it waits on you to let it do; any other tool as it is
+    /// named; else its own sentence, else its status. A call that has finished says nothing of itself.
     public static func doing(_ row: FleetRow) -> String {
         let asking = row.status == .blocked
+        guard row.activity?.running != false || asking else { return row.status.label }
         let act = row.activity.map { act($0, asking: asking) }
         if asking { return [row.status.label, act].compactMap { $0 }.joined(separator: " · ") }
         return act ?? (row.subtitle.isEmpty ? row.status.label : row.subtitle)

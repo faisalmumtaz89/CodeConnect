@@ -132,10 +132,13 @@ public struct FleetActivity: Sendable, Hashable {
     public let tool: String
     /// The argument that identifies the call. Code, and set as code.
     public let argument: String?
+    /// Whether the call is still going: a tool call without its result, or a card waiting.
+    public let running: Bool
 
-    public init(tool: String, argument: String?) {
+    public init(tool: String, argument: String?, running: Bool = true) {
         self.tool = tool
         self.argument = argument
+        self.running = running
     }
 }
 

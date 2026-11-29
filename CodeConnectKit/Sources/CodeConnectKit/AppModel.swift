@@ -2507,7 +2507,7 @@ public final class AppModel {
         guard let last = shown?.timeline.last else { return nil }
         switch last.content {
         case .tool(let tool):
-            return FleetActivity(tool: tool.name, argument: tool.argument?.firstLine)
+            return FleetActivity(tool: tool.name, argument: tool.argument?.firstLine, running: tool.status == .running)
         case .approval(let approval):
             return FleetActivity(
                 tool: approval.card.toolName,
