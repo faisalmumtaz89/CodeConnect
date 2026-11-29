@@ -288,6 +288,27 @@ public enum MessageWords {
     public static func from(_ title: String?) -> String { "From \(title.map { "“\($0)”" } ?? "a session")" }
     /// A read card with nothing waiting: an agent checking on what it sent.
     public static let noNewMessages = "No new messages"
+    /// A sent message's row: the session it went to, or for one the app doesn't list, where it is.
+    public static func messageTo(_ title: String?, project: String?, computer: String) -> String {
+        if let title { return "Message to “\(title)”" }
+        return project.map { "Message to a session in \($0) on \(computer)" } ?? "Message to a session on \(computer)"
+    }
+    /// Where a sent message stands, latest only; a message in its mailbox or read says when.
+    public static func state(_ label: MailLabel, at: Date) -> String {
+        let time = at.formatted(.dateTime.hour().minute())
+        switch label {
+        case .sent: return "Sent \(time)"
+        case .delivered: return "Delivered \(time)"
+        case .notYetSent: return "Not yet sent"
+        case .notSent: return "Not sent"
+        case .notDelivered: return "Not delivered"
+        }
+    }
+    /// Where the other session is, as the session header writes it: project › branch · computer, the branch when
+    /// there is one.
+    public static func place(project: String, branch: String?, computer: String) -> String {
+        (branch.map { "\(project) › \($0)" } ?? project) + " · \(computer)"
+    }
 }
 
 /// The ask to start sessions (Release 3, 49), as the Mac words it.

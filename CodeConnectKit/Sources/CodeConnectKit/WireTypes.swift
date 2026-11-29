@@ -95,6 +95,12 @@ public enum EngineNotice {
     public static let sessionsStarted = "sessions_started"
     /// A started session's report on its main (Release 3): who, how its turn ended, when, and its words.
     public static let report = "report"
+    /// This run sent a message (minor 74), filed once, before it goes anywhere.
+    public static let mailSent = "mail_sent"
+    /// A message this run sent now stands at a new state (minor 74), each change once.
+    public static let mailState = "mail_state"
+    /// This run read a message (minor 74), one per message in the order read.
+    public static let mailReceived = "mail_received"
     /// A session started by another's ask (Release 3): that session, and when the ask was approved.
     public static let startedBy = "started_by"
     /// A run archived from its Changes panel (minor 67): its `worktree` removed and its local `branch` deleted.
@@ -2149,6 +2155,20 @@ public struct ApprovalCard: Codable, Sendable, Hashable {
         case allowForSession = "allow_for_session"
         case mailWire = "mail"
     }
+}
+
+/// Where a message a session sent stands (minor 74), latest only.
+public enum MailLabel: String, Sendable, Hashable {
+    /// Its computer isn't answering; it is offered again for a day.
+    case notYetSent = "not_yet_sent"
+    /// In the receiving session's mailbox.
+    case sent
+    /// The receiving session read it.
+    case delivered
+    /// Refused, never taken within a day, or its send card not allowed.
+    case notSent = "not_sent"
+    /// Taken but never read: expired, its session ended, or its read card not allowed.
+    case notDelivered = "not_delivered"
 }
 
 /// One message as a session reads it (minor 74): on a read card (`ApprovalCard.mail`) and in a `mail_received` notice.

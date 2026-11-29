@@ -1,0 +1,144 @@
+@testable import CodeConnectKit
+import XCTest
+
+/// Release 4 (minor 74): each session's log says what it sent and read, and the app draws a message as a box (read) or
+/// a row (sent), at its latest state. The notices' fields are the protocol crate's (`event.rs`, `notice::MAIL_SENT`,
+/// `MAIL_STATE`, `MAIL_RECEIVED`; `ws.rs`, `MailFact`).
+final class MailTimelineTests: XCTestCase {
+    private let uid = "01M8HNA10Z5QM6XNW42GFNC0Q7"
+    private var seq: Int64 = 0
+
+    private func event(_ type: String, _ payload: [String: JSONValue]) throws -> Event {
+        seq += 1
+        var body = payload
+        body["notification_type"] = .string(type)
+        let object: [String: JSONValue] = [
+            "kind": .string("notification"), "payload": .object(body), "seq": .int(seq), "session_id": .string(uid),
+            "session_uid": .string(uid), "source": .string("daemon"), "ts": .string("2026-11-29T16:13:00.000Z"),
+        ]
+        return try JSONDecoder().decode(Event.self, from: Data(JSONValue.object(object).canonicalJSONString.utf8))
+    }
+
+    private func sent(_ id: String, state: String = "not_yet_sent", at: String = "2026-11-29T16:12:00.000Z") throws
+        -> Event
+    {
+        try event(
+            "mail_sent",
+            [
+                "message_id": .string(id), "to_uid": .string("01M8HNA5DGHCD770KS8Z1RABFE"), "to_computer": .string("lumen5090"),
+                "to_project": .string("router"), "text": .string("Which checkpoint?"), "at": .string(at), "state": .string(state),
+            ])
+    }
+
+    private func change(_ id: String, _ state: String, at: String) throws -> Event {
+        try event("mail_state", ["message_id": .string(id), "state": .string(state), "at": .string(at)])
+    }
+
+    private func received(_ id: String) throws -> Event {
+        try event(
+            "mail_received",
+            [
+                "message_id": .string(id), "from_uid": .string("u1"), "from_computer": .string("lumen5090"),
+                "from_project": .string("router"), "text": .string("The default one."), "at": .string("2026-11-29T16:14:00.000Z"),
+            ])
+    }
+
+    private func notices(_ items: [TimelineItem]) -> [NoticeItem] {
+        items.compactMap { if case .notice(let n) = $0.content { n } else { nil } }
+    }
+
+    func testASentMessageStandsAtItsLatestState() throws {
+        let items = TimelineBuilder.build([
+            try sent("m1"), try change("m1", "sent", at: "2026-11-29T16:12:30.000Z"),
+            try change("m1", "delivered", at: "2026-11-29T16:13:00.000Z"),
+        ])
+        let rows = notices(items)
+        XCTAssertEqual(rows.count, 1, "one row; its state changes draw none")
+        let mail = try XCTUnwrap(rows[0].sentMail)
+        XCTAssertEqual(mail.messageID, "m1")
+        XCTAssertEqual(mail.toUID, "01M8HNA5DGHCD770KS8Z1RABFE")
+        XCTAssertEqual(mail.toComputer, "lumen5090")
+        XCTAssertEqual(mail.toProject, "router")
+        XCTAssertEqual(mail.text, "Which checkpoint?")
+        XCTAssertEqual(mail.state, .delivered)
+        XCTAssertEqual(mail.at, ISO8601.parse("2026-11-29T16:13:00.000Z"))
+    }
+
+    /// A state for a message whose row isn't on these pages draws nothing.
+    func testAStateWithoutItsMessageDrawsNothing() throws {
+        XCTAssertTrue(notices(TimelineBuilder.build([try change("m9", "delivered", at: "2026-11-29T16:13:00.000Z")])).isEmpty)
+    }
+
+    func testAReadMessageIsItsBox() throws {
+        let rows = notices(TimelineBuilder.build([try received("m2")]))
+        let fact = try XCTUnwrap(rows.first?.receivedMail)
+        XCTAssertEqual(fact.messageID, "m2")
+        XCTAssertEqual(fact.fromProject, "router")
+        XCTAssertEqual(fact.text, "The default one.")
+    }
+
+    // MARK: The rows a daemon that files its mail draws
+
+    private func codexToolCall(_ tool: String) throws -> Event {
+        seq += 1
+        let object: [String: JSONValue] = [
+            "kind": .string("codex_mcpToolCall"),
+            "payload": .object([
+                "tool": .string(tool), "server": .string("codeconnect"), "status": .string("completed"),
+                "arguments": .object([:]), "result": .object(["content": .array([])]),
+            ]),
+            "seq": .int(seq), "session_id": .string(uid), "session_uid": .string(uid), "source": .string("codex"),
+            "ts": .string("2026-11-29T16:13:00.000Z"), "item_id": .string("exec-\(seq)"),
+        ]
+        return try JSONDecoder().decode(Event.self, from: Data(JSONValue.object(object).canonicalJSONString.utf8))
+    }
+
+    private func report(messageID: String, mailed: Bool = true) throws -> Event {
+        try event(
+            "report",
+            [
+                "from_uid": .string("01M8HNA4KC4YBV951C1Q2CWV81"), "outcome": .string("finished"),
+                "at": .string("2026-11-29T16:14:00.000Z"), "text": .string("Done."), "commits": .int(2),
+                "branch": .string("cc/settings-alpha"), "uncommitted": .bool(false), "mailed": .bool(mailed),
+                "message_id": .string(messageID),
+            ])
+    }
+
+    func testMessagesStandForTheirToolRowsAndWakes() throws {
+        let items = TimelineBuilder.build([
+            try event("mail_nudge", ["message": .string("You have CodeConnect messages.")]),
+            try codexToolCall("msg_read"), try received("m2"), try codexToolCall("msg_send"), try sent("m3"),
+            try codexToolCall("msg_sessions"),
+        ])
+        let rows = TimelineBuilder.withoutMailRows(items)
+        XCTAssertEqual(rows.count, 2, "\(rows)")
+        XCTAssertNotNil(notices(rows).first { $0.receivedMail != nil })
+        XCTAssertNotNil(notices(rows).first { $0.sentMail != nil })
+    }
+
+    /// A report's message is drawn by its report row; a report never mailed draws no row; other mail keeps its box.
+    func testAReportStandsForItsMessage() throws {
+        let items = TimelineBuilder.build([
+            try report(messageID: "m4"), try received("m4"), try received("m5"), try report(messageID: "m6", mailed: false),
+        ])
+        let rows = notices(TimelineBuilder.withoutMailRows(items))
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows[0].report?.messageID, "m4")
+        XCTAssertEqual(rows[1].receivedMail?.messageID, "m5")
+    }
+
+    // MARK: Words
+
+    func testTheSentRowAndItsStates() throws {
+        let at = try XCTUnwrap(ISO8601.parse("2026-11-29T16:13:00.000Z"))
+        let time = at.formatted(.dateTime.hour().minute())
+        XCTAssertEqual(MessageWords.messageTo("Retry the router on 5xx", project: "local-ai", computer: "lumen5090"), "Message to “Retry the router on 5xx”")
+        XCTAssertEqual(MessageWords.messageTo(nil, project: "local-ai", computer: "lumen5090"), "Message to a session in local-ai on lumen5090")
+        XCTAssertEqual(MessageWords.messageTo(nil, project: nil, computer: "lumen5090"), "Message to a session on lumen5090")
+        XCTAssertEqual(
+            [MailLabel.sent, .delivered, .notYetSent, .notSent, .notDelivered].map { MessageWords.state($0, at: at) },
+            ["Sent \(time)", "Delivered \(time)", "Not yet sent", "Not sent", "Not delivered"])
+        XCTAssertEqual(MessageWords.place(project: "local-ai", branch: "router-retry", computer: "lumen5090"), "local-ai › router-retry · lumen5090")
+        XCTAssertEqual(MessageWords.place(project: "local-ai", branch: nil, computer: "lumen5090"), "local-ai · lumen5090")
+    }
+}
