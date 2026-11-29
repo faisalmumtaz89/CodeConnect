@@ -229,7 +229,7 @@ struct AppearanceSettings: View {
               let inspectedSlot,
               inspectedSlot != store.desiredPolarity
         else { return nil }
-        return "Previewing \(inspectedSlot.label) slot"
+        return "Showing the \(inspectedSlot.label.lowercased()) theme"
     }
 
     // MARK: - Mode Group

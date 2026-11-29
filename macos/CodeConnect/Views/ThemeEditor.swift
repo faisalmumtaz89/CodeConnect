@@ -399,7 +399,7 @@ struct ThemeEditor: View {
             ColorTokenRow(
                 id: "window",
                 title: "Background",
-                subtitle: "Window canvas and conversation ground.",
+                subtitle: "Window and conversation background.",
                 value: p.window,
                 isModified: p.window != base.window,
                 contrastRatio: p.text.contrastRatio(against: p.window),
@@ -430,7 +430,7 @@ struct ThemeEditor: View {
             ColorTokenRow(
                 id: "sidebar",
                 title: "Sidebar",
-                subtitle: "Session list and Settings navigation rail.",
+                subtitle: "Session list and the Settings sidebar.",
                 value: p.sidebar,
                 isModified: p.sidebar != base.sidebar,
                 contrastRatio: p.text.contrastRatio(against: p.sidebar),
@@ -472,7 +472,7 @@ struct ThemeEditor: View {
             ColorTokenRow(
                 id: "accent",
                 title: "Accent",
-                subtitle: "Primary actions, Submit button, links, and active borders.",
+                subtitle: "Main buttons, Send, links, and selected outlines.",
                 value: p.accent,
                 isModified: p.accent != base.accent,
                 contrastRatio: p.effectiveOnAccent().contrastRatio(against: p.accent),
@@ -513,7 +513,7 @@ struct ThemeEditor: View {
             ColorTokenRow(
                 id: "code",
                 title: "Code & terminal",
-                subtitle: "Code blocks, diffs, fields, and derived terminal ground.",
+                subtitle: "Code blocks, diffs, fields, and the terminal background.",
                 value: p.code,
                 isModified: p.code != base.code,
                 contrastRatio: p.text.contrastRatio(against: p.code),
