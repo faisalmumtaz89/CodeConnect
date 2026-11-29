@@ -310,6 +310,9 @@ pub(crate) struct PendingSetting {
 
 #[derive(Default)]
 struct Inner {
+    /// Read cards answered with an allow whose read has not come yet, by run, oldest first: each its card's offer
+    /// ([`crate::store::card_offer`]), which that run's next read hands over ([`Daemon::offer_agent_messages`]).
+    pub(crate) allowed_reads: HashMap<String, std::collections::VecDeque<String>>,
     /// Per-device floor between deliberate test pushes. A stolen credential
     /// must not become an APNs harassment primitive, and 30 seconds costs a
     /// legitimate tester nothing.
@@ -1179,7 +1182,8 @@ impl Daemon {
     }
 
     /// What follows filing a run's events, once they are broadcast: its facts, the
-    /// calls their results end, and its tree after a turn.
+    /// calls their results end, a read card's messages when the card closed without an allow, and its tree after a
+    /// turn.
     async fn published(&self, session_uid: &str, events: &[Event]) {
         if events.is_empty() {
             return;
@@ -1194,6 +1198,20 @@ impl Daemon {
             note_tool_result(&mut inner, event);
         }
         drop(inner);
+        for event in events {
+            if event.kind != EventKind::ApprovalResolved {
+                continue;
+            }
+            // A host card's close: its answer as the app gave it, or a withdrawal (`deny` by timeout).
+            if let Ok(outcome) = serde_json::from_value::<AnswerOutcome>(event.payload.clone()) {
+                self.close_read_card(
+                    session_uid,
+                    &outcome.request_id,
+                    crate::mail::allows(&outcome.decision),
+                )
+                .await;
+            }
+        }
         if events
             .iter()
             .any(|event| event.kind == EventKind::TurnComplete)
@@ -1580,6 +1598,27 @@ impl Daemon {
     pub(crate) async fn raise_codex_approval(
         self: &Arc<Self>,
         session: &SessionKey,
+        mut card: ApprovalCard,
+        thread_id: &str,
+        turn_id: &str,
+        item_id: &str,
+        family: &str,
+    ) -> bool {
+        // A read card holds its messages from here; one not raised gives them back.
+        let reserved = self.reserve_read_card(&session.uid, &mut card).await;
+        let raised = self
+            .raise_codex_card(session, card, thread_id, turn_id, item_id, family)
+            .await;
+        if let (false, Some(offer)) = (raised, reserved) {
+            self.release_offered_mail(&offer).await;
+        }
+        raised
+    }
+
+    /// [`Daemon::raise_codex_approval`]'s card, raised.
+    async fn raise_codex_card(
+        self: &Arc<Self>,
+        session: &SessionKey,
         card: ApprovalCard,
         thread_id: &str,
         turn_id: &str,
@@ -1963,6 +2002,21 @@ impl Daemon {
             session.name,
             resolved.resolution
         );
+        // Allowed, or allowed with its write unsettled (the tool may have run): a read card's messages wait for its
+        // read. Anything else (decline, cancel, Stop's cleared turn) leaves them not delivered.
+        let allowed = match &resolved.resolution {
+            protocol::ws::CodexResolution::Answered {
+                decision: Some(decision),
+                ..
+            }
+            | protocol::ws::CodexResolution::Unknown {
+                attempted_decision: Some(decision),
+                ..
+            } => crate::mail::allows(decision),
+            _ => false,
+        };
+        self.close_read_card(&session.uid, request_id, allowed)
+            .await;
         Retirement::Retired
     }
 
@@ -3384,9 +3438,15 @@ impl Daemon {
         // Claude card do, so the second is a well-formed duplicate that reads the
         // first one's row rather than a race that claims twice.
         if let Some(row) = codex {
-            return self
+            let queued = crate::mail::allows(&decision)
+                && self.allow_read_card(&session_uid, request_id).await;
+            let result = self
                 .answer_codex(&row, request_id, payload_hash, decision, answered_on)
                 .await;
+            if queued && matches!(result, AnswerResult::Rejected { .. }) {
+                self.disallow_read_card(&session_uid, request_id).await;
+            }
+            return result;
         }
 
         // 1. Durable ledger wins over everything: an already-answered request is
@@ -3415,7 +3475,10 @@ impl Daemon {
         // settled by the host's outcome. No other Claude card takes an answer.
         match self.db.hosted_link(session_uid.clone()).await {
             Ok(Some(_)) => {
-                crate::claude_host::answer(
+                // A read card's messages are its run's next read's before the answer reaches the agent.
+                let queued = crate::mail::allows(&decision)
+                    && self.allow_read_card(&session_uid, request_id).await;
+                let result = crate::claude_host::answer(
                     self,
                     &session_uid,
                     request_id,
@@ -3423,7 +3486,11 @@ impl Daemon {
                     decision,
                     answered_on,
                 )
-                .await
+                .await;
+                if queued && matches!(result, AnswerResult::Rejected { .. }) {
+                    self.disallow_read_card(&session_uid, request_id).await;
+                }
+                result
             }
             Ok(None) => AnswerResult::Rejected {
                 reason: "Only a session CodeConnect started takes answers; nothing was sent."
@@ -4767,7 +4834,7 @@ impl Daemon {
         // A question takes answers, never an allow.
         let question = request.tool_name == protocol::host::ASK_USER_QUESTION;
         let allow_for_session = !question && session_rules(suggestions.as_ref()).is_some();
-        let card = ApprovalCard {
+        let mut card = ApprovalCard {
             request_id: request_id.clone(),
             payload_hash: approval_payload_hash(&request.tool_name, &request.input),
             display_text: approval_payload_text(&request.tool_name, &request.input),
@@ -4783,6 +4850,8 @@ impl Daemon {
             allow_for_session,
             mail: None,
         };
+        // A read card holds its messages from here; one not raised gives them back.
+        let reserved = self.reserve_read_card(uid, &mut card).await;
         let payload = serde_json::json!({ "card": card });
         if payload.to_string().len() > self.config.max_payload_bytes {
             crate::log_info!(
@@ -4790,6 +4859,9 @@ impl Daemon {
                  limit, which no app could show",
                 self.config.max_payload_bytes
             );
+            if let Some(offer) = &reserved {
+                self.release_offered_mail(offer).await;
+            }
             if self
                 .commit_host_card(uid, host, seq, &request_id, None, Vec::new())
                 .await?
@@ -4855,6 +4927,9 @@ impl Daemon {
             other => {
                 if registered {
                     self.inner.lock().await.pending.remove(&id);
+                }
+                if let Some(offer) = &reserved {
+                    self.release_offered_mail(offer).await;
                 }
                 return other.map(|_| false);
             }
@@ -5058,6 +5133,103 @@ impl Daemon {
         let host_decision = host_decision(entry, decision, answered_on)?;
         entry.claimed = true;
         Ok((entry.session.clone(), host_decision))
+    }
+
+    /// **A read card about to be raised for the run `uid`** holds the messages its read would hand over: reserved
+    /// under the card's own offer and put on the card, unless the card is already held (a request replayed, or one
+    /// held again after a restart, already carries its messages). Returns the offer it reserved, which a card that is
+    /// then not raised gives back ([`Daemon::release_offered_mail`]).
+    pub(crate) async fn reserve_read_card(
+        &self,
+        uid: &str,
+        card: &mut protocol::ws::ApprovalCard,
+    ) -> Option<String> {
+        if !crate::mail::is_read_card(card) {
+            return None;
+        }
+        let id = (uid.to_string(), card.request_id.clone());
+        if self.inner.lock().await.pending.contains_key(&id) {
+            return None;
+        }
+        let offer = crate::store::card_offer(uid, &card.request_id);
+        match self
+            .db
+            .offer_mail(
+                uid.to_string(),
+                offer.clone(),
+                protocol::time::now_unix_ms(),
+            )
+            .await
+        {
+            Ok(batch) => {
+                card.mail = Some(batch.facts);
+                Some(offer)
+            }
+            Err(err) => {
+                crate::log_error!(
+                    "{uid}: could not hold the messages of the read card {}: {err:#}",
+                    card.request_id
+                );
+                None
+            }
+        }
+    }
+
+    /// The person allowed the card `request_id` of the run `uid`: when it is a read card, its messages are the
+    /// run's next read's, queued now, before the answer reaches the agent, which may read at once. Returns whether
+    /// it queued them, so an answer the agent's side then refuses takes them back ([`Daemon::disallow_read_card`]).
+    pub(crate) async fn allow_read_card(&self, uid: &str, request_id: &str) -> bool {
+        let mut inner = self.inner.lock().await;
+        let id = (uid.to_string(), request_id.to_string());
+        if !inner
+            .pending
+            .get(&id)
+            .is_some_and(|held| held.card.mail.is_some())
+        {
+            return false;
+        }
+        let offer = crate::store::card_offer(uid, request_id);
+        let queue = inner.allowed_reads.entry(uid.to_string()).or_default();
+        if queue.contains(&offer) {
+            return false;
+        }
+        queue.push_back(offer);
+        true
+    }
+
+    /// An allow [`Daemon::allow_read_card`] queued was refused: the read card's messages are its own again.
+    pub(crate) async fn disallow_read_card(&self, uid: &str, request_id: &str) {
+        let offer = crate::store::card_offer(uid, request_id);
+        if let Some(queue) = self.inner.lock().await.allowed_reads.get_mut(uid) {
+            queue.retain(|queued| *queued != offer);
+        }
+    }
+
+    /// The card `request_id` of the run `uid` closed, `allowed` or not. A read card answered any other way (Deny,
+    /// words, a Stop that ends its turn, the call withdrawn) leaves its messages not delivered, and they never wake
+    /// the run again. Nothing for any other card: no messages are held under its offer.
+    pub(crate) async fn close_read_card(&self, uid: &str, request_id: &str, allowed: bool) {
+        if allowed {
+            return;
+        }
+        self.disallow_read_card(uid, request_id).await;
+        let offer = crate::store::card_offer(uid, request_id);
+        if let Err(err) = self.db.refuse_offered_mail(offer).await {
+            crate::log_error!(
+                "{uid}: could not settle the messages of the read card {request_id}: {err:#}"
+            );
+        }
+    }
+
+    /// The oldest read card's offer allowed for the run `uid` whose read has not come yet
+    /// ([`Daemon::allow_read_card`]), taken by that read.
+    pub(crate) async fn take_allowed_read(&self, uid: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .await
+            .allowed_reads
+            .get_mut(uid)
+            .and_then(std::collections::VecDeque::pop_front)
     }
 
     /// Remove the hosted run `uid`'s card `request_id`, answered.
@@ -13881,6 +14053,57 @@ mod tests {
             daemon.host_card_asked(uid, HOST, seq, asked).await.unwrap(),
             "the card is filed"
         );
+    }
+
+    /// **A read card too large to show gives its messages back**: refused for the payload limit, it is never raised,
+    /// so the message it would have held is unread again for the next read.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_read_card_too_large_to_show_gives_its_messages_back() {
+        let _env = crate::ProcessEnvRead::take();
+        let config = Config {
+            max_payload_bytes: 4096,
+            ..Config::default()
+        };
+        let daemon = daemon_on(shared_store(), config);
+        let (reader, sender) = ("01K1B3XQ8ZC0DE5FGH7JKMR4A0", "01K1B3XQ8ZC0DE5FGH7JKMR4A1");
+        hosted_run(&daemon, reader, "/tmp");
+        hosted_run(&daemon, sender, "/tmp");
+        for uid in [reader, sender] {
+            daemon
+                .store
+                .note_mail_minor(uid, protocol::PROTOCOL_MINOR)
+                .unwrap();
+        }
+        let long = "x".repeat(6000);
+        let status = daemon
+            .send_agent_message(sender, &format!("{reader}@this.computer"), &long, None)
+            .await;
+        assert_eq!(
+            status.state,
+            protocol::ipc::MailState::Waiting,
+            "{status:?}"
+        );
+        hosted_card(
+            &daemon,
+            reader,
+            1,
+            "toolu_read",
+            "mcp__codeconnect__msg_read",
+            json!({}),
+        )
+        .await;
+        assert!(
+            !daemon
+                .inner
+                .lock()
+                .await
+                .pending
+                .contains_key(&(reader.to_string(), "toolu_read".to_string())),
+            "a card past the limit is not raised"
+        );
+        let (_, batch) = daemon.offer_agent_messages(reader).await.unwrap();
+        assert_eq!(batch.messages.len(), 1, "its message is unread again");
     }
 
     /// Raise `ring` the way its agent does.

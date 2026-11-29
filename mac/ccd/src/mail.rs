@@ -401,12 +401,27 @@ impl Daemon {
     }
 
     /// **Offer `from_uid` its unread messages** and the changes in where its own
-    /// sent messages stand, under a new offer id. Nothing is read until
-    /// [`Daemon::read_offered_mail`] names the offer.
+    /// sent messages stand. After a read card's allow, exactly what that card showed, under its offer; otherwise
+    /// what waits now, under a new offer id. Nothing is read until [`Daemon::read_offered_mail`] names the offer.
     pub async fn offer_agent_messages(
         &self,
         from_uid: &str,
     ) -> Result<(String, MailOffer), String> {
+        if let Some(offer) = self.take_allowed_read(from_uid).await {
+            return self
+                .db
+                .offered_mail(
+                    from_uid.to_string(),
+                    offer.clone(),
+                    protocol::time::now_unix_ms(),
+                )
+                .await
+                .map(|batch| (offer, batch))
+                .map_err(|err| {
+                    crate::log_error!("read_messages for {from_uid}: {err:#}");
+                    "CodeConnect could not read its messages".to_string()
+                });
+        }
         let offer = protocol::uid::new().map_err(|err| {
             crate::log_error!("read_messages for {from_uid}: no offer id: {err:#}");
             "CodeConnect could not read its messages".to_string()
@@ -964,6 +979,31 @@ impl Daemon {
 }
 
 /// A run as `msg_sessions` gives it.
+/// A card for reading messages: CodeConnect's `msg_read`, as Claude, Antigravity and Codex name it.
+pub(crate) fn is_read_card(card: &protocol::ws::ApprovalCard) -> bool {
+    match card.tool_name.as_str() {
+        "mcp__codeconnect__msg_read" | "mcp_codeconnect_msg_read" => true,
+        _ => {
+            card.tool_name == crate::codex_approval::MCP_TOOL
+                && card.tool_input["server"] == "codeconnect"
+                && card.tool_input["tool"] == "msg_read"
+        }
+    }
+}
+
+/// An answer that lets a card's tool run: Allow, or one of the options that allow (Codex's `accept` and
+/// `acceptForSession`, Claude's `acceptForSession`). Every agent's answer is recorded as the app gave it, before any
+/// host turns it into its agent's own option.
+pub(crate) fn allows(decision: &protocol::ws::AnswerDecision) -> bool {
+    match decision {
+        protocol::ws::AnswerDecision::Allow => true,
+        protocol::ws::AnswerDecision::OptionId { option_id } => {
+            option_id == "accept" || option_id == "acceptForSession"
+        }
+        _ => false,
+    }
+}
+
 fn entry(row: &crate::store::SessionRow, this_computer: &str) -> AgentEntry {
     AgentEntry {
         address: format!("{}@{this_computer}", row.session_uid),

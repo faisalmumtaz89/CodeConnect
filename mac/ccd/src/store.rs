@@ -900,8 +900,58 @@ pub struct StartedSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailOffer {
     pub messages: Vec<protocol::ipc::MailEnvelope>,
+    /// The same messages, in the same order, as the apps show them.
+    pub facts: Vec<protocol::ws::MailFact>,
     pub updates: Vec<protocol::ipc::MailUpdate>,
     pub more_pending: bool,
+}
+
+/// The offer a read card holds its messages under, from its raise to its answer ([`Store::recover_mail`] keeps it).
+pub fn card_offer(session_uid: &str, request_id: &str) -> String {
+    format!("{CARD_OFFER}{session_uid}:{request_id}")
+}
+
+/// What every read card's offer starts with.
+const CARD_OFFER: &str = "card:";
+
+/// The columns [`unread_row`] reads, after `seq`.
+const UNREAD_COLUMNS: &str = "seq, message_id, context_id, in_reply_to, sender, sender_label,
+                        sender_agent, sender_project, text,
+                        CASE WHEN EXISTS(SELECT 1 FROM started_sessions s
+                                          WHERE s.session_uid = mail.session_uid AND s.main_uid = mail.sender_uid)
+                             THEN COALESCE((SELECT title FROM run_titles WHERE session_uid = mail.sender_uid),
+                                           (SELECT session_id FROM all_sessions WHERE session_uid = mail.sender_uid))
+                        END,
+                        sender_uid, accepted_ms";
+
+/// One `mail` row read with [`UNREAD_COLUMNS`]: its seq, the message as its session reads it, and as the apps show it.
+fn unread_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(i64, protocol::ipc::MailEnvelope, protocol::ws::MailFact)> {
+    let envelope = protocol::ipc::MailEnvelope {
+        message_id: row.get(1)?,
+        context_id: row.get(2)?,
+        in_reply_to: row.get(3)?,
+        from: row.get(4)?,
+        label: row.get(5)?,
+        agent: row.get(6)?,
+        project: row.get(7)?,
+        text: row.get(8)?,
+        answer_to: row.get(9)?,
+    };
+    let fact = protocol::ws::MailFact {
+        message_id: envelope.message_id.clone(),
+        from_uid: row.get(10)?,
+        from_computer: envelope
+            .from
+            .rsplit_once('@')
+            .map(|(_, computer)| computer.to_string())
+            .unwrap_or_default(),
+        from_project: envelope.project.clone(),
+        text: envelope.text.clone(),
+        at: protocol::time::rfc3339_from_unix_ms(row.get(11)?),
+    };
+    Ok((row.get(0)?, envelope, fact))
 }
 
 /// One message this computer's agent sent, kept before it goes anywhere.
@@ -5538,41 +5588,20 @@ impl Store {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut unread = Vec::new();
         {
-            let mut stmt = tx.prepare(
-                "SELECT seq, message_id, context_id, in_reply_to, sender, sender_label,
-                        sender_agent, sender_project, text,
-                        CASE WHEN EXISTS(SELECT 1 FROM started_sessions s
-                                          WHERE s.session_uid = mail.session_uid AND s.main_uid = mail.sender_uid)
-                             THEN COALESCE((SELECT title FROM run_titles WHERE session_uid = mail.sender_uid),
-                                           (SELECT session_id FROM all_sessions WHERE session_uid = mail.sender_uid))
-                        END
-                   FROM mail
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {UNREAD_COLUMNS} FROM mail
                   WHERE session_uid = ?1 AND state = 'waiting' AND expires_ms > ?2
-                  ORDER BY seq ASC",
-            )?;
-            let rows = stmt.query_map(params![session_uid, now_ms], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    protocol::ipc::MailEnvelope {
-                        message_id: row.get(1)?,
-                        context_id: row.get(2)?,
-                        in_reply_to: row.get(3)?,
-                        from: row.get(4)?,
-                        label: row.get(5)?,
-                        agent: row.get(6)?,
-                        project: row.get(7)?,
-                        text: row.get(8)?,
-                        answer_to: row.get(9)?,
-                    },
-                ))
-            })?;
+                  ORDER BY seq ASC"
+            ))?;
+            let rows = stmt.query_map(params![session_uid, now_ms], unread_row)?;
             for row in rows {
                 unread.push(row?);
             }
         }
         let mut messages = Vec::new();
+        let mut facts = Vec::new();
         let mut bytes = 0;
-        for (seq, envelope) in &unread {
+        for (seq, envelope, fact) in &unread {
             let full = messages.len() == protocol::ipc::MAIL_BATCH_MESSAGES
                 || (!messages.is_empty()
                     && bytes + envelope.text.len() > protocol::ipc::MAIL_BATCH_BYTES);
@@ -5585,6 +5614,7 @@ impl Store {
                 params![seq, offer],
             )?;
             messages.push(envelope.clone());
+            facts.push(fact.clone());
         }
         let more_pending = unread.len() > messages.len();
         tx.execute(
@@ -5592,30 +5622,67 @@ impl Store {
               WHERE session_uid = ?1 AND offer IS NULL AND state <> told_state",
             params![session_uid, offer],
         )?;
-        let mut updates = Vec::new();
-        {
-            let mut stmt = tx.prepare(
-                "SELECT message_id, recipient, offer_state, reason FROM mail_sent
-                  WHERE offer = ?1 ORDER BY created_ms ASC",
-            )?;
-            let rows = stmt.query_map(params![offer], |row| {
-                Ok(protocol::ipc::MailUpdate {
-                    message_id: row.get(0)?,
-                    to: row.get(1)?,
-                    state: mail_state(&row.get::<_, String>(2)?),
-                    reason: row.get(3)?,
-                })
-            })?;
-            for row in rows {
-                updates.push(row?);
-            }
-        }
+        let updates = offered_updates(&tx, offer)?;
         tx.commit()?;
         Ok(MailOffer {
             messages,
+            facts,
             updates,
             more_pending,
         })
+    }
+
+    /// **What the offer `offer` still holds**, as [`Store::offer_mail`] made it, for `session_uid`: its messages not
+    /// yet read or settled, oldest first, and its updates. More is pending when anything waits beside it.
+    pub fn offered_mail(&self, session_uid: &str, offer: &str, now_ms: i64) -> Result<MailOffer> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (mut messages, mut facts) = (Vec::new(), Vec::new());
+        {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {UNREAD_COLUMNS} FROM mail
+                  WHERE session_uid = ?1 AND offer = ?2 AND state = 'offered'
+                  ORDER BY seq ASC"
+            ))?;
+            for row in stmt.query_map(params![session_uid, offer], unread_row)? {
+                let (_, envelope, fact) = row?;
+                messages.push(envelope);
+                facts.push(fact);
+            }
+        }
+        let more_pending = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mail WHERE session_uid = ?1 AND state = 'waiting' AND expires_ms > ?2)",
+            params![session_uid, now_ms],
+            |row| row.get(0),
+        )?;
+        let updates = offered_updates(&tx, offer)?;
+        tx.commit()?;
+        Ok(MailOffer {
+            messages,
+            facts,
+            updates,
+            more_pending,
+        })
+    }
+
+    /// **A read card was answered with anything but an allow:** the messages it held under `offer` are not delivered
+    /// ([`settle_mail`] at `expired`, their senders told), and its updates are the next read's again. Returns how many
+    /// messages it settled.
+    pub fn refuse_offered_mail(&self, offer: &str) -> Result<usize> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let refused = settle_mail(
+            &tx,
+            "offer = ?1 AND state = 'offered'",
+            params![offer],
+            "expired",
+        )?;
+        tx.execute(
+            "UPDATE mail_sent SET offer = NULL, offer_state = NULL WHERE offer = ?1",
+            params![offer],
+        )?;
+        tx.commit()?;
+        Ok(refused)
     }
 
     /// **The offer reached its agent:** its messages are read, and the sender of
@@ -5656,18 +5723,19 @@ impl Store {
         Ok(())
     }
 
-    /// At start-up, no offer is in flight: every one is unread again; and no Claude
-    /// wake is outstanding.
+    /// At start-up, no offer is in flight but a read card's ([`card_offer`]), whose card is held again: every other
+    /// is unread again; and no Claude wake is outstanding.
     pub fn recover_mail(&self) -> Result<usize> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let card = format!("{CARD_OFFER}%");
         let released = tx.execute(
-            "UPDATE mail SET state = 'waiting', offer = NULL WHERE state = 'offered'",
-            [],
+            "UPDATE mail SET state = 'waiting', offer = NULL WHERE state = 'offered' AND offer NOT LIKE ?1",
+            params![card],
         )?;
         tx.execute(
-            "UPDATE mail_sent SET offer = NULL, offer_state = NULL WHERE offer IS NOT NULL",
-            [],
+            "UPDATE mail_sent SET offer = NULL, offer_state = NULL WHERE offer IS NOT NULL AND offer NOT LIKE ?1",
+            params![card],
         )?;
         // A Claude wake is not outstanding across a restart. A Codex
         // wake stays outstanding: the link files the turn that carried it when it
@@ -7930,6 +7998,30 @@ fn unread_mail(tx: &rusqlite::Transaction<'_>, session_uid: &str, now_ms: i64) -
 /// A `mail` or `mail_sent` state as stored. Only this file writes them.
 fn mail_state(text: &str) -> protocol::ipc::MailState {
     protocol::ipc::MailState::parse(text).unwrap_or(protocol::ipc::MailState::Waiting)
+}
+
+/// The changes in where its sent messages stand that the offer `offer` carries, oldest first.
+fn offered_updates(
+    tx: &rusqlite::Transaction<'_>,
+    offer: &str,
+) -> Result<Vec<protocol::ipc::MailUpdate>> {
+    let mut stmt = tx.prepare(
+        "SELECT message_id, recipient, offer_state, reason FROM mail_sent
+          WHERE offer = ?1 ORDER BY created_ms ASC",
+    )?;
+    let rows = stmt.query_map(params![offer], |row| {
+        Ok(protocol::ipc::MailUpdate {
+            message_id: row.get(0)?,
+            to: row.get(1)?,
+            state: mail_state(&row.get::<_, String>(2)?),
+            reason: row.get(3)?,
+        })
+    })?;
+    let mut updates = Vec::new();
+    for row in rows {
+        updates.push(row?);
+    }
+    Ok(updates)
 }
 
 /// **Settle the `mail` rows `filter` picks at `state`**, and tell each sender: one
@@ -10265,6 +10357,56 @@ mod tests {
         assert_eq!(
             take("m8", &key("ZZ", "cc-9"), "", &sender.uid, t0),
             MailTaken::NoSession
+        );
+    }
+
+    /// **A read card's messages outlive a restart, as its card does**: what a card holds under its own offer is still
+    /// that card's after start-up, while every other offer is unread again; refused, they are expired.
+    #[test]
+    fn a_read_cards_messages_outlive_a_restart() {
+        let (store, path, receiver, sender) = mail_store();
+        let now = 1_000_000_000;
+        let card = card_offer(&receiver.uid, "toolu_read");
+        let take = |id: &str| {
+            store
+                .take_mail(
+                    &intake(id, &receiver, "", &sender.uid, id),
+                    now,
+                    MAIL_LIMITS,
+                )
+                .unwrap()
+        };
+        take("m1");
+        assert_eq!(
+            offered_ids(&store.offer_mail(&receiver.uid, &card, now).unwrap()),
+            ["m1"]
+        );
+        take("m2");
+        assert_eq!(
+            offered_ids(&store.offer_mail(&receiver.uid, "o1", now).unwrap()),
+            ["m2"]
+        );
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.recover_mail().unwrap(),
+            1,
+            "only the socket's offer is released"
+        );
+        let held = store.offered_mail(&receiver.uid, &card, now).unwrap();
+        assert_eq!(offered_ids(&held), ["m1"]);
+        assert!(held.more_pending, "m2 waits beside it");
+        assert_eq!(held.facts[0].from_uid, sender.uid);
+        assert_eq!(held.facts[0].from_computer, "studio");
+        assert_eq!(store.refuse_offered_mail(&card).unwrap(), 1);
+        assert!(store
+            .offered_mail(&receiver.uid, &card, now)
+            .unwrap()
+            .messages
+            .is_empty());
+        assert_eq!(
+            offered_ids(&store.offer_mail(&receiver.uid, "o2", now).unwrap()),
+            ["m2"]
         );
     }
 

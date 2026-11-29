@@ -168,6 +168,9 @@ const AMENDMENT_ARGV: &str = "execpolicy_amendment";
 /// This bounds only the sentence a person skims.
 const MAX_LABEL_ARGV_BYTES: usize = 512;
 
+/// The `tool_name` of a Codex card for an MCP server's tool; the tool and its server are in its `tool_input`.
+pub(crate) const MCP_TOOL: &str = "MCP tool";
+
 /// Which request family this is.
 ///
 /// **Two, not one, and they do not share an option table.** The command family
@@ -244,7 +247,7 @@ impl Family {
         match self {
             Family::Command => "command",
             Family::FileChange => "file change",
-            Family::McpTool => "MCP tool",
+            Family::McpTool => MCP_TOOL,
             Family::Question => QUESTION_TOOL_NAME,
         }
     }

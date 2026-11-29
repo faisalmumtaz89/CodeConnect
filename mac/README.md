@@ -1832,6 +1832,14 @@ shared `/tmp` is not yours to change.
   checks hold, archives each session it started whose branch its branch has merged, by that
   session's own Archive, so one that is working or has changes stays; one with commits its
   branch lacks stays too. A refusal of its own archives none.
+* **A read card holds the messages its read hands over** (`>= 74`): when a run's `msg_read`
+  asks (its mode asks), ccd reserves the messages that read would take (oldest first, 16 at
+  most, 32 KiB of text) and puts them on the card as `mail`, outside its hash. Allow hands over
+  exactly those, even when the read comes before the host says the answer arrived; a message
+  that came after the card is the next read's. Any other close (Deny, words, a Stop that ends
+  the turn, the call withdrawn) leaves them not delivered: expired, their senders told, never
+  waking the run again. The card's messages outlive a restart of ccd with the card; a card too
+  large to show gives them back.
 * **On a Codex run started from an app, Codex asks before each `msg_send` and each
   `msg_read`** until its card is answered "Allow for this session"; `msg_sessions`, marked
   as only reading, runs without a card (codex 0.170.0).
