@@ -69,7 +69,9 @@ struct LaunchSurface: View {
             // The ground stays through the exit: the bands leave on it, and the app shows only once they have gone.
             Theme.window
             if !(cuts && exiting) {
-                LaunchMark(t: t, exitAt: exitAt, reduceMotion: reduceMotion)
+                LaunchMark(
+                    t: t, exitAt: exitAt, reduceMotion: reduceMotion,
+                    fills: Theme.palette.launchMarkFills.map(\.color))
             }
             if !exiting, t >= LaunchMark.lineAfter, let line {
                 Text(line).font(Theme.ui(12.5)).foregroundStyle(Theme.text3)

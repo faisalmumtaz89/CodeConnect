@@ -4,6 +4,7 @@
       "kind": "approval_request",
       "payload": {
         "card": {
+          "allow_for_session": true,
           "display_text": "mcp__codeconnect__msg_read\n{}",
           "generation": 0,
           "identity_bound": true,
@@ -19,7 +20,7 @@
             {
               "at": "2026-11-29T16:13:00.000Z",
               "from_computer": "this.computer",
-              "from_project": "devices",
+              "from_project": "app",
               "from_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3B1",
               "message_id": "01K1B3XQ8ZC0DE5FGH7JKMS001",
               "text": "“Devices pane” · finished · 1 commit on cc/settings-devices; uncommitted changes stay in its worktree\n\nDone: the devices pane."
@@ -34,6 +35,18 @@
             }
           ],
           "payload_hash": "7c14af48a5a26ffb17e292b5131fe208a6e1a4dfb3f9d82270601eb7338b4e6b",
+          "permission_suggestions": [
+            {
+              "behavior": "allow",
+              "destination": "localSettings",
+              "rules": [
+                {
+                  "toolName": "mcp__codeconnect__msg_read"
+                }
+              ],
+              "type": "addRules"
+            }
+          ],
           "question_hold": "held",
           "request_id": "toolu_read",
           "risk": {
@@ -54,11 +67,24 @@
       "kind": "approval_request",
       "payload": {
         "card": {
+          "allow_for_session": true,
           "display_text": "mcp__codeconnect__msg_read\n{}",
           "generation": 0,
           "identity_bound": true,
           "mail": [],
           "payload_hash": "7c14af48a5a26ffb17e292b5131fe208a6e1a4dfb3f9d82270601eb7338b4e6b",
+          "permission_suggestions": [
+            {
+              "behavior": "allow",
+              "destination": "localSettings",
+              "rules": [
+                {
+                  "toolName": "mcp__codeconnect__msg_read"
+                }
+              ],
+              "type": "addRules"
+            }
+          ],
           "question_hold": "held",
           "request_id": "toolu_read_empty",
           "risk": {
@@ -79,10 +105,23 @@
       "kind": "approval_request",
       "payload": {
         "card": {
+          "allow_for_session": true,
           "display_text": "mcp__codeconnect__msg_send\n{\"text\":\"Which checkpoint should the router use?\",\"to\":\"01K1B3XQ8ZC0DE5FGH7JKMR4C0@this.computer\"}",
           "generation": 0,
           "identity_bound": true,
           "payload_hash": "52546310519db31bf4637d170cf10b66235baf654a2e1f6f2bd2ba9b5b12ced9",
+          "permission_suggestions": [
+            {
+              "behavior": "allow",
+              "destination": "localSettings",
+              "rules": [
+                {
+                  "toolName": "mcp__codeconnect__msg_send"
+                }
+              ],
+              "type": "addRules"
+            }
+          ],
           "question_hold": "held",
           "request_id": "toolu_send",
           "risk": {
@@ -287,7 +326,7 @@
       "payload": {
         "at": "2026-11-29T16:13:00.000Z",
         "from_computer": "this.computer",
-        "from_project": "devices",
+        "from_project": "app",
         "from_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3B1",
         "message_id": "01K1B3XQ8ZC0DE5FGH7JKMS001",
         "notification_type": "mail_received",

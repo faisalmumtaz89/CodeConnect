@@ -149,10 +149,10 @@ struct StopTurnButton: View {
                 Task { await model.stopCodexTurn(sessionKey: key) }
             } label: {
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.black)
+                    .fill(Theme.onProminent)
                     .frame(width: 8, height: 8)
                     .frame(width: Self.size, height: Self.size)
-                    .background(Circle().fill(Theme.text))
+                    .background(Circle().fill(Theme.prominentFill))
             }
             .buttonStyle(.hover(radius: 12, over: true, id: "session.stop"))
             .disabled(stopping || greyed)

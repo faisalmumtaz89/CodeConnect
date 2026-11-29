@@ -67,7 +67,7 @@ struct HunkHeader: View {
     private var open: Bool { menu.shown?.owner == id }
 
     var body: some View {
-        Text(hunk.header.displaySafe).font(Theme.mono(11)).foregroundStyle(Theme.text3)
+        Text(hunk.header.displaySafe).font(Theme.code(11)).foregroundStyle(Theme.text3)
             .padding(.leading, 12)
             .padding(.trailing, 12 + RunMore.width)
             .padding(.vertical, 3)

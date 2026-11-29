@@ -58,7 +58,7 @@ private struct ResumeCommand: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(SessionWords.pickUpAtComputer).font(Theme.ui(12)).foregroundStyle(Theme.text3)
             // Whole, wrapping where it must: a cut would hide what runs.
-            Text(command).font(Theme.mono(12)).foregroundStyle(Theme.text)
+            Text(command).font(Theme.code(12)).foregroundStyle(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .padding(.leading, 10)
@@ -719,6 +719,7 @@ private struct CompactCard: View {
 
 extension ComposeProse.Tone {
     /// A Kit note's tone on the Mac, as `CodexProse.CodexTone` draws it; a neutral note has no mark.
+    @MainActor
     var color: Color {
         switch self {
         case .neutral, .info, .success: Theme.text3

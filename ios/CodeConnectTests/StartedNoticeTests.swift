@@ -63,6 +63,18 @@ final class StartedNoticeTests: XCTestCase {
         XCTAssertEqual(StartAskWords.doing(row(.running, "", FleetActivity(tool: "command", argument: #"/bin/zsh -lc 'echo '"'"'hi'"'"''"#))), #"Running /bin/zsh -lc 'echo '"'"'hi'"'"''"#)
         XCTAssertEqual(StartAskWords.doing(row(.running, "", FleetActivity(tool: "file change", argument: "3 files"))), "Editing 3 files")
         XCTAssertEqual(StartAskWords.doing(row(.running, "", FleetActivity(tool: "Read", argument: "Pane.swift"))), "Read Pane.swift")
+        // Once its command has finished, a session that works on says only that it is running, until its next call.
+        XCTAssertEqual(
+            StartAskWords.doing(row(.running, "Bash sed -n 1,20p hello.txt", FleetActivity(tool: "Bash", argument: "sed -n 1,20p hello.txt", running: false))),
+            "Running")
+        // Waiting on a card while the last thing it did has finished (parallel calls; a card not yet arrived): only that.
+        XCTAssertEqual(
+            StartAskWords.doing(row(.blocked, "", FleetActivity(tool: "Bash", argument: "git status", running: false))),
+            "Waiting for you")
+        // Ended while it waited on its card: stopping, whatever the card asked.
+        XCTAssertEqual(
+            StartAskWords.doing(row(.stopping, "Bash git push origin main", FleetActivity(tool: "Bash", argument: "git push origin main"))),
+            "Stopping")
         XCTAssertEqual(StartAskWords.doing(row(.running, "Reading the panes", nil)), "Reading the panes")
         XCTAssertEqual(StartAskWords.doing(row(.done, "", nil)), "Done")
     }

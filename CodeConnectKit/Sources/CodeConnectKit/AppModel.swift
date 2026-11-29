@@ -2234,14 +2234,14 @@ public final class AppModel {
             shownSummaries.map { summary in
                 let shown = shownSessions[summary.sessionKey]?.shown
                 let pending = shown?.pendingApprovals ?? []
+                let status = FleetStatusRule.status(summary: summary, shown: shown, reviewedSeq: shown?.reviewedSeq ?? 0)
                 return FleetRow(
                     summary: summary,
-                    status: FleetStatusRule.status(
-                        summary: summary, shown: shown, reviewedSeq: shown?.reviewedSeq ?? 0),
+                    status: status,
                     // `displaySafe`: the row's sentence is often the agent's
                     // own last words, or a notice built from someone else's.
                     subtitle: subtitle(for: summary, shown: shown).displaySafe,
-                    activity: activity(for: shown),
+                    activity: activity(for: shown, blocked: status == .blocked),
                     label: labels[summary.sessionKey] ?? .unknown,
                     capability: FleetStatusRule.capability(
                         summary: summary, capabilities: connection.capabilities),
@@ -2509,21 +2509,33 @@ public final class AppModel {
     /// is the same fact spoken. What the split buys is that `echo soak` — a
     /// shell command — stops being drawn in proportional type on Running and
     /// Idle rows while an identical construction two rows above it is monospace.
-    private func activity(for shown: SessionState.Shown?) -> FleetActivity? {
-        guard let last = shown?.timeline.last else { return nil }
-        switch last.content {
-        case .tool(let tool):
-            return FleetActivity(tool: tool.name, argument: tool.argument?.firstLine)
-        case .approval(let approval):
-            return FleetActivity(
-                tool: approval.card.toolName,
-                argument: ToolSummary.principalArgument(
-                    tool: approval.card.toolName, input: approval.card.toolInput)?.firstLine)
-        // Prose all the way through. A user message, an agent sentence and a
-        // notice have no argument to set as code.
-        case .userMessage, .agentMessage, .notice:
-            return nil
+    ///
+    /// A session waiting on you is about its card, the latest still waiting, whatever it did after asking (Claude's
+    /// parallel calls); one waiting before its card has arrived has none yet. Otherwise its latest item, where a card
+    /// stands aside for the call it was about, which comes before it.
+    private func activity(for shown: SessionState.Shown?, blocked: Bool) -> FleetActivity? {
+        guard let shown else { return nil }
+        if blocked {
+            return shown.pendingApprovals.last.map { approval in
+                FleetActivity(
+                    tool: approval.card.toolName,
+                    argument: ToolSummary.principalArgument(tool: approval.card.toolName, input: approval.card.toolInput)?
+                        .firstLine)
+            }
         }
+        for item in shown.timeline.reversed() {
+            switch item.content {
+            case .approval:
+                continue
+            case .tool(let tool):
+                return FleetActivity(tool: tool.name, argument: tool.argument?.firstLine, running: tool.status == .running)
+            // Prose all the way through. A user message, an agent sentence and a
+            // notice have no argument to set as code.
+            case .userMessage, .agentMessage, .notice:
+                return nil
+            }
+        }
+        return nil
     }
 
     // MARK: - Inbound

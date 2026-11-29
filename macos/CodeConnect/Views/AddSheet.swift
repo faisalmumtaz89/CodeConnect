@@ -332,6 +332,7 @@ private struct IPhoneSide: View {
                     .frame(width: 138, height: 138)
                     .padding(12)
                     .background(.white, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline))
                     .frame(maxWidth: .infinity)
                     .padding(.top, 28)
                 // For what can't scan: an iPhone pairing by hand, or a Mac on another Tailscale account.

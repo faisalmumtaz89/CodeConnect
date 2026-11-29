@@ -56,8 +56,8 @@ struct StartedBlock: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .frame(minHeight: 40)
-        .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.06)))
+        .background(Theme.palette.startedFill, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.buttonBorder))
         .contentShape(RoundedRectangle(cornerRadius: 8))
     }
 }

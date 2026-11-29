@@ -343,14 +343,15 @@ public enum StartAskWords {
     public static func started(_ count: Int, sha: String, at: Date) -> String {
         "Started \(count) session\(count == 1 ? "" : "s") from \(sha.prefix(7)) · you approved at \(at.formatted(.dateTime.hour().minute()))"
     }
-    /// A started session's second line in the block (50, 51): what it is doing, said as an act (running a command,
-    /// editing a file by its name), or what it waits on you to let it do; any other tool as it is named; else its own
-    /// sentence, else its status.
+    /// A started session's second line in the block (50, 51): while it runs, the call it is on, said as an act (running
+    /// a command, editing a file by its name; any other tool as it is named); while it waits, what its card asks; else
+    /// its status. Its own sentence where it is on no call.
     public static func doing(_ row: FleetRow) -> String {
         let asking = row.status == .blocked
-        let act = row.activity.map { act($0, asking: asking) }
-        if asking { return [row.status.label, act].compactMap { $0 }.joined(separator: " · ") }
-        return act ?? (row.subtitle.isEmpty ? row.status.label : row.subtitle)
+        guard let activity = row.activity else { return asking || row.subtitle.isEmpty ? row.status.label : row.subtitle }
+        guard activity.running, asking || row.status == .running else { return row.status.label }
+        let act = act(activity, asking: asking)
+        return asking ? "\(row.status.label) · \(act)" : act
     }
     /// A tool call as an act, or as the ask to act.
     static func act(_ activity: FleetActivity, asking: Bool) -> String {

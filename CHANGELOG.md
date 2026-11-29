@@ -3,6 +3,31 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.38
+
+- On the Mac, Settings has an Appearance page. Color mode follows macOS or stays Light or Dark, and six themes (Default,
+  Monochrome, Paper, Nordic, Midnight and Moss) each come in a light and a dark version; under System, light and dark
+  can use different themes. Increase Contrast strengthens borders, secondary text and selection outlines, and turns on by
+  itself when it is on in macOS Accessibility. Dark Default is the look CodeConnect has today.
+- Your own themes start from any theme and are made in an editor with a live preview of the workspace and the Start
+  Screen. It says when a color pair is hard to read and fixes it on request. Saved themes can be renamed, copied or
+  deleted.
+- Each theme has its own Start Screen background (Numeric, Dots, Contour, Aurora, Starfield or Rain), which a custom
+  theme can change, slow, soften, recolor or turn off.
+- Appearance also sets the size of conversation text, the code font (Menlo, SF Mono or another monospaced font on the
+  Mac), and the sizes of code and of the terminal. Code size reaches code blocks, inline code, diffs and the commands an
+  approval shows.
+- A session is named by its repository everywhere it's named, including in notifications and in messages between
+  sessions.
+- A started session shows the branch it was started on until its tree is read, and reports only after its main session
+  is told it started, including when its turn ends before its start is kept. A brief names its main session in the
+  header's short form.
+- Every Codex card is answered as a Claude card is: Deny, Allow for this session where offered, or Allow, with Stop last.
+  A started session's row in its main's start block says what it is doing: waiting on its own card, or the call it is
+  running; a command shows as running only while it runs.
+- A start ask's menus open above their chip where they fit there whole, and a scrolling menu is as tall as its content.
+  A search that only loads CodeConnect's own tools draws no row.
+
 ## CodeConnect 0.19.37
 
 - On the Mac, a message from one session to another follows each session's own permission mode, as any other tool

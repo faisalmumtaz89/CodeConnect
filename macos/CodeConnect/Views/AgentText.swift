@@ -23,7 +23,7 @@ struct Prose: View {
                 case .prose(let words):
                     // One text for the run, its paragraphs apart by a blank line: a drag selects across them.
                     Text(Self.inline(Self.trimmingBlankEdges(words), size: Self.size))
-                        .font(Theme.ui(Self.size))
+                        .font(Theme.reading(Self.size))
                         .foregroundStyle(Theme.text)
                         .lineSpacing(Self.leading)
                         .fixedSize(horizontal: false, vertical: true)
@@ -32,7 +32,7 @@ struct Prose: View {
                     CodeBlock(text: code)
                 case .heading(let words):
                     Text(Self.inline(words, size: 15))
-                        .font(Theme.ui(15, .semibold))
+                        .font(Theme.reading(15, .semibold))
                         .foregroundStyle(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: Self.measure, alignment: .leading)
@@ -61,16 +61,17 @@ struct Prose: View {
     }
 
     /// Kit's inline Markdown as the Mac sets it beside text of `size`: `code` in the code face a step smaller on a
-    /// faint ground, so it sits in the line; a link underlined in the accent colour.
+    /// faint ground, so it sits in the line; a link underlined in the active link colour.
+    @MainActor
     static func inline(_ words: String, size: CGFloat) -> AttributedString {
         var string = AgentProse.inline(words)
         for run in string.runs {
             if run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self]?.contains(.code) == true {
-                string[run.range][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = Theme.mono(size - 1.5)
+                string[run.range][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = Theme.code(size - 1.5)
                 string[run.range][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = Theme.codeGround
             }
             if run[AttributeScopes.FoundationAttributes.LinkAttribute.self] != nil {
-                string[run.range][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = CC.color.accent
+                string[run.range][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = Theme.link
                 string[run.range][AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] = .single
             }
         }
@@ -86,7 +87,7 @@ struct CodeBlock: View {
 
     var body: some View {
         Text(text.displaySafe)
-            .font(Theme.mono(12))
+            .font(Theme.code(12))
             .foregroundStyle(Theme.text)
             .lineSpacing(2)
             .textSelection(.enabled)
@@ -110,17 +111,17 @@ private struct ListBlock: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Group {
                         if let glyph = item.glyph {
-                            Text(glyph).font(Theme.ui(Prose.size))
+                            Text(glyph).font(Theme.reading(Prose.size))
                         } else if case .task(let done) = item.marker {
                             Image(systemName: done ? "checkmark.square" : "square")
-                                .font(.system(size: Prose.size - 1))
+                                .font(.system(size: Prose.size - 1 + Theme.typography.readingDelta))
                                 .accessibilityLabel(done ? "Done" : "Not done")
                         }
                     }
                     .foregroundStyle(Theme.text3)
                     .frame(minWidth: 14, alignment: .leading)
                     Text(Prose.inline(item.text, size: Prose.size))
-                        .font(Theme.ui(Prose.size))
+                        .font(Theme.reading(Prose.size))
                         .foregroundStyle(Theme.text)
                         .lineSpacing(Prose.leading)
                         .fixedSize(horizontal: false, vertical: true)
@@ -153,7 +154,11 @@ private struct TableBlock: View {
         ViewThatFits(in: .horizontal) {
             grid(sized: true)
                 .frame(minWidth: needed, idealWidth: needed, maxWidth: .infinity, alignment: .leading)
-            PanningTable(content: grid(sized: false).fixedSize())
+            PanningTable(
+                content: grid(sized: false).fixedSize(),
+                isDark: AppearanceStore.shared.activeIsDark,
+                increasedContrast: AppearanceStore.shared.effectiveIncreasedContrast
+            )
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(AgentProse.tableSummary(table))
@@ -181,10 +186,11 @@ private struct TableBlock: View {
 
     /// A cell's width on one line, each run in the face it draws in (`code` in the code face), at the header's weight
     /// so the estimate errs wide.
+    @MainActor
     private static func width(_ cell: String) -> CGFloat {
         let text = Prose.inline(cell, size: size)
-        let words = Theme.uiFont(size, .semibold)
-        let code = Theme.monoFont(size - 1.5)
+        let words = Theme.uiFont(max(10, size + Theme.typography.readingDelta), .semibold)
+        let code = Theme.monoFont(max(9, size - 1.5 + Theme.typography.codeDelta))
         return ceil(
             text.runs.reduce(0) { sum, run in
                 let isCode = run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self]?
@@ -216,14 +222,14 @@ private struct TableBlock: View {
     }
 
     private func rule(strong: Bool) -> some View {
-        Rectangle().fill(Color.white.opacity(strong ? 0.14 : 0.07)).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+        Rectangle().fill(strong ? Theme.strongRule : Theme.hairline).frame(height: 1).gridCellUnsizedAxes(.horizontal)
     }
 
     @ViewBuilder private func cell(
         _ words: String, column: Int, header: Bool, short: Set<Int>, sized: Bool
     ) -> some View {
         let text = Text(Prose.inline(words, size: Self.size))
-            .font(Theme.ui(Self.size, header ? .semibold : .regular))
+            .font(Theme.reading(Self.size, header ? .semibold : .regular))
             .foregroundStyle(Theme.text)
             .lineSpacing(3.5)
             .multilineTextAlignment(Self.textAlignment(table.alignments[column]))
@@ -264,6 +270,14 @@ private struct TableBlock: View {
 /// conversation measures the row from the grid, never from the scroll view's frame.
 private struct PanningTable<Content: View>: NSViewRepresentable {
     let content: Content
+    let isDark: Bool
+    let increasedContrast: Bool
+
+    final class Coordinator {
+        var lastAppearance: (isDark: Bool, increasedContrast: Bool)?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> WheelPassingScrollView {
         let scroll = WheelPassingScrollView()
@@ -274,11 +288,21 @@ private struct PanningTable<Content: View>: NSViewRepresentable {
         scroll.verticalScrollElasticity = .none
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
-        scroll.documentView = NSHostingView(rootView: ThemeRoot(content: content))
+        scroll.appearance = NSAppearance(named: Theme.appearanceName(isDark: isDark, increasedContrast: increasedContrast))
+        let host = NSHostingView(rootView: ThemeRoot(content: content))
+        host.setFrameSize(host.fittingSize)
+        scroll.documentView = host
+        context.coordinator.lastAppearance = (isDark, increasedContrast)
         return scroll
     }
 
     func updateNSView(_ scroll: WheelPassingScrollView, context: Context) {
+        if context.coordinator.lastAppearance?.isDark != isDark
+            || context.coordinator.lastAppearance?.increasedContrast != increasedContrast
+        {
+            context.coordinator.lastAppearance = (isDark, increasedContrast)
+            scroll.appearance = NSAppearance(named: Theme.appearanceName(isDark: isDark, increasedContrast: increasedContrast))
+        }
         guard let host = scroll.documentView as? NSHostingView<ThemeRoot<Content>> else { return }
         host.rootView = ThemeRoot(content: content)
         host.setFrameSize(host.fittingSize)

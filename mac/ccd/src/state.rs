@@ -187,6 +187,9 @@ pub struct Daemon {
     pub(crate) start_asks: Mutex<HashMap<ApprovalId, crate::starts::StartAsk>>,
     /// One report at a time per started run, and a read that owes one after it ([`crate::starts::report`]).
     pub(crate) report_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Held by a start under way until it has kept its sessions and told its session they started, which every
+    /// report waits for ([`crate::starts::report`]).
+    pub(crate) start_gate: Mutex<()>,
     /// The runs' GitHub reads, bounded per branch ([`crate::github::Reads`]).
     github: crate::github::Reads,
     /// One gate per run, held by a person's message to a run with a switch of account from reading the run through
@@ -567,6 +570,7 @@ impl Daemon {
             base_fetches: Mutex::new(HashMap::new()),
             start_asks: Mutex::new(HashMap::new()),
             report_gates: Mutex::new(HashMap::new()),
+            start_gate: Mutex::new(()),
             github: crate::github::Reads::default(),
             move_gates: Mutex::new(HashMap::new()),
             registration_gates: Mutex::new(HashMap::new()),
@@ -2116,10 +2120,16 @@ impl Daemon {
         );
     }
 
+    /// What the list calls the run `row` ([`crate::project_label::run_label`]), by the repository kept for its folder.
+    pub(crate) async fn run_project(&self, row: &SessionRow) -> String {
+        let repos = self.db.run_repos().await.unwrap_or_default();
+        project_in(&repos, row)
+    }
+
     /// What the fleet would call this run, from the cwd the daemon has persisted.
     async fn effective_project_label(&self, session_uid: &str) -> String {
         match self.db.get_session(session_uid.to_string()).await {
-            Ok(Some(row)) => crate::project_label::project_label(&row.cwd),
+            Ok(Some(row)) => self.run_project(&row).await,
             // No row: the run is gone. Say nothing rather than reach for its
             // name.
             Ok(None) => String::new(),
@@ -5342,7 +5352,7 @@ impl Daemon {
         titles: &HashMap<String, String>,
         archived: &HashSet<String>,
         repos: &HashMap<String, (String, protocol::event::RepoFact)>,
-        started: &HashMap<String, String>,
+        started: &HashMap<String, (String, String)>,
         pending_reports: &HashSet<String>,
     ) -> Vec<SessionSummary> {
         // A started run names the session that started it while that session is listed and not archived.
@@ -5404,7 +5414,7 @@ impl Daemon {
                 // not be running — and two rules for one name produce two
                 // names. Lexical, so it costs nothing on a read this hot. See
                 // `project_label`.
-                project_label: crate::project_label::project_label(&row.cwd),
+                project_label: crate::project_label::run_label(&row.cwd, repo.as_ref()),
                 // An archived run's worktree and branch are gone: only a run that keeps them is listed so.
                 in_worktree: !archived.contains(&row.session_uid)
                     && crate::project_label::in_worktree(&row.cwd),
@@ -5456,7 +5466,15 @@ impl Daemon {
                 model_label: None,
                 // Read from the cache `refresh_tree` fills, never from git here:
                 // this listing is answered on every fleet refresh.
-                git_branch: tree.and_then(|tree| tree.branch.clone()),
+                // Until its tree is read (after a restart, a run no longer live), a started run lists the branch
+                // it was started on, unless it is archived, its branch gone with its worktree.
+                git_branch: match tree {
+                    Some(tree) => tree.branch.clone(),
+                    None if !archived.contains(&row.session_uid) => started
+                        .get(&row.session_uid)
+                        .map(|(_, branch)| branch.clone()),
+                    None => None,
+                },
                 diff_stat: tree.and_then(|tree| tree.diff_stat),
                 relaunchable: relaunchable.contains(&row.session_uid),
                 switching: None,
@@ -5467,6 +5485,7 @@ impl Daemon {
                 repo,
                 started_by: started
                     .get(&row.session_uid)
+                    .map(|(main, _)| main)
                     .filter(|main| listed.contains(*main) && !archived.contains(*main))
                     .map(|main| protocol::event::StartedBy {
                         session_uid: main.clone(),
@@ -5656,7 +5675,7 @@ impl Daemon {
     /// session's branch, local ([`crate::git::started_base`]). `None` for every other run, which compares with its
     /// remotes' default branch.
     pub(crate) async fn started_base(&self, row: &SessionRow) -> Option<protocol::ws::RunGitBase> {
-        let main_uid = self
+        let (main_uid, _) = self
             .db
             .started_sessions()
             .await
@@ -7638,6 +7657,18 @@ pub(crate) async fn git_gate_in(
     let mut gates = gates.lock().await;
     gates.retain(|_, gate| Arc::strong_count(gate) > 1);
     Arc::clone(gates.entry(cwd.to_string()).or_default())
+}
+
+/// What the list calls the run `row`, by `repos`, the repositories kept for the runs' folders ([`Store::run_repos`]).
+pub(crate) fn project_in(
+    repos: &HashMap<String, (String, protocol::event::RepoFact)>,
+    row: &SessionRow,
+) -> String {
+    let repo = repos
+        .get(&row.session_uid)
+        .filter(|(cwd, _)| *cwd == row.cwd)
+        .map(|(_, repo)| repo);
+    crate::project_label::run_label(&row.cwd, repo)
 }
 
 /// How long Archive waits for the run it ended to read `exited`.
@@ -10895,6 +10926,281 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
+    /// **The brief's last line names the main session in its short form** (Release 3, 49): a main titled "Rebuild
+    /// Settings to the new design" is “Rebuild Settings…” there, as the header draws it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_brief_names_its_main_session_in_its_short_form() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA91";
+        let main = asking_run(&daemon, uid);
+        daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(uid, "cc-1"),
+                    EventKind::UserMessage,
+                    json!({"text": "Rebuild Settings to the new design"}),
+                    Source::Daemon,
+                )
+                .with_source_event_id("u-1".to_string()),
+            )
+            .await
+            .unwrap();
+        let call = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![protocol::ipc::SessionToStart {
+                        title: "Devices pane".into(),
+                        brief: "Build the devices pane.".into(),
+                    }],
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+        let card = start_card(&daemon, uid).await;
+        let row: protocol::ws::StartRow =
+            serde_json::from_value(card.tool_input["sessions"][0].clone()).unwrap();
+        assert_eq!(
+            row.brief,
+            "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane as you go; “Rebuild Settings…” \
+             merges it from there. Your last message is your report."
+        );
+        call.abort();
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A run is named by its repository wherever it is named** (P1: one project has one name): a run in the main
+    /// checkout, in a folder below it, in a worktree of its own inside it or in a linked worktree beside it is named
+    /// for the repository once ccd has read it, in the list, on a card, in a message it sends or is sent and in the
+    /// agents a session lists; a run in no repository keeps its folder's name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_is_named_by_its_repository_wherever_it_is_named() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let base =
+            std::env::temp_dir().join(format!("ccd-names-{}-{}", std::process::id(), thread_tag()));
+        let repo = base.join("punch");
+        std::fs::create_dir_all(repo.join("mac")).unwrap();
+        std::fs::create_dir_all(base.join("loose")).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@example.com"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "cc/a",
+                ".claude/worktrees/cc+a",
+            ],
+            &["worktree", "add", "-q", "-b", "cc/wt", "../punch-wt"],
+        ] {
+            git_in(&repo, args);
+        }
+        let base = base.canonicalize().unwrap();
+        let runs = [
+            ("01K1B3XQ8ZC0DE5FGH7JKMNB01", base.join("punch"), "punch"),
+            (
+                "01K1B3XQ8ZC0DE5FGH7JKMNB02",
+                base.join("punch/mac"),
+                "punch",
+            ),
+            (
+                "01K1B3XQ8ZC0DE5FGH7JKMNB03",
+                base.join("punch/.claude/worktrees/cc+a"),
+                "punch",
+            ),
+            ("01K1B3XQ8ZC0DE5FGH7JKMNB04", base.join("punch-wt"), "punch"),
+            ("01K1B3XQ8ZC0DE5FGH7JKMNB05", base.join("loose"), "loose"),
+        ];
+        for (uid, cwd, _) in &runs {
+            hosted_run(&daemon, uid, cwd.to_str().unwrap());
+            daemon
+                .store
+                .note_mail_minor(uid, protocol::PROTOCOL_MINOR)
+                .unwrap();
+            daemon.refresh_tree(uid);
+        }
+        for _ in 0..200 {
+            let mut read = 0;
+            for (uid, _, _) in &runs[..4] {
+                read += usize::from(summary_of(&daemon, uid).await.repo.is_some());
+            }
+            if read == 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        for (uid, cwd, name) in &runs {
+            assert_eq!(
+                summary_of(&daemon, uid).await.project_label,
+                *name,
+                "the list names {cwd:?}"
+            );
+        }
+
+        // To the run in a folder below the checkout, whose own folder is named otherwise.
+        let (main, worktree) = (runs[1].0, runs[2].0);
+        hosted_card(
+            &daemon,
+            worktree,
+            1,
+            "toolu_names",
+            "Bash",
+            json!({"command": "ls"}),
+        )
+        .await;
+        let carded = daemon
+            .inner
+            .lock()
+            .await
+            .pending
+            .get(&(worktree.to_string(), "toolu_names".to_string()))
+            .map(|pending| pending.project_label.clone());
+        assert_eq!(carded.as_deref(), Some("punch"), "its card");
+
+        daemon
+            .send_agent_message(worktree, &format!("{main}@this.computer"), "Ready?", None)
+            .await;
+        let (_, batch) = daemon.offer_agent_messages(main).await.unwrap();
+        assert_eq!(batch.facts[0].from_project, "punch", "the message it sent");
+        let sent = daemon
+            .store
+            .events_after(worktree, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.payload["notification_type"] == protocol::event::notice::MAIL_SENT)
+            .expect("its mail_sent");
+        assert_eq!(sent.payload["to_project"], "punch", "whom it sent to");
+        hosted_card(
+            &daemon,
+            worktree,
+            2,
+            "toolu_names_send",
+            "mcp__codeconnect__msg_send",
+            json!({"to": format!("{main}@this.computer"), "text": "Denied."}),
+        )
+        .await;
+        daemon
+            .close_mail_card(worktree, "toolu_names_send", false)
+            .await;
+        let unsent = daemon
+            .store
+            .events_after(worktree, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.payload["message_id"] == "card:toolu_names_send")
+            .expect("its unsent message");
+        assert_eq!(
+            unsent.payload["to_project"], "punch",
+            "whom it did not send to"
+        );
+
+        let (you, agents) = daemon
+            .list_agents_on(None, worktree, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(you.project, "punch", "the agents it lists: itself");
+        assert_eq!(agents.len(), 4, "the others: {agents:?}");
+        for agent in agents {
+            let loose = agent.address.starts_with(runs[4].0);
+            assert_eq!(
+                agent.project,
+                if loose { "loose" } else { "punch" },
+                "{agent:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// **A started session's header has its branch after a restart** (Release 3, 52): until ccd reads the run's tree
+    /// again it lists the branch the session was started on; once it has read the tree, the branch checked out there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_started_sessions_branch_is_listed_before_its_tree_is_read() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let main_uid = "01K1B3XQ8ZC0DE5FGH7JKMNA94";
+        let child = "01K1B3XQ8ZC0DE5FGH7JKMNA95";
+        let main = asking_run(&daemon, main_uid);
+        seed_run_in(
+            &daemon,
+            child,
+            &main,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Exited,
+        );
+        daemon
+            .store
+            .keep_started_session(child, main_uid, "cc/settings-alpha", "alpha")
+            .unwrap();
+        assert_eq!(
+            summary_of(&daemon, child).await.git_branch.as_deref(),
+            Some("cc/settings-alpha"),
+            "the branch it was started on"
+        );
+        daemon.refresh_tree(child);
+        let mut branch = None;
+        for _ in 0..200 {
+            branch = summary_of(&daemon, child).await.git_branch;
+            if branch.as_deref() == Some("cc/settings") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            branch.as_deref(),
+            Some("cc/settings"),
+            "the branch its tree has checked out"
+        );
+        git_in(&main, &["checkout", "-q", "--detach"]);
+        daemon.refresh_tree(child);
+        for _ in 0..200 {
+            branch = summary_of(&daemon, child).await.git_branch;
+            if branch.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(branch, None, "its tree has no branch checked out");
+
+        // An archived one's branch is gone with its worktree.
+        let archived = "01K1B3XQ8ZC0DE5FGH7JKMNA96";
+        seed_run_in(
+            &daemon,
+            archived,
+            &main,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Exited,
+        );
+        daemon
+            .store
+            .keep_started_session(archived, main_uid, "cc/settings-beta", "beta")
+            .unwrap();
+        daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(archived, "cc-2"),
+                    EventKind::Notification,
+                    json!({"notification_type": protocol::event::notice::ARCHIVED}),
+                    Source::Daemon,
+                )
+                .with_source_event_id("archived".to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(summary_of(&daemon, archived).await.git_branch, None);
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
     /// **Start commits the asking run's work, then branches each session from that commit** (Release 3, 49/50): a
     /// commit git refuses (its pre-commit hook) closes the card with git's line and starts nothing; once the hook
     /// lets it, Start commits the changed file with the Changes panel's Commit, makes the session's branch at that
@@ -11159,6 +11465,17 @@ mod tests {
             .ingest(said(EventKind::TurnComplete, json!({}), "t-1"))
             .await
             .unwrap();
+        // Its turn's end reads its tree; a report names its project once the repository is read.
+        for _ in 0..200 {
+            if summary_of(daemon, child).await.repo.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            summary_of(daemon, child).await.repo.is_some(),
+            "its repository is read"
+        );
         (main_uid, child, main)
     }
 
@@ -11580,6 +11897,104 @@ mod tests {
         crate::starts::report_end(daemon, child).await;
     }
 
+    /// **A started session's report is kept when its turn ends before its start is** (Release 3, 50): a session that
+    /// fails at once ends its turn while its start is still keeping it; its report waits for the start, then is filed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_from_a_turn_that_ended_before_its_start_was_kept_is_filed() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child) = ("01K1B3XQ8ZC0DE5FGH7JKMNA97", "01K1B3XQ8ZC0DE5FGH7JKMNA98");
+        let main =
+            std::env::temp_dir().join(format!("ccd-kept-{}-{}", std::process::id(), thread_tag()));
+        std::fs::create_dir_all(&main).unwrap();
+        hosted_run(&daemon, main_uid, main.to_str().unwrap());
+        daemon
+            .store
+            .note_mail_minor(main_uid, protocol::PROTOCOL_MINOR)
+            .unwrap();
+        seed_run_in(
+            &daemon,
+            child,
+            &main,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Live,
+        );
+        for (kind, payload, id) in [
+            (EventKind::UserMessage, json!({"text": "Build it."}), "u-1"),
+            (
+                EventKind::AgentMessage,
+                json!({"message": {"content": [{"type": "text", "text": "Not signed in."}]}}),
+                "a-1",
+            ),
+            (EventKind::TurnComplete, json!({}), "t-1"),
+        ] {
+            daemon
+                .ingest(
+                    PendingEvent::new(
+                        &SessionKey::new(child, "cc-1"),
+                        kind,
+                        payload,
+                        Source::Daemon,
+                    )
+                    .with_source_event_id(id.to_string()),
+                )
+                .await
+                .unwrap();
+        }
+        let starting = daemon.start_gate.lock().await;
+        let report = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::report(&daemon, child, crate::starts::Ending::Failed, None).await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        daemon
+            .store
+            .keep_started_session(child, main_uid, "cc/settings-alpha", "alpha")
+            .unwrap();
+        drop(starting);
+        tokio::time::timeout(Duration::from_secs(10), report)
+            .await
+            .expect("the report is filed once the start is done")
+            .unwrap();
+        let reports = report_notices(&daemon, main_uid);
+        assert_eq!(reports.len(), 1, "its report was lost");
+        assert_eq!(reports[0]["outcome"], "failed");
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A started session reports after its main session is told it started** (Release 3, 50): while a start is
+    /// under way, any session's, a session whose turn ended files no report; once the start is done, it does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_waits_for_its_start_to_be_told() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        // Any start under way: another session's, as this one's.
+        let starting = daemon.start_gate.lock().await;
+        let report = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            report_notices(&daemon, main_uid).is_empty(),
+            "reported before its main session was told it started"
+        );
+        drop(starting);
+        tokio::time::timeout(Duration::from_secs(10), report)
+            .await
+            .expect("the report is filed once the start is done")
+            .unwrap();
+        assert_eq!(report_notices(&daemon, main_uid).len(), 1);
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
     /// **Ending a session whose last message already came back sends nothing again** (Release 3, 53): its finished
     /// turn reported that message, so End mails nothing and wakes nothing. Its `report` notice still says how it
     /// ended, for the main session's block row, unmailed and with no words.
@@ -11802,23 +12217,41 @@ mod tests {
         let to_other = format!("{other}@this.computer");
         let to_main = format!("{main_uid}@this.computer");
 
+        // Claude's own suggestions on its requests to run msg_read and msg_send, as the R3 live kit recorded them
+        // through a real claude on d9c951c1 (run 15: the main session 01M8MJ3MDP3NKB2YANVZCE93SF's event 21 and the
+        // main session 01M8MJ09RQ8CVDWHJZEQ9ZTK30's event 44, each card's `permission_suggestions`), so these cards
+        // offer Allow for this session as claude's do.
+        let read_suggestions = json!({"suggestions": [{
+            "behavior": "allow",
+            "destination": "localSettings",
+            "rules": [{"toolName": "mcp__codeconnect__msg_read"}],
+            "type": "addRules"
+        }]});
+        let send_suggestions = json!({"suggestions": [{
+            "behavior": "allow",
+            "destination": "localSettings",
+            "rules": [{"toolName": "mcp__codeconnect__msg_send"}],
+            "type": "addRules"
+        }]});
         // Claude's cards: a send card, and a read card while nothing waits.
-        hosted_card(
+        hosted_card_with(
             &daemon,
             main_uid,
             10,
             "toolu_send",
             "mcp__codeconnect__msg_send",
             json!({"to": to_other, "text": "Which checkpoint should the router use?"}),
+            send_suggestions,
         )
         .await;
-        hosted_card(
+        hosted_card_with(
             &daemon,
             main_uid,
             11,
             "toolu_read_empty",
             "mcp__codeconnect__msg_read",
             json!({}),
+            read_suggestions.clone(),
         )
         .await;
 
@@ -11851,13 +12284,14 @@ mod tests {
                 crate::mail::LIMITS,
             )
             .unwrap();
-        hosted_card(
+        hosted_card_with(
             &daemon,
             main_uid,
             12,
             "toolu_read",
             "mcp__codeconnect__msg_read",
             json!({}),
+            read_suggestions.clone(),
         )
         .await;
         // Allowed, its read hands them over, as the socket does.
@@ -14381,6 +14815,19 @@ mod tests {
         tool_name: &str,
         input: serde_json::Value,
     ) {
+        hosted_card_with(daemon, uid, seq, request_id, tool_name, input, json!({})).await
+    }
+
+    /// [`hosted_card`], with claude's `options` for the request.
+    async fn hosted_card_with(
+        daemon: &Arc<Daemon>,
+        uid: &str,
+        seq: u64,
+        request_id: &str,
+        tool_name: &str,
+        input: serde_json::Value,
+        options: serde_json::Value,
+    ) {
         if daemon.store.hosted_link(uid).unwrap().is_none() {
             hosted_run(daemon, uid, "/tmp");
         }
@@ -14388,7 +14835,7 @@ mod tests {
             tool_use_id: request_id.into(),
             tool_name: tool_name.into(),
             input,
-            options: json!({}),
+            options,
         };
         assert!(
             daemon.host_card_asked(uid, HOST, seq, asked).await.unwrap(),

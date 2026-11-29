@@ -242,7 +242,7 @@ impl Daemon {
             Some(Place::Here) => (
                 String::new(),
                 match self.db.get_session(run.to_string()).await {
-                    Ok(Some(row)) => Some(crate::project_label::project_label(&row.cwd)),
+                    Ok(Some(row)) => Some(self.run_project(&row).await),
                     _ => None,
                 },
             ),
@@ -327,7 +327,7 @@ impl Daemon {
         let to_project = match to_project {
             Some(project) => Some(project),
             None => match self.db.get_session(to_uid.to_string()).await {
-                Ok(Some(row)) => Some(crate::project_label::project_label(&row.cwd)),
+                Ok(Some(row)) => Some(self.run_project(&row).await),
                 _ => None,
             },
         };
@@ -424,7 +424,7 @@ impl Daemon {
             address: format!("{}@{}", mail.session_uid, this_computer(tailnet)),
             label: format!("{}@{}", sender.session_id, this_computer(tailnet)),
             agent: agent_name(&sender.agent).to_string(),
-            project: crate::project_label::project_label(&sender.cwd),
+            project: self.run_project(sender).await,
         };
         let taken = self
             .take(
@@ -535,7 +535,7 @@ impl Daemon {
             from_uid: mail.session_uid.clone(),
             from: sender.session_id.clone(),
             agent: agent_name(&sender.agent).to_string(),
-            project: crate::project_label::project_label(&sender.cwd),
+            project: self.run_project(sender).await,
             to: run.to_string(),
             text: mail.text.clone(),
         };
@@ -909,7 +909,10 @@ impl Daemon {
             .await
             .map_err(unreadable)?
         {
-            Some(row) => entry(&row, name),
+            Some(row) => {
+                let project = self.run_project(&row).await;
+                entry(&row, name, project)
+            }
             None => return Err("the asking session is not known to CodeConnect".into()),
         };
         let mut agents = self
@@ -927,6 +930,7 @@ impl Daemon {
         this_computer: &str,
         except_uid: Option<&str>,
     ) -> anyhow::Result<Vec<AgentEntry>> {
+        let repos = self.db.run_repos().await?;
         Ok(self
             .db
             .mail_runs()
@@ -936,7 +940,10 @@ impl Daemon {
                 Some(row.session_uid.as_str()) != except_uid
                     && !matches!(row.agent, AgentKind::Unsupported(_))
             })
-            .map(|(row, _)| entry(&row, this_computer))
+            .map(|(row, _)| {
+                let project = crate::state::project_in(&repos, &row);
+                entry(&row, this_computer, project)
+            })
             .collect())
     }
 }
@@ -1206,12 +1213,12 @@ pub(crate) fn allows(decision: &protocol::ws::AnswerDecision) -> bool {
     }
 }
 
-fn entry(row: &crate::store::SessionRow, this_computer: &str) -> AgentEntry {
+fn entry(row: &crate::store::SessionRow, this_computer: &str, project: String) -> AgentEntry {
     AgentEntry {
         address: format!("{}@{this_computer}", row.session_uid),
         label: format!("{}@{this_computer}", row.session_id),
         agent: agent_name(&row.agent).to_string(),
-        project: crate::project_label::project_label(&row.cwd),
+        project,
     }
 }
 

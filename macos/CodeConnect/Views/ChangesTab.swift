@@ -396,7 +396,7 @@ private struct CommitRow: View {
         let enabled = ready && state != .working && !words.isEmpty
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                TextField("Commit message", text: $message)
+                TextField("", text: $message, prompt: Text("Commit message").foregroundStyle(Theme.text3))
                     .textFieldStyle(.plain)
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text)
@@ -644,11 +644,11 @@ private struct ConflictBlock: View {
                 _, line in
                 HStack(spacing: 0) {
                     Rectangle().fill(Theme.amber).frame(width: 3)
-                    Text(verbatim: String(line).displaySafe).font(Theme.mono(11.5)).foregroundStyle(Theme.text)
+                    Text(verbatim: String(line).displaySafe).font(Theme.code(11.5)).foregroundStyle(Theme.text)
                         .lineLimit(1)
                         .padding(.leading, 10)
                 }
-                .frame(height: 19)
+                .frame(minHeight: 19)
             }
         }
     }
@@ -772,10 +772,10 @@ private struct MergeRow: View {
                                 .font(Theme.ui(12.5, .medium))
                             KeyCap("⇧⌘M", onLight: true)
                         }
-                        .foregroundStyle(Color.black)
+                        .foregroundStyle(Theme.onProminent)
                         .padding(.horizontal, 10)
                         .frame(height: 26)
-                        .background(Theme.text, in: UnevenRoundedRectangle(topLeadingRadius: 6, bottomLeadingRadius: 6))
+                        .background(Theme.prominentFill, in: UnevenRoundedRectangle(topLeadingRadius: 6, bottomLeadingRadius: 6))
                     }
                     // Only the pair's own 0.5 dims it, so both halves read as one button.
                     .buttonStyle(.hover(over: true, fades: false, id: "changes.merge"))
@@ -784,18 +784,18 @@ private struct MergeRow: View {
                     .accessibilityIdentifier("changes.merge")
                     Button { menuOpen.toggle() } label: {
                         Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(Color.black)
+                            .foregroundStyle(Theme.onProminent)
                             .padding(.horizontal, 7)
                             .frame(height: 26)
                             .background(
-                                Theme.text, in: UnevenRoundedRectangle(bottomTrailingRadius: 6, topTrailingRadius: 6))
+                                Theme.prominentFill, in: UnevenRoundedRectangle(bottomTrailingRadius: 6, topTrailingRadius: 6))
                     }
                     .buttonStyle(.hover(over: true, id: "changes.merge.methods"))
                     .disabled(allowed.isEmpty || state == .working)
                     .accessibilityLabel(ChangesWords.mergeMethods)
                     .accessibilityIdentifier("changes.merge.methods")
                 }
-                .opacity(ready ? 1 : 0.5)
+                .opacity(ready ? 1 : Theme.disabledOpacity)
                 .overlay(alignment: .topTrailing) {
                     if menuOpen {
                         menu(chosen: method)
@@ -848,7 +848,7 @@ private struct MergeRow: View {
                     Text(ChangesWords.mergeMethodOff(option)).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
                         .lineLimit(1)
                 }
-                .opacity(0.45)
+                .opacity(Theme.disabledOpacity)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("changes.merge.method.\(option.rawValue)")
             }
@@ -988,8 +988,10 @@ private struct CheckRow: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 9)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.red.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.red.opacity(0.18)))
+                .background(
+                    Theme.palette.isDark ? Theme.red.opacity(0.06) : Theme.diffRemoveBg,
+                    in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.red.opacity(Theme.palette.isDark ? 0.18 : 0.28)))
                 .padding(.leading, 35)
                 .padding(.trailing, 14)
                 .padding(.top, 2)
