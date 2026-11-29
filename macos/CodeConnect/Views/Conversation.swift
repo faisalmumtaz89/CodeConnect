@@ -130,18 +130,14 @@ struct Earlier: View {
 }
 
 extension Conversation {
-    /// The Mac's rows draw no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). One
-    /// the person approved that started nothing keeps its row, which says why; any other failed call answered the ask,
-    /// which says so itself, closed. The iPhone keeps them all.
+    /// The Mac's rows draw no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). Why
+    /// one started nothing is ccd's result, which only the agent reads. The iPhone keeps them.
     static func withoutStartCalls(_ items: [TimelineItem]) -> [TimelineItem] {
         items.filter { item in
-            guard case .tool(let tool) = item.content, tool.name.hasSuffix(StartAsk.toolName) else { return true }
-            return tool.status == .failed && (tool.output ?? "").hasPrefix(approvedResult)
+            guard case .tool(let tool) = item.content else { return true }
+            return !tool.name.hasSuffix(StartAsk.toolName)
         }
     }
-
-    /// How ccd's result begins once the person approved the ask (mac/ccd/src/starts.rs, `launch`).
-    static let approvedResult = "The person approved."
 }
 
 struct ConversationRow: View {
