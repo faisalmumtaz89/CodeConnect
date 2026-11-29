@@ -1934,13 +1934,18 @@ impl Store {
         Ok(started)
     }
 
-    /// The session each started run was started by ([`Store::keep_started_session`]), by the run's uid.
-    pub fn started_sessions(&self) -> Result<std::collections::HashMap<String, String>> {
+    /// The session each started run was started by and the branch it was started on
+    /// ([`Store::keep_started_session`]), by the run's uid.
+    pub fn started_sessions(&self) -> Result<std::collections::HashMap<String, (String, String)>> {
         let conn = self.read();
-        let mut stmt = conn.prepare_cached("SELECT session_uid, main_uid FROM started_sessions")?;
+        let mut stmt =
+            conn.prepare_cached("SELECT session_uid, main_uid, branch FROM started_sessions")?;
         let started = stmt
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (row.get::<_, String>(1)?, row.get::<_, String>(2)?),
+                ))
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(started)
