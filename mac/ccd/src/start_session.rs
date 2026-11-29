@@ -641,7 +641,7 @@ struct CachedProjectsFrame {
     write_epoch: u64,
     branch_gen: u64,
     agents_gen: u64,
-    paths: Vec<String>,
+    snapshot: crate::git::ValidatedProjectsSnapshot,
     frame: Arc<String>,
     projects: Arc<Vec<Project>>,
     agents: Arc<Vec<AgentAvailability>>,
@@ -1934,11 +1934,8 @@ fn resolve_project_rows(
 ///
 /// On any miss or invalidation, returns `None` so `ws_server` runs the full
 /// [`list_projects`] path.
-pub(crate) fn try_fast_list_projects(daemon: &Arc<Daemon>) -> Option<FastProjectsHit> {
-    if daemon.config.git_bin.is_some()
-        || crate::git::has_git_discovery_env_override()
-        || crate::git::git_bin(None).is_none()
-    {
+pub(crate) async fn try_fast_list_projects(daemon: &Arc<Daemon>) -> Option<FastProjectsHit> {
+    if daemon.config.git_bin.is_some() || crate::git::has_git_discovery_env_override() {
         return None;
     }
     let w0 = daemon.store.write_epoch();
@@ -1957,7 +1954,7 @@ pub(crate) fn try_fast_list_projects(daemon: &Arc<Daemon>) -> Option<FastProject
     if cached.write_epoch != w0 || cached.agents_gen != a0 {
         return None;
     }
-    if !crate::git::validate_cached_projects_at_gen(&cached.paths, cached.branch_gen) {
+    if !crate::git::validate_projects_snapshot_at_gen(&cached.snapshot, cached.branch_gen).await {
         return None;
     }
     if daemon.store.write_epoch() != w0 || daemon.agents.last_gen() != a0 {
@@ -2113,36 +2110,39 @@ pub(crate) async fn list_projects(
                 .iter()
                 .map(|p| (p.path.clone(), p.exists, p.git_branch.clone()))
                 .collect();
-            if crate::git::validate_projects_match_at_gen(&project_checks, branch_gen)
-                && daemon.store.write_epoch() == w0
-                && daemon.agents.last_gen() == a_gen
-            {
-                let msg = ServerMessage::Projects {
-                    projects: projects.clone(),
-                    agents: agents.clone(),
-                };
-                if let Ok(frame) = serde_json::to_string(&msg) {
-                    let paths: Vec<String> =
-                        project_checks.into_iter().map(|(p, _, _)| p).collect();
-                    let mut cache = daemon
-                        .agents
-                        .projects_frame
-                        .write()
-                        .unwrap_or_else(|p| p.into_inner());
-                    if daemon.store.write_epoch() == w0
-                        && daemon.agents.last_gen() == a_gen
-                        && crate::git::branch_cache_generation() == branch_gen
-                    {
-                        *cache = Some(Arc::new(CachedProjectsFrame {
-                            write_epoch: w0,
-                            branch_gen,
-                            agents_gen: a_gen,
-                            paths,
-                            frame: Arc::new(frame),
-                            projects: Arc::new(projects.clone()),
-                            agents: Arc::new(agents.clone()),
-                            accounts: Arc::new(accounts.clone()),
-                        }));
+            let validated_snapshot = tokio::task::spawn_blocking(move || {
+                crate::git::validate_projects_match_at_gen(&project_checks, branch_gen)
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(snapshot) = validated_snapshot {
+                if daemon.store.write_epoch() == w0 && daemon.agents.last_gen() == a_gen {
+                    let msg = ServerMessage::Projects {
+                        projects: projects.clone(),
+                        agents: agents.clone(),
+                    };
+                    if let Ok(frame) = serde_json::to_string(&msg) {
+                        let mut cache = daemon
+                            .agents
+                            .projects_frame
+                            .write()
+                            .unwrap_or_else(|p| p.into_inner());
+                        if daemon.store.write_epoch() == w0
+                            && daemon.agents.last_gen() == a_gen
+                            && crate::git::branch_cache_generation() == branch_gen
+                        {
+                            *cache = Some(Arc::new(CachedProjectsFrame {
+                                write_epoch: w0,
+                                branch_gen,
+                                agents_gen: a_gen,
+                                snapshot,
+                                frame: Arc::new(frame),
+                                projects: Arc::new(projects.clone()),
+                                agents: Arc::new(agents.clone()),
+                                accounts: Arc::new(accounts.clone()),
+                            }));
+                        }
                     }
                 }
             }
@@ -10010,7 +10010,7 @@ esac"#;
             .set(vec![None, None, None], initial_agents.clone());
 
         assert!(
-            try_fast_list_projects(&daemon).is_none(),
+            try_fast_list_projects(&daemon).await.is_none(),
             "cache must be cold before first list_projects"
         );
 
@@ -10024,7 +10024,9 @@ esac"#;
         let expected_json = serde_json::to_string(&first).unwrap();
 
         // 1. Fast path hits with identical pre-serialized JSON frame.
-        let hit = try_fast_list_projects(&daemon).expect("fast path must hit settled repo");
+        let hit = try_fast_list_projects(&daemon)
+            .await
+            .expect("fast path must hit settled repo");
         assert_eq!(*hit.frame, expected_json);
 
         // 1b. validate_projects_match_at_gen rejects mismatched branch or exists=false even at matching branch_gen.
@@ -10032,26 +10034,29 @@ esac"#;
         assert!(crate::git::validate_projects_match_at_gen(
             &[(repo_str.clone(), true, Some("main".into()))],
             cur_gen
-        ));
+        )
+        .is_some());
         assert!(
-            !crate::git::validate_projects_match_at_gen(
+            crate::git::validate_projects_match_at_gen(
                 &[(repo_str.clone(), false, Some("main".into()))],
                 cur_gen
-            ),
+            )
+            .is_none(),
             "exists=false project must not be admitted to fast Projects cache"
         );
         assert!(
-            !crate::git::validate_projects_match_at_gen(
+            crate::git::validate_projects_match_at_gen(
                 &[(repo_str.clone(), true, Some("other-branch".into()))],
                 cur_gen
-            ),
+            )
+            .is_none(),
             "mismatched branch must not be admitted to fast Projects cache"
         );
 
         // 2. Switching branch immediately invalidates fast path (zero staleness).
         git(&repo, &["checkout", "-q", "-b", "feature-opt6"]);
         assert!(
-            try_fast_list_projects(&daemon).is_none(),
+            try_fast_list_projects(&daemon).await.is_none(),
             "branch checkout must immediately invalidate fast Projects frame"
         );
 
@@ -10070,7 +10075,7 @@ esac"#;
                 .contains("\"git_branch\":\"feature-opt6\""),
             "repopulated frame must reflect new branch"
         );
-        assert!(try_fast_list_projects(&daemon).is_some());
+        assert!(try_fast_list_projects(&daemon).await.is_some());
 
         // 2b. Trailing set_if_current with IDENTICAL (selections, agents) preserves
         // the fast Projects frame, while a real agent change invalidates immediately.
@@ -10084,7 +10089,7 @@ esac"#;
             initial_agents.clone()
         ));
         assert!(
-            try_fast_list_projects(&daemon).is_some(),
+            try_fast_list_projects(&daemon).await.is_some(),
             "unchanged set_if_current must not self-invalidate fast Projects frame"
         );
         let changed_agents = vec![AgentAvailability {
@@ -10100,7 +10105,7 @@ esac"#;
             changed_agents
         ));
         assert!(
-            try_fast_list_projects(&daemon).is_none(),
+            try_fast_list_projects(&daemon).await.is_none(),
             "changed set_if_current must immediately invalidate fast Projects frame"
         );
 
@@ -10115,12 +10120,12 @@ esac"#;
         });
         let _ = rx2b.recv().await.expect("repopulated Projects frame");
         task2b.abort();
-        assert!(try_fast_list_projects(&daemon).is_some());
+        assert!(try_fast_list_projects(&daemon).await.is_some());
 
         // 3. KnownAgents invalidation immediately invalidates fast path.
         daemon.agents.invalidate_in_flight();
         assert!(
-            try_fast_list_projects(&daemon).is_none(),
+            try_fast_list_projects(&daemon).await.is_none(),
             "KnownAgents invalidation must immediately invalidate fast Projects frame"
         );
 
@@ -10132,7 +10137,7 @@ esac"#;
         });
         let _ = rx3.recv().await.expect("third Projects frame");
         task3.abort();
-        assert!(try_fast_list_projects(&daemon).is_some());
+        assert!(try_fast_list_projects(&daemon).await.is_some());
 
         daemon
             .db
@@ -10140,8 +10145,115 @@ esac"#;
             .await
             .unwrap();
         assert!(
-            try_fast_list_projects(&daemon).is_none(),
+            try_fast_list_projects(&daemon).await.is_none(),
             "SQLite write_epoch advance must immediately invalidate fast Projects frame"
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_projects_snapshot_validation_catches_tag_and_config_mutations() {
+        struct DirGuard(PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "ccd-opt8-par-{}",
+            &protocol::uid::new().unwrap()[16..]
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let _dir = DirGuard(root.clone());
+
+        let store =
+            std::sync::Arc::new(crate::store::Store::open(&root.join("events.db")).unwrap());
+        let mut repos = Vec::with_capacity(18);
+        for i in 0..18 {
+            let repo = root.join(format!("r-{i:02}"));
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+            let repo_str = repo.to_string_lossy().into_owned();
+            store
+                .begin_run(
+                    &crate::store::SessionRow {
+                        session_uid: format!("u-opt8-{i:02}"),
+                        session_id: format!("u-opt8-{i:02}"),
+                        cwd: repo_str,
+                        claude_session_id: None,
+                        transcript_path: None,
+                        lifecycle: protocol::event::Lifecycle::Live,
+                        created_at: "2026-11-01T00:00:00Z".into(),
+                        updated_at: "2026-11-01T00:00:00Z".into(),
+                        agent: AgentKind::Claude,
+                        codex_thread_id: None,
+                    },
+                    &format!("req-opt8-{i:02}"),
+                    None,
+                    None,
+                )
+                .unwrap();
+            repos.push(repo);
+        }
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+
+        let daemon = crate::state::Daemon::new(
+            protocol::config::Config::default(),
+            store,
+            Arc::new(crate::apns::LoggingPushSender::new()),
+            crate::state::Endpoint {
+                host: "test.ts.net".into(),
+                port: 8787,
+                tls: false,
+            },
+        );
+        daemon.agents.set(
+            vec![None, None, None],
+            vec![AgentAvailability {
+                agent: AgentKind::Claude,
+                available: true,
+                detail: None,
+                models: Vec::new(),
+                signed_in: Some(true),
+            }],
+        );
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let d = Arc::clone(&daemon);
+        let task = tokio::spawn(async move { list_projects(&d, &tx).await });
+        let _ = rx.recv().await.expect("initial 18-repo Projects frame");
+        task.abort();
+        assert!(
+            try_fast_list_projects(&daemon).await.is_some(),
+            "18 settled repos must hit parallel fast validation"
+        );
+
+        // Creating an ambiguous tag matching the branch name in repo #17 must
+        // immediately invalidate via O_PATH+fstatat on `refs/tags`.
+        git(&repos[17], &["tag", "main"]);
+        assert!(
+            try_fast_list_projects(&daemon).await.is_none(),
+            "tag creation in repo #17 must immediately invalidate parallel fast Projects frame"
+        );
+
+        // Remove the tag, let timestamps settle, repopulate, and verify a `.git/config`
+        // mutation in repo #0 also invalidates immediately via O_PATH+fstatat.
+        git(&repos[17], &["tag", "-d", "main"]);
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel();
+        let d2 = Arc::clone(&daemon);
+        let task2 = tokio::spawn(async move { list_projects(&d2, &tx2).await });
+        let _ = rx2
+            .recv()
+            .await
+            .expect("repopulated 18-repo Projects frame");
+        task2.abort();
+        assert!(try_fast_list_projects(&daemon).await.is_some());
+
+        git(&repos[0], &["config", "user.name", "Opt8 Mutated"]);
+        assert!(
+            try_fast_list_projects(&daemon).await.is_none(),
+            ".git/config edit in repo #0 must immediately invalidate parallel fast Projects frame"
         );
     }
 

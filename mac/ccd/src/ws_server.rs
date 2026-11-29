@@ -1366,7 +1366,7 @@ where
                 accounts_pushed = Some(daemon.accounts_tx.subscribe());
             }
             if matches!(parsed, ClientMessage::ListProjects) {
-                if let Some(hit) = crate::start_session::try_fast_list_projects(&daemon) {
+                if let Some(hit) = crate::start_session::try_fast_list_projects(&daemon).await {
                     if hit.frame.len() <= MAX_CLIENT_MESSAGE_BYTES {
                         write_bounded(&mut sink, Message::Text((*hit.frame).clone())).await?;
                         let daemon = daemon.clone();
