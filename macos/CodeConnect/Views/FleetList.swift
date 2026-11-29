@@ -1395,7 +1395,7 @@ private struct FleetLine: View {
                     path.move(to: CGPoint(x: 17.5, y: 14.5))
                     path.addLine(to: CGPoint(x: 25, y: 14.5))
                 }
-                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                .stroke(Theme.palette.guideLine, lineWidth: 1)
             }
         }
         .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
