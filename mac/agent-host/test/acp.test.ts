@@ -13,7 +13,15 @@ const antigravityStart = goldenLines('to_host', 'start').find((m) => m.options.a
 
 /** A host with an Antigravity start sent, its agy the stand-in. Resolves once the start's outcome has come. */
 async function run(
-  script: { version?: number; resume?: boolean; quiet_on_cancel?: boolean; leave_child?: boolean; tool?: string } = {},
+  script: {
+    version?: number;
+    resume?: boolean;
+    quiet_on_cancel?: boolean;
+    leave_child?: boolean;
+    tool?: string;
+    record_env?: boolean;
+    split_stdout?: boolean;
+  } = {},
   prompt = 'read the note',
   resume?: string,
   more: object = {},
@@ -380,3 +388,70 @@ test('a wake is one more prompt: done at once, and its lines carry its turn', as
   expect(ccd.lines.filter((line) => line.type === 'acp' && line.turn !== undefined).map((line) => line.turn))
     .toContain('c-wake');
 }, 15_000);
+
+test('Antigravity runs never evaluate the Claude SDK chunk at startup', async () => {
+  const { dir } = await run({ record_env: true });
+  const envEvent = stubLog(dir).find((event) => 'no_default_cwd_env' in event);
+  // sdk.mjs sets process.env.NoDefaultCurrentDirectoryInExePath = "1" unconditionally at top-level evaluation.
+  expect(envEvent).toStrictEqual({ no_default_cwd_env: null });
+}, 15_000);
+
+test('ACP stdout framing handles split multibyte UTF-8, >128 KiB lines, CRLF, invalid lines, and trailing EOF without newline', async () => {
+  const { ccd } = await run({ split_stdout: true });
+  await ccd.line("agy's end", (line) => line.type === 'exited');
+  const texts = acpLines(ccd)
+    .map((m) => m.params?.update?.content?.text)
+    .filter((t): t is string => typeof t === 'string');
+  expect(texts).toStrictEqual(['hi 🚀 世界', 'H'.repeat(130_000)]);
+  const reply = acpLines(ccd).find((m) => m.result?.stopReason === 'end_turn');
+  expect(reply).toBeDefined();
+}, 15_000);
+
+test('Antigravity start and say sent in one socket write delivers say after lazy acp import', async () => {
+  const dir = runDir();
+  const work = join(dir, 'work');
+  mkdirSync(work);
+  const agy = writeAgy(dir, {});
+  startHost(dir);
+  const ccd = await open(dir);
+  await ccd.attach(0, 1);
+  const start = { ...antigravityStart, prompt: '', options: { ...antigravityStart.options, cwd: work, claude_path: agy } };
+  ccd.write(`${JSON.stringify(start)}\n${JSON.stringify({ type: 'say', uuid: 'c-early-say', text: 'hello acp' })}\n`);
+  expect(await ccd.line('start outcome', (l) => l.type === 'outcome' && l.uuid === start.uuid)).toMatchObject({ status: 'done' });
+  expect(await ccd.line('say outcome', (l) => l.type === 'outcome' && l.uuid === 'c-early-say')).toMatchObject({ status: 'done' });
+  await ccd.line('permission after early say', (l) => l.type === 'permission');
+  expect(stdin(dir).filter((m) => m.method === 'session/prompt').map((m) => m.params.prompt))
+    .toStrictEqual([[{ type: 'text', text: 'hello acp' }]]);
+}, 15_000);
+
+test('Antigravity start, say, set_model and stop in one socket write refuses all queued commands without spawning agy', async () => {
+  const dir = runDir();
+  const work = join(dir, 'work');
+  mkdirSync(work);
+  const agy = writeAgy(dir, {});
+  const host = startHost(dir);
+  const ccd = await open(dir);
+  await ccd.attach(0, 1);
+  const start = { ...antigravityStart, prompt: '', options: { ...antigravityStart.options, cwd: work, claude_path: agy } };
+  ccd.write(
+    [
+      start,
+      { type: 'say', uuid: 'c-acp-drop-say', text: 'never' },
+      { type: 'set_model', uuid: 'c-acp-drop-model', model: 'gemini' },
+      { type: 'stop', uuid: 'c-acp-stop' },
+    ]
+      .map((m) => JSON.stringify(m))
+      .join('\n') + '\n',
+  );
+  for (const uuid of [start.uuid, 'c-acp-drop-say', 'c-acp-drop-model']) {
+    expect(await ccd.line(`refused ${uuid}`, (l) => l.type === 'outcome' && l.uuid === uuid)).toMatchObject({ status: 'refused' });
+  }
+  // Commands arriving after early stop must also receive refused outcomes instead of hanging.
+  ccd.send({ type: 'say', uuid: 'c-acp-after-stop', text: 'late' });
+  expect(await ccd.line('refused late say', (l) => l.type === 'outcome' && l.uuid === 'c-acp-after-stop')).toMatchObject({
+    status: 'refused',
+  });
+  expect(stubLog(dir)).toStrictEqual([]);
+  ccd.ackAll();
+  expect(await host.exited).toBe(0);
+}, 10_000);

@@ -87,7 +87,8 @@ cp -R "$here/package.json" "$here/bun.lock" "$here/src" "$work/app/"
 (cd "$work/app" && "$bun" install --frozen-lockfile --omit=optional --omit=peer --ignore-scripts --no-progress)
 for target in "$@"; do
     runtime="$(bun_of "$target")"
-    (cd "$work/app" && "$bun" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+    (cd "$work/app" && "$bun" build --compile --splitting --minify-whitespace --minify-syntax \
+        --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
         --target="$(bun_target "$target")" --compile-executable-path="$runtime" \
         ./src/main.ts --outfile "$work/unsigned/cc-agent-host-$target")
     cp "$work/unsigned/cc-agent-host-$target" "$out/cc-agent-host-$target"

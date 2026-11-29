@@ -598,3 +598,140 @@ test('a start after the first is ignored, while its initialize is outstanding an
   expect(ccd.lines.filter((line) => line.type === 'outcome').length).toBe(1);
   expect(stubLog(dir).filter((event) => event.argv).length).toBe(1);
 }, 10_000);
+
+test('start and stop in one socket write refuses cleanly without spawning claude and exits 0 on ack', async () => {
+  const dir = runDir();
+  const work = join(dir, 'work');
+  mkdirSync(work);
+  const start = { ...trustedStart, options: { ...trustedStart.options, cwd: work, claude_path: writeStub(dir, { init: markedInit }) } };
+  const host = startHost(dir);
+  const ccd = await open(dir);
+  await ccd.attach(0, 1);
+  ccd.write(`${JSON.stringify(start)}\n${JSON.stringify({ type: 'stop', uuid: 'c-stop-fast' })}\n`);
+  const outcome = await ccd.line('the start outcome', (line) => line.type === 'outcome' && line.uuid === start.uuid);
+  expect(outcome.status).toBe('refused');
+  expect(stubLog(dir).filter((event) => event.argv).length).toBe(0);
+  ccd.ackAll();
+  expect(await exitWithin(host, 3000)).toBe(0);
+}, 10_000);
+
+test('start followed in the same write by say, wake, set_model, set_mode and attach preserves all commands and startFacts', async () => {
+  const dir = runDir();
+  const work = join(dir, 'work');
+  mkdirSync(work);
+  const start = {
+    ...untrustedStart,
+    prompt: '',
+    options: { ...untrustedStart.options, cwd: work, claude_path: writeStub(dir, { init: markedInit }) },
+  };
+  startHost(dir);
+  const ccd = await open(dir);
+  await ccd.attach(0, 1);
+  const lines = [
+    start,
+    { type: 'attach', after: 1 },
+    { type: 'say', uuid: 'c-say-1', text: 'first' },
+    { type: 'wake', uuid: 'c-wake-1', text: 'nudge' },
+    { type: 'set_model', uuid: 'c-model-1', model: 'sonnet' },
+    { type: 'set_mode', uuid: 'c-mode-1', mode: 'plan' },
+  ];
+  ccd.write(`${lines.map((m) => JSON.stringify(m)).join('\n')}\n`);
+  const st = await ccd.line('state after start', (line) => line.type === 'state' && line.seq > 1);
+  expect(st.model).toBe(start.options.model);
+  expect(st.permission_mode).toBe(start.options.permission_mode);
+  for (const uuid of [start.uuid, 'c-say-1', 'c-wake-1', 'c-model-1', 'c-mode-1']) {
+    const out = await ccd.line(`outcome ${uuid}`, (line) => line.type === 'outcome' && line.uuid === uuid);
+    expect(out.status).toBe('done');
+  }
+  await waitFor('say and wake reach claude', () => stdinOf(stubLog(dir)).filter((m) => m.type === 'user').length >= 2);
+  const userMsgs = stdinOf(stubLog(dir)).filter((m) => m.type === 'user');
+  expect(userMsgs.map((m) => [m.uuid, m.message.content])).toStrictEqual([
+    ['c-say-1', 'first'],
+    ['c-wake-1', 'nudge'],
+  ]);
+}, 15_000);
+
+test('start, say, set_model and stop in one socket write refuses every queued command before finishing', async () => {
+  const dir = runDir();
+  const work = join(dir, 'work');
+  mkdirSync(work);
+  const start = { ...trustedStart, options: { ...trustedStart.options, cwd: work, claude_path: writeStub(dir, { init: markedInit }) } };
+  const host = startHost(dir);
+  const ccd = await open(dir);
+  await ccd.attach(0, 1);
+  ccd.write(
+    [
+      start,
+      { type: 'say', uuid: 'c-say-drop', text: 'never' },
+      { type: 'set_model', uuid: 'c-set-drop', model: 'sonnet' },
+      { type: 'stop', uuid: 'c-stop-all' },
+    ]
+      .map((m) => JSON.stringify(m))
+      .join('\n') + '\n',
+  );
+  for (const uuid of [start.uuid, 'c-say-drop', 'c-set-drop']) {
+    const out = await ccd.line(`refused ${uuid}`, (line) => line.type === 'outcome' && line.uuid === uuid);
+    expect(out.status).toBe('refused');
+  }
+  // A late setting sent after early stop must still receive a refused outcome (never silently swallowed).
+  ccd.send({ type: 'set_model', uuid: 'c-set-after-stop', model: 'haiku' });
+  expect(await ccd.line('refused late setting', (line) => line.type === 'outcome' && line.uuid === 'c-set-after-stop')).toMatchObject({
+    status: 'refused',
+  });
+  ccd.ackAll();
+  expect(await exitWithin(host, 3000)).toBe(0);
+}, 10_000);
+
+test('4-byte UTF-8 emoji split at every byte boundary and a 128 KiB multi-chunk say arrive intact', async () => {
+  const { ccd, stub } = await run(trustedStart);
+  for (const cut of [1, 2, 3]) {
+    const uuid = `c-emoji-${cut}`;
+    const frame = Buffer.from(`${JSON.stringify({ type: 'say', uuid, text: 'go 🚀 end' })}\n`, 'utf8');
+    const emojiAt = frame.indexOf(Buffer.from('🚀', 'utf8'));
+    ccd.socket.write(frame.subarray(0, emojiAt + cut));
+    await Bun.sleep(20);
+    ccd.socket.write(frame.subarray(emojiAt + cut));
+    expect(await ccd.line(`emoji ${cut}`, (line) => line.type === 'outcome' && line.uuid === uuid)).toMatchObject({ status: 'done' });
+  }
+  const giantText = 'Z'.repeat(130_000);
+  const giantFrame = `${JSON.stringify({ type: 'say', uuid: 'c-giant', text: giantText })}\n`;
+  const step = Math.ceil(giantFrame.length / 100);
+  for (let off = 0; off < giantFrame.length; off += step) {
+    ccd.write(giantFrame.slice(off, off + step));
+  }
+  expect(await ccd.line('giant say', (line) => line.type === 'outcome' && line.uuid === 'c-giant')).toMatchObject({ status: 'done' });
+  await waitFor('giant say reaches claude', () => stdinOf(stub()).some((m) => m.uuid === 'c-giant'));
+  const got = stdinOf(stub()).filter((m) => ['c-emoji-1', 'c-emoji-2', 'c-emoji-3', 'c-giant'].includes(m.uuid));
+  expect(got.map((m) => [m.uuid, m.message.content])).toStrictEqual([
+    ['c-emoji-1', 'go 🚀 end'],
+    ['c-emoji-2', 'go 🚀 end'],
+    ['c-emoji-3', 'go 🚀 end'],
+    ['c-giant', giantText],
+  ]);
+}, 15_000);
+
+test('large >512 KiB replay over a real unix socket arrives intact and strictly ordered', async () => {
+  const bigLine = (n: number) =>
+    JSON.stringify({ type: 'assistant', uuid: `big-${n}`, message: { content: [{ type: 'text', text: `${n}:${'x'.repeat(3000)}` }] } });
+  const burst = Array.from({ length: 200 }, (_, i) => bigLine(i));
+  const { dir, ccd } = await run(trustedStart, { after_user: burst });
+  await waitFor('all 200 big sdk lines delivered', () => ccd.lines.filter((l) => l.type === 'sdk').length >= 200, 10_000);
+  // Pause socket reading briefly on a fresh connection to exercise real Unix socket backpressure/chunking.
+  const reader = await open(dir);
+  reader.socket.pause();
+  reader.send({ type: 'attach', after: 0 });
+  await Bun.sleep(100);
+  reader.socket.resume();
+  await waitFor('full replay + state received', () => reader.lines.some((l) => l.type === 'state'), 10_000);
+  const stateIdx = reader.lines.findIndex((l) => l.type === 'state');
+  expect(stateIdx).toBeGreaterThanOrEqual(201);
+  for (let i = 1; i <= stateIdx; i += 1) {
+    expect(reader.lines[i].seq).toBeGreaterThan(reader.lines[i - 1].seq);
+  }
+  const replayedBig = reader.lines.slice(0, stateIdx).filter((l) => l.type === 'sdk' && String(l.message?.uuid).startsWith('big-'));
+  expect(replayedBig.length).toBe(200);
+  for (let i = 0; i < 200; i += 1) {
+    expect(replayedBig[i].message.uuid).toBe(`big-${i}`);
+    expect(replayedBig[i].message.message.content[0].text).toBe(`${i}:${'x'.repeat(3000)}`);
+  }
+}, 15_000);

@@ -63,31 +63,126 @@ export function createPermissions(send: (body: Unsequenced) => void) {
     );
   }
 
+  const MARKER = 'control_response';
+  const MARKER_BYTES = Buffer.from(MARKER);
+  const MAX_CARRY = 16 * 1024 * 1024;
+  let carry = '';
+  let discarding = false;
+
+  function checkLine(text: string): boolean {
+    let parsed: { type?: unknown; response?: { request_id?: unknown } } | null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return false;
+    }
+    if (!parsed || typeof parsed !== 'object' || parsed.type !== 'control_response') return true;
+    const id = parsed.response?.request_id;
+    const uuid = typeof id === 'string' ? writing.get(id) : undefined;
+    if (uuid === undefined) return true;
+    writing.delete(id as string);
+    send({ type: 'outcome', uuid, status: 'done' });
+    return true;
+  }
+
+  function scanComplete(str: string, limit: number): void {
+    let pos = str.indexOf(MARKER);
+    while (pos >= 0 && pos < limit && writing.size > 0) {
+      const lineStart = pos === 0 ? 0 : str.lastIndexOf('\n', pos - 1) + 1;
+      const nl = str.indexOf('\n', pos);
+      const lineEnd = nl >= 0 && nl < limit ? nl : limit;
+      checkLine(str.slice(lineStart, lineEnd));
+      pos = lineEnd + 1 < limit ? str.indexOf(MARKER, lineEnd + 1) : -1;
+    }
+  }
+
   /** A chunk the SDK wrote to claude's input: an answer's control response in it has reached claude. */
   function written(chunk: unknown): void {
-    if (writing.size === 0) return;
-    for (const text of String(chunk).split('\n')) {
-      if (!text.includes('"control_response"')) continue;
-      let id: unknown;
-      try {
-        id = JSON.parse(text)?.response?.request_id;
-      } catch {
-        continue;
+    if (writing.size === 0) {
+      if (carry.length !== 0) carry = '';
+      discarding = false;
+      return;
+    }
+    if (Buffer.isBuffer(chunk)) {
+      if (carry.length === 0 && !discarding && chunk.length > 0 && chunk[chunk.length - 1] === 10 && !chunk.includes(MARKER_BYTES)) {
+        return;
       }
-      const uuid = typeof id === 'string' ? writing.get(id) : undefined;
-      if (uuid === undefined) continue;
-      writing.delete(id as string);
-      send({ type: 'outcome', uuid, status: 'done' });
+    }
+    let raw =
+      typeof chunk === 'string'
+        ? chunk
+        : chunk instanceof Uint8Array
+          ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('utf8')
+          : String(chunk);
+    if (raw.length === 0) return;
+
+    if (discarding) {
+      const firstNl = raw.indexOf('\n');
+      if (firstNl < 0) return;
+      discarding = false;
+      raw = raw.slice(firstNl + 1);
+      if (raw.length === 0) return;
+    }
+
+    const len = raw.length;
+    // Fast path: whole newline-terminated chunk with no partial carry (normal SDK write).
+    if (carry.length === 0 && raw.charCodeAt(len - 1) === 10) {
+      scanComplete(raw, len);
+      return;
+    }
+
+    const combined = carry.length === 0 ? raw : carry + raw;
+    const lastNl = combined.lastIndexOf('\n');
+    if (lastNl >= 0) {
+      scanComplete(combined, lastNl + 1);
+      if (writing.size === 0) {
+        carry = '';
+        return;
+      }
+      const tail = combined.slice(lastNl + 1);
+      if (tail.length === 0) {
+        carry = '';
+        return;
+      }
+      if (tail.includes(MARKER) && checkLine(tail)) {
+        carry = '';
+        return;
+      }
+      if (tail.length <= MAX_CARRY) {
+        carry = tail;
+      } else {
+        carry = '';
+        discarding = true;
+      }
+    } else {
+      if (combined.includes(MARKER) && checkLine(combined)) {
+        carry = '';
+        return;
+      }
+      if (combined.length <= MAX_CARRY) {
+        carry = combined;
+      } else {
+        carry = '';
+        discarding = true;
+      }
     }
   }
 
   /** The run is over: an answer never written to claude's input never reached it. */
   function ended(): void {
+    carry = '';
+    discarding = false;
     for (const uuid of writing.values()) {
       send({ type: 'outcome', uuid, status: 'refused', detail: 'the session ended before the answer reached Claude' });
     }
     writing.clear();
   }
 
-  return { canUseTool, answer, written, ended, pending: () => [...open.values()].map((held) => held.request) };
+  return {
+    canUseTool,
+    answer,
+    written,
+    ended,
+    pending: () => (open.size === 0 ? [] : [...open.values()].map((held) => held.request)),
+  };
 }

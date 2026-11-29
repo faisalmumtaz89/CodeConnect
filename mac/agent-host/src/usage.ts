@@ -2,7 +2,6 @@
 // message, asks it for its plan's limits (the SDK's get_usage, with the transcript scan skipped), prints what ccd keeps
 // of the answer as one JSON line, and ends. claude runs in the environment ccd gave the host (the account's folder),
 // from the folder the host was started in, with no settings of anyone's: it is asked one question and never runs a turn.
-import { query } from '@anthropic-ai/claude-agent-sdk';
 
 /** One plan-wide window the answer names: its name, the share used in percent (0-100) and its reset in Unix seconds. */
 export type KeptWindow = { name: 'five_hour' | 'seven_day'; utilization: number; resets_at: number };
@@ -32,6 +31,7 @@ export function keptUsage(answer: unknown): { available: boolean; plan: string |
 
 /** Asks the claude at `claude` for its plan's limits and prints [`keptUsage`] of the answer. */
 export async function printUsage(claude: string): Promise<void> {
+  const { query } = await import('@anthropic-ai/claude-agent-sdk');
   // An input that never yields: claude is asked no message, so no turn runs.
   const input = (async function* (): AsyncGenerator<never> {
     await new Promise<never>(() => {});

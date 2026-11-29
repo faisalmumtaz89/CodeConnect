@@ -19,7 +19,6 @@
 // before `exited` is reported. A `set_model` or `set_mode` sets agy's own settings (session/set_config_option for its
 // model and thought level, session/set_mode), refused with agy's words.
 import { execFileSync, spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
 import type { Unsequenced } from './link.ts';
 import type { InitializeAnswer, Json, PermissionRequest, ToHost } from './protocol.ts';
 import type { Say, Start, Wake } from './start.ts';
@@ -41,8 +40,8 @@ function leftovers(): number[] {
 /** Ends what agy left in the host's process group once agy has ended: TERM, then KILL to any still there 2 s later. A
  * run's end is reported only once its group holds the host alone, which a relaunch waits for. */
 async function endLeftovers(): Promise<void> {
-  const signal = (name: NodeJS.Signals) => {
-    for (const pid of leftovers()) {
+  const signal = (pids: number[], name: NodeJS.Signals) => {
+    for (const pid of pids) {
       try {
         process.kill(pid, name);
       } catch {
@@ -50,9 +49,15 @@ async function endLeftovers(): Promise<void> {
       }
     }
   };
-  signal('SIGTERM');
-  for (let i = 0; i < 20 && leftovers().length > 0; i += 1) await new Promise((done) => setTimeout(done, 100));
-  signal('SIGKILL');
+  const initial = leftovers();
+  if (initial.length === 0) return;
+  signal(initial, 'SIGTERM');
+  for (let i = 0; i < 20; i += 1) {
+    const remaining = leftovers();
+    if (remaining.length === 0) return;
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  signal(leftovers(), 'SIGKILL');
 }
 
 /** The ACP version this host speaks. */
@@ -74,16 +79,17 @@ const rank = (level: string) => (LEVELS.includes(level) ? LEVELS.indexOf(level) 
 export function menus(opening: any): InitializeAnswer {
   const options: any[] = opening?.configOptions ?? [];
   const of = (category: string): any[] => options.find((option) => option.category === category)?.options ?? [];
-  const families = of('model').map((option) => String(option.value));
+  const modelOptions = of('model');
+  const familySet = new Set(modelOptions.map((option) => String(option.value)));
   const ids: string[] = (opening?.models?.availableModels ?? []).map((model: any) => String(model.modelId));
   return {
     commands: [],
     account: {},
-    models: of('model').map((option) => ({
+    models: modelOptions.map((option) => ({
       value: option.value,
       displayName: option.name,
       supportedEffortLevels: ids
-        .filter((id) => id.startsWith(`${option.value}-`) && !families.includes(id))
+        .filter((id) => id.startsWith(`${option.value}-`) && !familySet.has(id))
         .map((id) => id.slice(String(option.value).length + 1))
         .filter((level) => !level.includes('-'))
         .sort((a, b) => rank(a) - rank(b)),
@@ -118,6 +124,7 @@ export function runAcp(start: Start, send: (body: Unsequenced) => void, finish: 
   const held = new Map<string, Held>();
   let sessionId: string | undefined;
   let ended = false;
+  let exitedSent = false;
   // The prompts waiting, in the order ccd sent them; the turn running, by its command's uuid; and an app's Stop of it,
   // until its reply comes.
   const queued: { uuid: string; text: string }[] = [];
@@ -125,17 +132,22 @@ export function runAcp(start: Start, send: (body: Unsequenced) => void, finish: 
   let stopping: { uuid: string; cancelled: string[] } | undefined;
   // What agy says before the start's outcome waits for it: ccd files a run's messages only once it is live.
   let early: Json[] | undefined = [];
-  const forward = (message: Json) =>
-    early ? early.push(message) : send({ type: 'acp', ...(running === undefined ? {} : { turn: running }), message });
+  const forward = (message: Json) => {
+    if (early) early.push(message);
+    else if (running === undefined) send({ type: 'acp', message });
+    else send({ type: 'acp', turn: running, message });
+  };
   const refuse = (uuid: string, detail: string) => send({ type: 'outcome', uuid, status: 'refused', detail });
 
-  createInterface({ input: agy.stdout }).on('line', (text) => {
+  const handleLine = (text: string) => {
+    if (exitedSent || text.length === 0) return;
     let message: Message;
     try {
       message = JSON.parse(text);
     } catch {
       return;
     }
+    if (!message || typeof message !== 'object') return;
     if (message.method === 'session/request_permission' && message.id !== undefined) {
       const update = message.params?.toolCall ?? {};
       // CodeConnect's two reading tools run without a card, as on a Claude run (start.ts) and as Codex runs tools
@@ -167,7 +179,41 @@ export function runAcp(start: Start, send: (body: Unsequenced) => void, finish: 
       calls.delete(message.id);
       resolve(message);
     }
+  };
+
+  agy.stdout.setEncoding('utf8');
+  const stdoutPartials: string[] = [];
+  let markStdoutEnded!: () => void;
+  const stdoutEnded = new Promise<void>((resolve) => {
+    markStdoutEnded = resolve;
   });
+  agy.stdout.on('data', (chunk: string) => {
+    if (chunk.indexOf('\n') < 0) {
+      stdoutPartials.push(chunk);
+      return;
+    }
+    const text = stdoutPartials.length === 0 ? chunk : `${stdoutPartials.join('')}${chunk}`;
+    stdoutPartials.length = 0;
+    let startIdx = 0;
+    let endIdx = text.indexOf('\n');
+    const len = text.length;
+    while (endIdx >= 0) {
+      if (endIdx > startIdx) handleLine(text.slice(startIdx, endIdx));
+      startIdx = endIdx + 1;
+      if (startIdx >= len) return;
+      endIdx = text.indexOf('\n', startIdx);
+    }
+    if (startIdx < len) stdoutPartials.push(text.slice(startIdx));
+  });
+  agy.stdout.on('end', () => {
+    if (stdoutPartials.length > 0) {
+      const tail = stdoutPartials.join('');
+      stdoutPartials.length = 0;
+      handleLine(tail);
+    }
+    markStdoutEnded();
+  });
+  agy.stdout.once('close', markStdoutEnded);
 
   // The settings lines, in the order ccd sent them.
   let settings: Promise<void> = Promise.resolve();
@@ -268,24 +314,27 @@ export function runAcp(start: Start, send: (body: Unsequenced) => void, finish: 
 
   agy.once('exit', (code, signal) => {
     ended = true;
-    for (const [id, resolve] of calls) {
-      const cancelled = stopped && id === promptCall;
-      resolve(cancelled ? { result: { stopReason: 'cancelled' } } : { error: { message: 'agy ended' } });
-    }
-    calls.clear();
-    held.clear();
-    opened.catch(() => {}).finally(() =>
-      current.finally(async () => {
-        await endLeftovers();
-        send({ type: 'exited', ...(code === null ? {} : { code }), ...(signal === null ? {} : { signal }) });
-        finish();
-      }),
-    );
+    void (async () => {
+      await endLeftovers();
+      await Promise.race([stdoutEnded, new Promise<void>((done) => setTimeout(done, 200))]);
+      for (const [id, resolve] of calls) {
+        const cancelled = stopped && id === promptCall;
+        resolve(cancelled ? { result: { stopReason: 'cancelled' } } : { error: { message: 'agy ended' } });
+      }
+      calls.clear();
+      held.clear();
+      await opened.catch(() => {});
+      await current;
+      exitedSent = true;
+      send({ type: 'exited', ...(code === null ? {} : { code }), ...(signal === null ? {} : { signal }) });
+      finish();
+    })();
   });
   // agy not found or not runnable: no exit follows an error at spawn.
   agy.once('error', (error) => {
     if (agy.pid !== undefined) return;
     ended = true;
+    exitedSent = true;
     refuse(start.uuid, error.message);
     finish();
   });
@@ -321,7 +370,7 @@ export function runAcp(start: Start, send: (body: Unsequenced) => void, finish: 
       write({ id: request.id, result: { outcome: { outcome: 'selected', optionId: option.optionId } } });
       send({ type: 'outcome', uuid: command.uuid, status: 'done' });
     },
-    pending: () => [...held.values()].map((open) => open.request),
+    pending: () => (held.size === 0 ? [] : [...held.values()].map((open) => open.request)),
     // An app's change of the model, the effort (agy's thought level) or the mode, each line once the one before is
     // answered: `done` once agy has taken every part, `refused` with agy's words at the first it does not.
     setting(command: Setting): void {

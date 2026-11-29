@@ -25,6 +25,9 @@ const chunk = (sessionId: string, text: string) =>
   update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
 
 record({ argv: process.argv.slice(3), cwd: process.cwd() });
+if (script.record_env) {
+  record({ no_default_cwd_env: process.env.NoDefaultCurrentDirectoryInExePath ?? null });
+}
 // `leave_child`: as a command agy ran in the background would, a child that outlives agy, in its process group.
 if (script.leave_child) {
   const { spawn } = await import('node:child_process');
@@ -113,6 +116,27 @@ for await (const text of createInterface({ input: process.stdin })) {
     write({ id: message.id, result: opening('sess-1') });
   } else if (message.method === 'session/prompt') {
     const sessionId = message.params.sessionId;
+    if (script.split_stdout) {
+      // Split a 4-byte emoji across pipe writes, emit a >128 KiB line across chunks, CRLF, blank/invalid lines,
+      // and a final line with no trailing newline before closing stdout.
+      const emojiLine = Buffer.from(
+        `${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hi 🚀 世界' } } } })}\r\n`,
+        'utf8',
+      );
+      const cut = emojiLine.indexOf(Buffer.from('🚀', 'utf8')) + 2;
+      process.stdout.write(emojiLine.subarray(0, cut));
+      await Bun.sleep(20);
+      process.stdout.write(emojiLine.subarray(cut));
+      process.stdout.write('\nnot-json\nnull\n');
+      const hugeLine = `${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'H'.repeat(130_000) } } } })}\n`;
+      for (let off = 0; off < hugeLine.length; off += 4096) {
+        process.stdout.write(hugeLine.slice(off, off + 4096));
+      }
+      // Final prompt reply written WITHOUT trailing newline right before flushing and exiting.
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { stopReason: 'end_turn' } }));
+      await new Promise<void>((resolve) => process.stdout.end(resolve));
+      process.exit(0);
+    }
     chunk(sessionId, 'Hel');
     chunk(sessionId, 'lo.');
     update(sessionId, {

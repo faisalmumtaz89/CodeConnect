@@ -24,15 +24,12 @@
 // interrupted with its queued messages cancelled, and the outcome `done` follows once both the turn's result and the
 // interrupt's receipt are in, with the result's `terminal_reason` and the receipt's `cancelled`. claude's end is the last
 // message, `exited`. Once the run is over and ccd has acknowledged everything, the host exits 0.
-import { query } from '@anthropic-ai/claude-agent-sdk';
-import { runAcp } from './acp.ts';
-import { spawn } from 'node:child_process';
+import type { Query } from '@anthropic-ai/claude-agent-sdk';
 import { closeSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
-import { createLink } from './link.ts';
+import { type Connection, createLink } from './link.ts';
 import { createPermissions } from './permissions.ts';
-import { printUsage } from './usage.ts';
 import { HOST_PROTOCOL_VERSION, type HostFile, type PermissionRequest, type ToHost } from './protocol.ts';
 import {
   type Facts,
@@ -51,6 +48,7 @@ import {
 
 // `cc-agent-host --usage <claude>`: ccd's short launch for an account's plan limits (usage.ts), then out.
 if (process.argv[2] === '--usage') {
+  const { printUsage } = await import('./usage.ts');
   await printUsage(process.argv[3]!);
   process.exit(0);
 }
@@ -122,7 +120,8 @@ let stop: (() => void) | undefined;
 let interrupt: ((command: Extract<ToHost, { type: 'interrupt' }>) => void) | undefined;
 
 // A change of the run's settings, once the run has a query.
-let setting: ((command: Extract<ToHost, { type: 'set_model' | 'set_mode' }>) => void) | undefined;
+type SettingCommand = Extract<ToHost, { type: 'set_model' | 'set_mode' }>;
+let setting: ((command: SettingCommand) => void) | undefined;
 
 function begin(start: Start): void {
   if (begun) return;
@@ -131,15 +130,83 @@ function begin(start: Start): void {
   facts = startFacts(start.options);
   // An Antigravity run is agy's, over the Agent Client Protocol (acp.ts).
   if (start.options.agent === 'antigravity') {
-    const run = runAcp(start, (body) => link.send(body), () => link.finish());
-    permissions = run;
-    interrupt = run.interrupt;
-    say = run.say;
-    setting = run.setting;
-    stop = () => {
+    const earlyOps: ((run: {
+      say: (command: Say | Wake) => void;
+      setting: (command: SettingCommand) => void;
+      interrupt: (command: Extract<ToHost, { type: 'interrupt' }>) => void;
+      answer: (command: Extract<ToHost, { type: 'answer' }>) => void;
+      stop: () => void;
+    }) => void)[] = [];
+    const earlyRefuse: { uuid: string; detail: string }[] = [];
+    const clearEarlyHandlers = () => {
+      say = undefined;
+      setting = undefined;
+      interrupt = undefined;
+      permissions = undefined;
       stop = undefined;
-      run.stop();
     };
+    const refuseEarly = (startDetail: string) => {
+      clearEarlyHandlers();
+      earlyOps.length = 0;
+      link.send({ type: 'outcome', uuid: start.uuid, status: 'refused', detail: startDetail });
+      for (const item of earlyRefuse.splice(0)) {
+        link.send({ type: 'outcome', uuid: item.uuid, status: 'refused', detail: item.detail });
+      }
+      link.finish();
+    };
+    let stopQueued = false;
+    say = (command) => {
+      earlyRefuse.push({ uuid: command.uuid, detail: 'the session is not taking messages' });
+      earlyOps.push((run) => run.say(command));
+    };
+    setting = (command) => {
+      earlyRefuse.push({ uuid: command.uuid, detail: 'the session is not taking settings' });
+      earlyOps.push((run) => run.setting(command));
+    };
+    interrupt = (command) => {
+      earlyRefuse.push({ uuid: command.uuid, detail: 'that turn is not running' });
+      earlyOps.push((run) => run.interrupt(command));
+    };
+    permissions = {
+      answer: (command) => {
+        earlyRefuse.push({ uuid: command.uuid, detail: 'the request is no longer open' });
+        earlyOps.push((run) => run.answer(command));
+      },
+      pending: () => [],
+    };
+    stop = () => {
+      if (stopQueued) return;
+      stopQueued = true;
+      clearEarlyHandlers();
+    };
+    void (async () => {
+      let run: ReturnType<typeof import('./acp.ts').runAcp>;
+      try {
+        const { runAcp } = await import('./acp.ts');
+        if (stopQueued) {
+          refuseEarly('the session was stopped');
+          return;
+        }
+        run = runAcp(
+          start,
+          (body) => link.send(body),
+          () => link.finish(),
+        );
+      } catch (error) {
+        refuseEarly(oneLine(error));
+        return;
+      }
+      permissions = run;
+      interrupt = run.interrupt;
+      say = run.say;
+      setting = run.setting;
+      stop = () => {
+        stop = undefined;
+        run.stop();
+      };
+      earlyRefuse.length = 0;
+      for (const op of earlyOps.splice(0)) op(run);
+    })();
     return;
   }
   let claudeEnded: Promise<{ code: number | null; signal: string | null }> | undefined;
@@ -181,121 +248,184 @@ function begin(start: Start): void {
   })();
   const held = createPermissions((body) => link.send(body));
   permissions = held;
-  const run = query({
-    prompt: input,
-    options: {
-      ...queryOptions(start.options),
-      canUseTool: held.canUseTool,
-      // No `detached`: claude stays in the host's process group, whose id is the host's pid. Its stderr is the host's
-      // own (host.log), so no unread pipe can stall it.
-      spawnClaudeCodeProcess: (spawned) => {
-        const child = spawn(spawned.command, spawned.args, {
-          cwd: spawned.cwd,
-          env: spawned.env,
-          signal: spawned.signal,
-          stdio: ['pipe', 'pipe', 'inherit'],
-        });
-        if (child.pid !== undefined) {
-          claudeEnded = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
-        }
-        // What the SDK writes into claude's input: an answer is told back once it is written there.
-        const stdin = child.stdin!;
-        const write = stdin.write.bind(stdin) as (...args: unknown[]) => boolean;
-        stdin.write = ((chunk: unknown, ...rest: unknown[]) => {
-          const flowing = write(chunk, ...rest);
-          held.written(chunk);
-          return flowing;
-        }) as typeof stdin.write;
-        return child;
-      },
-    },
-  });
+  // Commands that can arrive in the same socket chunk as `start`, while the SDK chunk loads asynchronously.
+  const pendingSettings: SettingCommand[] = [];
+  const refusePendingSettings = (detail: string) => {
+    for (const command of pendingSettings.splice(0)) {
+      link.send({ type: 'outcome', uuid: command.uuid, status: 'refused', detail });
+    }
+  };
+  setting = (command) => {
+    pendingSettings.push(command);
+  };
+  let stopRequested = false;
+  let activeRun: Query | undefined;
   stop = () => {
     stop = undefined;
-    run.interrupt().catch(() => {});
+    stopRequested = true;
     endInput();
-    run.close();
+    if (activeRun === undefined) setting = undefined;
+    refusePendingSettings('the session was stopped');
+    if (activeRun !== undefined) {
+      activeRun.interrupt().catch(() => {});
+      activeRun.close();
+    }
   };
-  // The run's settings, each line's calls once the line before has been answered, so two changes reach claude in the
-  // order ccd sent them.
-  let settings: Promise<void> = Promise.resolve();
-  setting = (command) => {
-    settings = settings.then(async () => {
-      try {
-        if (command.type === 'set_mode') {
-          await run.setPermissionMode(command.mode as Parameters<typeof run.setPermissionMode>[0]);
-        } else if (command.model === undefined && command.effort === undefined) {
-          throw new Error('nothing to change');
-        } else {
-          if (command.model !== undefined) await run.setModel(command.model);
-          if (command.effort !== undefined) {
-            await run.applyFlagSettings({ effortLevel: command.effort } as Parameters<typeof run.applyFlagSettings>[0]);
-          }
-        }
-        link.send({ type: 'outcome', uuid: command.uuid, status: 'done' });
-      } catch (error) {
-        link.send({ type: 'outcome', uuid: command.uuid, status: 'refused', detail: oneLine(error) });
-      }
-    });
-  };
-  // The turn claude is running: its `system/init` uuid, until that turn's `result`.
-  let running: string | undefined;
-  // An app's Stop of the running turn, until both its turn's result and the interrupt's receipt are in, in either
-  // order: claude writes the receipt first, but a turn that ends as the Stop arrives writes its result first.
-  let stopping: { uuid: string; ended: boolean; reason?: string; answered: boolean; cancelled: string[] } | undefined;
-  const stopped = () => {
-    if (!stopping?.ended || !stopping.answered) return;
-    const { uuid, reason, cancelled } = stopping;
-    stopping = undefined;
-    link.send({ type: 'outcome', uuid, status: 'done', ...(reason === undefined ? {} : { terminal_reason: reason }), cancelled });
-  };
-  // The SDK's interrupt takes `{ cancelQueued }` and returns the receipt (sdk.mjs), though its type shows no argument.
-  const interruptAll = run.interrupt.bind(run) as unknown as (options: {
-    cancelQueued: true;
-  }) => Promise<{ cancelled?: string[] } | undefined>;
-  interrupt = (command) => {
-    if (running === undefined || running !== command.turn_id) {
-      link.send({ type: 'outcome', uuid: command.uuid, status: 'refused', detail: 'that turn is not running' });
+  void (async () => {
+    let query: typeof import('@anthropic-ai/claude-agent-sdk').query;
+    let spawn: typeof import('node:child_process').spawn;
+    try {
+      const [sdk, childProcess] = await Promise.all([
+        import('@anthropic-ai/claude-agent-sdk'),
+        import('node:child_process'),
+      ]);
+      query = sdk.query;
+      spawn = childProcess.spawn;
+    } catch (error) {
+      const detail = oneLine(error);
+      stop = undefined;
+      setting = undefined;
+      link.send({ type: 'outcome', uuid: start.uuid, status: 'refused', detail });
+      endInput();
+      refusePendingSettings(detail);
+      held.ended();
+      link.finish();
       return;
     }
-    const ask = { uuid: command.uuid, ended: false, answered: false, cancelled: [] as string[] };
-    stopping = ask;
-    // A rejection means claude went: the run's end follows, and no outcome.
-    interruptAll({ cancelQueued: true }).then(
-      (receipt) => {
-        ask.cancelled = receipt?.cancelled ?? [];
-        ask.answered = true;
-        stopped();
-      },
-      () => {},
-    );
-  };
-  // The running turn, from each message after it is sent: a stopped turn's result is sent before its outcome.
-  const noteTurn = (message: { type?: unknown; subtype?: unknown; uuid?: unknown; terminal_reason?: unknown }) => {
-    if (message.type === 'system' && message.subtype === 'init' && typeof message.uuid === 'string') {
-      running = message.uuid;
-    } else if (message.type === 'result') {
-      running = undefined;
-      if (stopping) {
-        stopping.ended = true;
-        if (typeof message.terminal_reason === 'string') stopping.reason = message.terminal_reason;
-        stopped();
-      }
+    if (stopRequested) {
+      stop = undefined;
+      setting = undefined;
+      link.send({ type: 'outcome', uuid: start.uuid, status: 'refused', detail: 'the session was stopped' });
+      endInput();
+      refusePendingSettings('the session was stopped');
+      held.ended();
+      link.finish();
+      return;
     }
-  };
-  // Whether claude answered initialize.
-  const outcome = run.initializationResult().then(
-    (answer) => {
-      link.send({ type: 'outcome', uuid: start.uuid, status: 'done', initialize: initializeAnswer(answer) });
-      return true;
-    },
-    (error) => {
-      link.send({ type: 'outcome', uuid: start.uuid, status: 'refused', detail: oneLine(error) });
-      run.close();
-      return false;
-    },
-  );
-  void (async () => {
+    let run: Query;
+    try {
+      run = query({
+        prompt: input,
+        options: {
+          ...queryOptions(start.options),
+          canUseTool: held.canUseTool,
+          // No `detached`: claude stays in the host's process group, whose id is the host's pid. Its stderr is the host's
+          // own (host.log), so no unread pipe can stall it.
+          spawnClaudeCodeProcess: (spawned) => {
+            const child = spawn(spawned.command, spawned.args, {
+              cwd: spawned.cwd,
+              env: spawned.env,
+              signal: spawned.signal,
+              stdio: ['pipe', 'pipe', 'inherit'],
+            });
+            if (child.pid !== undefined) {
+              claudeEnded = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+            }
+            // What the SDK writes into claude's input: an answer is told back once it is written there.
+            const stdin = child.stdin!;
+            const write = stdin.write.bind(stdin) as (...args: unknown[]) => boolean;
+            stdin.write = ((chunk: unknown, ...rest: unknown[]) => {
+              const flowing = write(chunk, ...rest);
+              held.written(chunk);
+              return flowing;
+            }) as typeof stdin.write;
+            return child;
+          },
+        },
+      });
+    } catch (error) {
+      const detail = oneLine(error);
+      stop = undefined;
+      setting = undefined;
+      link.send({ type: 'outcome', uuid: start.uuid, status: 'refused', detail });
+      endInput();
+      refusePendingSettings(detail);
+      held.ended();
+      link.finish();
+      return;
+    }
+    activeRun = run;
+    // The run's settings, each line's calls once the line before has been answered, so two changes reach claude in the
+    // order ccd sent them.
+    let settings: Promise<void> = Promise.resolve();
+    const applySetting = (command: SettingCommand) => {
+      settings = settings.then(async () => {
+        try {
+          if (command.type === 'set_mode') {
+            await run.setPermissionMode(command.mode as Parameters<typeof run.setPermissionMode>[0]);
+          } else if (command.model === undefined && command.effort === undefined) {
+            throw new Error('nothing to change');
+          } else {
+            if (command.model !== undefined) await run.setModel(command.model);
+            if (command.effort !== undefined) {
+              await run.applyFlagSettings({ effortLevel: command.effort } as Parameters<typeof run.applyFlagSettings>[0]);
+            }
+          }
+          link.send({ type: 'outcome', uuid: command.uuid, status: 'done' });
+        } catch (error) {
+          link.send({ type: 'outcome', uuid: command.uuid, status: 'refused', detail: oneLine(error) });
+        }
+      });
+    };
+    setting = applySetting;
+    for (const command of pendingSettings.splice(0)) applySetting(command);
+    // The turn claude is running: its `system/init` uuid, until that turn's `result`.
+    let running: string | undefined;
+    // An app's Stop of the running turn, until both its turn's result and the interrupt's receipt are in, in either
+    // order: claude writes the receipt first, but a turn that ends as the Stop arrives writes its result first.
+    let stopping: { uuid: string; ended: boolean; reason?: string; answered: boolean; cancelled: string[] } | undefined;
+    const stopped = () => {
+      if (!stopping?.ended || !stopping.answered) return;
+      const { uuid, reason, cancelled } = stopping;
+      stopping = undefined;
+      link.send({ type: 'outcome', uuid, status: 'done', ...(reason === undefined ? {} : { terminal_reason: reason }), cancelled });
+    };
+    // The SDK's interrupt takes `{ cancelQueued }` and returns the receipt (sdk.mjs), though its type shows no argument.
+    const interruptAll = run.interrupt.bind(run) as unknown as (options: {
+      cancelQueued: true;
+    }) => Promise<{ cancelled?: string[] } | undefined>;
+    interrupt = (command) => {
+      if (running === undefined || running !== command.turn_id) {
+        link.send({ type: 'outcome', uuid: command.uuid, status: 'refused', detail: 'that turn is not running' });
+        return;
+      }
+      const ask = { uuid: command.uuid, ended: false, answered: false, cancelled: [] as string[] };
+      stopping = ask;
+      // A rejection means claude went: the run's end follows, and no outcome.
+      interruptAll({ cancelQueued: true }).then(
+        (receipt) => {
+          ask.cancelled = receipt?.cancelled ?? [];
+          ask.answered = true;
+          stopped();
+        },
+        () => {},
+      );
+    };
+    // The running turn, from each message after it is sent: a stopped turn's result is sent before its outcome.
+    const noteTurn = (message: { type?: unknown; subtype?: unknown; uuid?: unknown; terminal_reason?: unknown }) => {
+      if (message.type === 'system' && message.subtype === 'init' && typeof message.uuid === 'string') {
+        running = message.uuid;
+      } else if (message.type === 'result') {
+        running = undefined;
+        if (stopping) {
+          stopping.ended = true;
+          if (typeof message.terminal_reason === 'string') stopping.reason = message.terminal_reason;
+          stopped();
+        }
+      }
+    };
+    // Whether claude answered initialize.
+    const outcome = run.initializationResult().then(
+      (answer) => {
+        link.send({ type: 'outcome', uuid: start.uuid, status: 'done', initialize: initializeAnswer(answer) });
+        return true;
+      },
+      (error) => {
+        link.send({ type: 'outcome', uuid: start.uuid, status: 'refused', detail: oneLine(error) });
+        run.close();
+        return false;
+      },
+    );
     // The outcome is the run's first line to ccd. claude can write the first message's own lines before it answers
     // initialize; they wait for it, and a refused start sends none of them.
     const answered = await outcome;
@@ -329,11 +459,37 @@ const socketPath = join(runDir, 'host.sock');
 rmSync(socketPath, { force: true });
 createServer((socket) => {
   socket.setEncoding('utf8');
+  let drainListener: (() => void) | undefined;
+  const connection: Connection = {
+    write: (text) => socket.write(text),
+    onDrain: (callback) => {
+      if (drainListener !== undefined) socket.off('drain', drainListener);
+      drainListener = () => {
+        drainListener = undefined;
+        callback();
+      };
+      socket.once('drain', drainListener);
+    },
+    destroy: () => socket.destroy(),
+  };
   // A ccd that went away: its next attach replays what it missed.
   socket.on('error', () => {});
-  let partial = '';
+  const partials: string[] = [];
   socket.on('data', (chunk: string) => {
-    partial = link.read(socket, partial + chunk);
+    if (chunk.indexOf('\n') < 0) {
+      partials.push(chunk);
+      return;
+    }
+    const text = partials.length === 0 ? chunk : `${partials.join('')}${chunk}`;
+    partials.length = 0;
+    const remainder = link.read(connection, text);
+    if (remainder.length > 0) partials.push(remainder);
   });
-  socket.on('close', () => link.closed(socket));
+  socket.on('close', () => {
+    if (drainListener !== undefined) {
+      socket.off('drain', drainListener);
+      drainListener = undefined;
+    }
+    link.closed(connection);
+  });
 }).listen(socketPath);
