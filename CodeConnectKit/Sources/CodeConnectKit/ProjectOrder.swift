@@ -13,6 +13,12 @@ public struct ProjectKey: Hashable, Sendable {
     /// How it is kept on the device: the computer, a unit separator, the folder.
     var stored: String { "\(machineID ?? "")\u{1F}\(folder)" }
 
+    /// Every session's project, as the Mac's list groups them (`ProjectList.keys`): its repository, worktrees and
+    /// subfolders included; in the form the owner's order keeps, so a folder's place is unchanged.
+    public static func projects(_ rows: [FleetRow]) -> [String: ProjectKey] {
+        ProjectList.keys(rows).compactMapValues(ProjectKey.init(stored:))
+    }
+
     init?(stored: String) {
         let parts = stored.split(separator: "\u{1F}", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2 else { return nil }

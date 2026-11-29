@@ -6,8 +6,10 @@ import SwiftUI
 /// mode, its whole brief and its branch. Read-only: the phone answers the ask as raised.
 struct StartAskDocument: View {
     let ask: StartAsk
-    /// The session that asked, for each row's chips and the "this session" line.
+    /// The session that asked, for each row's chips.
     let session: SessionSummary?
+    /// What the session that asked is called, as its list row names it: its title, else its folder.
+    let title: String
     /// In the trail's place once the ask is closed with nothing started.
     var closedLine: String?
 
@@ -24,7 +26,7 @@ struct StartAskDocument: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(alignment: .firstTextBaseline, spacing: CC.space.xs) {
-                Text(verbatim: session?.title?.displaySafe ?? "")
+                Text(verbatim: title)
                     .ccType(CC.type.callout)
                     .foregroundStyle(CC.text.secondary)
                     .lineLimit(1)

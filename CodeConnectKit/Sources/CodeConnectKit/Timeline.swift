@@ -267,6 +267,14 @@ public enum TimelineBuilder {
     /// status reads it.
     /// `keepingMail`: whether the app draws a message as a box or a row (`sentMail`, `receivedMail`). One that doesn't
     /// draws none of them, and keeps the tool rows that carry its messages.
+    /// A message card once answered draws no row: what it sent or let in is drawn as its own row or box (54–60).
+    public static func withoutAnsweredMessageCards(_ items: [TimelineItem], agent: AgentKind?) -> [TimelineItem] {
+        items.filter { item in
+            guard case .approval(let approval) = item.content, !approval.isPending else { return true }
+            return MessageCard.step(card: approval.card, agent: agent) == nil
+        }
+    }
+
     /// A conversation draws no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). Why
     /// one started nothing is ccd's result, which only the agent reads. Nor Claude's search that only loads CodeConnect's
     /// own tools (`select:mcp__codeconnect__…`), whose names the person never sees.

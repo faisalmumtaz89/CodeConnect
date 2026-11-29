@@ -284,7 +284,7 @@ public struct ProjectList: Sendable, Equatable {
 
     /// Every session's project: its own, except that a session without the repository fact joins the project with a
     /// remote whose main checkout is its folder on its computer, so an upgrade or a session not yet read splits none.
-    static func keys(_ rows: [FleetRow]) -> [String: String] {
+    public static func keys(_ rows: [FleetRow]) -> [String: String] {
         var remotes: [String: String] = [:]
         for row in rows {
             guard let repo = row.summary.repo, repo.remote != nil else { continue }
@@ -299,7 +299,7 @@ public struct ProjectList: Sendable, Equatable {
     }
 
     /// The folder a session belongs to: its repository's main checkout, else its own folder (`folder`).
-    static func home(_ row: FleetRow) -> String { row.summary.repo?.mainPath ?? folder(row.summary.cwd) }
+    public static func home(_ row: FleetRow) -> String { row.summary.repo?.mainPath ?? folder(row.summary.cwd) }
 
     /// The folder a session belongs to: its own, or for a worktree of its own (`<folder>/.claude/worktrees/<name>`,
     /// that last) the folder that holds the worktree.

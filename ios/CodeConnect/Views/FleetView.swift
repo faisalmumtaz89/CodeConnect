@@ -550,6 +550,8 @@ struct FleetView: View {
         /// How many waiting cards sit at each risk, for the Deck bar; empty until
         /// a card has arrived, and then the bar rises.
         let risks: [RiskClass: Int]
+        /// Whether any card waits, an ask to start sessions included, which counts at no risk.
+        let deckWaits: Bool
         let hasLiveFleet: Bool
         /// What the title's menu offers, from the same rows.
         let choices: FleetFilterChoices
@@ -592,9 +594,10 @@ struct FleetView: View {
 
     /// Which runs make up which project, from the runs that have not ended.
     private static func membership(of rows: [FleetRow]) -> [ProjectKey: Set<String>] {
-        rows.filter { $0.status != .ended }.reduce(into: [:]) { held, row in
-            held[ProjectKey(machineID: row.machineID, folder: row.summary.shownCwd), default: []]
-                .insert(row.summary.sessionKey)
+        let projects = ProjectKey.projects(rows)
+        return rows.filter { $0.status != .ended }.reduce(into: [:]) { held, row in
+            guard let project = projects[row.id] else { return }
+            held[project, default: []].insert(row.summary.sessionKey)
         }
     }
 
@@ -667,6 +670,7 @@ struct FleetView: View {
             risks: deck.reduce(into: [:]) {
                 if let risk = $1.shownRisk(profile: machines.profile(forSession: $1.sessionKey)) { $0[risk, default: 0] += 1 }
             },
+            deckWaits: !deck.isEmpty,
             hasLiveFleet: machines.hasLiveFleet,
             choices: FleetFilterChoices(machines: machines, fleet: every))
     }
@@ -860,8 +864,9 @@ struct FleetView: View {
     private func projects(of rows: [FleetRow], shown: [ProjectKey: Set<String>]) -> [Project] {
         let byKey = Dictionary(rows.map { ($0.summary.sessionKey, $0) }, uniquingKeysWith: { first, _ in first })
         var present: [ProjectKey] = []
+        let projects = ProjectKey.projects(rows)
         for row in rows where row.status != .ended {
-            let id = ProjectKey(machineID: row.machineID, folder: row.summary.shownCwd)
+            guard let id = projects[row.id] else { continue }
             if shown[id] != nil, !present.contains(id) { present.append(id) }
         }
         present += shown.keys.filter { !present.contains($0) }
@@ -875,7 +880,7 @@ struct FleetView: View {
             return Project(
                 id: id,
                 name: lead.label.project,
-                path: FleetGroup.shellPath(id.folder),
+                path: FleetGroup.shellPath(ProjectList.home(lead)),
                 machineName: lead.machineName,
                 // Control is the promise and its presence is not news, so a
                 // card has no header note and an observe-only row says so
@@ -1439,7 +1444,7 @@ struct FleetView: View {
                 tool: ask.map { StartAskWords.heading($0.rows.count) } ?? tool,
                 argument: ask == nil
                     ? ToolSummary.principalArgument(tool: tool, input: front.card.toolInput)?.firstLine : nil),
-            risk: front.shownRisk(profile: owner.daemonProfile) ?? .low,
+            risk: front.shownRisk(profile: owner.daemonProfile),
             truncation: .head)
     }
 
@@ -1524,7 +1529,7 @@ struct FleetView: View {
     /// arrive at the number their own hand happens to hold.
     @ViewBuilder
     private func deckBar(_ screen: FleetScreen) -> some View {
-        if !screen.risks.isEmpty {
+        if screen.deckWaits {
             FleetDeckBar(count: screen.decisions, risks: screen.risks) {
                 deckStartsAt = nil
                 showDeck = true
@@ -1646,7 +1651,8 @@ enum ContentColumn {
 struct BlockedCard: Equatable {
     /// The tool and its argument, in the shape every band now uses.
     let activity: FleetActivity
-    let risk: RiskClass
+    /// Nil for an ask to start sessions, which carries no risk (`ApprovalItem.shownRisk`).
+    let risk: RiskClass?
     /// **Which end of the argument identifies it**, for the case where even a
     /// wrapped line runs out.
     ///
@@ -2257,7 +2263,7 @@ struct FleetRowView: View {
         .accessibilityAddTraits(selection == true ? .isSelected : [])
         // The class as a *property*, so it survives any future label override —
         // which is exactly how it went missing the first time.
-        .accessibilityValue(blocked.map { "Risk \($0.risk.label)" } ?? "")
+        .accessibilityValue(blocked?.risk.map { "Risk \($0.label)" } ?? "")
         // The row's four actions, as **named accessibility actions** rather than
         // a `.contextMenu`. One change fixes two things: a long press is
         // invisible and unreachable by Switch Control (a standing rule in this
@@ -2360,7 +2366,7 @@ struct FleetRowView: View {
     private var riskSlot: some View {
         if let blocked {
             HStack(spacing: CC.space.xs) {
-                CCRiskTag(blocked.risk)
+                CCRiskTag(blocked.risk ?? .low)
                 if row.blockedCount > 1 {
                     // A bare count, never cut: beside the tag and the clock a
                     // phone has no room for words.
@@ -2634,7 +2640,7 @@ struct FleetRowView: View {
             row.label.spoken, CCTag(agent: row.summary.agent).accessibilityText, row.status.label,
         ]
         if let blocked {
-            parts.append("risk \(blocked.risk.label)")
+            if let risk = blocked.risk { parts.append("risk \(risk.label)") }
         }
         if row.cachedAt != nil { parts.append("from cache") }
         if row.blockedCount > 1 { parts.append(FleetCount.waitingForYou(row.blockedCount)) }

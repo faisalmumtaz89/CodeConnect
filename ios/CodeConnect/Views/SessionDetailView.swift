@@ -1740,7 +1740,7 @@ private struct SessionTimeline: View {
                     // of its own and 0.57–0.61s with it folded in.
                     // Drawn rows, not items: a reply already ends its turn, so
                     // its "Turn complete" row is left out (`TimelineBuilder.drawn`).
-                    let rows = PhoneRows.drawn(state.timeline)
+                    let rows = PhoneRows.drawn(state.timeline, agent: model.shownSummary(for: key)?.agent)
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
                         VStack(alignment: .leading, spacing: 0) {
                             TimelineRow(
@@ -1847,7 +1847,7 @@ private struct SessionTimeline: View {
                 // the pill said "Latest" over rows never seen.
                 guard tailWatch.isAway else { return }
                 tailWatch.newSinceLeaving += TimelineEnd.rowsAfter(
-                    old, in: PhoneRows.drawn(state.timeline))
+                    old, in: PhoneRows.drawn(state.timeline, agent: model.shownSummary(for: key)?.agent))
             }
             .onChange(of: model.isReadyToPage(key)) { _, ready in
                 if ready { pageAnchor.wake() }
@@ -1879,21 +1879,23 @@ private struct SessionTimeline: View {
                 proxy.scrollTo(Self.tailAnchor, anchor: .bottom)
                 // The anchor maps list rows to items, so it is handed the rows the
                 // list draws (`TimelineBuilder.drawn`), never the items behind them.
+                // A session's agent never changes, so the rows below are drawn for the one it has now.
+                let agent = model.shownSummary(for: key)?.agent
                 pageAnchor.timeline = { [weak model, key] in
-                    PhoneRows.drawn(model?.shown(for: key)?.timeline ?? [])
+                    PhoneRows.drawn(model?.shown(for: key)?.timeline ?? [], agent: agent)
                 }
                 pageAnchor.pageBackOnItsOwn = { [weak model, key] in
                     model?.pageBackOnItsOwn(key: key)
                 }
                 model.onWindowChange(of: key) { [weak anchor = pageAnchor] shown, next, change in
                     anchor?.willChange(
-                        shown: PhoneRows.drawn(shown), next: PhoneRows.drawn(next),
+                        shown: PhoneRows.drawn(shown, agent: agent), next: PhoneRows.drawn(next, agent: agent),
                         change: change)
                 }
                 model.onCatchUpLanding(of: key) { [weak anchor = pageAnchor] shown, next in
                     anchor?.catchUpWillLand(
-                        shown: PhoneRows.drawn(shown.timeline),
-                        next: PhoneRows.drawn(next.timeline),
+                        shown: PhoneRows.drawn(shown.timeline, agent: agent),
+                        next: PhoneRows.drawn(next.timeline, agent: agent),
                         endMoves: TimelineEnd(shown.timeline, drawnThrough: shown.drawnThrough)
                             != TimelineEnd(next.timeline, drawnThrough: next.drawnThrough))
                 }

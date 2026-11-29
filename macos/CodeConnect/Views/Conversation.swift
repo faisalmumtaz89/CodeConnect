@@ -25,7 +25,7 @@ struct Conversation: View {
         let shown = model.shown(for: key)
         ConversationTable(
             model: model, key: key,
-            items: Self.withoutAnsweredMessageCards(
+            items: TimelineBuilder.withoutAnsweredMessageCards(
                 TimelineBuilder.withoutStartCalls(
                     TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(shown?.timeline ?? [], keepingMail: true))),
                 agent: model.shownSummary(for: key)?.agent),
@@ -129,17 +129,6 @@ struct Earlier: View {
             .opacity(loading ? 1 : 0)
             .accessibilityHidden(!loading)
             .accessibilityIdentifier("session.earlier")
-    }
-}
-
-extension Conversation {
-    /// A message card once answered draws no row: what it sent or let in is drawn as its own row or box (54–60). The
-    /// one still waiting is the foot's.
-    static func withoutAnsweredMessageCards(_ items: [TimelineItem], agent: AgentKind?) -> [TimelineItem] {
-        items.filter { item in
-            guard case .approval(let approval) = item.content, !approval.isPending else { return true }
-            return MessageCard.step(card: approval.card, agent: agent) == nil
-        }
     }
 }
 

@@ -27,11 +27,13 @@ final class ReadCardUITests: XCTestCase {
     func testTheReadCardHoldsEachMessageInItsBox() {
         let app = openCard("msgRead")
         XCTAssertTrue(app.staticTexts["Claude asks to read a message"].waitForExistence(timeout: 10), "the heading")
-        XCTAssertTrue(
-            app.buttons["card.toolu_read.mail.0.opens"].label.hasPrefix("From “Retry the router on 5xx”"),
-            app.buttons["card.toolu_read.mail.0.opens"].label)
-        XCTAssertTrue(app.buttons["card.toolu_read.mail.1.opens"].label.hasPrefix("From “Devices pane”"))
-        XCTAssertTrue(app.descendants(matching: .any)["card.toolu_read.mail.2.header"].label.hasPrefix("From a session"))
+        let boxes = app.descendants(matching: .any)
+        XCTAssertTrue(boxes["card.toolu_read.mail.0.header"].label.hasPrefix("From “Retry the router on 5xx”"))
+        XCTAssertTrue(boxes["card.toolu_read.mail.1.header"].label.hasPrefix("From “Devices pane”"))
+        XCTAssertTrue(boxes["card.toolu_read.mail.2.header"].label.hasPrefix("From a session"))
+        // Whole: the 60-line message is never folded in the card, so Allow can't hand over lines it didn't show.
+        XCTAssertFalse(boxes["card.toolu_read.mail.0.fold"].exists, "no fold in the card")
+        XCTAssertTrue(boxes["card.toolu_read.mail.0.text"].label.contains("Line 60"), "the whole message")
         XCTAssertTrue(app.buttons["Allow this message read"].exists, "Allow")
         XCTAssertTrue(app.buttons["Deny this message read"].exists, "Deny")
     }

@@ -21,11 +21,13 @@ struct MessageBox: View {
     let id: String
     var time: Date? = nil
     var outcome: String? = nil
+    /// In the conversation, a long text folds at `FoldWords.lineLimit` with Show all; a card shows it whole.
+    var folds = true
     @Environment(\.openSession) private var openSession
     @State private var open = false
 
     private var lines: [Substring] { text.displaySafe.split(separator: "\n", omittingEmptySubsequences: false) }
-    private var folded: Bool { !open && lines.count > FoldWords.lineLimit }
+    private var folded: Bool { folds && !open && lines.count > FoldWords.lineLimit }
 
     var body: some View {
         VStack(alignment: .leading, spacing: CC.space.xs) {
@@ -44,7 +46,7 @@ struct MessageBox: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("\(id).text")
-                if lines.count > FoldWords.lineLimit {
+                if folds, lines.count > FoldWords.lineLimit {
                     Button(open ? FoldWords.showFewer : FoldWords.showAll(lines.count)) { open.toggle() }
                         .ccType(CC.type.footnote)
                         .foregroundStyle(CC.color.accent)
@@ -96,13 +98,14 @@ struct MessageBox: View {
 }
 
 extension View {
-    /// A box's place in the conversation's column.
+    /// A box's place in the conversation's column, whose list gives every row its side margin.
     fileprivate func timelineInset() -> some View {
-        padding(.horizontal, CC.space.md).padding(.vertical, CC.space.xs)
+        padding(.vertical, CC.space.xs)
     }
 }
 
-/// The messages a read card would hand over, each in its box, oldest first; "No new messages" when none waits (P5).
+/// The messages a read card would hand over, each in its box, whole, oldest first; "No new messages" when none waits
+/// (P5). Read in the card, where nothing opens another session.
 struct ReadMailBoxes: View {
     let mail: [MailFact]
     let cardID: String
@@ -120,12 +123,12 @@ struct ReadMailBoxes: View {
                 ForEach(Array(mail.enumerated()), id: \.offset) { index, fact in
                     let from = machines.fleet.first { $0.summary.sessionUID == fact.fromUID }
                     MessageBox(
-                        header: MessageWords.from(from?.title), opens: from?.summary.sessionKey,
+                        header: MessageWords.from(from?.title), opens: nil,
                         place: from.map(messagePlace)
                             ?? MessageWords.place(
                                 project: fact.fromProject.displaySafe, branch: nil,
                                 computer: addressComputer(fact.fromComputer, here: model.machineName)),
-                        text: fact.text, id: "\(cardID).mail.\(index)")
+                        text: fact.text, id: "\(cardID).mail.\(index)", folds: false)
                 }
             }
         }
@@ -240,7 +243,6 @@ struct SentRow: View {
                     .padding(.leading, TimelineSpine.mark + CC.space.sm)
             }
         }
-        .padding(.horizontal, CC.space.md)
         .padding(.vertical, CC.space.sm)
         let id = "session.sent.\(mail.messageID)"
         if let to {
@@ -281,10 +283,14 @@ struct StartedByRow: View {
 
 /// The rows a session's conversation draws, as the Mac draws them (`TimelineBuilder.drawn`, then `withoutMailRows`):
 /// each message between sessions once, in its box or its sent row, a report where its message was read and nothing
-/// for one whose read was denied, and none of the CodeConnect mail calls and wakes that carried them; and no
-/// `sessions_start` call, which its ask stands in for (`withoutStartCalls`).
+/// for one whose read was denied, and none of the CodeConnect mail calls and wakes that carried them; no message card
+/// once answered (`withoutAnsweredMessageCards`); and no `sessions_start` call, which its ask stands in for
+/// (`withoutStartCalls`).
 enum PhoneRows {
-    static func drawn(_ items: [TimelineItem]) -> [TimelineItem] {
-        TimelineBuilder.withoutStartCalls(TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(items, keepingMail: true)))
+    static func drawn(_ items: [TimelineItem], agent: AgentKind?) -> [TimelineItem] {
+        TimelineBuilder.withoutAnsweredMessageCards(
+            TimelineBuilder.withoutStartCalls(
+                TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(items, keepingMail: true))),
+            agent: agent)
     }
 }

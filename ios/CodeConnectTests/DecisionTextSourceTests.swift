@@ -28,10 +28,10 @@ final class DecisionTextSourceTests: XCTestCase {
 
     private static let rules: [Rule] = [
         Rule(pattern: #"toolInput"#, sites: [
-            // `ToolSummary.principalArgument`, wrapped.
+            // `ToolSummary.principalArgument`, wrapped; none for an ask to start sessions, named by its heading.
             ("FleetView.swift", [
-                "argument: ToolSummary.principalArgument(",
-                "tool: tool, input: front.card.toolInput)?.firstLine),",
+                "argument: ask == nil",
+                "? ToolSummary.principalArgument(tool: tool, input: front.card.toolInput)?.firstLine : nil),",
             ]),
             ("TimelineRows.swift", [
                 "if let argument = ToolSummary.principalArgument(",

@@ -44,9 +44,9 @@ final class PhoneRowsTests: XCTestCase {
     }
 
     func testAnEndNeverMailedDrawsNothing() throws {
-        let alone = notices(PhoneRows.drawn(TimelineBuilder.build([try endedReport()])))
+        let alone = notices(PhoneRows.drawn(TimelineBuilder.build([try endedReport()]), agent: .claude))
         XCTAssertTrue(alone.allSatisfy { $0.report == nil && $0.receivedMail == nil }, "\(alone)")
-        let afterMail = notices(PhoneRows.drawn(TimelineBuilder.build([try received("m1"), try endedReport()])))
+        let afterMail = notices(PhoneRows.drawn(TimelineBuilder.build([try received("m1"), try endedReport()]), agent: .claude))
         XCTAssertEqual(afterMail.compactMap { $0.receivedMail?.messageID }, ["m1"])
         XCTAssertTrue(afterMail.allSatisfy { $0.report == nil }, "\(afterMail)")
     }

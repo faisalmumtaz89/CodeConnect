@@ -10,12 +10,13 @@ final class StartAskUITests: XCTestCase {
         continueAfterFailure = true
     }
 
-    private func launch(_ fixture: String, deeplink: String? = nil) -> XCUIApplication {
+    private func launch(_ fixture: String, deeplink: String? = nil, link: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-CC_FIXTURE", fixture, "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
         ]
         if let deeplink { app.launchArguments += ["-CC_DEEPLINK", deeplink] }
+        if let link { app.launchArguments += ["-CC_LINK_STATE", link] }
         app.launch()
         return app
     }
@@ -32,6 +33,20 @@ final class StartAskUITests: XCTestCase {
         XCTAssertTrue(row.label.contains("Start 2 sessions?"), row.label)
         XCTAssertFalse(row.label.contains("sessions_start"), row.label)
         XCTAssertFalse(row.label.contains("MEDIUM"), row.label)
+        XCTAssertFalse(row.label.contains("risk"), "no risk spoken: \(row.label)")
+        XCTAssertTrue(app.descendants(matching: .any)["deck-bar"].exists, "the Deck's bar, for an ask alone")
+    }
+
+    /// A stale link closes Keep and Start, as it closes every answer.
+    func testAStaleLinkClosesTheAsksAnswers() {
+        let app = launch("startAsk", deeplink: "codeconnect://session/\(main)", link: "stale")
+        let row = labelled(app, beginningWith: "Start 2 sessions?")
+        XCTAssertTrue(row.waitForExistence(timeout: 25), "the ask's row")
+        row.buttons["Review"].tap()
+        let start = app.buttons["Start 2 Sessions"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10), "Start")
+        XCTAssertFalse(start.isEnabled, "Start, on a stale link")
+        XCTAssertFalse(app.buttons["Keep in This Session"].isEnabled, "Keep, on a stale link")
     }
 
     /// The ask's row reads as the ask, and its sheet holds the whole ask and its two answers, with no risk tag and no

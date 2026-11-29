@@ -186,6 +186,7 @@ struct DecisionCardView: View {
               if let startAsk {
                 StartAskDocument(
                     ask: startAsk, session: model.shownSummary(for: approval.sessionKey),
+                    title: model.shownSummary(for: approval.sessionKey)?.title?.displaySafe ?? label.inline,
                     closedLine: askOutcome.flatMap { StartAsk.receipt($0) })
                     .background { bottomProbe(CommandBottomKey.self) }
                 Color.clear.frame(height: CC.space.xs)
@@ -1037,8 +1038,9 @@ struct DecisionCardView: View {
         // was answered at the keyboard thirty seconds ago.
         if let resolution = effectiveCodexResolution { return .codex(resolution) }
         let resolved = DecisionCard.resolvedBanner(attempt: attempt, persisted: effectiveOutcome, isBacked: live != nil)
-        // A closed ask says why nothing started in its own document, in the trail's place, and not "Denied".
-        if startAsk != nil {
+        // A closed ask that started nothing says why in its own document, in the trail's place, and not "Denied"; one
+        // that started its sessions keeps the banner that confirms it.
+        if startAsk != nil, askOutcome.flatMap({ StartAsk.receipt($0) }) != nil {
             switch resolved {
             case .attempt(.applied), .persisted: return nil
             default: break
@@ -1239,6 +1241,7 @@ struct DecisionCardView: View {
             EmptyView()
         } else if isActionable, let startAsk {
             // Keep in This Session and Start, at once: the ask is read in the sheet above, and nothing else answers it.
+            // Each closes for whatever stops any answer (`sharedBlockedReason`), and Start says why.
             CCActionBar {
                 VStack(spacing: CC.space.sm) {
                     CCButton(
@@ -1247,17 +1250,27 @@ struct DecisionCardView: View {
                     ) {
                         submit(.deny, key: "deny")
                     }
-                    .disabled(inFlight != nil)
+                    .disabled(sharedBlockedReason != nil)
                     CCButton(
                         StartAskWords.start(startAsk.rows.count), variant: .primary, size: .lg, fullWidth: true,
-                        isLoading: inFlight == "start"
+                        isLoading: inFlight == "start", disabledReason: CCDisabledReason(sharedBlockedReason)
                     ) {
                         submit(.start(startAsk.rows), key: "start")
                     }
-                    .disabled(inFlight != nil)
                 }
                 if let sentAt, inFlight != nil, model.now.timeIntervalSince(sentAt) >= 3 {
                     unconfirmedNotice(sentAt)
+                }
+                // The Deck's queue control: not an answer, so the ask keeps it, as every card does.
+                if let comeBackToThis {
+                    CCButton(
+                        "Come back to this", icon: "arrow-u-down-left", variant: .ghost,
+                        size: .md, fullWidth: true, haptic: nil
+                    ) {
+                        comeBackToThis()
+                    }
+                    .accessibilityIdentifier("deck-later")
+                    .accessibilityHint("Moves this decision to the back of the queue. It stays unanswered.")
                 }
             }
         } else if isActionable, case .codexOptions = answerSurface {

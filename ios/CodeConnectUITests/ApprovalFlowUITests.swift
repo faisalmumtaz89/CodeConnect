@@ -152,7 +152,9 @@ final class ApprovalFlowUITests: XCTestCase {
 
         let proceed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow this'")).firstMatch
         try XCTSkipUnless(
-            proceed.waitForExistence(timeout: 5), "the pending decision is not a Codex approval")
+            proceed.waitForExistence(timeout: 5)
+                && app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Codex asks'")).firstMatch.exists,
+            "the pending decision is not a Codex approval")
         XCTAssertTrue(
             app.staticTexts.matching(
                 NSPredicate(format: "label BEGINSWITH 'Matches what your computer sent'")
