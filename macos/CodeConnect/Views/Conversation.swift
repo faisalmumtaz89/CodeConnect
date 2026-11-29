@@ -25,7 +25,8 @@ struct Conversation: View {
         let shown = model.shown(for: key)
         ConversationTable(
             model: model, key: key,
-            items: Self.withoutStartCalls(Self.withoutMail(shown?.timeline ?? [], model: model)),
+            items: Self.withoutStartCalls(
+                TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(shown?.timeline ?? [], keepingMail: true))),
             drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest, machines: machines,
             openSession: openSession, rowMenu: rowMenu)
             .overlay {
@@ -130,14 +131,6 @@ struct Earlier: View {
 }
 
 extension Conversation {
-    /// The Mac's drawn rows of a session's messages. A computer that files its mail (minor 74) draws each message as its own
-    /// box or row, so the msg tools' rows and wakes go; an older one keeps the rows that carry its messages.
-    static func withoutMail(_ timeline: [TimelineItem], model: AppModel) -> [TimelineItem] {
-        model.daemonProfile.protocolMinor >= 74
-            ? TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(timeline, keepingMail: true))
-            : TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(timeline))
-    }
-
     /// The Mac's rows draw no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). Why
     /// one started nothing is ccd's result, which only the agent reads. The iPhone keeps them.
     static func withoutStartCalls(_ items: [TimelineItem]) -> [TimelineItem] {
@@ -182,9 +175,12 @@ struct ConversationRow: View {
             // One column, leading: a notice and the block of what it started.
             VStack(alignment: .leading, spacing: 0) {
                 if let sent = notice.sentMail {
-                    SentRow(mail: sent, id: "session.sent.\(sent.messageID)")
+                    SentRow(mail: sent, here: model.machineName, id: "session.sent.\(sent.messageID)")
                 } else if let received = notice.receivedMail {
-                    ReceivedBox(mail: received, id: "session.received.\(received.messageID)")
+                    // A report's own message carries its report: how its turn ended.
+                    ReceivedBox(
+                        mail: received, outcome: notice.report?.outcome, here: model.machineName,
+                        id: "session.received.\(received.messageID)")
                 } else if let report = notice.report {
                     ReportBox(report: report)
                 } else if let startedBy = notice.startedBy {
