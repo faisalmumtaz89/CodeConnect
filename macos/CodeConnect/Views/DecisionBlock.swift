@@ -206,8 +206,7 @@ struct DecisionBlock: View {
                     CopyButton(text: command, id: "\(id).command.copy").padding(.bottom, 1)
                 }
             }
-            // A Codex send card's address is in its input, as Claude's and Antigravity's are.
-            if summary?.agent == .claude || summary?.agent == .antigravity || outgoing != nil { fullInput }
+            if inputShown != nil { fullInput }
             if outgoing == nil, let why = CodexCard.reason(in: approval.card.toolInput) {
                 Text(why).font(Theme.ui(12)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
             }
@@ -272,6 +271,13 @@ struct DecisionBlock: View {
 
     /// Every field a Claude tool was called with, as the iPhone offers it under "Full tool input", and the ids the
     /// answer is checked against. Codex cards show no wire. Display-safe: JSON leaves direction marks as they are.
+    /// What the call is given, for the reader to check before Allow: Claude's and Antigravity's tool input, a Codex
+    /// MCP-tool call's arguments; nil for any other card.
+    private var inputShown: String? {
+        summary?.agent == .claude || summary?.agent == .antigravity
+            ? approval.card.shownToolInput : CodexCard.callArguments(approval.card)
+    }
+
     @ViewBuilder private var fullInput: some View {
         Button { toggleInput() } label: {
             HStack(spacing: 6) {
@@ -289,7 +295,7 @@ struct DecisionBlock: View {
         #endif
         if showInput {
             VStack(alignment: .leading, spacing: 6) {
-                Text(approval.card.shownToolInput)
+                Text(inputShown ?? "")
                     .font(Theme.mono(11.5))
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -312,7 +318,7 @@ struct DecisionBlock: View {
             .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
             .accessibilityIdentifier("\(id).input.text")
             .overlay(alignment: .trailing) {
-                CopyButton(text: approval.card.shownToolInput, id: "\(id).input.copy")
+                CopyButton(text: inputShown ?? "", id: "\(id).input.copy")
             }
         }
     }
