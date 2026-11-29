@@ -107,13 +107,12 @@ public enum DecisionCard {
     /// `session_rules` — the same `addRules`/`allow` filter over this card's
     /// `permission_suggestions`), so a person reads exactly what the grant covers,
     /// which can be broader than the one command on the card. `nil` when there is
-    /// no such rule, which is exactly when `allow_for_session` is false. None on a message card: its grant is that
-    /// step, which the card's heading already names. Only Claude's cards carry these suggestions, so the card is read in
-    /// Claude's spelling.
+    /// no such rule, which is exactly when `allow_for_session` is false. On a message card the rule naming its own
+    /// tool is left out, since the heading already names that step; any other rule it grants is still shown. Only
+    /// Claude's cards carry these suggestions, so the card is read in Claude's spelling.
     public static func sessionRuleCaption(card: ApprovalCard) -> String? {
-        guard MessageCard.step(card: card, agent: .claude) == nil, let suggestions = card.permissionSuggestions?.arrayValue else {
-            return nil
-        }
+        guard let suggestions = card.permissionSuggestions?.arrayValue else { return nil }
+        let ownStep = MessageCard.step(card: card, agent: .claude) != nil ? card.toolName : nil
         let rules =
             suggestions
             .filter { $0["type"]?.stringValue == "addRules" && $0["behavior"]?.stringValue == "allow" }
@@ -126,6 +125,7 @@ public enum DecisionCard {
                 }
                 return tool
             }
+            .filter { $0 != ownStep }
         // One rule per line, so each starts readably when a card carries several.
         return rules.isEmpty ? nil : rules.joined(separator: "\n")
     }
