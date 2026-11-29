@@ -729,10 +729,20 @@ struct PanelScroll<Content: View>: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView { content }
-                .onChange(of: light?.keyed) { _, row in if let row { proxy.scrollTo(row) } }
+            ScrollView {
+                content.background {
+                    GeometryReader { Color.clear.preference(key: PanelContentHeight.self, value: $0.size.height) }
+                }
+            }
+            .onChange(of: light?.keyed) { _, row in if let row { proxy.scrollTo(row) } }
         }
     }
+}
+
+/// How tall a scrolling panel's content is, uncut by the room it scrolls in.
+struct PanelContentHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 /// Each "…" panel act's one symbol, chosen once for both apps: the iPhone's menus draw the same act with the Phosphor
@@ -889,8 +899,7 @@ private struct RowMenuHost: ViewModifier {
     /// At least this wide, and as wide as its longest item, so no item's words are cut.
     static let minWidth: CGFloat = 180
     @State private var size: CGSize = CGSize(width: minWidth, height: 0)
-    /// The open panel's own height, as it measured itself when nothing cut it; infinite once its room cut it, and 0
-    /// until it has measured.
+    /// The open panel's own height, its content's uncut by its room (`PanelContentHeight`); 0 until it has measured.
     @State private var natural: CGFloat = 0
 
     func body(content: Content) -> some View {
@@ -903,11 +912,8 @@ private struct RowMenuHost: ViewModifier {
                         let corner = place(shown, in: bounds)
                         Group {
                             if let panel = shown.panel {
-                                let room = room(shown.rect, in: bounds)
-                                panel(room)
-                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                                        natural = $0 < room - 0.5 ? $0 : .infinity
-                                    }
+                                panel(room(shown.rect, in: bounds))
+                                    .onPreferenceChange(PanelContentHeight.self) { natural = $0 }
                             } else {
                                 VStack(alignment: .leading, spacing: 0) {
                                     ForEach(Array(shown.items.enumerated()), id: \.element.id) { index, item in
