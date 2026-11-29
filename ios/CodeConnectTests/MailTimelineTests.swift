@@ -80,13 +80,15 @@ final class MailTimelineTests: XCTestCase {
 
     // MARK: The rows a daemon that files its mail draws
 
-    private func codexToolCall(_ tool: String) throws -> Event {
+    /// A Codex call of a CodeConnect tool, its result as ccd words it ("Message <id> …").
+    private func codexToolCall(_ tool: String, result: String = "") throws -> Event {
         seq += 1
+        let content: [JSONValue] = result.isEmpty ? [] : [.object(["type": .string("text"), "text": .string(result)])]
         let object: [String: JSONValue] = [
             "kind": .string("codex_mcpToolCall"),
             "payload": .object([
                 "tool": .string(tool), "server": .string("codeconnect"), "status": .string("completed"),
-                "arguments": .object([:]), "result": .object(["content": .array([])]),
+                "arguments": .object([:]), "result": .object(["content": .array(content)]),
             ]),
             "seq": .int(seq), "session_id": .string(uid), "session_uid": .string(uid), "source": .string("codex"),
             "ts": .string("2026-11-29T16:13:00.000Z"), "item_id": .string("exec-\(seq)"),
@@ -106,15 +108,16 @@ final class MailTimelineTests: XCTestCase {
     }
 
     func testMessagesStandForTheirToolRowsAndWakes() throws {
+        // In the log's order: the wake and the read that filed a message, then the send that filed one, then any other
+        // mail call. The messages stand for all of them.
         let items = TimelineBuilder.build([
             try event("mail_nudge", ["message": .string("You have CodeConnect messages.")]),
-            try codexToolCall("msg_read"), try received("m2"), try codexToolCall("msg_send"), try sent("m3"),
+            try codexToolCall("msg_read", result: "Message m2 from u1@lumen5090:\nThe default one."), try received("m2"),
+            try codexToolCall("msg_send", result: "Message m3 is in r@studio's inbox."), try sent("m3"),
             try codexToolCall("msg_sessions"),
         ])
-        let rows = TimelineBuilder.withoutMailRows(items)
-        XCTAssertEqual(rows.count, 2, "\(rows)")
-        XCTAssertNotNil(notices(rows).first { $0.receivedMail != nil })
-        XCTAssertNotNil(notices(rows).first { $0.sentMail != nil })
+        let rows = notices(TimelineBuilder.withoutMailRows(items))
+        XCTAssertEqual(rows.map { $0.receivedMail?.messageID ?? $0.sentMail?.messageID }, ["m2", "m3"])
     }
 
     /// A report's message is drawn by its report row; a report never mailed draws no row; other mail keeps its box.
@@ -132,12 +135,25 @@ final class MailTimelineTests: XCTestCase {
     /// part of one from before its first message filed.
     func testWhatCameBeforeTheFirstMessageFiledKeepsItsRows() throws {
         let before = [
-            try event("mail_nudge", ["message": .string("You have CodeConnect messages.")]), try codexToolCall("msg_read"),
+            try event("mail_nudge", ["message": .string("You have CodeConnect messages.")]),
+            try codexToolCall("msg_read", result: "Message old1 from u9@lumen5090:\nFrom before the update."),
         ]
         XCTAssertEqual(TimelineBuilder.withoutMailRows(TimelineBuilder.build(before)).count, 2)
-        let both = TimelineBuilder.build(before + [try codexToolCall("msg_send"), try sent("m3"), try codexToolCall("msg_read"), try received("m4")])
+        let both = TimelineBuilder.build(
+            before + [
+                try codexToolCall("msg_send", result: "Message m3 is in r@studio's inbox."), try sent("m3"),
+                try codexToolCall("msg_read", result: "Message m4 from u1@lumen5090:\nHi."), try received("m4"),
+            ])
         let rows = TimelineBuilder.withoutMailRows(both)
-        XCTAssertEqual(rows.count, 4, "the two earlier rows, then only the sent row and the box")
+        // The two earlier rows, then only the sent row and the box.
+        let kinds = rows.map { row -> String in
+            switch row.content {
+            case .tool(let tool): return tool.name
+            case .notice(let notice): return notice.sentMail?.messageID ?? notice.receivedMail?.messageID ?? notice.title
+            default: return "other"
+            }
+        }
+        XCTAssertEqual(kinds, [NoticeItem.mailWake.title, "mcp__codeconnect__msg_read", "m3", "m4"])
     }
 
     /// Claude's spelling of the mail tools goes too; any other tool, CodeConnect's own included, stays.
