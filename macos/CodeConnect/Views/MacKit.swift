@@ -889,6 +889,9 @@ private struct RowMenuHost: ViewModifier {
     /// At least this wide, and as wide as its longest item, so no item's words are cut.
     static let minWidth: CGFloat = 180
     @State private var size: CGSize = CGSize(width: minWidth, height: 0)
+    /// The open panel's own height, as it measured itself when nothing cut it; infinite once its room cut it, and 0
+    /// until it has measured.
+    @State private var natural: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
@@ -900,7 +903,11 @@ private struct RowMenuHost: ViewModifier {
                         let corner = place(shown, in: bounds)
                         Group {
                             if let panel = shown.panel {
-                                panel(room(shown.rect, in: bounds))
+                                let room = room(shown.rect, in: bounds)
+                                panel(room)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                                        natural = $0 < room - 0.5 ? $0 : .infinity
+                                    }
                             } else {
                                 VStack(alignment: .leading, spacing: 0) {
                                     ForEach(Array(shown.items.enumerated()), id: \.element.id) { index, item in
@@ -935,13 +942,15 @@ private struct RowMenuHost: ViewModifier {
                     }
                 }
             }
+            .onChange(of: menu.shown?.owner) { natural = 0 }
             .modifier(ClosesPanel(
                 open: Binding(get: { menu.shown != nil }, set: { if !$0 { menu.close() } }), measuresControl: false))
     }
 
     /// Its top leading corner: its leading edge on the rect's (its trailing edge, for a `trailing` menu), below it where
     /// it fits, above it where it would cross the window's bottom, inside the window's sides. A right-click's point: its
-    /// top leading corner there. A panel stands on the side of its rect with more room, made to fit there (`room`).
+    /// top leading corner there. A panel stands above its rect where it fits there whole, else on the side with more
+    /// room, made to fit there (`room`).
     private func place(_ shown: RowMenu.Shown, in bounds: CGRect) -> CGPoint {
         let rect = shown.rect
         let point = rect.size == .zero
@@ -951,7 +960,7 @@ private struct RowMenuHost: ViewModifier {
         let fitsBelow =
             shown.panel == nil
             ? below + size.height <= bounds.maxY || above < bounds.minY
-            : bounds.maxY - rect.maxY >= rect.minY - bounds.minY
+            : !panelAbove(rect, in: bounds)
         let y = fitsBelow ? below : above
         let leading = shown.trailing && !point ? rect.maxX - size.width : rect.minX
         return CGPoint(x: PanelPlace.place(widest: size.width, leading: leading, box: bounds).x, y: y)
@@ -959,11 +968,23 @@ private struct RowMenuHost: ViewModifier {
 }
 
 extension RowMenuHost {
-    /// The most a panel's own content may take: up to 360 pt, on the side of `rect` with more of the window, less the
-    /// gap, the window's margin and the card's inset.
+    /// The most a panel's own content may take: up to 360 pt, on its side of `rect` (`panelAbove`).
     func room(_ rect: CGRect, in bounds: CGRect) -> CGFloat {
-        let side = max(rect.minY - bounds.minY, bounds.maxY - rect.maxY)
-        return max(0, min(360, side - Theme.panelGap - PanelPlace.margin - 2 * MenuMetrics.inset))
+        max(0, min(360, panelAbove(rect, in: bounds) ? roomAbove(rect, in: bounds) : roomBelow(rect, in: bounds)))
+    }
+
+    /// A panel opens above its rect (49b) where its own height fits there, else on the side with more room.
+    func panelAbove(_ rect: CGRect, in bounds: CGRect) -> Bool {
+        let above = roomAbove(rect, in: bounds)
+        return above >= natural + 1 || above >= roomBelow(rect, in: bounds)
+    }
+
+    /// The window above and below `rect`, less the gap, the window's margin and the card's inset.
+    private func roomAbove(_ rect: CGRect, in bounds: CGRect) -> CGFloat {
+        rect.minY - bounds.minY - Theme.panelGap - PanelPlace.margin - 2 * MenuMetrics.inset
+    }
+    private func roomBelow(_ rect: CGRect, in bounds: CGRect) -> CGFloat {
+        bounds.maxY - rect.maxY - Theme.panelGap - PanelPlace.margin - 2 * MenuMetrics.inset
     }
 }
 
