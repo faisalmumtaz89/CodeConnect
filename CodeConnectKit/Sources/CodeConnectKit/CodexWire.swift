@@ -73,6 +73,8 @@ public enum CodexHash {
 /// Nothing here throws and nothing force-unwraps: a reshaped field means
 /// "absent", which the card renders as absent rather than guessing.
 public enum CodexCard {
+    /// The `tool_name` ccd gives a Codex MCP-tool approval; the tool itself is in the card's input.
+    public static let mcpToolName = "MCP tool"
 
     /// One option exactly as the card offered it.
     ///

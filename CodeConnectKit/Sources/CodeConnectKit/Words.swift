@@ -246,6 +246,14 @@ public enum CardWords {
         default: "\(agent) asks to use \(tool)"
         }
     }
+    /// The card's heading, naming a message card's step rather than its tool.
+    public static func asks(_ agent: String, card: ApprovalCard) -> String {
+        switch MessageCard.step(card: card) {
+        case .send: "\(agent) asks to send a message"
+        case .read: "\(agent) asks to read a message"
+        case nil: asks(agent, card.toolName)
+        }
+    }
     public static let cantBeVerified = "Can’t be verified"
     public static let allow = "Allow"
     public static let allowForSession = "Allow for this session"
