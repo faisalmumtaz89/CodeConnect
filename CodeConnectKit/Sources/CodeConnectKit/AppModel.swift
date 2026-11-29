@@ -3971,6 +3971,7 @@ public final class AppModel {
             return .rejected(
                 "This session is no longer on the fleet, so nothing was sent. Answer it at \(HostDevice.current.computer("the computer", named: machineName)).")
         }
+        let decision = Self.wire(decision, card: item.card, agent: agent)
         if let mismatch = Self.decisionMismatch(
             decision: decision, agent: agent,
             resolvesCodexCards: daemonProfile.resolvesCodexCards,
@@ -4029,6 +4030,17 @@ public final class AppModel {
     /// **A Claude approval is answered only by a daemon that returns it through
     /// the card's own hook.** An older one types the answer into whatever prompt
     /// is on screen, which can be another agent's.
+    /// The decision as the card's agent takes it: a Codex MCP-tool card drawn with Allow and Deny
+    /// (`DecisionCard.codexAllowDeny`) is answered by the options those stand for. Any other decision is sent as given.
+    static func wire(_ decision: AnswerDecision, card: ApprovalCard, agent: AgentKind) -> AnswerDecision {
+        guard agent == .codex, DecisionCard.codexAllowDeny(card) != nil else { return decision }
+        switch decision {
+        case .allow: return .optionId("accept")
+        case .deny: return .optionId("decline")
+        default: return decision
+        }
+    }
+
     static func decisionMismatch(
         decision: AnswerDecision, agent: AgentKind, resolvesCodexCards: Bool = true,
         isQuestion: Bool = false, answersQuestions: Bool = false,
