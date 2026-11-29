@@ -640,7 +640,7 @@ enum Fixtures {
         case .msgRead, .msgReadDenied: card = "claude_msg_read"
         case .msgReadEmpty: card = "claude_msg_read_empty"
         case .msgReadCodex: card = "codex_msg_read"
-        case .msgLog, .msgLogDenied, .msgReadDenied: card = nil
+        case .msgLog, .msgLogDenied: card = nil
         default: return nil
         }
         guard let recording = mailRecording else { return [] }
