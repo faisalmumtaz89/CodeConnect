@@ -25,7 +25,7 @@ struct Conversation: View {
         let shown = model.shown(for: key)
         ConversationTable(
             model: model, key: key,
-            items: Self.withoutStartCalls(TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(shown?.timeline ?? []))),
+            items: Self.withoutStartCalls(Self.withoutMail(TimelineBuilder.drawn(shown?.timeline ?? []), model: model)),
             drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest, machines: machines,
             openSession: openSession, rowMenu: rowMenu)
             .overlay {
@@ -130,6 +130,13 @@ struct Earlier: View {
 }
 
 extension Conversation {
+    /// The Mac's rows of a session's messages. A computer that files its mail (minor 74) draws each message as its own
+    /// box or row, so the msg tools' rows and wakes go; an older one keeps the rows that carry its messages.
+    static func withoutMail(_ items: [TimelineItem], model: AppModel) -> [TimelineItem] {
+        model.daemonProfile.protocolMinor >= 74
+            ? TimelineBuilder.withoutMailRows(items) : TimelineBuilder.withoutReportWakes(items)
+    }
+
     /// The Mac's rows draw no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). Why
     /// one started nothing is ccd's result, which only the agent reads. The iPhone keeps them.
     static func withoutStartCalls(_ items: [TimelineItem]) -> [TimelineItem] {
@@ -159,7 +166,11 @@ struct ConversationRow: View {
     @ViewBuilder private var content: some View {
         switch item.content {
         case .userMessage(let text, let isCommand):
-            Prompt(text: text, isCommand: isCommand, notSent: item.notSent, briefFrom: item.briefFrom)
+            if let main = item.briefFrom {
+                BriefBox(text: text, mainUID: main, id: "session.brief.\(item.id)")
+            } else {
+                Prompt(text: text, isCommand: isCommand, notSent: item.notSent)
+            }
         case .agentMessage(let text, let isInterrupted):
             Prose(text: text, isInterrupted: isInterrupted)
         case .tool(let tool):
@@ -169,8 +180,12 @@ struct ConversationRow: View {
         case .notice(let notice):
             // One column, leading: a notice and the block of what it started.
             VStack(alignment: .leading, spacing: 0) {
-                if let report = notice.report {
-                    ReportLine(report: report)
+                if let sent = notice.sentMail {
+                    SentRow(mail: sent, id: "session.sent.\(sent.messageID)")
+                } else if let received = notice.receivedMail {
+                    ReceivedBox(mail: received, id: "session.received.\(received.messageID)")
+                } else if let report = notice.report {
+                    ReportBox(report: report)
                 } else if let startedBy = notice.startedBy {
                     StartedByLine(startedBy: startedBy)
                 } else {
@@ -203,18 +218,10 @@ private struct Prompt: View {
     let text: String
     let isCommand: Bool
     let notSent: Bool
-    /// A started session's brief: the uid of the session that sent it, named above it (52).
-    var briefFrom: String? = nil
-    @Environment(Machines.self) private var machines
 
     var body: some View {
         let sent = AttachedFiles.split(text)
         VStack(alignment: .leading, spacing: 6) {
-            if let briefFrom {
-                Text(StartAskWords.briefFrom(machines.title(ofSession: briefFrom)))
-                    .font(Theme.ui(11.5)).foregroundStyle(Theme.text3).padding(.leading, 2)
-                    .accessibilityIdentifier("session.briefFrom")
-            }
             if !sent.words.isEmpty { block(sent.words) }
             if !sent.paths.isEmpty { SentFiles(paths: sent.paths) }
             if notSent {

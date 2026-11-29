@@ -13,14 +13,27 @@ struct MessageBox: View {
     let place: PlaceLine?
     let text: String
     let id: String
+    /// When it came, and for a report how the turn ended: after the header's words.
+    var time: Date? = nil
+    var outcome: String? = nil
+    /// In the conversation, a long text folds at `FoldWords.lineLimit` with Show all; a card shows it whole.
+    var folds = false
     @Environment(\.openSession) private var openSession
+    /// In the column, whether it was opened is the row's, kept as the row is made again.
+    @Environment(RowOpenings.self) private var openings: RowOpenings?
+    @Environment(\.conversationTail) private var tail
+    @State private var ownOpen = false
+
+    private var open: Bool { openings?.message ?? ownOpen }
+    private var lines: [Substring] { text.displaySafe.split(separator: "\n", omittingEmptySubsequences: false) }
+    private var folded: Bool { folds && !open && lines.count > FoldWords.lineLimit }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             headerRow
             if let place { place }
             if !text.isEmpty {
-                Text(verbatim: text.displaySafe)
+                Text(verbatim: folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe)
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text)
                     .lineSpacing(3)
@@ -28,6 +41,12 @@ struct MessageBox: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.trailing, CopyButton.slot)
                     .accessibilityIdentifier("\(id).text")
+                if folds, lines.count > FoldWords.lineLimit {
+                    Button(open ? FoldWords.showFewer : FoldWords.showAll(lines.count)) { toggle() }
+                        .buttonStyle(.hover(bare: true, id: "\(id).fold"))
+                        .font(Theme.ui(12)).foregroundStyle(Theme.text2)
+                        .accessibilityIdentifier("\(id).fold")
+                }
             }
         }
         .padding(.horizontal, 12)
@@ -42,9 +61,22 @@ struct MessageBox: View {
         .accessibilityIdentifier(id)
     }
 
+    /// Opening it is choosing to read it: the follow hears first, before the row grows.
+    private func toggle() {
+        if !open { tail?.leave() }
+        if let openings { openings.message.toggle() } else { ownOpen.toggle() }
+    }
+
+    /// The header's words: who, then how a report's turn ended, then when.
+    private var said: String {
+        let ended = outcome.map { $0.prefix(1).uppercased() + $0.dropFirst() }
+        return ([header, ended, time.map { $0.formatted(.dateTime.hour().minute()) }] as [String?]).compactMap { $0 }
+            .joined(separator: " · ")
+    }
+
     @ViewBuilder private var headerRow: some View {
         let label = HStack(spacing: 6) {
-            Text(verbatim: header).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+            Text(verbatim: said).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text).lineLimit(1)
             Spacer(minLength: 8)
             if opens != nil {
                 Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
@@ -54,7 +86,7 @@ struct MessageBox: View {
         if let opens {
             Button { openSession(opens) } label: { label.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
-                .accessibilityLabel(header)
+                .accessibilityLabel(said)
                 .accessibilityIdentifier("\(id).opens")
         } else {
             label.accessibilityElement(children: .combine).accessibilityIdentifier("\(id).header")
@@ -68,5 +100,95 @@ extension PlaceLine {
         self.init(
             project: ProjectList.projectName(row), branch: row.summary.gitBranch?.displaySafe,
             computer: row.machineName ?? "Unknown computer", os: machines.model(for: row.machineID)?.machineOS)
+    }
+}
+
+/// A message this session sent, in the tool-row column (Release 4, 56, 57, 59): ↗, who it went to and how it stands
+/// now, a chevron when that session is listed, and its text under it in grey. A click opens the session it went to.
+struct SentRow: View {
+    let mail: NoticeItem.SentMail
+    let id: String
+    @Environment(Machines.self) private var machines
+    @Environment(\.openSession) private var openSession
+
+    var body: some View {
+        let to = machines.fleet.first { $0.summary.sessionUID == mail.toUID }
+        let line = MessageWords.messageTo(to?.title, project: mail.toProject, computer: mail.toComputer)
+            + " · " + MessageWords.state(mail.state, at: mail.at)
+        let label = VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.up.right").font(.system(size: 11)).foregroundStyle(Theme.text3)
+                    .frame(width: 14).accessibilityHidden(true)
+                Text(verbatim: line).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).lineLimit(1)
+                if to != nil {
+                    Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Theme.text3).accessibilityHidden(true)
+                }
+                Spacer(minLength: 0)
+            }
+            if !mail.text.isEmpty {
+                Text(verbatim: mail.text.displaySafe).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 21)
+            }
+        }
+        if let to {
+            Button { openSession(to.id) } label: { label.contentShape(Rectangle()) }
+                .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: id))
+                .accessibilityLabel(line)
+                .accessibilityIdentifier(id)
+        } else {
+            label.accessibilityElement(children: .combine).accessibilityIdentifier(id)
+        }
+    }
+}
+
+/// A message this session read, in its box: who sent it and when, where that session is, the text, folded when long.
+/// A sender the app doesn't list: "From a session", over its project and computer, from the mail.
+struct ReceivedBox: View {
+    let mail: MailFact
+    var outcome: String? = nil
+    let id: String
+    @Environment(Machines.self) private var machines
+
+    var body: some View {
+        let from = machines.fleet.first { $0.summary.sessionUID == mail.fromUID }
+        MessageBox(
+            header: MessageWords.from(from?.title), opens: from?.id,
+            place: from.map { PlaceLine($0, machines: machines) }
+                ?? PlaceLine(project: mail.fromProject, branch: nil, computer: mail.fromComputer, os: nil),
+            text: mail.text, id: id, time: mail.at, outcome: outcome, folds: true)
+    }
+}
+
+/// A started session's report on its main (51), in the same box as any message: who, how its turn ended and when,
+/// where it is, its words.
+struct ReportBox: View {
+    let report: NoticeItem.Report
+    @Environment(Machines.self) private var machines
+
+    var body: some View {
+        let from = machines.fleet.first { $0.summary.sessionUID == report.fromUID }
+        MessageBox(
+            header: MessageWords.from(from?.title), opens: from?.id,
+            place: from.map { PlaceLine($0, machines: machines) },
+            text: report.text, id: "session.report.\(report.fromUID).\(Int(report.at.timeIntervalSince1970))",
+            time: report.at, outcome: report.outcome, folds: true)
+    }
+}
+
+/// A started session's brief (52), in the same box: from the session that started it, where that session is, the
+/// brief as you approved it.
+struct BriefBox: View {
+    let text: String
+    let mainUID: String
+    let id: String
+    @Environment(Machines.self) private var machines
+
+    var body: some View {
+        let main = machines.fleet.first { $0.summary.sessionUID == mainUID }
+        MessageBox(
+            header: MessageWords.from(main?.title), opens: main?.id,
+            place: main.map { PlaceLine($0, machines: machines) },
+            text: text, id: id, folds: true)
     }
 }

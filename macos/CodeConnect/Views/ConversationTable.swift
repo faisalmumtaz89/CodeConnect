@@ -479,6 +479,8 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
 @MainActor @Observable
 final class RowOpenings {
     var tool = false
+    /// A received message folded at its 40 lines, opened.
+    var message = false
     var input = false
     var allChanges = false
 }
