@@ -419,10 +419,10 @@ struct ThemeEditor: View {
                 onReset: {
                     mutateCurrentPalette { pal in
                         pal.window = base.window
-                        if pal.raised == nil { pal.raised = base.raised }
-                        if pal.sheet == nil { pal.sheet = base.sheet }
-                        if pal.text2 == nil { pal.text2 = base.text2 }
-                        if pal.text3 == nil { pal.text3 = base.text3 }
+                        if session.isNew, pal.raised == nil { pal.raised = base.raised }
+                        if session.isNew, pal.sheet == nil { pal.sheet = base.sheet }
+                        if session.isNew, pal.text2 == nil { pal.text2 = base.text2 }
+                        if session.isNew, pal.text3 == nil { pal.text3 = base.text3 }
                     }
                 },
                 onFixContrast: { fixWindowAndText() }
@@ -462,9 +462,9 @@ struct ThemeEditor: View {
                 onReset: {
                     mutateCurrentPalette { pal in
                         pal.text = base.text
-                        if pal.text2 == nil { pal.text2 = base.text2 }
-                        if pal.text3 == nil { pal.text3 = base.text3 }
-                        if pal.terminalText == nil { pal.terminalText = base.terminalText }
+                        if session.isNew, pal.text2 == nil { pal.text2 = base.text2 }
+                        if session.isNew, pal.text3 == nil { pal.text3 = base.text3 }
+                        if session.isNew, pal.terminalText == nil { pal.terminalText = base.terminalText }
                     }
                 },
                 onFixContrast: { fixWindowAndText() }
@@ -490,7 +490,7 @@ struct ThemeEditor: View {
                     mutateCurrentPalette { pal in
                         pal.accent = base.accent
                         pal.link = base.link
-                        if pal.onAccent == nil { pal.onAccent = base.onAccent }
+                        if session.isNew, pal.onAccent == nil { pal.onAccent = base.onAccent }
                     }
                 },
                 onFixContrast: {
@@ -533,7 +533,7 @@ struct ThemeEditor: View {
                         pal.code = base.code
                         pal.diffAddBg = base.diffAddBg
                         pal.diffRemoveBg = base.diffRemoveBg
-                        if pal.terminal == nil { pal.terminal = base.terminal }
+                        if session.isNew, pal.terminal == nil { pal.terminal = base.terminal }
                     }
                 },
                 onFixContrast: { fixSurface(\.code) }
