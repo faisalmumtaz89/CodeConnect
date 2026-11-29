@@ -5342,7 +5342,7 @@ impl Daemon {
         titles: &HashMap<String, String>,
         archived: &HashSet<String>,
         repos: &HashMap<String, (String, protocol::event::RepoFact)>,
-        started: &HashMap<String, String>,
+        started: &HashMap<String, (String, String)>,
         pending_reports: &HashSet<String>,
     ) -> Vec<SessionSummary> {
         // A started run names the session that started it while that session is listed and not archived.
@@ -5456,7 +5456,13 @@ impl Daemon {
                 model_label: None,
                 // Read from the cache `refresh_tree` fills, never from git here:
                 // this listing is answered on every fleet refresh.
-                git_branch: tree.and_then(|tree| tree.branch.clone()),
+                // Until its tree is read (after a restart, a run no longer live), a started run lists the branch
+                // it was started on.
+                git_branch: tree.and_then(|tree| tree.branch.clone()).or_else(|| {
+                    started
+                        .get(&row.session_uid)
+                        .map(|(_, branch)| branch.clone())
+                }),
                 diff_stat: tree.and_then(|tree| tree.diff_stat),
                 relaunchable: relaunchable.contains(&row.session_uid),
                 switching: None,
@@ -5467,6 +5473,7 @@ impl Daemon {
                 repo,
                 started_by: started
                     .get(&row.session_uid)
+                    .map(|(main, _)| main)
                     .filter(|main| listed.contains(*main) && !archived.contains(*main))
                     .map(|main| protocol::event::StartedBy {
                         session_uid: main.clone(),
@@ -5656,7 +5663,7 @@ impl Daemon {
     /// session's branch, local ([`crate::git::started_base`]). `None` for every other run, which compares with its
     /// remotes' default branch.
     pub(crate) async fn started_base(&self, row: &SessionRow) -> Option<protocol::ws::RunGitBase> {
-        let main_uid = self
+        let (main_uid, _) = self
             .db
             .started_sessions()
             .await
@@ -10940,6 +10947,49 @@ mod tests {
              merges it from there. Your last message is your report."
         );
         call.abort();
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A started session's header has its branch after a restart** (Release 3, 52): until ccd reads the run's tree
+    /// again it lists the branch the session was started on; once it has read the tree, the branch checked out there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_started_sessions_branch_is_listed_before_its_tree_is_read() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let main_uid = "01K1B3XQ8ZC0DE5FGH7JKMNA94";
+        let child = "01K1B3XQ8ZC0DE5FGH7JKMNA95";
+        let main = asking_run(&daemon, main_uid);
+        seed_run_in(
+            &daemon,
+            child,
+            &main,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Exited,
+        );
+        daemon
+            .store
+            .keep_started_session(child, main_uid, "cc/settings-alpha", "alpha")
+            .unwrap();
+        assert_eq!(
+            summary_of(&daemon, child).await.git_branch.as_deref(),
+            Some("cc/settings-alpha"),
+            "the branch it was started on"
+        );
+        daemon.refresh_tree(child);
+        let mut branch = None;
+        for _ in 0..200 {
+            branch = summary_of(&daemon, child).await.git_branch;
+            if branch.as_deref() == Some("cc/settings") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            branch.as_deref(),
+            Some("cc/settings"),
+            "the branch its tree has checked out"
+        );
         let _ = std::fs::remove_dir_all(&main);
     }
 
