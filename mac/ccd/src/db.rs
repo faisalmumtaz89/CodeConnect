@@ -669,16 +669,6 @@ impl Db {
             .await
     }
 
-    pub async fn offered_mail(
-        &self,
-        session_uid: String,
-        offer: String,
-        now_ms: i64,
-    ) -> Result<crate::store::MailOffer> {
-        self.run(move |store| store.offered_mail(&session_uid, &offer, now_ms))
-            .await
-    }
-
     pub async fn hand_over_mail(
         &self,
         session_uid: String,

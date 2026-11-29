@@ -5586,6 +5586,14 @@ impl Store {
     pub fn offer_mail(&self, session_uid: &str, offer: &str, now_ms: i64) -> Result<MailOffer> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // A read card's offer that still holds its batch (kept across a restart) is that batch, and takes no more.
+        if offer.starts_with(CARD_OFFER) {
+            let held = offered_in(&tx, session_uid, offer, now_ms)?;
+            if !held.messages.is_empty() {
+                tx.commit()?;
+                return Ok(held);
+            }
+        }
         let mut unread = Vec::new();
         {
             let mut stmt = tx.prepare(&format!(
@@ -5617,11 +5625,10 @@ impl Store {
             facts.push(fact.clone());
         }
         let more_pending = unread.len() > messages.len();
-        tx.execute(
-            "UPDATE mail_sent SET offer = ?2, offer_state = state
-              WHERE session_uid = ?1 AND offer IS NULL AND state <> told_state",
-            params![session_uid, offer],
-        )?;
+        // A read card holds messages only: the run's updates are the read's, taken when it comes.
+        if !offer.starts_with(CARD_OFFER) {
+            claim_updates(&tx, session_uid, offer)?;
+        }
         let updates = offered_updates(&tx, offer)?;
         tx.commit()?;
         Ok(MailOffer {
@@ -5630,16 +5637,6 @@ impl Store {
             updates,
             more_pending,
         })
-    }
-
-    /// **What the offer `offer` still holds**, as [`Store::offer_mail`] made it, for `session_uid`: its messages not
-    /// yet read or settled, oldest first, and its updates. More is pending when anything waits beside it.
-    pub fn offered_mail(&self, session_uid: &str, offer: &str, now_ms: i64) -> Result<MailOffer> {
-        let mut conn = self.write();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let held = offered_in(&tx, session_uid, offer, now_ms)?;
-        tx.commit()?;
-        Ok(held)
     }
 
     /// **A read card's messages, handed to its read**: what the card's offer `card` holds moves to the read's own
@@ -5658,18 +5655,14 @@ impl Store {
             "UPDATE mail SET offer = ?2 WHERE offer = ?1 AND state = 'offered'",
             params![card, offer],
         )?;
-        tx.execute(
-            "UPDATE mail_sent SET offer = ?2 WHERE offer = ?1",
-            params![card, offer],
-        )?;
+        claim_updates(&tx, session_uid, offer)?;
         let held = offered_in(&tx, session_uid, offer, now_ms)?;
         tx.commit()?;
         Ok(held)
     }
 
     /// **A read card was answered with anything but an allow:** the messages it held under `offer` are not delivered
-    /// ([`settle_mail`] at `expired`, their senders told), and its updates are the next read's again. Returns how many
-    /// messages it settled.
+    /// ([`settle_mail`] at `expired`, their senders told). Returns how many messages it settled.
     pub fn refuse_offered_mail(&self, offer: &str) -> Result<usize> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -5678,10 +5671,6 @@ impl Store {
             "offer = ?1 AND state = 'offered'",
             params![offer],
             "expired",
-        )?;
-        tx.execute(
-            "UPDATE mail_sent SET offer = NULL, offer_state = NULL WHERE offer = ?1",
-            params![offer],
         )?;
         tx.commit()?;
         Ok(refused)
@@ -5736,8 +5725,8 @@ impl Store {
             params![card],
         )?;
         tx.execute(
-            "UPDATE mail_sent SET offer = NULL, offer_state = NULL WHERE offer IS NOT NULL AND offer NOT LIKE ?1",
-            params![card],
+            "UPDATE mail_sent SET offer = NULL, offer_state = NULL WHERE offer IS NOT NULL",
+            [],
         )?;
         // A Claude wake is not outstanding across a restart. A Codex
         // wake stays outstanding: the link files the turn that carried it when it
@@ -5838,8 +5827,10 @@ impl Store {
     }
 
     /// **Where a sent message stands now**, from the receiver. A state only moves
-    /// forward: an answer that arrives after a later one changes nothing. `told`
-    /// says the sender was just told this state itself.
+    /// forward: an answer that arrives after a later one changes nothing, but for a read
+    /// after this computer expired it, as a read card can hold a message past that: the
+    /// receiver's read is the last word. `told` says the sender was just told this state
+    /// itself.
     pub fn note_sent_mail(
         &self,
         message_id: &str,
@@ -5851,7 +5842,8 @@ impl Store {
         conn.execute(
             "UPDATE mail_sent
                 SET state = ?2, reason = ?3, told_state = CASE WHEN ?4 THEN ?2 ELSE told_state END
-              WHERE message_id = ?1 AND state IN ('sent', 'waiting') AND state <> ?2",
+              WHERE message_id = ?1 AND state <> ?2
+                AND (state IN ('sent', 'waiting') OR state = 'expired' AND ?2 = 'read')",
             params![message_id, state.as_str(), reason, told],
         )?;
         Ok(())
@@ -8002,7 +7994,17 @@ fn mail_state(text: &str) -> protocol::ipc::MailState {
     protocol::ipc::MailState::parse(text).unwrap_or(protocol::ipc::MailState::Waiting)
 }
 
-/// What the offer `offer` holds for `session_uid` ([`Store::offered_mail`]).
+/// Put under `offer` the changes in where `session_uid`'s sent messages stand that it has not been told.
+fn claim_updates(tx: &rusqlite::Transaction<'_>, session_uid: &str, offer: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE mail_sent SET offer = ?2, offer_state = state
+          WHERE session_uid = ?1 AND offer IS NULL AND state <> told_state",
+        params![session_uid, offer],
+    )?;
+    Ok(())
+}
+
+/// What the offer `offer` holds for `session_uid`.
 fn offered_in(
     tx: &rusqlite::Transaction<'_>,
     session_uid: &str,
@@ -8089,7 +8091,8 @@ fn settle_mail(
         if *here {
             tx.execute(
                 "UPDATE mail_sent SET state = ?2
-                  WHERE message_id = ?1 AND state IN ('sent', 'waiting')",
+                  WHERE message_id = ?1
+                    AND (state IN ('sent', 'waiting') OR state = 'expired' AND ?2 = 'read')",
                 params![message_id, state],
             )?;
         }
@@ -10428,20 +10431,122 @@ mod tests {
             1,
             "only the socket's offer is released"
         );
-        let held = store.offered_mail(&receiver.uid, &card, now).unwrap();
+        let held = store.offer_mail(&receiver.uid, &card, now).unwrap();
         assert_eq!(offered_ids(&held), ["m1"]);
         assert!(held.more_pending, "m2 waits beside it");
         assert_eq!(held.facts[0].from_uid, sender.uid);
         assert_eq!(held.facts[0].from_computer, "studio");
         assert_eq!(store.refuse_offered_mail(&card).unwrap(), 1);
-        assert!(store
-            .offered_mail(&receiver.uid, &card, now)
-            .unwrap()
-            .messages
-            .is_empty());
         assert_eq!(
             offered_ids(&store.offer_mail(&receiver.uid, "o2", now).unwrap()),
             ["m2"]
+        );
+    }
+
+    /// **A read card raised again takes no more than it held**: its offer's batch is the card's whole, within one
+    /// read's bound, however much waits beside it.
+    #[test]
+    fn a_read_card_raised_again_takes_no_more() {
+        let (store, _path, receiver, _) = mail_store();
+        let now = 1_000_000_000;
+        for n in 0..17 {
+            let id = format!("m{n:02}");
+            store
+                .take_mail(
+                    &intake(&id, &receiver, "", &format!("sender-{n}"), "hi"),
+                    now,
+                    MAIL_LIMITS,
+                )
+                .unwrap();
+        }
+        let card = card_offer(&receiver.uid, "toolu_read");
+        let first = offered_ids(&store.offer_mail(&receiver.uid, &card, now).unwrap());
+        assert_eq!(first.len(), protocol::ipc::MAIL_BATCH_MESSAGES);
+        let again = store.offer_mail(&receiver.uid, &card, now).unwrap();
+        assert_eq!(offered_ids(&again), first);
+        assert!(again.more_pending);
+    }
+
+    /// **A read card holds messages, never its run's own updates**: what became of the run's sent messages is its
+    /// next read's, with a card or without, so a card allowed and then left unread hides none of it.
+    #[test]
+    fn a_read_card_holds_no_updates() {
+        let (store, _path, receiver, sender) = mail_store();
+        let now = 1_000_000_000;
+        store.file_sent_mail(&sent("m1", &sender), now).unwrap();
+        store
+            .take_mail(
+                &intake("m1", &receiver, "", &sender.uid, "hi"),
+                now,
+                MAIL_LIMITS,
+            )
+            .unwrap();
+        store
+            .note_sent_mail("m1", protocol::ipc::MailState::Waiting, None, true)
+            .unwrap();
+        store
+            .note_sent_mail("m1", protocol::ipc::MailState::Read, None, false)
+            .unwrap();
+        let card = card_offer(&sender.uid, "toolu_read");
+        assert!(store
+            .offer_mail(&sender.uid, &card, now)
+            .unwrap()
+            .updates
+            .is_empty());
+        // Allowed, its read takes the updates as any read does; given back, the next read has them.
+        let handed = store.hand_over_mail(&sender.uid, &card, "o0", now).unwrap();
+        assert_eq!(
+            handed
+                .updates
+                .iter()
+                .map(|update| update.state)
+                .collect::<Vec<_>>(),
+            [protocol::ipc::MailState::Read]
+        );
+        store.release_mail("o0").unwrap();
+        let next = store.offer_mail(&sender.uid, "o1", now).unwrap();
+        assert_eq!(
+            next.updates
+                .iter()
+                .map(|update| update.state)
+                .collect::<Vec<_>>(),
+            [protocol::ipc::MailState::Read]
+        );
+    }
+
+    /// **A message its read card held past its sender's two days is still read when the card is allowed**: the
+    /// receiver's read is the last word on it.
+    #[test]
+    fn a_message_read_after_its_sender_expired_it_is_read() {
+        let (store, _path, receiver, sender) = mail_store();
+        let now = 1_000_000_000;
+        store.file_sent_mail(&sent("m1", &sender), now).unwrap();
+        store
+            .take_mail(
+                &intake("m1", &receiver, "", &sender.uid, "hi"),
+                now,
+                MAIL_LIMITS,
+            )
+            .unwrap();
+        store
+            .note_sent_mail("m1", protocol::ipc::MailState::Waiting, None, true)
+            .unwrap();
+        let card = card_offer(&receiver.uid, "toolu_read");
+        store.offer_mail(&receiver.uid, &card, now).unwrap();
+        store
+            .sweep_mail(now + 3 * MAIL_LIMITS.unread_ms, MAIL_LIMITS)
+            .unwrap();
+        store
+            .hand_over_mail(&receiver.uid, &card, "o1", now)
+            .unwrap();
+        assert_eq!(store.read_mail("o1").unwrap(), 1);
+        let told = store.offer_mail(&sender.uid, "o2", now).unwrap();
+        assert_eq!(
+            told.updates
+                .iter()
+                .map(|update| update.state)
+                .collect::<Vec<_>>(),
+            [protocol::ipc::MailState::Read]
         );
     }
 

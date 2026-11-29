@@ -5160,28 +5160,11 @@ impl Daemon {
             )
             .await
         {
-            // The card shows everything its offer holds: what a replay of it held before a restart too.
-            Ok(_) => match self
-                .db
-                .offered_mail(
-                    uid.to_string(),
-                    offer.clone(),
-                    protocol::time::now_unix_ms(),
-                )
-                .await
-            {
-                Ok(held) => {
-                    card.mail = Some(held.facts);
-                    Some(offer)
-                }
-                Err(err) => {
-                    crate::log_error!(
-                        "{uid}: could not read the messages of the read card {}: {err:#}",
-                        card.request_id
-                    );
-                    None
-                }
-            },
+            // Everything its offer holds: what a replay of it held before a restart too.
+            Ok(batch) => {
+                card.mail = Some(batch.facts);
+                Some(offer)
+            }
             Err(err) => {
                 crate::log_error!(
                     "{uid}: could not hold the messages of the read card {}: {err:#}",
