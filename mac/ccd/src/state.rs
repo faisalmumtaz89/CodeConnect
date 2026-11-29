@@ -187,9 +187,9 @@ pub struct Daemon {
     pub(crate) start_asks: Mutex<HashMap<ApprovalId, crate::starts::StartAsk>>,
     /// One report at a time per started run, and a read that owes one after it ([`crate::starts::report`]).
     pub(crate) report_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// One gate per session starting sessions, held until it is told they started, which its started sessions'
-    /// reports wait for ([`crate::starts::report`]).
-    pub(crate) start_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Held by a start under way until it has kept its sessions and told its session they started, which every
+    /// report waits for ([`crate::starts::report`]).
+    pub(crate) start_gate: Mutex<()>,
     /// The runs' GitHub reads, bounded per branch ([`crate::github::Reads`]).
     github: crate::github::Reads,
     /// One gate per run, held by a person's message to a run with a switch of account from reading the run through
@@ -570,7 +570,7 @@ impl Daemon {
             base_fetches: Mutex::new(HashMap::new()),
             start_asks: Mutex::new(HashMap::new()),
             report_gates: Mutex::new(HashMap::new()),
-            start_gates: Mutex::new(HashMap::new()),
+            start_gate: Mutex::new(()),
             github: crate::github::Reads::default(),
             move_gates: Mutex::new(HashMap::new()),
             registration_gates: Mutex::new(HashMap::new()),
@@ -11721,16 +11721,84 @@ mod tests {
         crate::starts::report_end(daemon, child).await;
     }
 
-    /// **A started session reports after its main session is told it started** (Release 3, 50): while its start is
-    /// still starting the others, a session whose turn ended files no report; once the start is done, it does.
+    /// **A started session's report is kept when its turn ends before its start is** (Release 3, 50): a session that
+    /// fails at once ends its turn while its start is still keeping it; its report waits for the start, then is filed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_from_a_turn_that_ended_before_its_start_was_kept_is_filed() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child) = ("01K1B3XQ8ZC0DE5FGH7JKMNA97", "01K1B3XQ8ZC0DE5FGH7JKMNA98");
+        let main =
+            std::env::temp_dir().join(format!("ccd-kept-{}-{}", std::process::id(), thread_tag()));
+        std::fs::create_dir_all(&main).unwrap();
+        hosted_run(&daemon, main_uid, main.to_str().unwrap());
+        daemon
+            .store
+            .note_mail_minor(main_uid, protocol::PROTOCOL_MINOR)
+            .unwrap();
+        seed_run_in(
+            &daemon,
+            child,
+            &main,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Live,
+        );
+        for (kind, payload, id) in [
+            (EventKind::UserMessage, json!({"text": "Build it."}), "u-1"),
+            (
+                EventKind::AgentMessage,
+                json!({"message": {"content": [{"type": "text", "text": "Not signed in."}]}}),
+                "a-1",
+            ),
+            (EventKind::TurnComplete, json!({}), "t-1"),
+        ] {
+            daemon
+                .ingest(
+                    PendingEvent::new(
+                        &SessionKey::new(child, "cc-1"),
+                        kind,
+                        payload,
+                        Source::Daemon,
+                    )
+                    .with_source_event_id(id.to_string()),
+                )
+                .await
+                .unwrap();
+        }
+        let starting = daemon.start_gate.lock().await;
+        let report = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::report(&daemon, child, crate::starts::Ending::Failed, None).await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        daemon
+            .store
+            .keep_started_session(child, main_uid, "cc/settings-alpha", "alpha")
+            .unwrap();
+        drop(starting);
+        tokio::time::timeout(Duration::from_secs(10), report)
+            .await
+            .expect("the report is filed once the start is done")
+            .unwrap();
+        let reports = report_notices(&daemon, main_uid);
+        assert_eq!(reports.len(), 1, "its report was lost");
+        assert_eq!(reports[0]["outcome"], "failed");
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A started session reports after its main session is told it started** (Release 3, 50): while a start is
+    /// under way, any session's, a session whose turn ended files no report; once the start is done, it does.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_report_waits_for_its_start_to_be_told() {
         let _env = crate::ProcessEnvRead::take();
         let daemon = daemon_on(shared_store(), Config::default());
         let (main_uid, child, main) = reporting_runs(&daemon).await;
-        let gate = crate::state::git_gate_in(&daemon.start_gates, main_uid).await;
-        let starting = gate.lock().await;
+        // Any start under way: another session's, as this one's.
+        let starting = daemon.start_gate.lock().await;
         let report = {
             let daemon = Arc::clone(&daemon);
             tokio::spawn(async move {

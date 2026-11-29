@@ -397,8 +397,7 @@ async fn launch(
     sessions: &[StartRow],
 ) -> (String, bool) {
     // Held until it is told they started, so no started session's report comes before that.
-    let gate = crate::state::git_gate_in(&daemon.start_gates, uid).await;
-    let _starting = gate.lock().await;
+    let _starting = daemon.start_gate.lock().await;
     let git_bin = daemon.config.git_bin.as_deref();
     let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
         return ("This session is gone; nothing was started.".into(), true);
@@ -564,16 +563,17 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     // One at a time per run, so a turn's report and its run's end, or two turns, never both decide on the same flags.
     let gate = crate::state::git_gate_in(&daemon.report_gates, uid).await;
     let _one_at_a_time = gate.lock().await;
+    // After any start under way has kept its sessions and told its session they started ([`launch`]), so a turn that
+    // ended while its own start was still keeping it reports, and after that session's "started": never longer than
+    // a start may take.
+    let _ = tokio::time::timeout(
+        crate::start_session::START_TIMEOUT,
+        daemon.start_gate.lock(),
+    )
+    .await;
     let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await else {
         return;
     };
-    // After its main session is told the sessions its start started ([`launch`]).
-    drop(
-        crate::state::git_gate_in(&daemon.start_gates, &started.main_uid)
-            .await
-            .lock()
-            .await,
-    );
     if ending != Ending::Ended && started.finished && !started.owed
         || ending == Ending::Died && started.finished
     {
