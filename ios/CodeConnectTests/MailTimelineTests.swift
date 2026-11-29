@@ -106,15 +106,13 @@ final class MailTimelineTests: XCTestCase {
     }
 
     func testMessagesStandForTheirToolRowsAndWakes() throws {
+        // From the first filed message on: the wake and every mail tool go, the messages stand.
         let items = TimelineBuilder.build([
-            try event("mail_nudge", ["message": .string("You have CodeConnect messages.")]),
-            try codexToolCall("msg_read"), try received("m2"), try codexToolCall("msg_send"), try sent("m3"),
-            try codexToolCall("msg_sessions"),
+            try received("m2"), try event("mail_nudge", ["message": .string("You have CodeConnect messages.")]),
+            try codexToolCall("msg_read"), try codexToolCall("msg_send"), try sent("m3"), try codexToolCall("msg_sessions"),
         ])
-        let rows = TimelineBuilder.withoutMailRows(items)
-        XCTAssertEqual(rows.count, 2, "\(rows)")
-        XCTAssertNotNil(notices(rows).first { $0.receivedMail != nil })
-        XCTAssertNotNil(notices(rows).first { $0.sentMail != nil })
+        let rows = notices(TimelineBuilder.withoutMailRows(items))
+        XCTAssertEqual(rows.map { $0.receivedMail?.messageID ?? $0.sentMail?.messageID }, ["m2", "m3"])
     }
 
     /// A report's message is drawn by its report row; a report never mailed draws no row; other mail keeps its box.
@@ -135,9 +133,17 @@ final class MailTimelineTests: XCTestCase {
             try event("mail_nudge", ["message": .string("You have CodeConnect messages.")]), try codexToolCall("msg_read"),
         ]
         XCTAssertEqual(TimelineBuilder.withoutMailRows(TimelineBuilder.build(before)).count, 2)
-        let both = TimelineBuilder.build(before + [try codexToolCall("msg_send"), try sent("m3"), try codexToolCall("msg_read"), try received("m4")])
+        let both = TimelineBuilder.build(before + [try sent("m3"), try codexToolCall("msg_send"), try received("m4"), try codexToolCall("msg_read")])
         let rows = TimelineBuilder.withoutMailRows(both)
-        XCTAssertEqual(rows.count, 4, "the two earlier rows, then only the sent row and the box")
+        // The two earlier rows, then only the sent row and the box.
+        let kinds = rows.map { row -> String in
+            switch row.content {
+            case .tool(let tool): return tool.name
+            case .notice(let notice): return notice.sentMail?.messageID ?? notice.receivedMail?.messageID ?? notice.title
+            default: return "other"
+            }
+        }
+        XCTAssertEqual(kinds, [NoticeItem.mailWake.title, "mcp__codeconnect__msg_read", "m3", "m4"])
     }
 
     /// Claude's spelling of the mail tools goes too; any other tool, CodeConnect's own included, stays.
