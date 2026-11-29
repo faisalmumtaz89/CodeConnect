@@ -156,7 +156,6 @@ private struct TableBlock: View {
                 .frame(minWidth: needed, idealWidth: needed, maxWidth: .infinity, alignment: .leading)
             PanningTable(
                 content: grid(sized: false).fixedSize(),
-                metricsVersion: AppearanceStore.shared.metricsVersion,
                 isDark: AppearanceStore.shared.activeIsDark,
                 increasedContrast: AppearanceStore.shared.effectiveIncreasedContrast
             )
@@ -271,12 +270,10 @@ private struct TableBlock: View {
 /// conversation measures the row from the grid, never from the scroll view's frame.
 private struct PanningTable<Content: View>: NSViewRepresentable {
     let content: Content
-    let metricsVersion: UInt64
     let isDark: Bool
     let increasedContrast: Bool
 
     final class Coordinator {
-        var lastMetricsVersion: UInt64 = .max
         var lastAppearance: (isDark: Bool, increasedContrast: Bool)?
     }
 
@@ -295,7 +292,6 @@ private struct PanningTable<Content: View>: NSViewRepresentable {
         let host = NSHostingView(rootView: ThemeRoot(content: content))
         host.setFrameSize(host.fittingSize)
         scroll.documentView = host
-        context.coordinator.lastMetricsVersion = metricsVersion
         context.coordinator.lastAppearance = (isDark, increasedContrast)
         return scroll
     }
@@ -309,10 +305,7 @@ private struct PanningTable<Content: View>: NSViewRepresentable {
         }
         guard let host = scroll.documentView as? NSHostingView<ThemeRoot<Content>> else { return }
         host.rootView = ThemeRoot(content: content)
-        if context.coordinator.lastMetricsVersion != metricsVersion || host.frame.size == .zero {
-            context.coordinator.lastMetricsVersion = metricsVersion
-            host.setFrameSize(host.fittingSize)
-        }
+        host.setFrameSize(host.fittingSize)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: WheelPassingScrollView, context: Context) -> CGSize? {
