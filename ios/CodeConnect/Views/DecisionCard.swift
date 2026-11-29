@@ -133,7 +133,8 @@ struct DecisionCardView: View {
             agent: sessionAgent,
             hold: hold,
             hookOnlyApprovals: model.daemonProfile.answersApprovalsByHook,
-            resolvesCodexCards: model.daemonProfile.resolvesCodexCards)
+            resolvesCodexCards: model.daemonProfile.resolvesCodexCards,
+            showsReadMail: approval.card.mail != nil)
     }
 
     /// Whether the phone can answer this card now, from the live lookup when
@@ -190,7 +191,11 @@ struct DecisionCardView: View {
                 Color.clear.frame(height: CC.space.xs)
               } else {
                 header
-                commandBlock
+                if MessageCard.step(card: approval.card, agent: sessionAgent) == .read {
+                    readBlock
+                } else {
+                    commandBlock
+                }
                 // Between the command and the consequence of refusing it: a
                 // Codex `fileChange` card ships its whole patch inline, and
                 // *what would be written* is part of the question, not a
@@ -404,6 +409,24 @@ struct DecisionCardView: View {
     private var label: RunLabel { model.runLabel(for: approval.sessionKey) }
 
     // MARK: Command
+
+    /// A read card (P5): each message it would read, whole, in its box; or, when they didn't come with it, that it is
+    /// answered at the computer.
+    @ViewBuilder
+    private var readBlock: some View {
+        Group {
+            if let mail = approval.card.mail {
+                ReadMailBoxes(mail: mail, cardID: "card.\(approval.card.requestID)")
+            } else {
+                Text(MessageWords.readAtTheComputer)
+                    .ccType(CC.type.reading)
+                    .foregroundStyle(CC.text.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("card.readAtTheComputer")
+            }
+        }
+        .background { bottomProbe(CommandBottomKey.self) }
+    }
 
     private var commandBlock: some View {
         // Three relationships, so three spacings — one stack could only ever get

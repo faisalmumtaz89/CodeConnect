@@ -56,8 +56,6 @@ struct MessageBox: View {
         .padding(.vertical, CC.space.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: CC.radius.md).strokeBorder(CC.color.border))
-        .padding(.horizontal, CC.space.md)
-        .padding(.vertical, CC.space.xs)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
     }
@@ -97,6 +95,43 @@ struct MessageBox: View {
     }
 }
 
+extension View {
+    /// A box's place in the conversation's column.
+    fileprivate func timelineInset() -> some View {
+        padding(.horizontal, CC.space.md).padding(.vertical, CC.space.xs)
+    }
+}
+
+/// The messages a read card would hand over, each in its box, oldest first; "No new messages" when none waits (P5).
+struct ReadMailBoxes: View {
+    let mail: [MailFact]
+    let cardID: String
+    @Environment(Machines.self) private var machines
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if mail.isEmpty {
+            Text(MessageWords.noNewMessages)
+                .ccType(CC.type.reading)
+                .foregroundStyle(CC.text.secondary)
+                .accessibilityIdentifier("\(cardID).noMessages")
+        } else {
+            VStack(spacing: CC.space.sm) {
+                ForEach(Array(mail.enumerated()), id: \.offset) { index, fact in
+                    let from = machines.fleet.first { $0.summary.sessionUID == fact.fromUID }
+                    MessageBox(
+                        header: MessageWords.from(from?.title), opens: from?.summary.sessionKey,
+                        place: from.map(messagePlace)
+                            ?? MessageWords.place(
+                                project: fact.fromProject.displaySafe, branch: nil,
+                                computer: addressComputer(fact.fromComputer, here: model.machineName)),
+                        text: fact.text, id: "\(cardID).mail.\(index)")
+                }
+            }
+        }
+    }
+}
+
 /// Where a listed session is, as its own header writes it.
 @MainActor func messagePlace(_ row: FleetRow) -> String {
     MessageWords.place(
@@ -128,6 +163,7 @@ struct ReceivedBox: View {
                     computer: addressComputer(mail.fromComputer, here: model.machineName)),
             text: report?.text ?? mail.text, id: "session.received.\(mail.messageID)", time: mail.at,
             outcome: report?.outcome)
+        .timelineInset()
     }
 }
 
@@ -142,6 +178,7 @@ struct ReportBox: View {
             header: MessageWords.from(from?.title), opens: from?.summary.sessionKey, place: from.map(messagePlace),
             text: report.text, id: "session.report.\(report.fromUID).\(Int(report.at.timeIntervalSince1970))",
             time: report.at, outcome: report.outcome)
+        .timelineInset()
     }
 }
 
@@ -159,6 +196,7 @@ struct BriefBox: View {
         MessageBox(
             header: MessageWords.from(main?.title), opens: main?.summary.sessionKey, place: main.map(messagePlace),
             text: text, id: id, time: date)
+        .timelineInset()
     }
 }
 

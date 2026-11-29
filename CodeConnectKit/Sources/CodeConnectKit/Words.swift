@@ -298,6 +298,10 @@ public enum MessageWords {
     public static let noNewMessages = "No new messages"
     /// Why Allow is closed on a read card whose messages didn't come with it.
     public static let cantShowMessages = "The messages can’t be shown here"
+    /// A read card whose messages didn't come with it, where an unverifiable card says the same: answered at the computer.
+    public static var readAtTheComputer: String {
+        "\(cantShowMessages). Answer it at \(HostDevice.current.computer("the computer"))."
+    }
     /// A sent message's row: the session it went to, or for one the app doesn't list, where it is.
     /// What isn't known (a send refused before it had a recipient names no computer) is left out.
     public static func messageTo(_ title: String?, project: String?, computer: String) -> String {
