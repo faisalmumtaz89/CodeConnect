@@ -259,8 +259,13 @@ public enum TimelineBuilder {
     /// that ends on a tool call, a card or nothing at all has no other end on
     /// screen, so its line stays, as does a turn's that failed, which a reply never ends. Only the row goes: the item stays in the timeline, where fleet
     /// status reads it.
-    public static func drawn(_ items: [TimelineItem]) -> [TimelineItem] {
+    /// `keepingMail`: whether the app draws a message as a box or a row (`sentMail`, `receivedMail`). One that doesn't
+    /// draws none of them, and keeps the tool rows that carry its messages.
+    public static func drawn(_ items: [TimelineItem], keepingMail: Bool = false) -> [TimelineItem] {
         items.enumerated().compactMap { index, item in
+            if !keepingMail, case .notice(let notice) = item.content, notice.sentMail != nil || notice.receivedMail != nil {
+                return nil
+            }
             // An ask that started its sessions draws nothing: the started notice and its block stand there (50).
             if case .approval(let ask) = item.content, ask.card.toolName == StartAsk.toolName, let outcome = ask.outcome,
                 case .start = outcome.decision, outcome.detail == nil
@@ -898,7 +903,8 @@ public enum TimelineBuilder {
             let at = p["at"]?.stringValue.flatMap(ISO8601.parse)
         else { return nil }
         var notice = NoticeItem(
-            kind: .other, symbol: "arrow-up-right", title: MessageWords.messageTo(nil, project: nil, computer: computer),
+            kind: .other, symbol: "arrow-up-right",
+            title: MessageWords.messageTo(nil, project: p["to_project"]?.stringValue, computer: computer),
             detail: text, severity: .info)
         notice.sentMail = NoticeItem.SentMail(
             messageID: id, toUID: uid, toComputer: computer, toProject: p["to_project"]?.stringValue, text: text,
@@ -959,11 +965,18 @@ public enum TimelineBuilder {
     /// no codeconnect `msg_*` tool row and no mail wake, since each message is drawn by its own `mail_sent` or
     /// `mail_received` notice; no row for a report never mailed; and no received box for a report's message, which its
     /// report row stands for. Below 74 no message is filed, and `withoutReportWakes` keeps the rows that carry them.
+    /// What came before the first message filed (all of a conversation from before minor 74, or the part of one from
+    /// before its computer moved to 74) keeps the rows that carry its messages, as `withoutReportWakes` does.
     public static func withoutMailRows(_ items: [TimelineItem]) -> [TimelineItem] {
+        let first = items.firstIndex { item in
+            if case .notice(let notice) = item.content { notice.sentMail != nil || notice.receivedMail != nil } else { false }
+        }
+        guard let first else { return withoutReportWakes(items) }
+        let earlier = withoutReportWakes(Array(items[..<first]))
         let reported = Set(items.compactMap { item -> String? in
             if case .notice(let notice) = item.content { notice.report?.messageID } else { nil }
         })
-        return items.filter { item in
+        return earlier + items[first...].filter { item in
             switch item.content {
             case .tool(let tool):
                 return !(tool.name.hasPrefix("mcp__codeconnect__msg_") || tool.name.hasPrefix("mcp_codeconnect_msg_"))
