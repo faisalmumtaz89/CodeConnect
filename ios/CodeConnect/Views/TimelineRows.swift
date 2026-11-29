@@ -59,7 +59,7 @@ struct TimelineRow: View {
                 ) { onOpenApproval(approval) }
             } else {
                 ApprovalRow(
-                    approval: approval, risk: approval.assessment(profile: profile).effective
+                    approval: approval, risk: approval.shownRisk(profile: profile) ?? .low
                 ) { onOpenApproval(approval) }
             }
         case .notice(let notice):
@@ -682,7 +682,29 @@ struct ApprovalRow: View {
         return -(CCColumn.content - CCColumn.markCentre + width / 2)
     }
 
+    /// An ask to start sessions whose rows are what ccd hashed: named by its heading, never by its tool.
+    private var startAsk: StartAsk? { StartAsk.verified(approval.card) }
+
+    @ViewBuilder
     private var summaryLine: some View {
+        if let startAsk {
+            VStack(alignment: .leading, spacing: CC.space.xxs) {
+                Text(StartAskWords.heading(startAsk.rows.count))
+                    .ccType(CC.type.reading)
+                    .foregroundStyle(CC.text.primary)
+                if approval.isPending {
+                    Text(StartAskWords.trail(startAsk.trail))
+                        .ccType(CC.type.footnote)
+                        .foregroundStyle(CC.text.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } else {
+            callLine
+        }
+    }
+
+    private var callLine: some View {
         // Adaptive, like the fleet row's activity line: at AX5 a `callout` tool
         // name and a command cannot share 340pt, and side by side the command
         // wrapped into a column half the card wide.
@@ -729,7 +751,7 @@ struct ApprovalRow: View {
     @ViewBuilder
     private func resolvedFooter(_ outcome: AnswerOutcome) -> some View {
         CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.xs) {
-            Text(Self.resolutionText(for: outcome))
+            Text(resolution(outcome))
                 .ccType(CC.type.reading)
                 .foregroundStyle(CC.text.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -797,6 +819,11 @@ struct ApprovalRow: View {
         }
     }
 
+    /// A closed ask's receipt (why nothing started, and where), or any other card's resolution.
+    private func resolution(_ outcome: AnswerOutcome) -> String {
+        startAsk.flatMap { _ in StartAsk.receipt(outcome) } ?? Self.resolutionText(for: outcome)
+    }
+
     static func resolutionText(for outcome: AnswerOutcome) -> String {
         // The daemon accepted the answer but never confirmed it reached the
         // agent, so the footer must not state a decision or an actor as fact.
@@ -826,6 +853,7 @@ struct ApprovalRow: View {
     /// with a line break — is spoken as no argument at all, rather than as an
     /// empty clause (`Bash, , waiting`).
     private var spokenCall: String {
+        if let startAsk { return StartAskWords.heading(startAsk.rows.count) }
         let tool = approval.card.toolName
         guard
             let argument = ToolSummary.principalArgument(
@@ -839,11 +867,15 @@ struct ApprovalRow: View {
     /// this label, never the tool name and command drawn inside it.
     var accessibilityLabel: String {
         if let outcome = approval.outcome {
+            if startAsk != nil, let receipt = StartAsk.receipt(outcome) { return "\(spokenCall) \(receipt)." }
             return Self.resolvedAccessibilityLabel(for: outcome, call: spokenCall)
         }
         if let resolution = approval.codexResolution {
             let banner = CodexProse.resolution(resolution)
             return "\(banner.oneLine) \(spokenCall)."
+        }
+        if startAsk != nil {
+            return "\(spokenCall) waiting \(Format.spokenDuration(now.timeIntervalSince(approval.requestedAt)))"
         }
         return
             "Pending approval, risk \(risk.label), \(spokenCall), waiting \(Format.spokenDuration(now.timeIntervalSince(approval.requestedAt)))"

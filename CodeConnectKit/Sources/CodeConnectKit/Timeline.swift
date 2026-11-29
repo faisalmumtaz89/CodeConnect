@@ -59,6 +59,12 @@ public struct ApprovalItem: Sendable, Hashable, Identifiable {
         RiskAssessment.resolve(
             wire: risk, tool: card.toolName, input: card.toolInput, profile: profile)
     }
+
+    /// The risk a row, a card or a count tags this request with, or nil for an ask to start sessions: no tool of the
+    /// agent's runs on it, and the MEDIUM it would carry is only the default for a tool nothing recognises.
+    public func shownRisk(profile: DaemonProfile) -> RiskClass? {
+        StartAsk.verified(card) == nil ? assessment(profile: profile).effective : nil
+    }
 }
 
 /// What a notice *means*, separate from what it says. Fleet status is derived

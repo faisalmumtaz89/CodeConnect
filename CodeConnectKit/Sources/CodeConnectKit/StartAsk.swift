@@ -204,6 +204,22 @@ public struct StartAsk: Sendable, Hashable {
         }
     }
 
+    /// The ask, only when what its rows are read from is what ccd hashed: `display_text` matches the card's hash, and
+    /// `tool_input` renders as that text. The iPhone draws and answers no other.
+    public static func verified(_ card: ApprovalCard) -> StartAsk? {
+        let verification = card.verification
+        guard verification.hashMatchesDisplayText, verification.renderMatchesDisplayText else { return nil }
+        return StartAsk(card: card)
+    }
+
+    /// A closed ask's receipt where it was asked: why nothing started and, when a person answered, on which device
+    /// ("Nothing started · kept in this session from a Mac"). Nil when it started its sessions.
+    public static func receipt(_ outcome: AnswerOutcome, on host: HostDevice = .current) -> String? {
+        guard let line = closedLine(outcome) else { return nil }
+        if case .start = outcome.decision { return line }
+        return outcome.resolvedBy == .phone ? "\(line) \(outcome.provenance(on: host))" : line
+    }
+
     public init?(card: ApprovalCard) {
         guard card.toolName == Self.toolName,
             let rows = card.toolInput["sessions"]?.decoded([Row].self), !rows.isEmpty

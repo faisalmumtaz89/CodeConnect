@@ -90,7 +90,18 @@ struct DecisionCardView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var assessment: RiskAssessment { approval.assessment(profile: model.daemonProfile) }
-    private var risk: RiskClass { assessment.effective }
+    /// LOW draws no tag, and neither does an ask to start sessions (`shownRisk`).
+    private var risk: RiskClass { approval.shownRisk(profile: model.daemonProfile) ?? .low }
+
+    /// An ask to start sessions whose rows are what ccd hashed: read whole here, and answered Keep or Start.
+    private var startAsk: StartAsk? { StartAsk.verified(approval.card) }
+
+    /// How the ask closed: as the computer recorded it, or as this card's own answer was applied.
+    private var askOutcome: AnswerOutcome? {
+        if let effectiveOutcome { return effectiveOutcome }
+        if case .applied(let outcome) = attempt { return outcome }
+        return nil
+    }
 
     /// Two guards, because they cover different windows: `spinningControl`
     /// blocks a fast second tap before the model has even been entered, and the
@@ -171,6 +182,13 @@ struct DecisionCardView: View {
             // whose probes only report once a child has been materialised is a
             // hazard this card cannot carry. Eight children do not need laziness.
             VStack(alignment: .leading, spacing: CC.rhythm.sections) {
+              if let startAsk {
+                StartAskDocument(
+                    ask: startAsk, session: model.shownSummary(for: approval.sessionKey),
+                    closedLine: askOutcome.flatMap { StartAsk.receipt($0) })
+                    .background { bottomProbe(CommandBottomKey.self) }
+                Color.clear.frame(height: CC.space.xs)
+              } else {
                 header
                 commandBlock
                 // Between the command and the consequence of refusing it: a
@@ -237,6 +255,7 @@ struct DecisionCardView: View {
                     subordinateControls
                 }
                 Color.clear.frame(height: CC.space.xs)
+              }
             }
             .padding(.horizontal, CC.space.md)
             .padding(.top, CC.space.md)
@@ -994,7 +1013,15 @@ struct DecisionCardView: View {
         // computer, or its log was reset"), which is the wrong sentence for a question that
         // was answered at the keyboard thirty seconds ago.
         if let resolution = effectiveCodexResolution { return .codex(resolution) }
-        switch DecisionCard.resolvedBanner(attempt: attempt, persisted: effectiveOutcome, isBacked: live != nil) {
+        let resolved = DecisionCard.resolvedBanner(attempt: attempt, persisted: effectiveOutcome, isBacked: live != nil)
+        // A closed ask says why nothing started in its own document, in the trail's place, and not "Denied".
+        if startAsk != nil {
+            switch resolved {
+            case .attempt(.applied), .persisted: return nil
+            default: break
+            }
+        }
+        switch resolved {
         case .attempt(let attempt): return .resolution(attempt)
         case .persisted(let outcome): return .alreadyResolved(outcome)
         case .unavailable: return .unavailable
@@ -1127,6 +1154,7 @@ struct DecisionCardView: View {
     /// is readable and not answerable — and it says which, rather than drawing a
     /// control the Mac would refuse.
     private var isAnswerable: Bool {
+        if startAsk != nil { return true }
         if case .noneAnswerable = answerSurface { return false }
         return true
     }
@@ -1186,6 +1214,29 @@ struct DecisionCardView: View {
             // Accessibility sizes: the sentence is in the document above, and
             // the bar draws nothing rather than an empty chrome strip.
             EmptyView()
+        } else if isActionable, let startAsk {
+            // Keep in This Session and Start, at once: the ask is read in the sheet above, and nothing else answers it.
+            CCActionBar {
+                VStack(spacing: CC.space.sm) {
+                    CCButton(
+                        StartAskWords.keep, variant: .secondary, size: .lg, fullWidth: true,
+                        isLoading: inFlight == "deny"
+                    ) {
+                        submit(.deny, key: "deny")
+                    }
+                    .disabled(inFlight != nil)
+                    CCButton(
+                        StartAskWords.start(startAsk.rows.count), variant: .primary, size: .lg, fullWidth: true,
+                        isLoading: inFlight == "start"
+                    ) {
+                        submit(.start(startAsk.rows), key: "start")
+                    }
+                    .disabled(inFlight != nil)
+                }
+                if let sentAt, inFlight != nil, model.now.timeIntervalSince(sentAt) >= 3 {
+                    unconfirmedNotice(sentAt)
+                }
+            }
         } else if isActionable, case .codexOptions = answerSurface {
             // **A Codex card gets no Allow and no Deny**, at any option count.
             // Both are refused by name at the Mac, so a bar offering them would

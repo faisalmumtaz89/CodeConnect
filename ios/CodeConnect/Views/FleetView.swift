@@ -664,7 +664,7 @@ struct FleetView: View {
             failed: every.filter { $0.status == .failed }.count,
             // Each card at the risk its own card shows.
             risks: deck.reduce(into: [:]) {
-                $0[$1.assessment(profile: machines.profile(forSession: $1.sessionKey)).effective, default: 0] += 1
+                if let risk = $1.shownRisk(profile: machines.profile(forSession: $1.sessionKey)) { $0[risk, default: 0] += 1 }
             },
             hasLiveFleet: machines.hasLiveFleet,
             choices: FleetFilterChoices(machines: machines, fleet: every))
@@ -1431,12 +1431,14 @@ struct FleetView: View {
             return nil
         }
         let tool = front.card.toolName
+        // An ask to start sessions is named by its heading, with no argument and no risk tag.
+        let ask = StartAsk.verified(front.card)
         return BlockedCard(
             activity: FleetActivity(
-                tool: tool,
-                argument: ToolSummary.principalArgument(
-                    tool: tool, input: front.card.toolInput)?.firstLine),
-            risk: front.assessment(profile: owner.daemonProfile).effective,
+                tool: ask.map { StartAskWords.heading($0.rows.count) } ?? tool,
+                argument: ask == nil
+                    ? ToolSummary.principalArgument(tool: tool, input: front.card.toolInput)?.firstLine : nil),
+            risk: front.shownRisk(profile: owner.daemonProfile) ?? .low,
             truncation: .head)
     }
 

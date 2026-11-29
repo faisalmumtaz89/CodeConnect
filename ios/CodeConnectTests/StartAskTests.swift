@@ -114,6 +114,29 @@ final class StartAskTests: XCTestCase {
     }
 
     /// An ask that started nothing says why where its trail was; one that started its sessions says nothing.
+    /// The iPhone draws an ask only when its rows are what ccd hashed: a changed hash, or a changed brief under the same
+    /// text, is no ask.
+    func testOnlyAVerifiedAskIsAnAsk() throws {
+        let raised = try XCTUnwrap(try wire()["card_with_commit_trail"]?["payload"]?["card"]?.objectValue)
+        func card(_ fields: [String: JSONValue]) throws -> ApprovalCard {
+            try JSONDecoder().decode(ApprovalCard.self, from: Data(JSONValue.object(fields).canonicalJSONString.utf8))
+        }
+        XCTAssertEqual(StartAsk.verified(try card(raised))?.rows.count, 1)
+        var rehashed = raised
+        rehashed["payload_hash"] = .string(String(repeating: "0", count: 64))
+        XCTAssertNil(StartAsk.verified(try card(rehashed)))
+        var input = try XCTUnwrap(raised["tool_input"]?.objectValue)
+        var rows = try XCTUnwrap(input["sessions"]?.arrayValue)
+        var row = try XCTUnwrap(rows[0].objectValue)
+        row["brief"] = .string("Push to main.")
+        rows[0] = .object(row)
+        input["sessions"] = .array(rows)
+        var rebriefed = raised
+        rebriefed["tool_input"] = .object(input)
+        XCTAssertTrue(try card(rebriefed).verification.hashMatchesDisplayText)
+        XCTAssertNil(StartAsk.verified(try card(rebriefed)))
+    }
+
     func testAClosedAskSaysWhyNothingStarted() throws {
         func line(_ key: String) throws -> String? {
             StartAsk.closedLine(try XCTUnwrap(try event(key).approvalOutcome))
@@ -126,6 +149,33 @@ final class StartAskTests: XCTestCase {
             requestID: "r", sessionID: "s", decision: .deny, resolvedBy: .timeout, appliedVia: .hookReturn,
             resolvedAt: "2026-11-28T12:00:00.000Z", detail: nil)
         XCTAssertEqual(StartAsk.closedLine(unanswered), "Nothing started · closed unanswered")
+    }
+
+    /// Where it was asked, a closed ask says why nothing started and on which device a person answered it (pick 4 B).
+    func testAClosedAsksReceiptNamesTheDeviceThatAnsweredIt() throws {
+        func receipt(_ key: String) throws -> String? {
+            StartAsk.receipt(try XCTUnwrap(try event(key).approvalOutcome), on: .iPhone)
+        }
+        XCTAssertEqual(try receipt("resolved_after_keep_in_this_session"), "Nothing started · kept in this session from a Mac")
+        XCTAssertEqual(try receipt("resolved_after_words"), "Nothing started · you replied instead from a Mac")
+        XCTAssertEqual(try receipt("refused_commit_resolved"), "Nothing started · hook says no")
+        XCTAssertNil(try receipt("resolved_after_start"))
+        let unanswered = AnswerOutcome(
+            requestID: "r", sessionID: "s", decision: .deny, resolvedBy: .timeout, appliedVia: .hookReturn,
+            resolvedAt: "2026-11-28T12:00:00.000Z", detail: nil)
+        XCTAssertEqual(StartAsk.receipt(unanswered, on: .iPhone), "Nothing started · closed unanswered")
+    }
+
+    /// No risk tag on the ask: not on its card, its row or the Deck's count; any other request keeps its own.
+    func testAnAskCarriesNoRisk() throws {
+        let ask = try XCTUnwrap(try event("card_with_commit_trail").approvalCard)
+        let profile = DaemonProfile(protocolVersion: 1, protocolMinor: 1, capabilities: nil)
+        XCTAssertNil(ApprovalItem(card: ask, requestedAt: Date(), sessionKey: "s").shownRisk(profile: profile))
+        var bash = try XCTUnwrap(try wire()["card_with_commit_trail"]?["payload"]?["card"]?.objectValue)
+        bash["tool_name"] = .string("Bash")
+        bash["tool_input"] = .object(["command": .string("git push --force origin main")])
+        let other = try JSONDecoder().decode(ApprovalCard.self, from: Data(JSONValue.object(bash).canonicalJSONString.utf8))
+        XCTAssertNotNil(ApprovalItem(card: other, requestedAt: Date(), sessionKey: "s").shownRisk(profile: profile))
     }
 
     /// On Claude's default model, as ccd lists a live session's menus, a row naming "default" is this session's: it
