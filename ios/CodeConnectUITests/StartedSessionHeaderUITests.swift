@@ -1,7 +1,7 @@
 import XCTest
 
 /// A started session's header (board 52, pick 2 B): "Started by “…”" on its own strip under the bar, which opens its
-/// main, and the bar's place line naming the repository's project, not the worktree folder. `started` is the recorded
+/// main. Its project is ccd's `project_label`, drawn as sent. `started` is the recorded
 /// main and the two sessions its ask started, alpha (Claude) and beta (Codex).
 final class StartedSessionHeaderUITests: XCTestCase {
 
@@ -26,8 +26,6 @@ final class StartedSessionHeaderUITests: XCTestCase {
         let app = launch(alpha)
         let title = app.otherElements["session-title"]
         XCTAssertTrue(title.waitForExistence(timeout: 25), "the bar's title")
-        XCTAssertTrue(title.label.contains("p-claude-3-keep,"), title.label)
-        XCTAssertFalse(title.label.contains("cc+settings"), title.label)
         let strip = app.buttons["session-started-by"]
         XCTAssertTrue(strip.waitForExistence(timeout: 5), "the strip")
         XCTAssertEqual(strip.label, "Started by “\(mainTitle)”")

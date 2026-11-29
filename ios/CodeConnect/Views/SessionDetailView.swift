@@ -999,11 +999,9 @@ struct SessionDetailView: View {
     /// the card and the lock screen use.
     private var label: RunLabel { model.runLabel(for: key) }
 
-    /// The session's project as the list names its group (`ProjectList.projectName`): a worktree's is its repository's,
-    /// not the worktree folder, so one project has one name.
-    private var project: String {
-        machines.fleet.first { $0.summary.sessionKey == key }.map(ProjectList.projectName) ?? label.project
-    }
+    /// The session's project as ccd names it (`project_label`): its repository's name inside one, so one project has
+    /// one name.
+    private var project: String { label.project }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1317,8 +1315,8 @@ struct SessionDetailView: View {
         .accessibilityShowsLargeContentViewer()
     }
 
-    /// A started session's main, on its own strip under the bar (pick 2 B): "Started by “…”", its title cut at its end
-    /// with its closing quote kept; a tap opens it. Nothing when the session wasn't started by one, or its main isn't
+    /// A started session's main, on its own strip under the bar (pick 2 B, board fix-p-started): "Started by “…”" with
+    /// the main's short title (`StartAskWords.shortTitle`), a chevron; a tap opens it. VoiceOver reads the whole title. Nothing when the session wasn't started by one, or its main isn't
     /// listed.
     @ViewBuilder
     private var startedByStrip: some View {
@@ -1329,13 +1327,13 @@ struct SessionDetailView: View {
             Button {
                 onOpenSession(row.summary.sessionKey)
             } label: {
-                HStack(spacing: CC.space.xs) {
-                    HStack(spacing: 0) {
-                        Text(verbatim: String(StartAskWords.startedByHeader(title).dropLast()))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Text(verbatim: "”").fixedSize()
-                    }
+                HStack(spacing: CC.space.sm) {
+                    CCIcon("arrow-elbow-down-right", size: 13)
+                        .foregroundStyle(CC.text.tertiary)
+                        .accessibilityHidden(true)
+                    Text(verbatim: StartAskWords.startedByHeader(StartAskWords.shortTitle(title)))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                     Spacer(minLength: CC.space.xs)
                     CCIcon("caret-right", size: 12, weight: .semibold)
                         .foregroundStyle(CC.text.tertiary)

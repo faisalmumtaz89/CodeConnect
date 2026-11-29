@@ -35,6 +35,7 @@ final class ReadCardUITests: XCTestCase {
         XCTAssertFalse(boxes["card.toolu_read.mail.0.fold"].exists, "no fold in the card")
         XCTAssertTrue(boxes["card.toolu_read.mail.0.text"].label.contains("Line 60"), "the whole message")
         XCTAssertTrue(app.buttons["Allow this message read"].exists, "Allow")
+        XCTAssertTrue(app.buttons["Allow this message read"].isEnabled, "no read gate on a message card (P5)")
         XCTAssertTrue(app.buttons["Deny this message read"].exists, "Deny")
     }
 

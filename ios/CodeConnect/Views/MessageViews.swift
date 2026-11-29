@@ -6,17 +6,25 @@ extension EnvironmentValues {
     @Entry var openSession: (String) -> Void = { _ in }
 }
 
-/// A message between sessions in its box (Release 4; FIX-RULES P2): outlined, never filled, since a filled block only
-/// ever means your own words. Its header names the other session, with how a report's turn ended and when, and opens it
-/// when the phone lists it; under it, where that session is, as its own header writes it; then the text, folded when
-/// long.
+/// Where the other session is, as its own header writes it: project › branch · computer, the computer by its mark.
+struct MessagePlace: Equatable {
+    let project: String
+    let branch: String?
+    let computer: String
+
+    var words: String { MessageWords.place(project: project, branch: branch, computer: computer) }
+}
+
+/// A message between sessions in its box (Release 4; FIX-RULES P2, boards fix-p-report, -started, -read-card):
+/// outlined, never filled, since a filled block only ever means your own words. Its first line: an envelope, "From “T”",
+/// then how a report's turn ended and when, small and to the right, and a chevron when the phone lists that session;
+/// under it, indented to the title, where that session is and then the text, folded when long in the conversation.
 struct MessageBox: View {
     /// "From “T”", or "From a session" for one the phone doesn't list.
     let header: String
-    /// The session the header names, which a tap opens; nil for one the phone doesn't list.
+    /// The session the header names, which a tap opens; nil for one the phone doesn't list, and in a card.
     let opens: String?
-    /// Where that session is: project › branch · computer.
-    let place: String?
+    let place: MessagePlace?
     let text: String
     let id: String
     var time: Date? = nil
@@ -26,33 +34,33 @@ struct MessageBox: View {
     @Environment(\.openSession) private var openSession
     @State private var open = false
 
+    /// The envelope's column: the place line and the text start where the title does.
+    private static let indent: CGFloat = 22
     private var lines: [Substring] { text.displaySafe.split(separator: "\n", omittingEmptySubsequences: false) }
     private var folded: Bool { folds && !open && lines.count > FoldWords.lineLimit }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CC.space.xs) {
+        VStack(alignment: .leading, spacing: 0) {
             headerRow
-            if let place {
-                Text(verbatim: place)
-                    .ccType(CC.type.footnote)
-                    .foregroundStyle(CC.text.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            if !text.isEmpty {
-                Text(verbatim: folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe)
-                    .ccType(CC.type.reading)
-                    .foregroundStyle(CC.text.primary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("\(id).text")
-                if folds, lines.count > FoldWords.lineLimit {
-                    Button(open ? FoldWords.showFewer : FoldWords.showAll(lines.count)) { open.toggle() }
-                        .ccType(CC.type.footnote)
-                        .foregroundStyle(CC.color.accent)
-                        .accessibilityIdentifier("\(id).fold")
+            VStack(alignment: .leading, spacing: CC.space.xs) {
+                if let place { placeLine(place) }
+                if !text.isEmpty {
+                    Text(verbatim: folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe)
+                        .ccType(CC.type.reading)
+                        .foregroundStyle(CC.text.primary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("\(id).text")
+                    if folds, lines.count > FoldWords.lineLimit {
+                        Button(open ? FoldWords.showFewer : FoldWords.showAll(lines.count)) { open.toggle() }
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(CC.color.accent)
+                            .accessibilityIdentifier("\(id).fold")
+                    }
                 }
             }
+            .padding(.leading, Self.indent)
+            .padding(.top, CC.space.xxs)
         }
         .padding(.horizontal, CC.space.md)
         .padding(.vertical, CC.space.sm)
@@ -62,38 +70,69 @@ struct MessageBox: View {
         .accessibilityIdentifier(id)
     }
 
-    /// After the header's words: how a report's turn ended, then when.
+    /// How a report's turn ended, then when: after the title, small.
     private var after: String? {
         let ended = outcome.map { $0.prefix(1).uppercased() + $0.dropFirst() }
         let parts = [ended, time.map { $0.formatted(.dateTime.hour().minute()) }].compactMap { $0 }
-        return parts.isEmpty ? nil : " · " + parts.joined(separator: " · ")
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     @ViewBuilder private var headerRow: some View {
-        let label = HStack(spacing: CC.space.xs) {
+        let label = HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
+            Image(systemName: "envelope")
+                .font(.system(size: 12))
+                .foregroundStyle(CC.text.secondary)
+                .frame(width: Self.indent - CC.space.sm, alignment: .leading)
+                .accessibilityHidden(true)
             // A long title shortens; how it ended and when stay whole.
-            HStack(spacing: 0) {
-                Text(verbatim: header).lineLimit(1).truncationMode(.tail)
-                if let after { Text(verbatim: after).fixedSize() }
-            }
-            .ccType(CC.type.callout.weight(.medium))
-            .foregroundStyle(CC.text.primary)
+            Text(verbatim: header)
+                .ccType(CC.type.callout.weight(.semibold))
+                .foregroundStyle(CC.text.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
             Spacer(minLength: CC.space.xs)
+            if let after {
+                Text(verbatim: after)
+                    .ccType(CC.type.footnote)
+                    .foregroundStyle(CC.text.tertiary)
+                    .fixedSize()
+            }
             if opens != nil {
-                CCIcon("caret-right", size: 12, weight: .semibold)
+                CCIcon("caret-right", size: 10, weight: .semibold)
                     .foregroundStyle(CC.text.tertiary)
                     .accessibilityHidden(true)
             }
         }
+        let said = header + (after.map { " · \($0)" } ?? "")
         if let opens {
             Button { openSession(opens) } label: { label.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
-                .accessibilityLabel(header + (after ?? ""))
+                .accessibilityLabel(said)
                 .accessibilityHint("Opens that session")
                 .accessibilityIdentifier("\(id).opens")
         } else {
-            label.accessibilityElement(children: .combine).accessibilityIdentifier("\(id).header")
+            label.accessibilityElement(children: .ignore)
+                .accessibilityLabel(said)
+                .accessibilityIdentifier("\(id).header")
         }
+    }
+
+    private func placeLine(_ place: MessagePlace) -> some View {
+        HStack(spacing: CC.space.xxs) {
+            Text(verbatim: place.project).lineLimit(1).layoutPriority(1)
+            if let branch = place.branch {
+                Text(verbatim: "›")
+                Text(verbatim: branch).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+            }
+            Text(verbatim: "·")
+            Image(systemName: "desktopcomputer").font(.system(size: 10)).foregroundStyle(CC.text.secondary)
+                .accessibilityHidden(true)
+            Text(verbatim: place.computer).foregroundStyle(CC.text.secondary).lineLimit(1).layoutPriority(1)
+        }
+        .ccType(CC.type.footnote)
+        .foregroundStyle(CC.text.tertiary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(place.words)
     }
 }
 
@@ -125,7 +164,7 @@ struct ReadMailBoxes: View {
                     MessageBox(
                         header: MessageWords.from(from?.title), opens: nil,
                         place: from.map(messagePlace)
-                            ?? MessageWords.place(
+                            ?? MessagePlace(
                                 project: fact.fromProject.displaySafe, branch: nil,
                                 computer: addressComputer(fact.fromComputer, here: model.machineName)),
                         text: fact.text, id: "\(cardID).mail.\(index)", folds: false)
@@ -136,9 +175,9 @@ struct ReadMailBoxes: View {
 }
 
 /// Where a listed session is, as its own header writes it.
-@MainActor func messagePlace(_ row: FleetRow) -> String {
-    MessageWords.place(
-        project: ProjectList.projectName(row), branch: row.summary.gitBranch?.displaySafe,
+@MainActor func messagePlace(_ row: FleetRow) -> MessagePlace {
+    MessagePlace(
+        project: row.label.project, branch: row.summary.gitBranch?.displaySafe,
         computer: row.machineName ?? "Unknown computer")
 }
 
@@ -161,7 +200,7 @@ struct ReceivedBox: View {
         MessageBox(
             header: MessageWords.from(from?.title), opens: from?.summary.sessionKey,
             place: from.map(messagePlace)
-                ?? MessageWords.place(
+                ?? MessagePlace(
                     project: mail.fromProject.displaySafe, branch: nil,
                     computer: addressComputer(mail.fromComputer, here: model.machineName)),
             text: report?.text ?? mail.text, id: "session.received.\(mail.messageID)", time: mail.at,
@@ -203,7 +242,7 @@ struct BriefBox: View {
     }
 }
 
-/// A message this session sent, in the tool-row column: →, who it went to and how it stands now, a chevron when that
+/// A message this session sent, in the tool-row column: ↗, who it went to and how it stands now, a chevron when that
 /// session is listed, and its text under it in grey. A tap opens the session it went to.
 struct SentRow: View {
     let mail: NoticeItem.SentMail
@@ -218,13 +257,21 @@ struct SentRow: View {
         let state = " · " + MessageWords.state(mail.state, at: mail.at)
         let label = VStack(alignment: .leading, spacing: CC.space.xxs) {
             HStack(spacing: CC.space.sm) {
-                CCIcon("arrow-right", size: 15)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 12))
                     .foregroundStyle(CC.text.tertiary)
                     .frame(width: TimelineSpine.mark)
                     .accessibilityHidden(true)
+                // A long title shortens inside its quotes; the state stays whole.
                 HStack(spacing: 0) {
-                    Text(verbatim: recipient).lineLimit(1).truncationMode(.tail)
-                    Text(verbatim: state).fixedSize()
+                    if let title = to?.title {
+                        Text(verbatim: "Message to “").fixedSize()
+                        Text(verbatim: title).lineLimit(1).truncationMode(.tail)
+                        Text(verbatim: "”" + state).fixedSize()
+                    } else {
+                        Text(verbatim: recipient).lineLimit(1).truncationMode(.tail)
+                        Text(verbatim: state).fixedSize()
+                    }
                 }
                 .ccType(CC.type.reading)
                 .foregroundStyle(CC.text.secondary)

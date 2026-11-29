@@ -99,17 +99,20 @@ final class MessageCardTests: XCTestCase {
         let both = #"[{"type":"addRules","behavior":"allow","rules":[{"toolName":"mcp__codeconnect__msg_read"},{"toolName":"Bash","ruleContent":"rm -rf"}]}]"#
         XCTAssertEqual(
             DecisionCard.sessionRuleCaption(card: try card("mcp__codeconnect__msg_read", .object([:]), suggestions: both)),
-            "Bash(rm -rf)")
+            "mcp__codeconnect__msg_read\nBash(rm -rf)")
     }
 
-    func testAMessageCardShowsNoGrantCaption() throws {
+    /// A message card names the rule Allow for this session grants, its own tool's, as the board draws it (P5).
+    func testAMessageCardShowsItsGrantCaption() throws {
         let suggestions = #"[{"type":"addRules","behavior":"allow","rules":[{"toolName":"mcp__codeconnect__msg_read"}]}]"#
-        XCTAssertNil(
+        XCTAssertEqual(
             DecisionCard.sessionRuleCaption(
-                card: try card("mcp__codeconnect__msg_read", .object([:]), suggestions: suggestions)))
+                card: try card("mcp__codeconnect__msg_read", .object([:]), suggestions: suggestions)),
+            "mcp__codeconnect__msg_read")
         let send = #"[{"type":"addRules","behavior":"allow","rules":[{"toolName":"mcp__codeconnect__msg_send"}]}]"#
-        XCTAssertNil(
-            DecisionCard.sessionRuleCaption(card: try card("mcp__codeconnect__msg_send", message, suggestions: send)))
+        XCTAssertEqual(
+            DecisionCard.sessionRuleCaption(card: try card("mcp__codeconnect__msg_send", message, suggestions: send)),
+            "mcp__codeconnect__msg_send")
         // Any other card keeps its caption.
         let bash = #"[{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"ls"}]}]"#
         XCTAssertEqual(

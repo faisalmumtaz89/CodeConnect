@@ -2491,7 +2491,13 @@ public final class AppModel {
                 tool: approval.card.toolName, input: approval.card.toolInput)?.firstLine
             return "\(approval.card.toolName) \(argument ?? "")".trimmingCharacters(
                 in: .whitespaces)
-        case .notice(let notice): return notice.title
+        case .notice(let notice):
+            // A report names the session it came from, as its box does.
+            if let report = notice.report {
+                let from = shownSummaries.first { $0.sessionUID == report.fromUID }
+                return StartAskWords.report(from: from?.title ?? from?.projectLabel, outcome: report.outcome, at: nil)
+            }
+            return notice.title
         }
     }
 

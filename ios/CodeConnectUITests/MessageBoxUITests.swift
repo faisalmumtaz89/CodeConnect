@@ -59,6 +59,17 @@ final class MessageBoxUITests: XCTestCase {
         XCTAssertTrue(header.waitForExistence(timeout: 25), "the report's box")
     }
 
+    /// The main's list row names the session a report came from, as its box does.
+    func testTheListNamesAReportsSender() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_FIXTURE", "reported", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let row = app.buttons["session-01M8HNA10Z5QM6XNW42GFNC0Q7"]
+        XCTAssertTrue(row.waitForExistence(timeout: 25), "the main's row")
+        XCTAssertTrue(row.label.contains("From “alpha” · finished"), row.label)
+        XCTAssertFalse(row.label.contains("a started session"), row.label)
+    }
+
     /// A started session opens with who started it, at one time, and its brief in the box, from its main, never YOU.
     func testAStartedSessionsBriefIsFromItsMain() {
         let app = launch("started", "01M8HNA4KC4YBV951C1Q2CWV81")

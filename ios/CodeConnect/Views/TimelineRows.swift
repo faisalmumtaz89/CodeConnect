@@ -765,6 +765,27 @@ struct ApprovalRow: View {
 
     @ViewBuilder
     private func resolvedFooter(_ outcome: AnswerOutcome) -> some View {
+        if startAsk != nil, let receipt = StartAsk.receipt(outcome) {
+            // A closed ask (board fix-p-closed): why nothing started, whole across the card, then its age and View.
+            VStack(alignment: .leading, spacing: CC.space.xs) {
+                Text(receipt)
+                    .ccType(CC.type.reading)
+                    .foregroundStyle(CC.text.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: CC.space.sm) {
+                    Spacer(minLength: 0)
+                    Text(Format.age(since: outcome.resolvedDate, now: now))
+                        .ccType(CC.type.monoSmall)
+                        .foregroundStyle(CC.text.tertiary)
+                    CCButton("View", variant: .ghost, size: .sm, action: onOpen)
+                }
+            }
+        } else {
+            resolvedLine(outcome)
+        }
+    }
+
+    private func resolvedLine(_ outcome: AnswerOutcome) -> some View {
         CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.xs) {
             Text(resolution(outcome))
                 .ccType(CC.type.reading)

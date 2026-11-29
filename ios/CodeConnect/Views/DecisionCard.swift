@@ -1245,7 +1245,7 @@ struct DecisionCardView: View {
             CCActionBar {
                 VStack(spacing: CC.space.sm) {
                     CCButton(
-                        StartAskWords.keep, variant: .secondary, size: .lg, fullWidth: true,
+                        StartAskWords.keep, variant: .filled, size: .lg, fullWidth: true,
                         isLoading: inFlight == "deny"
                     ) {
                         submit(.deny, key: "deny")
@@ -1633,6 +1633,8 @@ struct DecisionCardView: View {
     /// Every reason an action cannot be taken, in the order that matters.
     private var blockedReason: String? {
         if let shared = sharedBlockedReason { return shared }
+        // A message card asks nothing to be scrolled first (P5): its messages are the card.
+        if MessageCard.step(card: approval.card, agent: sessionAgent) != nil { return nil }
         return gate.blockedReason
     }
 

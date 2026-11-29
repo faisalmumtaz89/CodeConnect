@@ -14,6 +14,9 @@ enum CCButtonVariant: String, CaseIterable, Hashable {
     case primary
     /// Transparent plus a hairline. The alternative, not the afterthought.
     case secondary
+    /// A filled field of `borderStrong`, no edge: the alternative where a board draws it filled beside a primary, as
+    /// the start ask's Keep in This Session (fix-p-start-ask).
+    case filled
     /// The quietest control that is still a control: transparent, a `border`
     /// hairline, and a `textSecondary` label. Dismissals, "not now", inline
     /// affordances.
@@ -253,7 +256,7 @@ private struct CCButtonSurface: View {
         guard isEnabled else { return CC.text.disabled }
         switch variant {
         case .primary: return CC.text.onAccent
-        case .secondary: return CC.text.primary
+        case .secondary, .filled: return CC.text.primary
         // Ghost lights up under the finger instead of moving or filling
         // heavily — the quietest press signature in the kit.
         case .ghost: return isPressed ? CC.text.primary : CC.text.secondary
@@ -268,6 +271,7 @@ private struct CCButtonSurface: View {
         switch variant {
         case .primary: return isPressed ? CC.color.accentPressed : CC.color.accent
         case .secondary, .ghost: return isPressed ? CC.color.surfaceRaised : .clear
+        case .filled: return isPressed ? CC.color.border : CC.color.borderStrong
         case .destructive: return isPressed ? CC.color.muted(.danger) : .clear
         }
     }
@@ -277,7 +281,7 @@ private struct CCButtonSurface: View {
         switch variant {
         // The only variant with no edge, because it does not need one: a solid
         // `#EDEDED` field on `#000` is the strongest boundary in the palette.
-        case .primary: return nil
+        case .primary, .filled: return nil
         case .secondary, .ghost: return isPressed ? CC.color.borderStrong : CC.color.border
         case .destructive:
             return CC.color.danger.opacity(isPressed ? 0.70 : 0.45)
