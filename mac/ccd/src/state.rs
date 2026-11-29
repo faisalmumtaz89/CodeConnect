@@ -4781,6 +4781,7 @@ impl Daemon {
             identity_bound: !question,
             question_hold: Some(QuestionHold::Held),
             allow_for_session,
+            mail: None,
         };
         let payload = serde_json::json!({ "card": card });
         if payload.to_string().len() > self.config.max_payload_bytes {
@@ -17708,6 +17709,7 @@ mod tests {
             identity_bound: false,
             question_hold: None,
             allow_for_session: false,
+            mail: None,
         };
         daemon.inner.lock().await.pending.insert(
             (uid.to_string(), request_id.to_string()),

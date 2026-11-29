@@ -587,7 +587,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["msg_sessions", "msg_send", "msg_read"]);
         // Listing sessions is marked as only reading; reading and sending a message are not, so each asks as the
-        // session's mode says (Release 4).
+        // session's mode says.
         let read_only: Vec<bool> = list["result"]["tools"]
             .as_array()
             .unwrap()

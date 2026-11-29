@@ -132,6 +132,7 @@ pub(crate) async fn start_sessions(
         identity_bound: true,
         question_hold: None,
         allow_for_session: false,
+        mail: None,
     };
     let (reply, waiting) = oneshot::channel();
     let id = (from_uid.to_string(), request_id.clone());
