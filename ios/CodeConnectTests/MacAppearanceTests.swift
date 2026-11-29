@@ -273,7 +273,7 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertEqual(reloaded.preferences.lightThemeID, "moss")
     }
 
-    // MARK: - Phase VIII Adversarial Regression Tests
+    // MARK: - Contrast fixes, copies and slots
 
     func testContrastChecksCoverRaisedSecondaryAndMutedTextAndSurfaceFixConverges() {
         var dark = ThemePalette.defaultDark

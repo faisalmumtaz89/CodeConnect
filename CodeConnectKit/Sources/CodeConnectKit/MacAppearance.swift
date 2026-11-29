@@ -783,7 +783,7 @@ public struct ThemePalette: Codable, Hashable, Sendable {
 // MARK: - Curated Built-in Palettes (6 Dual-Polarity Families = 12 Handcrafted Palettes)
 
 extension ThemePalette {
-    /// Exact legacy CodeConnect macOS appearance — zero pixel drift on upgrade.
+    /// The app's original dark look.
     public static let defaultDark = ThemePalette(
         window: ThemeColor(0x111113), sidebar: ThemeColor(0x0C0C0E),
         text: ThemeColor(0xD8D8DC), accent: ThemeColor(0xF4F4F5),
@@ -1116,7 +1116,7 @@ public struct AppTheme: Codable, Hashable, Identifiable, Sendable {
 }
 
 /// Precomputed SwiftUI colors, polarity-aware chrome tokens, and 16-color ANSI palette.
-/// Default Dark resolves bit-for-bit identically to CodeConnect's legacy dark design tokens.
+/// Default Dark resolves to the app's original dark tokens.
 public struct ResolvedPalette: Equatable, Sendable {
     public let polarity: ThemePolarity
     public let increasedContrast: Bool

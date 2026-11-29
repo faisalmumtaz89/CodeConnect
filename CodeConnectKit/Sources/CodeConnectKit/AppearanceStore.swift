@@ -4,7 +4,7 @@ import OSLog
 import SwiftUI
 
 /// Persisted macOS appearance preferences.
-/// Defaults to `.dark` + `"default"` so existing users experience zero visual change upon upgrading.
+/// Defaults to `.dark` + `"default"`: the app's dark look.
 public struct AppearancePreferences: Codable, Hashable, Sendable {
     public static let currentSchemaVersion = 1
     public static let maxCustomThemes = 50
@@ -87,8 +87,7 @@ public struct AppearancePreferences: Codable, Hashable, Sendable {
 ///
 /// Split `@Observable` outputs (`activePalette` vs. `activeTypography` / `metricsVersion`) ensure
 /// color-only theme switches never trigger `ConversationTable` typography re-measurement or
-/// `ShellView` font reflow. Live custom theme editing stays local to the editor's draft buffer so
-/// dragging color sliders causes zero hidden-workspace invalidations and zero self-lockout risk.
+/// `ShellView` font reflow. Live custom theme editing stays local to the editor's draft buffer until Save.
 @MainActor
 @Observable
 public final class AppearanceStore {
@@ -242,8 +241,8 @@ public final class AppearanceStore {
     }
 
     /// Selects `id` for `targetSlot` (or the current polarity if `nil`).
-    /// Guarantees zero dead clicks when selecting a single-polarity custom theme, and never assigns a
-    /// single-polarity theme to an incompatible slot when `separateLightDark` is active.
+    /// A single-polarity theme always shows once chosen (the mode or slot follows it), and is never assigned to an
+    /// incompatible slot when `separateLightDark` is active.
     public func selectTheme(id: String, forSlot targetSlot: ThemePolarity? = nil) {
         guard let chosen = theme(id: id) else { return }
 

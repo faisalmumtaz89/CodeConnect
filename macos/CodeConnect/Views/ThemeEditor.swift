@@ -14,9 +14,9 @@ struct ThemeEditorSession: Identifiable, Equatable {
 
 /// In-place custom theme editor inside Settings › Appearance.
 ///
-/// All edits live strictly in `@State private var draft` and render live at 120 Hz inside the pinned
-/// `AppearancePreviewStage`. Global `AppearanceStore` is untouched until explicit Save, eliminating
-/// hidden-workspace drag overhead and preventing self-lockout if a user picks unreadable colors.
+/// All edits live in `@State private var draft` and render live inside the pinned
+/// `AppearancePreviewStage`. `AppearanceStore` is untouched until Save, so unreadable colours never reach the rest
+/// of the app.
 struct ThemeEditor: View {
     let session: ThemeEditorSession
     @Binding var pendingNavigation: SettingsNavigationTarget?

@@ -1413,8 +1413,7 @@ struct ThemePreviewCard: View {
         .accessibilityHidden(true)
     }
 
-    /// Pure-vector miniature Start Screen showcasing each theme's signature background animation style
-    /// (zero `Canvas` / zero Metal GPU overhead in the 2×3 gallery).
+    /// A miniature Start Screen of each theme's background animation style, drawn from plain shapes (no `Canvas`).
     private func miniStartPane(_ p: ResolvedPalette) -> some View {
         let stops = p.numericStops.map(\.color)
         let alpha = min(0.95, p.numericMaxAlpha * 1.25)
@@ -1831,8 +1830,7 @@ struct ThemePreviewCard: View {
     }
 }
 
-/// Lightweight, theme-native capsule switch preserving toggle accessibility semantics
-/// without instantiating AppKit's Metal-backed switch layer (eliminates ~417 MB GPU physical footprint on first visit).
+/// A theme-coloured capsule switch with a toggle's accessibility, drawn in SwiftUI rather than AppKit's Metal-backed switch.
 private struct ThemeSwitch: View {
     let label: String
     let id: String
