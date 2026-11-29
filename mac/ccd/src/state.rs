@@ -11109,6 +11109,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(you.project, "punch", "the agents it lists: itself");
+        assert_eq!(agents.len(), 4, "the others: {agents:?}");
         for agent in agents {
             let loose = agent.address.starts_with(runs[4].0);
             assert_eq!(
@@ -11464,6 +11465,17 @@ mod tests {
             .ingest(said(EventKind::TurnComplete, json!({}), "t-1"))
             .await
             .unwrap();
+        // Its turn's end reads its tree; a report names its project once the repository is read.
+        for _ in 0..200 {
+            if summary_of(daemon, child).await.repo.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            summary_of(daemon, child).await.repo.is_some(),
+            "its repository is read"
+        );
         (main_uid, child, main)
     }
 
@@ -12205,6 +12217,15 @@ mod tests {
         let to_other = format!("{other}@this.computer");
         let to_main = format!("{main_uid}@this.computer");
 
+        // Claude's own suggestions on its request to run msg_read, as the R3 live kit recorded them through a real
+        // claude (run 13 on f662d8fd: the main session 01M8MBDPB8PYH4XDM8QWGCG6R6's event 21, its card's
+        // `permission_suggestions`), so a read card offers Allow for this session as claude's does.
+        let read_suggestions = json!({"suggestions": [{
+            "behavior": "allow",
+            "destination": "localSettings",
+            "rules": [{"toolName": "mcp__codeconnect__msg_read"}],
+            "type": "addRules"
+        }]});
         // Claude's cards: a send card, and a read card while nothing waits.
         hosted_card(
             &daemon,
@@ -12215,13 +12236,14 @@ mod tests {
             json!({"to": to_other, "text": "Which checkpoint should the router use?"}),
         )
         .await;
-        hosted_card(
+        hosted_card_with(
             &daemon,
             main_uid,
             11,
             "toolu_read_empty",
             "mcp__codeconnect__msg_read",
             json!({}),
+            read_suggestions.clone(),
         )
         .await;
 
@@ -12254,13 +12276,14 @@ mod tests {
                 crate::mail::LIMITS,
             )
             .unwrap();
-        hosted_card(
+        hosted_card_with(
             &daemon,
             main_uid,
             12,
             "toolu_read",
             "mcp__codeconnect__msg_read",
             json!({}),
+            read_suggestions.clone(),
         )
         .await;
         // Allowed, its read hands them over, as the socket does.
@@ -14784,6 +14807,19 @@ mod tests {
         tool_name: &str,
         input: serde_json::Value,
     ) {
+        hosted_card_with(daemon, uid, seq, request_id, tool_name, input, json!({})).await
+    }
+
+    /// [`hosted_card`], with claude's `options` for the request.
+    async fn hosted_card_with(
+        daemon: &Arc<Daemon>,
+        uid: &str,
+        seq: u64,
+        request_id: &str,
+        tool_name: &str,
+        input: serde_json::Value,
+        options: serde_json::Value,
+    ) {
         if daemon.store.hosted_link(uid).unwrap().is_none() {
             hosted_run(daemon, uid, "/tmp");
         }
@@ -14791,7 +14827,7 @@ mod tests {
             tool_use_id: request_id.into(),
             tool_name: tool_name.into(),
             input,
-            options: json!({}),
+            options,
         };
         assert!(
             daemon.host_card_asked(uid, HOST, seq, asked).await.unwrap(),

@@ -4,6 +4,7 @@
       "kind": "approval_request",
       "payload": {
         "card": {
+          "allow_for_session": true,
           "display_text": "mcp__codeconnect__msg_read\n{}",
           "generation": 0,
           "identity_bound": true,
@@ -34,6 +35,18 @@
             }
           ],
           "payload_hash": "7c14af48a5a26ffb17e292b5131fe208a6e1a4dfb3f9d82270601eb7338b4e6b",
+          "permission_suggestions": [
+            {
+              "behavior": "allow",
+              "destination": "localSettings",
+              "rules": [
+                {
+                  "toolName": "mcp__codeconnect__msg_read"
+                }
+              ],
+              "type": "addRules"
+            }
+          ],
           "question_hold": "held",
           "request_id": "toolu_read",
           "risk": {
@@ -54,11 +67,24 @@
       "kind": "approval_request",
       "payload": {
         "card": {
+          "allow_for_session": true,
           "display_text": "mcp__codeconnect__msg_read\n{}",
           "generation": 0,
           "identity_bound": true,
           "mail": [],
           "payload_hash": "7c14af48a5a26ffb17e292b5131fe208a6e1a4dfb3f9d82270601eb7338b4e6b",
+          "permission_suggestions": [
+            {
+              "behavior": "allow",
+              "destination": "localSettings",
+              "rules": [
+                {
+                  "toolName": "mcp__codeconnect__msg_read"
+                }
+              ],
+              "type": "addRules"
+            }
+          ],
           "question_hold": "held",
           "request_id": "toolu_read_empty",
           "risk": {
