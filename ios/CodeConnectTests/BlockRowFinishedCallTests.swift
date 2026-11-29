@@ -99,7 +99,7 @@ final class BlockRowFinishedCallTests: XCTestCase {
         var seen: FleetRow?
         for _ in 0..<100 {
             try await Task.sleep(for: .milliseconds(50))
-            guard let row = model.fleet.first, row.status == .blocked, row.activity != nil else { continue }
+            guard let row = model.fleet.first, row.status == .blocked else { continue }
             if row == seen { return row }
             seen = row
         }
