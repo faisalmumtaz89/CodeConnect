@@ -317,8 +317,6 @@ public enum StartAskWords {
     public static func startedByHeader(_ title: String) -> String { "Started by “\(title)”" }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
-    /// Beside Start until the last session has been on screen.
-    public static let scrollThrough = "Scroll through the sessions before starting."
     /// Keep in This Session's place once words are typed: it sends them.
     public static let sendInstead = "Send Instead"
     /// Beside this session's own model in a row's model menu, in place of its description.
@@ -881,16 +879,15 @@ public enum PeerWords {
 /// the End and Archive cards that name them. Titles are whole, as every card's are.
 public enum StartedSessionWords {
     /// Ending `name`, a session `main` started (board 53): `agent` stops, it moves to Ended (it stays under `main` in the
-    /// list, never among its project's earlier sessions), `main` gets its report, and its branch and worktree stay for
-    /// `main` to merge.
-    public static func endAsk(_ name: String, agent: String, main: String) -> AskWords {
+    /// list, never among its project's earlier sessions), `main` gets its report while it has a last message `main`
+    /// hasn't been sent (`reports`), and its branch and worktree stay for `main` to merge.
+    public static func endAsk(_ name: String, agent: String, main: String, reports: Bool) -> AskWords {
         AskWords(
             title: "End “\(name)”?",
             items: [
                 .init(mark: "stop", words: "\(agent) stops"),
                 .init(mark: "arrow.right", words: "The session moves to \(FleetStatus.ended.label)"),
-                .init(mark: "envelope", words: "“\(main)” gets its report"),
-            ],
+            ] + (reports ? [.init(mark: "envelope", words: "“\(main)” gets its report")] : []),
             note: "Its branch and worktree stay, uncommitted changes included. “\(main)” merges the work when it chooses.",
             cancel: "Cancel", confirm: "End Session")
     }

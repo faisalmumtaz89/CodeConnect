@@ -18,6 +18,14 @@ final class StartedByTests: XCTestCase {
         XCTAssertEqual(sessions[1].startedBy, StartedBy(sessionUID: sessions[0].sessionUID), "the session it started")
     }
 
+    /// Whether ending it reports a last message its main hasn't been sent (`report_pending`): absent, it doesn't.
+    func testAStartedSessionSaysWhetherItsReportIsPending() throws {
+        func by(_ json: String) throws -> StartedBy { try JSONDecoder().decode(StartedBy.self, from: Data(json.utf8)) }
+        XCTAssertTrue(try by(#"{"session_uid":"m","report_pending":true}"#).reportPending)
+        XCTAssertFalse(try by(#"{"session_uid":"m","report_pending":false}"#).reportPending)
+        XCTAssertFalse(try by(#"{"session_uid":"m"}"#).reportPending)
+    }
+
     private func git(ahead: Int, pushed: Bool) throws -> RunGit {
         let json = #"""
             {"branch":"cc/settings-devices","head_oid":"1234567",

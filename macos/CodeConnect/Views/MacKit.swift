@@ -853,6 +853,9 @@ private struct RightClick: NSViewRepresentable {
         let items: [Item]
         /// Its trailing edge on the rect's, where the leading edge would be.
         let trailing: Bool
+        /// In place of items, a panel of its own, as wide as it makes itself and at most as tall as the room it is
+        /// given: a start ask's row menus, opened from a conversation row that would clip them.
+        var panel: ((CGFloat) -> AnyView)? = nil
     }
 
     private(set) var shown: Shown?
@@ -862,6 +865,12 @@ private struct RightClick: NSViewRepresentable {
     func toggle(_ rect: CGRect, owner: String, items: [Item], trailing: Bool = false) {
         shown = shown?.owner == owner && shown?.rect == rect
             ? nil : Shown(owner: owner, rect: rect, items: items, trailing: trailing)
+    }
+
+    /// Opens `panel`, made for the room it is given, by `rect`, in the window's coordinates; the same owner asking
+    /// again closes it.
+    func toggle(_ rect: CGRect, owner: String, panel: @escaping (CGFloat) -> AnyView) {
+        shown = shown?.owner == owner ? nil : Shown(owner: owner, rect: rect, items: [], trailing: false, panel: panel)
     }
 
     func close() { shown = nil }
@@ -889,24 +898,36 @@ private struct RowMenuHost: ViewModifier {
                     if let shown = menu.shown {
                         let bounds = window.frame(in: .global)
                         let corner = place(shown, in: bounds)
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(shown.items.enumerated()), id: \.element.id) { index, item in
-                                // The red item stands apart from what comes before it, as does one set apart.
-                                if index > 0, item.apart || item.destructive && !shown.items[index - 1].destructive {
-                                    MenuDivider().padding(.vertical, 4)
+                        Group {
+                            if let panel = shown.panel {
+                                panel(room(shown.rect, in: bounds))
+                            } else {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    ForEach(Array(shown.items.enumerated()), id: \.element.id) { index, item in
+                                        // The red item stands apart from what comes before it, as does one set apart.
+                                        if index > 0,
+                                            item.apart || item.destructive && !shown.items[index - 1].destructive
+                                        {
+                                            MenuDivider().padding(.vertical, 4)
+                                        }
+                                        PanelItem(
+                                            index: index, title: item.title, symbol: item.symbol,
+                                            destructive: item.destructive, id: item.id
+                                        ) {
+                                            menu.close()
+                                            item.perform()
+                                        }
+                                    }
                                 }
-                                PanelItem(
-                                    index: index, title: item.title, symbol: item.symbol, destructive: item.destructive,
-                                    id: item.id
-                                ) {
-                                    menu.close()
-                                    item.perform()
-                                }
+                                .frame(minWidth: Self.minWidth - 2 * MenuMetrics.inset)
                             }
                         }
-                        .frame(minWidth: Self.minWidth - 2 * MenuMetrics.inset)
                         .fixedSize()
                         .menuCard()
+                        // The card takes every click inside it: one on a header or a gap does nothing, rather than
+                        // reaching what is under it.
+                        .contentShape(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius))
+                        .onTapGesture {}
                         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
                         .modifier(ControlRect(rect: shown.rect, window: bounds))
                         .openPanel()
@@ -920,16 +941,29 @@ private struct RowMenuHost: ViewModifier {
 
     /// Its top leading corner: its leading edge on the rect's (its trailing edge, for a `trailing` menu), below it where
     /// it fits, above it where it would cross the window's bottom, inside the window's sides. A right-click's point: its
-    /// top leading corner there.
+    /// top leading corner there. A panel stands on the side of its rect with more room, made to fit there (`room`).
     private func place(_ shown: RowMenu.Shown, in bounds: CGRect) -> CGPoint {
         let rect = shown.rect
         let point = rect.size == .zero
         let gap = point ? 0 : Theme.panelGap
         let below = rect.maxY + gap
         let above = rect.minY - gap - size.height
-        let y = below + size.height <= bounds.maxY || above < bounds.minY ? below : above
+        let fitsBelow =
+            shown.panel == nil
+            ? below + size.height <= bounds.maxY || above < bounds.minY
+            : bounds.maxY - rect.maxY >= rect.minY - bounds.minY
+        let y = fitsBelow ? below : above
         let leading = shown.trailing && !point ? rect.maxX - size.width : rect.minX
         return CGPoint(x: PanelPlace.place(widest: size.width, leading: leading, box: bounds).x, y: y)
+    }
+}
+
+extension RowMenuHost {
+    /// The most a panel's own content may take: up to 360 pt, on the side of `rect` with more of the window, less the
+    /// gap, the window's margin and the card's inset.
+    func room(_ rect: CGRect, in bounds: CGRect) -> CGFloat {
+        let side = max(rect.minY - bounds.minY, bounds.maxY - rect.maxY)
+        return max(0, min(360, side - Theme.panelGap - PanelPlace.margin - 2 * MenuMetrics.inset))
     }
 }
 

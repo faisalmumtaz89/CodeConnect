@@ -22,8 +22,11 @@ struct PendingRequests: View {
     var body: some View {
         let pending = model.shown(for: key)?.pendingApprovals ?? []
         if let first = pending.first {
-            // On the conversation's column, as the card under it.
-            Rectangle().fill(Theme.hairline).frame(height: 1).onConversationColumn()
+            // On the conversation's column, as the card under it. An ask to start sessions is read in the conversation,
+            // and its box stands where the reply box does, with no rule over it.
+            if !RequestBlock.asksToStart(first) {
+                Rectangle().fill(Theme.hairline).frame(height: 1).onConversationColumn()
+            }
             RequestBlock(approval: first, model: model)
                 // A request of its own: the next one starts with its own read gate and an empty reason.
                 .id(first.id)
@@ -108,6 +111,11 @@ extension View {
 struct RequestBlock: View {
     let approval: ApprovalItem
     let model: AppModel
+
+    /// An ask to start sessions, as ccd raised it and its words were hashed: read in the conversation while it waits.
+    static func asksToStart(_ approval: ApprovalItem) -> Bool {
+        approval.card.verification.hashMatchesDisplayText && StartAsk(card: approval.card) != nil
+    }
 
     var body: some View {
         if approval.card.verification.hashMatchesDisplayText, let ask = StartAsk(card: approval.card) {

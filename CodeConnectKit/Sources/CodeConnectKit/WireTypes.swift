@@ -863,9 +863,21 @@ public struct RepoFact: Codable, Sendable, Hashable {
 public struct StartedBy: Codable, Sendable, Hashable {
     /// That session's own `SessionSummary.sessionUID`.
     public let sessionUID: String
+    /// It has a last message (mid-turn included) its main hasn't been sent yet, which an End reports (`report_pending`,
+    /// absent: false).
+    public var reportPending = false
 
     enum CodingKeys: String, CodingKey {
         case sessionUID = "session_uid"
+        case reportPending = "report_pending"
+    }
+}
+
+extension StartedBy {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionUID = try c.decode(String.self, forKey: .sessionUID)
+        reportPending = try c.decodeIfPresent(Bool.self, forKey: .reportPending) ?? false
     }
 }
 

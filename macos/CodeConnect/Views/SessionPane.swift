@@ -203,10 +203,10 @@ private struct Band: View {
         .lineLimit(1)
     }
 
-    /// Where the run is, read as one line. A started session names the project of the session that started it (its
-    /// repository's), not the worktree folder it runs in.
+    /// Where the run is, read as one line, its project named as the list names its group (`ProjectList.projectName`),
+    /// not by the worktree folder it runs in.
     private func placeLine(branch: String?, computer: String, live: Bool, word: String?, starter: String?) -> some View {
-        let project = starter == nil ? row.label.project : row.summary.repo?.name ?? row.label.project
+        let project = ProjectList.projectName(row)
         return HStack(spacing: 5) {
             Text(project)
             if let branch {

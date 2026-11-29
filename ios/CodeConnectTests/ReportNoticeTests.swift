@@ -30,6 +30,22 @@ final class ReportNoticeTests: XCTestCase {
             "From “Devices pane” · finished · \(report.at.formatted(.dateTime.hour().minute()))")
     }
 
+    /// An End whose last message had already come back (`mailed` false): the notice brings the main's block row up to
+    /// date and draws no row on the Mac; a mailed one, or one that doesn't say, keeps its row.
+    func testAReportNeverMailedDrawsNoRowButCounts() throws {
+        var notice = try XCTUnwrap(try json("r3-report")["report_notice"]?.objectValue)
+        var payload = try XCTUnwrap(notice["payload"]?.objectValue)
+        payload["outcome"] = .string("you ended it")
+        payload["text"] = .string("")
+        payload["mailed"] = .bool(false)
+        notice["payload"] = .object(payload)
+        let items = TimelineBuilder.build([try event(.object(notice))])
+        XCTAssertEqual(TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(items)).count, 0, "no row on the Mac")
+        XCTAssertEqual(TimelineBuilder.latestReports(items)["01K1B3XQ8ZC0DE5FGH7JKMR3B1"]?.outcome, "you ended it")
+        let mailed = TimelineBuilder.build([try event(try XCTUnwrap(try json("r3-report")["report_notice"]))])
+        XCTAssertEqual(TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(mailed)).count, 1, "a mailed report's row")
+    }
+
     // MARK: A report's wake
 
     /// The recording's events, by seq (`r3-report-wake.json`).

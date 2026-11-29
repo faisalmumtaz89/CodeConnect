@@ -100,6 +100,12 @@ private struct Confirms: ViewModifier {
                         .init(owner: owner, confirmation: asking, returnsKeyboard: returnsKeyboard, close: close))
                 }
             }
+            // Its lines changed while it is up (what an End reports, read live): drawn again in its place.
+            .onChange(of: asking?.items) {
+                guard let asking, let at = queue.shown.firstIndex(where: { $0.owner == owner }) else { return }
+                queue.shown[at] = .init(
+                    owner: owner, confirmation: asking, returnsKeyboard: returnsKeyboard, close: close)
+            }
             .onDisappear { queue.shown.removeAll { $0.owner == owner } }
     }
 }

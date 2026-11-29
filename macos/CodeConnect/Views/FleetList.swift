@@ -344,7 +344,12 @@ struct FleetList: View {
                 }
             }
         #endif
-        // Ending a session cannot be undone: it asks once (the approved words), then says only what went wrong.
+        // Ending a session cannot be undone: it asks once (the approved words), then says only what went wrong. A
+        // started session's card reads whether a report is pending from the list, asked for afresh as it opens.
+        .onChange(of: ending?.id) {
+            guard let row = ending, row.summary.startedBy != nil else { return }
+            machines.model(for: row.machineID)?.refreshFleet()
+        }
         .confirmation($ending) { row in
             Confirmation(
                 endAsk(row),
@@ -784,13 +789,16 @@ struct FleetList: View {
         DispatchQueue.main.async { listFocused = true }
     }
 
-    /// The End card for `row` (board 53): a session another one started says that one gets its report and merges its
-    /// work; a session whose started sessions are still open says they end too; any other, the shipped card.
+    /// The End card for `row` (board 53): a session another one started says that one gets its report, while it has a
+    /// last message not yet sent (read live: the list is asked for as the card opens), and merges its work; a session
+    /// whose started sessions are still open says they end too; any other, the shipped card.
     private func endAsk(_ row: FleetRow) -> AskWords {
         let agent = row.summary.agent.displayName
         let fleet = machines.fleet
-        if let by = row.summary.startedBy, let main = fleet.first(where: { $0.summary.sessionUID == by.sessionUID }) {
-            return StartedSessionWords.endAsk(row.title, agent: agent, main: main.title)
+        if let by = (fleet.first { $0.id == row.id } ?? row).summary.startedBy,
+            let main = fleet.first(where: { $0.summary.sessionUID == by.sessionUID })
+        {
+            return StartedSessionWords.endAsk(row.title, agent: agent, main: main.title, reports: by.reportPending)
         }
         let open = fleet.filter {
             $0.summary.startedBy?.sessionUID == row.summary.sessionUID && $0.summary.lifecycle != .exited

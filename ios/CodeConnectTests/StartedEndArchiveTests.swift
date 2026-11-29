@@ -30,14 +30,20 @@ final class StartedEndArchiveTests: XCTestCase {
         return try JSONDecoder().decode(RunGit.self, from: Data(json.utf8))
     }
 
-    /// Board 53: ending a started session says its main gets the report and merges the work, and never that it joins
-    /// its project's earlier sessions (it stays under its main).
+    /// Board 53: ending a started session says its main gets the report (only while it has a last message the main
+    /// hasn't been sent) and merges the work, and never that it joins its project's earlier sessions (it stays under
+    /// its main).
     func testEndingAStartedSessionSaysItsMainGetsItsReport() {
-        let ask = StartedSessionWords.endAsk("Devices pane", agent: "Claude", main: "Rebuild Settings to the new design")
+        let ask = StartedSessionWords.endAsk(
+            "Devices pane", agent: "Claude", main: "Rebuild Settings to the new design", reports: true)
         XCTAssertEqual(ask.title, "End “Devices pane”?")
         XCTAssertEqual(ask.items.map(\.words), [
             "Claude stops", "The session moves to Ended", "“Rebuild Settings to the new design” gets its report",
         ])
+        let reported = StartedSessionWords.endAsk(
+            "Devices pane", agent: "Claude", main: "Rebuild Settings to the new design", reports: false)
+        XCTAssertEqual(reported.items.map(\.words), ["Claude stops", "The session moves to Ended"])
+        XCTAssertEqual([reported.title, reported.note, reported.confirm], [ask.title, ask.note, ask.confirm])
         XCTAssertEqual(
             ask.note,
             "Its branch and worktree stay, uncommitted changes included. “Rebuild Settings to the new design” merges the work when it chooses.")
