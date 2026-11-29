@@ -138,7 +138,10 @@ enum Fixtures {
         /// 60-line one, the report's, one from a session no computer here lists) and its sends in every state (56, 59,
         /// 60), with the session it wrote to listed.
         /// `msgLogDenied` is that log as a denied read leaves it: without the report's message, which never came in.
-        case msgSend, msgSendCodex, msgSendCodexNoSession, msgRead, msgReadEmpty, msgReadCodex, msgLog, msgLogDenied
+        /// `msgReadDenied` is composed: Claude's read card, then ccd's own resolution of an ask by Deny
+        /// (`keptAskJSON`, as `askKept` files it) given that card's request id, so the card is answered.
+        case msgSend, msgSendCodex, msgSendCodexNoSession, msgRead, msgReadEmpty, msgReadCodex, msgLog, msgLogDenied,
+            msgReadDenied
 
         init?(_ raw: String?) {
             guard let raw, let value = Variant(rawValue: raw) else { return nil }
@@ -152,7 +155,7 @@ enum Fixtures {
             case .spoofedCommand: return [spoofedCard]
             case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started, .startAsk, .askKept,
                 .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex,
-                .msgLog, .msgLogDenied:
+                .msgLog, .msgLogDenied, .msgReadDenied:
                 return []
             case .single: return deckCards.filter { $0.sessionID == "fx-1" }
             case .sessionGrant: return [sessionGrantCard]
@@ -172,7 +175,7 @@ enum Fixtures {
             case .deck, .stacked, .longOutput, .wideTool, .mcpApproval, .spoofedCommand, .empty,
                 .single, .timeline, .timelineLongName, .hostedSettings, .sessionGrant, .antigravity, .started, .startAsk,
                 .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty,
-                .msgReadCodex, .msgLog, .msgLogDenied:
+                .msgReadCodex, .msgLog, .msgLogDenied, .msgReadDenied:
                 return 0
             }
         }
@@ -191,7 +194,7 @@ enum Fixtures {
             case .antigravity, .startAsk, .askKept: return 1
             case .started, .reported: return 3
             case .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex, .msgLog,
-                .msgLogDenied:
+                .msgLogDenied, .msgReadDenied:
                 return 4
             case .timeline, .timelineLongName: return 7
             }
@@ -634,10 +637,10 @@ enum Fixtures {
         case .msgSend: card = "claude_msg_send"
         case .msgSendCodex: card = "codex_msg_send"
         case .msgSendCodexNoSession: card = "codex_msg_send_no_session"
-        case .msgRead: card = "claude_msg_read"
+        case .msgRead, .msgReadDenied: card = "claude_msg_read"
         case .msgReadEmpty: card = "claude_msg_read_empty"
         case .msgReadCodex: card = "codex_msg_read"
-        case .msgLog, .msgLogDenied: card = nil
+        case .msgLog, .msgLogDenied, .msgReadDenied: card = nil
         default: return nil
         }
         guard let recording = mailRecording else { return [] }
@@ -651,14 +654,28 @@ enum Fixtures {
                     || $0["payload"]?["message_id"] != report
             }
         var next: [String: Int64] = [:]
-        let events: [JSONValue] = chosen.compactMap { event in
+        var answered = chosen
+        if variant == .msgReadDenied, let card = chosen.first,
+            var resolved = (try? JSONDecoder().decode(JSONValue.self, from: Data(keptAskJSON.utf8)))?.objectValue,
+            var payload = resolved["payload"]?.objectValue
+        {
+            payload["request_id"] = card["payload"]?["card"]?["request_id"]
+            payload["session_id"] = card["session_uid"]
+            resolved["payload"] = .object(payload)
+            resolved["session_id"] = card["session_uid"]
+            resolved["session_uid"] = card["session_uid"]
+            resolved["source_event_id"] =
+                card["payload"]?["card"]?["request_id"]?.stringValue.map { .string("resolved:\($0)") }
+            answered.append(.object(resolved))
+        }
+        let events: [JSONValue] = answered.compactMap { event in
             guard var e = event.objectValue, let uid = e["session_uid"]?.stringValue else { return nil }
             next[uid, default: 0] += 1
             e["seq"] = .int(next[uid]!)
             e["ts"] = .string(rfc3339(now))
             return .object(e)
         }
-        let blocked = card.flatMap { recording["cards"]?[$0] }
+        let blocked = variant == .msgReadDenied ? nil : card.flatMap { recording["cards"]?[$0] }
         let sessions = [
             ("01K1B3XQ8ZC0DE5FGH7JKMR3B0", "claude", "Rebuild Settings to the new design", "codeconnect", nil),
             ("01K1B3XQ8ZC0DE5FGH7JKMR4C0", "codex", "Retry the router on 5xx", "router", nil),
