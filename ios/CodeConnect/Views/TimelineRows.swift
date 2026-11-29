@@ -522,11 +522,11 @@ struct ToolRow: View {
     @ViewBuilder
     private var detail: some View {
         if let input = tool.input, !input.isNull {
-            CCMonoBlock(input.prettyJSONString, lineLimit: 40)
+            CCMonoBlock(input.prettyJSONString, lineLimit: FoldWords.lineLimit)
         }
         if let output = tool.output, !output.isEmpty {
             CCMonoBlock(
-                output, lineLimit: 40, tone: tool.status == .failed ? .danger : .neutral)
+                output, lineLimit: FoldWords.lineLimit, tone: tool.status == .failed ? .danger : .neutral)
         }
         if tool.isTruncated {
             // Verbatim. This sentence is the honest description of a payload cap

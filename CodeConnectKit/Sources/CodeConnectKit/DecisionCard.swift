@@ -56,17 +56,15 @@ public enum DecisionCard {
     /// daemon has not sent one yet, or the card outlived its session. That used
     /// to default to `.claude`, which is the one answer that can transmit: an
     /// `allow` for a run whose agent nobody knows. Unknown fails closed.
-    /// `showsReadMail`: whether this app draws a read card's messages (`ApprovalCard.mail`). A read card is answered
-    /// only where its messages are shown, so a read card with none to show, or in an app that doesn't draw them, has no
-    /// answer here.
+    /// `showsReadMail`: whether this app draws a read card's messages (`ApprovalCard.mail`). An app that doesn't has no
+    /// answer for a read card. One that does answers it as any card, with Allow closed while the messages can't be shown
+    /// (`assentBlocked`), so Deny and Stop still end it.
     public static func answerSurface(
         card: ApprovalCard, agent: AgentKind?, hold: QuestionHold?,
         hookOnlyApprovals: Bool, resolvesCodexCards: Bool = true, showsReadMail: Bool = false
     ) -> AnswerSurface {
         guard let agent else { return .noneAnswerable }
-        if MessageCard.step(card: card, agent: agent) == .read, !showsReadMail || card.mail == nil {
-            return .noneAnswerable
-        }
+        if MessageCard.step(card: card, agent: agent) == .read, !showsReadMail { return .noneAnswerable }
         switch agent {
         case .codex:
             // **Nothing known of the daemon.** A card is retired by the `request_id`
@@ -105,6 +103,13 @@ public enum DecisionCard {
             // Guessing a vocabulary for it would be guessing on the wire.
             return .noneAnswerable
         }
+    }
+
+    /// **Why Allow is closed on this card, whatever was read**: a read card whose messages can't be shown (none came
+    /// with it, or one couldn't be read) can't be allowed, since Allow would hand over words nobody saw. Its Deny still
+    /// works. Nil for every other card.
+    public static func assentBlocked(card: ApprovalCard, agent: AgentKind?) -> String? {
+        MessageCard.step(card: card, agent: agent) == .read && card.mail == nil ? MessageWords.cantShowMessages : nil
     }
 
     /// **A Codex MCP-tool card asks what Claude's cards ask**: Allow, Deny, and Allow for this session when the request
@@ -207,7 +212,7 @@ public enum DecisionCard {
     public static func isRefusal(_ decision: AnswerDecision) -> Bool {
         switch decision {
         case .deny, .text, .decline: return true
-        case .optionId(let id): return id == "cancel"
+        case .optionId(let id): return id == "cancel" || id == "decline"
         default: return false
         }
     }
