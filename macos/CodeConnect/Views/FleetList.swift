@@ -1348,7 +1348,7 @@ private struct FleetLine: View {
         var title = AttributedString(row.title)
         let words = highlight?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !words.isEmpty, let range = title.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) {
-            title[range].backgroundColor = Theme.palette.searchHighlight
+            title[range][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = Theme.palette.searchHighlight
         }
         return title
     }
