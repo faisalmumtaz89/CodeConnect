@@ -25,7 +25,7 @@ struct Conversation: View {
         let shown = model.shown(for: key)
         ConversationTable(
             model: model, key: key,
-            items: Self.withoutStartCalls(Self.withoutMail(TimelineBuilder.drawn(shown?.timeline ?? []), model: model)),
+            items: Self.withoutStartCalls(Self.withoutMail(shown?.timeline ?? [], model: model)),
             drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest, machines: machines,
             openSession: openSession, rowMenu: rowMenu)
             .overlay {
@@ -130,11 +130,12 @@ struct Earlier: View {
 }
 
 extension Conversation {
-    /// The Mac's rows of a session's messages. A computer that files its mail (minor 74) draws each message as its own
+    /// The Mac's drawn rows of a session's messages. A computer that files its mail (minor 74) draws each message as its own
     /// box or row, so the msg tools' rows and wakes go; an older one keeps the rows that carry its messages.
-    static func withoutMail(_ items: [TimelineItem], model: AppModel) -> [TimelineItem] {
+    static func withoutMail(_ timeline: [TimelineItem], model: AppModel) -> [TimelineItem] {
         model.daemonProfile.protocolMinor >= 74
-            ? TimelineBuilder.withoutMailRows(items) : TimelineBuilder.withoutReportWakes(items)
+            ? TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(timeline, keepingMail: true))
+            : TimelineBuilder.withoutReportWakes(TimelineBuilder.drawn(timeline))
     }
 
     /// The Mac's rows draw no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). Why
