@@ -2124,6 +2124,17 @@ public struct ApprovalCard: Codable, Sendable, Hashable {
     /// the daemon would apply. Absent — older daemons, or no such rule — reads
     /// as false; the phone then shows only Allow and Deny.
     public var allowForSession: Bool? = nil
+    /// The read card's messages as the wire carries them (minor 74), read through `mail`. Kept as JSON so a batch this
+    /// build can't read never costs the card itself.
+    var mailWire: JSONValue? = nil
+
+    /// On a read card (minor 74), the messages its read hands over, oldest first: exactly what Allow delivers. `[]`
+    /// when none is waiting; nil on every other card, from an older daemon, or when any message can't be read, so a
+    /// read card is never answered on a batch only partly shown. Outside `payloadHash`, as `risk` is.
+    public var mail: [MailFact]? {
+        guard let mailWire, mailWire != .null else { return nil }
+        return mailWire.decoded([MailFact].self)
+    }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
@@ -2136,6 +2147,44 @@ public struct ApprovalCard: Codable, Sendable, Hashable {
         case risk
         case questionHold = "question_hold"
         case allowForSession = "allow_for_session"
+        case mailWire = "mail"
+    }
+}
+
+/// One message as a session reads it (minor 74): on a read card (`ApprovalCard.mail`) and in a `mail_received` notice.
+public struct MailFact: Decodable, Sendable, Hashable {
+    public let messageID: String
+    /// The session that sent it.
+    public let fromUID: String
+    /// The computer it was sent from, as its address names it: its Tailscale name, or `this.computer`.
+    public let fromComputer: String
+    /// The sending session's project.
+    public let fromProject: String
+    public let text: String
+    /// When this computer took it.
+    public let at: Date
+
+    enum CodingKeys: String, CodingKey {
+        case messageID = "message_id"
+        case fromUID = "from_uid"
+        case fromComputer = "from_computer"
+        case fromProject = "from_project"
+        case text
+        case at
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        messageID = try c.decode(String.self, forKey: .messageID)
+        fromUID = try c.decode(String.self, forKey: .fromUID)
+        fromComputer = try c.decode(String.self, forKey: .fromComputer)
+        fromProject = try c.decode(String.self, forKey: .fromProject)
+        text = try c.decode(String.self, forKey: .text)
+        let stamp = try c.decode(String.self, forKey: .at)
+        guard let at = ISO8601.parse(stamp) else {
+            throw DecodingError.dataCorruptedError(forKey: .at, in: c, debugDescription: "not RFC 3339: \(stamp)")
+        }
+        self.at = at
     }
 }
 
