@@ -148,10 +148,11 @@ pub mod notice {
     /// This run was started by another (`{main_uid, approved_at}`, minor 73): its first user message is that session's
     /// brief, as the person approved it.
     pub const STARTED_BY: &str = "started_by";
-    /// A run this one started reported (`{from_uid, outcome, at, commits, branch, uncommitted, text}`, minor 73): how its
-    /// turn or it ended, its commits on its branch, whether it left changes uncommitted, and `text`, its words (its reply,
-    /// and "(cut at 8 KB)" when cut) exactly as the report's mail carries them after its header, for the apps to show.
-    /// The mail went to this run too, unless it had ended.
+    /// A run this one started reported (`{from_uid, outcome, at, commits, branch, uncommitted, mailed, text}`, minor 73):
+    /// how its turn or it ended, its commits on its branch, whether it left changes uncommitted, whether its mail went
+    /// to this run (false when this run had ended, and for an End with no last message not yet sent, which mails
+    /// nothing and wakes nothing; read as true when absent), and `text`, its words (its reply, and "(cut at 8 KB)" when
+    /// cut) exactly as the report's mail carries them after its header, for the apps to show; empty when unmailed by End.
     pub const REPORT: &str = "report";
 }
 

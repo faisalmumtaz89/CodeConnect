@@ -10953,7 +10953,7 @@ mod tests {
 
     /// **A report reaches the starter's timeline even when its agent can no longer read mail** (Release 3, 53): the
     /// starter ended first, as its End ends the sessions it started, so the mail is refused, and the `report` notice
-    /// still says how the started session ended.
+    /// still says how the started session ended, unmailed.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_report_to_an_ended_starter_still_reaches_its_timeline() {
@@ -10965,14 +10965,9 @@ mod tests {
             .advance_lifecycle(main_uid, Lifecycle::Live, Lifecycle::Exited)
             .unwrap();
         crate::starts::report(&daemon, child, crate::starts::Ending::Ended, None).await;
-        let notices = daemon
-            .store
-            .events_after(main_uid, 0, 1000)
-            .unwrap()
-            .into_iter()
-            .filter(|event| event.payload["notification_type"] == protocol::event::notice::REPORT)
-            .count();
-        assert_eq!(notices, 1);
+        let notices = report_notices(&daemon, main_uid);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0]["mailed"], false, "the mail was refused");
         let _ = std::fs::remove_dir_all(&main);
     }
 
@@ -11372,7 +11367,8 @@ mod tests {
     }
 
     /// **Ending a session whose last message already came back sends nothing again** (Release 3, 53): its finished
-    /// turn reported that message, so End files no second mail and no second `report` notice.
+    /// turn reported that message, so End mails nothing and wakes nothing. Its `report` notice still says how it
+    /// ended, for the main session's block row, unmailed and with no words.
     #[cfg(unix)]
     #[tokio::test]
     async fn an_end_after_its_last_message_came_back_sends_nothing_again() {
@@ -11390,16 +11386,32 @@ mod tests {
             "the End card names no report"
         );
         end_started(&daemon, child).await;
+        let reports = report_notices(&daemon, main_uid);
+        assert_eq!(reports.len(), 2, "End files its notice: {reports:?}");
+        assert_eq!(reports[0]["mailed"], true);
         assert_eq!(
-            report_notices(&daemon, main_uid).len(),
-            1,
-            "End resent the report"
+            (
+                &reports[1]["outcome"],
+                &reports[1]["mailed"],
+                &reports[1]["text"],
+                &reports[1]["commits"],
+                &reports[1]["branch"],
+                &reports[1]["uncommitted"],
+            ),
+            (
+                &json!("you ended it"),
+                &json!(false),
+                &json!(""),
+                &json!(1),
+                &json!("cc/settings-devices"),
+                &json!(true),
+            )
         );
         let mail = daemon
             .store
             .offer_mail(main_uid, "o-1", protocol::time::now_unix_ms())
             .unwrap();
-        assert_eq!(mail.messages.len(), 1, "{mail:?}");
+        assert_eq!(mail.messages.len(), 1, "End resent the report: {mail:?}");
         let _ = std::fs::remove_dir_all(&main);
     }
 
@@ -11433,8 +11445,16 @@ mod tests {
         let reports = report_notices(&daemon, main_uid);
         assert_eq!(reports.len(), 2, "End must report the new message");
         assert_eq!(
-            (&reports[1]["outcome"], &reports[1]["text"]),
-            (&json!("you ended it"), &json!("Half the next pane."))
+            (
+                &reports[1]["outcome"],
+                &reports[1]["text"],
+                &reports[1]["mailed"]
+            ),
+            (
+                &json!("you ended it"),
+                &json!("Half the next pane."),
+                &json!(true)
+            )
         );
         let _ = std::fs::remove_dir_all(&main);
     }
