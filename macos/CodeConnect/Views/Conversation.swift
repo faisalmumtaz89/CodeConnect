@@ -177,9 +177,11 @@ struct ConversationRow: View {
                 if let sent = notice.sentMail {
                     SentRow(mail: sent, here: model.machineName, id: "session.sent.\(sent.messageID)")
                 } else if let received = notice.receivedMail {
-                    // A report's own message carries its report: how its turn ended.
+                    // A report's own message carries its report: how its turn ended, and its words without the
+                    // envelope ccd mailed the agent.
                     ReceivedBox(
-                        mail: received, outcome: notice.report?.outcome, here: model.machineName,
+                        mail: received, outcome: notice.report?.outcome, words: notice.report?.text,
+                        here: model.machineName,
                         id: "session.received.\(received.messageID)")
                 } else if let report = notice.report {
                     ReportBox(report: report)
