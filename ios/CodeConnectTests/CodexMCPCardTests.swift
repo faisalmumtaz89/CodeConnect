@@ -9,12 +9,12 @@ import XCTest
 final class CodexMCPCardTests: XCTestCase {
     /// A Codex card as ccd raises it: its options in the input, `display_text` its tool and canonical input.
     private func card(
-        _ tool: String, options: [String], extra: [String: JSONValue] = [:], display: String? = nil
+        _ tool: String, options: [String], extra: [String: JSONValue] = [:], display: String? = nil, hash: String? = nil
     ) throws -> ApprovalCard {
         var input = extra
         input["options"] = .array(options.map { .object(["id": .string($0), "label": .string($0)]) })
         let text = display ?? "\(tool)\n\(JSONValue.object(input).canonicalJSONString)"
-        let hash = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        let hash = hash ?? SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
         let object: [String: JSONValue] = [
             "request_id": .string("r1"), "payload_hash": .string(hash), "tool_name": .string(tool),
             "tool_input": .object(input), "display_text": .string(text),
@@ -49,9 +49,9 @@ final class CodexMCPCardTests: XCTestCase {
 
     func testEachAnswerGoesAsTheOptionItStandsFor() throws {
         let mcp = try card("MCP tool", options: ["accept", "acceptForSession", "decline"], extra: call)
-        XCTAssertEqual(AppModel.wire(.allow, card: mcp, agent: .codex), .optionId("accept"))
-        XCTAssertEqual(AppModel.wire(.deny, card: mcp, agent: .codex), .optionId("decline"))
-        XCTAssertEqual(AppModel.wire(.optionId("acceptForSession"), card: mcp, agent: .codex), .optionId("acceptForSession"))
+        XCTAssertEqual(AppModel.wire(.allow, card: mcp, agent: .codex).decision, .optionId("accept"))
+        XCTAssertEqual(AppModel.wire(.deny, card: mcp, agent: .codex).decision, .optionId("decline"))
+        XCTAssertEqual(AppModel.wire(.optionId("acceptForSession"), card: mcp, agent: .codex).decision, .optionId("acceptForSession"))
     }
 
     /// Through the one path both apps' buttons take: each tap leaves as the option it stands for.
@@ -85,11 +85,11 @@ final class CodexMCPCardTests: XCTestCase {
 
     func testOtherCardsAreSentAsAnswered() throws {
         let command = try card("command", options: ["accept", "decline"], extra: ["command": .string("ls")])
-        XCTAssertEqual(AppModel.wire(.allow, card: command, agent: .codex), .allow)
-        XCTAssertEqual(AppModel.wire(.deny, card: command, agent: .codex), .deny)
+        XCTAssertEqual(AppModel.wire(.allow, card: command, agent: .codex).decision, .allow)
+        XCTAssertEqual(AppModel.wire(.deny, card: command, agent: .codex).decision, .deny)
         // The same card's shape on another agent's session is that agent's to answer.
         let mcp = try card("MCP tool", options: ["accept", "decline"], extra: call)
-        XCTAssertEqual(AppModel.wire(.allow, card: mcp, agent: .claude), .allow)
+        XCTAssertEqual(AppModel.wire(.allow, card: mcp, agent: .claude).decision, .allow)
     }
 
     func testAnMCPCardShowsTheArgumentsItWouldCallWith() throws {
@@ -100,6 +100,17 @@ final class CodexMCPCardTests: XCTestCase {
         // None for a call with no arguments, or for a card whose input isn't what its hashed text shows.
         XCTAssertNil(CodexCard.callArguments(try card("MCP tool", options: ["accept", "decline"], extra: call.merging(["arguments": .null]) { $1 })))
         XCTAssertNil(CodexCard.callArguments(try card("command", options: ["accept"], extra: ["arguments": .object([:])])))
+        // An empty call has nothing to check, as a read of messages has.
+        XCTAssertNil(
+            CodexCard.callArguments(
+                try card("MCP tool", options: ["accept", "decline"], extra: call.merging(["arguments": .object([:])]) { $1 })))
+        // Its input renders to its text, but the hash doesn't cover that text.
+        XCTAssertNil(
+            CodexCard.callArguments(
+                try card(
+                    "MCP tool", options: ["accept", "decline"],
+                    extra: call.merging(["arguments": .object(["title": .string("Flaky test")])]) { $1 },
+                    hash: String(repeating: "0", count: 64))))
         XCTAssertNil(
             CodexCard.callArguments(
                 try card(

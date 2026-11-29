@@ -218,14 +218,11 @@ struct DecisionCardView: View {
                 // reason" affordance lives, so without the gate an unbacked /
                 // `.unavailable` card would still expose a working deny path at
                 // AX sizes — the same answer surface the bar withholds.
-                // Not on a Codex card: at accessibility sizes this is the only
-                // home of `Deny with a reason`, Claude's denial with a reason —
-                // a decision a Codex card does not take.
-                // Its own `Come back to this` rides in the bar above instead, at
-                // every size, because that one is a queue control and not an
-                // answer.
+                // Not on a card answered by Codex's numbered options: their own
+                // `Come back to this` rides in the bar above instead, at every
+                // size, because that one is a queue control and not an answer.
                 if Self.footerHoldsSubordinates(
-                    agent: sessionAgent, surface: answerSurface, isAccessibilitySize: typeSize.isAccessibilitySize,
+                    surface: answerSurface, isAccessibilitySize: typeSize.isAccessibilitySize,
                     isActionable: isActionable)
                 {
                     subordinateControls
@@ -1334,15 +1331,14 @@ struct DecisionCardView: View {
         isAccessibilitySize && isActionable
     }
 
-    /// Whether the card's footer holds `subordinateControls` at this size: for every card whose action bar holds them
-    /// at the other sizes: any agent but Codex, whose own bar keeps `Come back to this` at every size, and a Codex card
-    /// answered Allow or Deny, whose bar is Claude's.
+    /// Whether the card's footer holds `subordinateControls` at this size: every card but one answered by Codex's
+    /// numbered options, whose own bar keeps `Come back to this` at every size. A card the phone can't answer keeps it
+    /// here, its only way past in the Deck.
     static func footerHoldsSubordinates(
-        agent: AgentKind?, surface: DecisionCard.AnswerSurface, isAccessibilitySize: Bool, isActionable: Bool
+        surface: DecisionCard.AnswerSurface, isAccessibilitySize: Bool, isActionable: Bool
     ) -> Bool {
-        let codexBar: Bool
-        if case .allowDeny = surface { codexBar = false } else { codexBar = agent == .codex }
-        return !codexBar && subordinateControlsShown(isAccessibilitySize: isAccessibilitySize, isActionable: isActionable)
+        if case .codexOptions = surface { return false }
+        return subordinateControlsShown(isAccessibilitySize: isAccessibilitySize, isActionable: isActionable)
     }
 
     /// Whether the card draws **only** the queue control and no answer. True for
@@ -1395,7 +1391,7 @@ struct DecisionCardView: View {
                 }
                 .accessibilityIdentifier("allow-for-session")
             }
-            if !denyFieldShown, sessionAgent?.takesDenyReason == true {
+            if !denyFieldShown, sessionAgent?.takesDenyReason == true, case .allowDeny = answerSurface {
                 CCButton(
                     "Deny with a reason", icon: "chat-text", variant: .ghost, size: .md,
                     fullWidth: true,
@@ -1531,7 +1527,7 @@ struct DecisionCardView: View {
                 .disabled(denyReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
-            Text(CardWords.denyWithReasonTells(sessionAgent?.displayName ?? "the agent"))
+            Text(CardWords.denyWithReasonTells(sessionAgent?.displayName ?? "the agent", kind: sessionAgent))
                 .ccType(CC.type.footnote)
                 .foregroundStyle(CC.text.tertiary)
                 .fixedSize(horizontal: false, vertical: true)

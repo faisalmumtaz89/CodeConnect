@@ -261,8 +261,10 @@ public enum CardWords {
     public static let denyAndSend = "Deny and send"
     public static func denyPrompt(_ agent: String) -> String { "What should \(agent) do instead?" }
     public static func denyTells(_ agent: String) -> String { "This call does not run, and \(agent) is told you said no." }
-    public static func denyWithReasonTells(_ agent: String) -> String {
-        "Denies the call, and \(agent) gets your reason with the denial."
+    public static func denyWithReasonTells(_ agent: String, kind: AgentKind?) -> String {
+        kind == .claude
+            ? "Denies the call, and \(agent) gets your reason with the denial."
+            : "Denies the call, then sends your words to \(agent) as your next message."
     }
     public static func allowingGrants(_ rule: String) -> String { "\(DecisionCard.sessionGrantLead) \(rule)" }
     public static let chooseOne = "Choose one"

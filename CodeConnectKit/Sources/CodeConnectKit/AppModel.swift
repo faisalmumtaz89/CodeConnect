@@ -3749,7 +3749,7 @@ public final class AppModel {
     /// for the caller's own banner and keeps the diff comment's own retry: the request id is the compose
     /// hash of the words, so a re-send of the same words is recognised by the daemon and replayed, never
     /// typed twice. A refusal comes back in the app's own words, never ccd's raw sentence.
-    private func composeComment(text: String, to key: String) async -> ComposeAttempt {
+    private func composeComment(text: String, to key: String, card: String? = nil) async -> ComposeAttempt {
         guard let summary = summary(for: key) else { return .failed("This session is not in the fleet.") }
         states[key]?.rebuildNow()
         if let blocked = composeBlocked(for: key) { return .refused(blocked) }
@@ -3760,7 +3760,8 @@ public final class AppModel {
         let moving = summary.switching != nil
         do {
             let result = try await connection.compose(
-                session: reference, requestID: "say-" + hash, text: text, payloadHash: hash)
+                session: reference, requestID: "say-" + hash + (card.map { "-" + CodexHash.afterDeny(card: $0) } ?? ""),
+                text: text, payloadHash: hash)
             listAgainAfterAMove(moving)
             states[key]?.codexTurnsChanged()
             return Self.commentAttempt(for: result, matched: runLabel(for: key).project)
@@ -3971,7 +3972,7 @@ public final class AppModel {
             return .rejected(
                 "This session is no longer on the fleet, so nothing was sent. Answer it at \(HostDevice.current.computer("the computer", named: machineName)).")
         }
-        let decision = Self.wire(decision, card: item.card, agent: agent)
+        let (decision, followUp) = Self.wire(decision, card: item.card, agent: agent)
         if let mismatch = Self.decisionMismatch(
             decision: decision, agent: agent,
             resolvesCodexCards: daemonProfile.resolvesCodexCards,
@@ -3993,7 +3994,34 @@ public final class AppModel {
         defer { answersInFlight.remove(item.id) }
         let attempt = await sendAnswer(item: item, decision: decision)
         answerAttempts[item.id] = attempt
+        if case .applied = attempt, let followUp { sayAfterDeny(followUp, card: item.card, to: item.sessionKey) }
         return attempt
+    }
+
+    /// How long a Deny's words wait for the session to take a message: a Codex run refuses one while the denied card
+    /// still waits on it, which ends when the card's resolution reaches this app.
+    static let afterDenyWait: Duration = .seconds(10)
+
+    /// **The words typed on a Deny whose agent takes none**, sent as the session's next message once the Deny is
+    /// applied and the session takes a message. A Codex run's are marked with the card, so the same words after two
+    /// cards are two messages. Words that don't go return to the reply box, after any draft there, with the composer's
+    /// own outcome.
+    private func sayAfterDeny(_ words: String, card: ApprovalCard, to key: String) {
+        Task { @MainActor in
+            let clock = ContinuousClock()
+            let deadline = clock.now + Self.afterDenyWait
+            while composeBlocked(for: key) != nil, clock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            let result =
+                summary(for: key)?.isCodex == true
+                ? await composeComment(text: words, to: key, card: card.requestID)
+                : await send(text: words, to: key)
+            if case .sent = result { return }
+            guard let drafts = drafts(for: key) else { return }
+            drafts.reply = drafts.reply.isEmpty ? words : drafts.reply + "\n\n" + words
+            drafts.lastSend = result
+        }
     }
 
     /// What became of this card by now, as the truth has it, or nil while it is
@@ -4018,12 +4046,23 @@ public final class AppModel {
 
     /// The decision as the card's agent takes it: a Codex MCP-tool card drawn with Allow and Deny
     /// (`DecisionCard.codexAllowDeny`) is answered by the options those stand for. Any other decision is sent as given.
-    static func wire(_ decision: AnswerDecision, card: ApprovalCard, agent: AgentKind) -> AnswerDecision {
-        guard agent == .codex, DecisionCard.codexAllowDeny(card) != nil else { return decision }
-        switch decision {
-        case .allow: return .optionId("accept")
-        case .deny: return .optionId("decline")
-        default: return decision
+    /// Words typed on a Deny whose agent's denial carries none (a Codex MCP card's `decline`, Antigravity's
+    /// `reject_once`) come back as `followUp`, sent as the next message once the Deny is applied.
+    static func wire(_ decision: AnswerDecision, card: ApprovalCard, agent: AgentKind)
+        -> (decision: AnswerDecision, followUp: String?)
+    {
+        switch (agent, decision) {
+        case (.codex, _) where DecisionCard.codexAllowDeny(card) != nil:
+            switch decision {
+            case .allow: return (.optionId("accept"), nil)
+            case .deny: return (.optionId("decline"), nil)
+            case .text(let words): return (.optionId("decline"), words)
+            default: return (decision, nil)
+            }
+        case (.antigravity, .text(let words)) where card.toolName != StartAsk.toolName:
+            return (.deny, words)
+        default:
+            return (decision, nil)
         }
     }
 
