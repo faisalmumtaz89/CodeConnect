@@ -136,6 +136,35 @@ final class MailTimelineTests: XCTestCase {
         XCTAssertEqual(rows, ["card:r1", "mcp__docs__search", "m2", "m3"])
     }
 
+    /// A message whose words say "Message <something> " is still the one message its header names.
+    func testAMessagesOwnWordsNameNoOtherMessage() throws {
+        let items = TimelineBuilder.build([
+            try event("mail_nudge", ["message": .string("You have CodeConnect messages.")]),
+            try codexToolCall("msg_read", result: "Message m2 from u1@lumen5090:\nPlease check whether Message delivery works."),
+            try received("m2"),
+        ])
+        XCTAssertEqual(notices(TimelineBuilder.withoutMailRows(items)).compactMap { $0.receivedMail?.messageID }, ["m2"])
+        XCTAssertEqual(TimelineBuilder.withoutMailRows(items).count, 1)
+        // Nor does a session's title, or a refused send's reason.
+        let more = TimelineBuilder.build([
+            try codexToolCall("msg_sessions", result: "01M8 · Message boxes · lumen5090"),
+            try codexToolCall("msg_send", result: "Message m3 was refused: Message too large"),
+            try sent("m3", state: "not_sent"),
+        ])
+        XCTAssertEqual(TimelineBuilder.withoutMailRows(more).count, 1)
+    }
+
+    /// A wake from before minor 74 keeps its place beside the read it led to, whatever mail call sits between them.
+    func testAnEarlierWakeStaysWithItsRead() throws {
+        let items = TimelineBuilder.build([
+            try event("mail_nudge", ["message": .string("You have CodeConnect messages.")]),
+            try codexToolCall("msg_sessions", result: "01M8 · router · lumen5090"),
+            try codexToolCall("msg_read", result: "Message old1 from u9@lumen5090:\nFrom before the update."),
+            try sent("m3"),
+        ])
+        XCTAssertEqual(TimelineBuilder.withoutMailRows(items).count, 3, "the wake, its read, the sent row")
+    }
+
     func testMessagesStandForTheirToolRowsAndWakes() throws {
         // In the log's order: the wake and the read that filed a message, then the send that filed one, then any other
         // mail call. The messages stand for all of them.

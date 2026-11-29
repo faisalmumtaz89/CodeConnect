@@ -982,7 +982,17 @@ public enum TimelineBuilder {
                 tool.name.hasPrefix("mcp__codeconnect__msg_") || tool.name.hasPrefix("mcp_codeconnect_msg_")
             else { return nil }
             guard let output = tool.output else { return false }
-            return output.matches(of: #/Message (\S+) /#).contains { !filed.contains(String($0.1)) }
+            // ccd's own lines only (mcp.rs), never a message's words: each read message's header, a send's status at the
+            // start of its result. Any other mail tool carries no message.
+            let named: [String]
+            if tool.name.hasSuffix("msg_read") {
+                named = output.matches(of: #/(?m)^Message (\S+) from /#).map { String($0.1) }
+            } else if tool.name.hasSuffix("msg_send") {
+                named = output.prefixMatch(of: #/Message (\S+) /#).map { [String($0.1)] } ?? []
+            } else {
+                named = []
+            }
+            return named.contains { !filed.contains($0) }
         }
         func isWake(_ item: TimelineItem) -> Bool {
             guard case .notice(let notice) = item.content else { return false }
@@ -992,13 +1002,17 @@ public enum TimelineBuilder {
             let item = items[index]
             if let stays = mailRowStays(item) { return stays ? item : nil }
             if isWake(item) {
-                // The read it leads to: the next mail row before the next wake.
-                let read = items[(index + 1)...].prefix { !isWake($0) }.first { mailRowStays($0) != nil }
+                // The read it leads to: the next mail read before the next wake.
+                let read = items[(index + 1)...].prefix { !isWake($0) }.first { candidate in
+                    if case .tool(let tool) = candidate.content { mailRowStays(candidate) != nil && tool.name.hasSuffix("msg_read") } else { false }
+                }
                 return read.flatMap(mailRowStays) == true ? item : nil
             }
-            guard case .notice(let notice) = item.content else { return item }
-            if let report = notice.report { return report.mailed ? item : nil }
-            if let received = notice.receivedMail, reported.contains(received.messageID) { return nil }
+            if case .notice(let notice) = item.content, let received = notice.receivedMail,
+                reported.contains(received.messageID)
+            {
+                return nil
+            }
             return item
         }
         return withoutReportWakes(kept)
