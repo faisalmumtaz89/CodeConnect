@@ -25,6 +25,7 @@
       "branch": "cc/settings-devices",
       "commits": 1,
       "from_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3B1",
+      "mailed": true,
       "notification_type": "report",
       "outcome": "finished",
       "text": "Done: the devices pane.",

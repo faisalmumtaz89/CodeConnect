@@ -523,9 +523,10 @@ const REPORT_BYTES: usize = protocol::ipc::MAIL_TEXT_BYTES;
 /// File the report of the run `uid`, when another session started it: how its turn (or it) ended, its commits on its
 /// branch and whether it left changes uncommitted, then its last reply, as mail to the session that started it, which
 /// wakes it as any message does, and as a `report` notice on that session. Turns report until one finishes; after
-/// that only a turn that read a message from that session does. The person's End reports only a last message that
-/// session does not have yet, and quotes it. A turn that ends because the person ends the run files nothing: its end
-/// does.
+/// that only a turn that read a message from that session does. The person's End mails only a last message that
+/// session does not have yet, and quotes it; with none, it files the notice alone, unmailed and with no words, so that
+/// session's apps still see how the run ended. A turn that ends because the person ends the run files nothing: its
+/// end does.
 pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end: Option<u64>) {
     // One at a time per run, so a turn's report and its run's end, or two turns, never both decide on the same flags.
     let gate = crate::state::git_gate_in(&daemon.report_gates, uid).await;
@@ -552,13 +553,10 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     } else {
         last_reply(daemon, uid, end).await
     };
-    if ending == Ending::Ended
+    let quiet = ending == Ending::Ended
         && reply
             .as_ref()
-            .is_none_or(|(seq, _)| *seq <= started.reported)
-    {
-        return;
-    }
+            .is_none_or(|(seq, _)| *seq <= started.reported);
     let limit = daemon
         .db
         .run_limits()
@@ -596,24 +594,29 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     if uncommitted {
         header.push_str("; uncommitted changes stay in its worktree");
     }
-    let (reported, reply) = reply.unwrap_or_default();
+    let (reported, reply) = match reply {
+        Some(reply) if !quiet => reply,
+        _ => (started.reported, String::new()),
+    };
     let (text, words) = report_text(&header, &reply);
     let to = format!("{}@this.computer", started.main_uid);
-    let status = daemon.send_agent_message(uid, &to, &text, None).await;
-    if matches!(status.state, protocol::ipc::MailState::Refused) {
-        crate::log_error!(
-            "{uid}: its report to {} was refused: {:?}",
-            started.main_uid,
-            status.reason
-        );
-        // An ended starter reads no mail, and its timeline still says how this run ended; any other refusal keeps
-        // what is owed, for the next turn's report.
-        let ended = matches!(
-            daemon.db.get_session(started.main_uid.clone()).await,
-            Ok(Some(main)) if matches!(main.lifecycle, protocol::event::Lifecycle::Exited | protocol::event::Lifecycle::Failed)
-        );
-        if !ended {
-            return;
+    if !quiet {
+        let status = daemon.send_agent_message(uid, &to, &text, None).await;
+        if matches!(status.state, protocol::ipc::MailState::Refused) {
+            crate::log_error!(
+                "{uid}: its report to {} was refused: {:?}",
+                started.main_uid,
+                status.reason
+            );
+            // An ended starter reads no mail, and its timeline still says how this run ended; any other refusal keeps
+            // what is owed, for the next turn's report.
+            let ended = matches!(
+                daemon.db.get_session(started.main_uid.clone()).await,
+                Ok(Some(main)) if matches!(main.lifecycle, protocol::event::Lifecycle::Exited | protocol::event::Lifecycle::Failed)
+            );
+            if !ended {
+                return;
+            }
         }
     }
     notice(
@@ -627,6 +630,7 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
             "commits": commits,
             "branch": started.branch,
             "uncommitted": uncommitted,
+            "mailed": !quiet,
             // Read with `get`: a header past the whole's bound (a title of thousands of characters) puts `words` past
             // its end or inside its cut line, never a reason to fail the report.
             "text": text.get(words..).unwrap_or_default(),
