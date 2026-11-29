@@ -233,7 +233,7 @@ struct StartAskBlock: View {
             Button {
                 guard let session else { return }
                 let chip = chipFrames[opens] ?? .zero
-                rowMenu.toggle(chip, owner: id, panel: AnyView(panel(opens, session: session, chip: chip)))
+                rowMenu.toggle(chip, owner: id) { room in AnyView(panel(opens, session: session, room: room)) }
             } label: {
                 label
             }
@@ -253,18 +253,17 @@ struct StartAskBlock: View {
     // MARK: A row's menus
 
     /// `which`'s menu, by its chip in the window's row menu: the model's as wide as the Start pane's, as tall as its
-    /// entries up to what fits above the chip in the window; longer, it scrolls.
-    private func panel(_ which: Chip, session: SessionSummary, chip: CGRect) -> some View {
+    /// entries up to the `room` the window has beside the chip; longer, it scrolls.
+    private func panel(_ which: Chip, session: SessionSummary, room: CGFloat) -> some View {
         let width: CGFloat =
             switch which {
             case .model: 340
             case .mode: 240
             }
-        let room = min(360, chip.minY - Theme.panelGap - PanelPlace.margin)
         return Group {
             switch which {
             case .model(let index): modelMenu(index, session: session, room: room)
-            case .mode(let index): modeMenu(index, session: session)
+            case .mode(let index): PanelScroll { modeMenu(index, session: session) }.frame(maxHeight: room)
             }
         }
         // Another row's menu is another panel: its rows, and the keys' light, are its own.

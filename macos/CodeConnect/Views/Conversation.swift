@@ -131,12 +131,21 @@ struct Earlier: View {
 
 extension Conversation {
     /// The Mac's rows draw no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). One
-    /// that started nothing (ccd's failed result) keeps its row, which says why. The iPhone keeps them all.
+    /// that started nothing (ccd's failed result) keeps its row, which says why, unless its ask is drawn closed after
+    /// it (Keep in This Session, words instead), which says so itself. The iPhone keeps them all.
     static func withoutStartCalls(_ items: [TimelineItem]) -> [TimelineItem] {
-        items.filter { item in
-            guard case .tool(let tool) = item.content else { return true }
-            return !tool.name.hasSuffix(StartAsk.toolName) || tool.status == .failed
+        let isCall = { (item: TimelineItem) -> Bool in
+            if case .tool(let tool) = item.content { tool.name.hasSuffix(StartAsk.toolName) } else { false }
         }
+        let isAsk = { (item: TimelineItem) -> Bool in
+            if case .approval(let ask) = item.content { ask.card.toolName == StartAsk.toolName } else { false }
+        }
+        return items.enumerated().filter { index, item in
+            guard isCall(item), case .tool(let tool) = item.content else { return true }
+            guard tool.status == .failed else { return false }
+            let next = items[(index + 1)...].prefix { !isCall($0) }
+            return !next.contains(where: isAsk)
+        }.map(\.element)
     }
 }
 
