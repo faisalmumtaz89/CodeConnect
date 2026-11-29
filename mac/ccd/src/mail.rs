@@ -51,9 +51,12 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 
 use protocol::agent::AgentKind;
+use protocol::event::MailLabel;
 use protocol::ipc::{AgentEntry, MailState, MailStatus, MAIL_TEXT_BYTES};
 use protocol::peer::{PeerReply, PeerRequest};
 use protocol::tailnet::{Place, Refusal, Tailnet};
+
+use serde_json::json;
 
 use crate::state::Daemon;
 use crate::store::{MailIntake, MailLimits, MailOffer, MailTaken, SentMail};
@@ -113,7 +116,8 @@ impl Daemon {
             .await
     }
 
-    /// [`Daemon::send_agent_message`] against a given reading of the tailnet.
+    /// [`Daemon::send_agent_message`] against a given reading of the tailnet. Its session's log says it was sent
+    /// (`mail_sent`), and where it stands from then on (`mail_state`); one refused before it is kept says not sent.
     pub(crate) async fn send_agent_message_on(
         self: &Arc<Self>,
         tailnet: Option<&Tailnet>,
@@ -121,6 +125,50 @@ impl Daemon {
         to: &str,
         text: &str,
         reply_to: Option<&str>,
+    ) -> MailStatus {
+        let status = self
+            .send_on(tailnet, from_uid, to, text, reply_to, true)
+            .await;
+        let kept = matches!(
+            self.db.sent_mail_computer(status.message_id.clone()).await,
+            Ok(Some(_))
+        );
+        if status.state == MailState::Refused && !kept {
+            self.note_mail_sent(
+                from_uid,
+                &status.message_id,
+                to,
+                None,
+                text,
+                reply_to,
+                MailLabel::NotSent,
+            )
+            .await;
+        }
+        self.note_mail_states().await;
+        status
+    }
+
+    /// **A started run's report, as mail to the session that started it** (`to`, on this computer): taken as any
+    /// message is, and kept in no outbox, so the run's log says nothing of it as a message it sent.
+    pub(crate) async fn send_report(
+        self: &Arc<Self>,
+        from_uid: &str,
+        to: &str,
+        text: &str,
+    ) -> MailStatus {
+        self.send_on(None, from_uid, to, text, None, false).await
+    }
+
+    /// One message, kept in the outbox first when `outbox` (an agent's own send).
+    async fn send_on(
+        self: &Arc<Self>,
+        tailnet: Option<&Tailnet>,
+        from_uid: &str,
+        to: &str,
+        text: &str,
+        reply_to: Option<&str>,
+        outbox: bool,
     ) -> MailStatus {
         let message_id = match protocol::uid::new() {
             Ok(id) => id,
@@ -186,9 +234,15 @@ impl Daemon {
         let Some(context_id) = context_id else {
             return refuse("CodeConnect could not name the conversation");
         };
-        let recipient_computer = match &place {
-            Place::Here => String::new(),
-            Place::Peer { name, .. } => name.to_string(),
+        let (recipient_computer, to_project) = match &place {
+            Place::Here => (
+                String::new(),
+                match self.db.get_session(run.to_string()).await {
+                    Ok(Some(row)) => Some(crate::project_label::project_label(&row.cwd)),
+                    _ => None,
+                },
+            ),
+            Place::Peer { name, .. } => (name.to_string(), None),
         };
         let sent = SentMail {
             message_id: message_id.clone(),
@@ -199,6 +253,14 @@ impl Daemon {
             recipient_computer,
             text: text.to_string(),
         };
+        if !outbox {
+            let (state, reason) = self.dispatch(tailnet, &sent, &sender).await;
+            return MailStatus {
+                message_id,
+                state,
+                reason,
+            };
+        }
         if let Err(err) = self
             .db
             .file_sent_mail(sent.clone(), protocol::time::now_unix_ms())
@@ -207,6 +269,16 @@ impl Daemon {
             crate::log_error!("agent message from {from_uid}: could not keep it: {err:#}");
             return refuse("CodeConnect could not keep the message");
         }
+        self.note_mail_sent(
+            from_uid,
+            &message_id,
+            to,
+            to_project,
+            text,
+            reply_to,
+            MailLabel::NotYetSent,
+        )
+        .await;
 
         let (state, reason) = self.dispatch(tailnet, &sent, &sender).await;
         if let Err(err) = self
@@ -220,6 +292,83 @@ impl Daemon {
             message_id,
             state,
             reason,
+        }
+    }
+
+    /// File in the run `uid`'s log that it sent `message_id` to `to` (`mail_sent`), standing at `state`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn note_mail_sent(
+        &self,
+        uid: &str,
+        message_id: &str,
+        to: &str,
+        to_project: Option<String>,
+        text: &str,
+        reply_to: Option<&str>,
+        state: MailLabel,
+    ) {
+        let (to_uid, to_computer) = to.rsplit_once('@').unwrap_or((to, ""));
+        let mut payload = json!({
+            "message_id": message_id,
+            "to_uid": to_uid,
+            "to_computer": to_computer,
+            "text": text,
+            "at": protocol::time::now_rfc3339(),
+            "state": state,
+        });
+        if let Some(project) = to_project {
+            payload["to_project"] = project.into();
+        }
+        if let Some(reply_to) = reply_to {
+            payload["reply_to"] = reply_to.into();
+        }
+        self.mail_notice(uid, protocol::event::notice::MAIL_SENT, payload)
+            .await;
+    }
+
+    /// File in each sending run's log where its messages now stand, each change once (`mail_state`).
+    pub(crate) async fn note_mail_states(&self) {
+        let changes = match self.db.mail_state_changes().await {
+            Ok(changes) => changes,
+            Err(err) => {
+                crate::log_error!("mail: could not read where sent messages stand: {err:#}");
+                return;
+            }
+        };
+        for (uid, message_id, state) in changes {
+            self.mail_notice(
+                &uid,
+                protocol::event::notice::MAIL_STATE,
+                json!({"message_id": message_id, "state": state, "at": protocol::time::now_rfc3339()}),
+            )
+            .await;
+        }
+    }
+
+    /// File in the run `uid`'s log the messages its read just reached it with (`mail_received`), in that order.
+    pub(crate) async fn note_mail_received(&self, uid: &str, facts: &[protocol::ws::MailFact]) {
+        for fact in facts {
+            self.mail_notice(
+                uid,
+                protocol::event::notice::MAIL_RECEIVED,
+                serde_json::to_value(fact).unwrap_or_default(),
+            )
+            .await;
+        }
+    }
+
+    /// File the notice `kind` with `payload` in the run `uid`'s log. Boxed: it is filed from what follows a filing
+    /// ([`Daemon::published`]), so it would otherwise be its own caller's caller.
+    async fn mail_notice(&self, uid: &str, kind: &str, mut payload: serde_json::Value) {
+        payload["notification_type"] = kind.into();
+        let event = protocol::event::PendingEvent::new(
+            &protocol::event::SessionKey::new(uid, uid),
+            protocol::event::EventKind::Notification,
+            payload,
+            protocol::event::Source::Daemon,
+        );
+        if let Err(err) = Box::pin(self.ingest(event)).await {
+            crate::log_error!("{uid}: could not file its {kind} notice: {err:#}");
         }
     }
 
@@ -401,8 +550,9 @@ impl Daemon {
     }
 
     /// **Offer `from_uid` its unread messages** and the changes in where its own
-    /// sent messages stand, under a new offer id. Nothing is read until
-    /// [`Daemon::read_offered_mail`] names the offer.
+    /// sent messages stand, under a new offer id: after a read card's allow, exactly what that card showed, handed
+    /// over from its card; otherwise what waits now. Nothing is read until [`Daemon::read_offered_mail`] names the
+    /// offer.
     pub async fn offer_agent_messages(
         &self,
         from_uid: &str,
@@ -411,6 +561,22 @@ impl Daemon {
             crate::log_error!("read_messages for {from_uid}: no offer id: {err:#}");
             "CodeConnect could not read its messages".to_string()
         })?;
+        if let Some(card) = self.take_allowed_read(from_uid).await {
+            return self
+                .db
+                .hand_over_mail(
+                    from_uid.to_string(),
+                    card,
+                    offer.clone(),
+                    protocol::time::now_unix_ms(),
+                )
+                .await
+                .map(|batch| (offer, batch))
+                .map_err(|err| {
+                    crate::log_error!("read_messages for {from_uid}: {err:#}");
+                    "CodeConnect could not read its messages".to_string()
+                });
+        }
         let batch = self
             .db
             .offer_mail(
@@ -434,6 +600,7 @@ impl Daemon {
             Ok(_) => self.tell_senders_soon(),
             Err(err) => crate::log_error!("mail offer {offer}: could not mark it read: {err:#}"),
         }
+        self.note_mail_states().await;
     }
 
     /// The offer did not reach its agent: everything in it is unread again.
@@ -450,6 +617,7 @@ impl Daemon {
         if let Err(err) = self.db.end_mail(session_uid.to_string()).await {
             crate::log_error!("mail for {session_uid}: could not end it: {err:#}");
         }
+        self.note_mail_states().await;
     }
 
     /// Tell senders on other computers what changed, now rather than at the next sweep.
@@ -480,6 +648,7 @@ impl Daemon {
             }
             Err(err) => crate::log_error!("mail sweep: could not read the outbox: {err:#}"),
         }
+        self.note_mail_states().await;
         if let Some(tailnet) = tailnet {
             self.tell_senders(tailnet).await;
         }
@@ -631,7 +800,10 @@ impl Daemon {
                     Err(_) => return refuse("the receiving computer could not read its messages"),
                 }
                 match self.db.note_sent_mail(message_id, state, None, false).await {
-                    Ok(()) => PeerReply::PeerMailStateTaken,
+                    Ok(()) => {
+                        self.note_mail_states().await;
+                        PeerReply::PeerMailStateTaken
+                    }
                     Err(_) => refuse("the receiving computer could not record it"),
                 }
             }
@@ -964,6 +1136,53 @@ impl Daemon {
 }
 
 /// A run as `msg_sessions` gives it.
+/// A card for reading messages: CodeConnect's `msg_read`, as Claude, Antigravity and Codex name it.
+pub(crate) fn is_read_card(card: &protocol::ws::ApprovalCard) -> bool {
+    match card.tool_name.as_str() {
+        "mcp__codeconnect__msg_read" | "mcp_codeconnect_msg_read" => true,
+        _ => {
+            card.tool_name == crate::codex_approval::MCP_TOOL
+                && card.tool_input["server"] == "codeconnect"
+                && card.tool_input["tool"] == "msg_read"
+        }
+    }
+}
+
+/// What a send card for CodeConnect's `msg_send` would have sent: its address, its words and what it answers, as
+/// Claude and Antigravity give them (`tool_input`) and Codex does (`tool_input.arguments`). None for any other card.
+pub(crate) fn sent_by_card(
+    card: &protocol::ws::ApprovalCard,
+) -> Option<(String, String, Option<String>)> {
+    let input = match card.tool_name.as_str() {
+        "mcp__codeconnect__msg_send" | "mcp_codeconnect_msg_send" => &card.tool_input,
+        crate::codex_approval::MCP_TOOL
+            if card.tool_input["server"] == "codeconnect"
+                && card.tool_input["tool"] == "msg_send" =>
+        {
+            &card.tool_input["arguments"]
+        }
+        _ => return None,
+    };
+    Some((
+        input["to"].as_str()?.to_string(),
+        input["text"].as_str()?.to_string(),
+        input["reply_to"].as_str().map(str::to_string),
+    ))
+}
+
+/// An answer that lets a card's tool run: Allow, or one of the options that allow (Codex's `accept` and
+/// `acceptForSession`, Claude's `acceptForSession`). Every agent's answer is recorded as the app gave it, before any
+/// host turns it into its agent's own option.
+pub(crate) fn allows(decision: &protocol::ws::AnswerDecision) -> bool {
+    match decision {
+        protocol::ws::AnswerDecision::Allow => true,
+        protocol::ws::AnswerDecision::OptionId { option_id } => {
+            option_id == "accept" || option_id == "acceptForSession"
+        }
+        _ => false,
+    }
+}
+
 fn entry(row: &crate::store::SessionRow, this_computer: &str) -> AgentEntry {
     AgentEntry {
         address: format!("{}@{this_computer}", row.session_uid),

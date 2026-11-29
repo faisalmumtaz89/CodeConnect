@@ -154,6 +154,34 @@ pub mod notice {
     /// went to this run too, unless it had ended), and `text`, its words (its reply, and "(cut at 8 KB)" when
     /// cut) exactly as the report's mail carries them after its header, for the apps to show; empty when unmailed by End.
     pub const REPORT: &str = "report";
+    /// This run sent a message (`{message_id, to_uid, to_computer, to_project?, text, reply_to?, at, state}`, minor
+    /// 74), filed once, as it is written down before it goes anywhere: `state` [`MailLabel::NotYetSent`], or
+    /// [`MailLabel::NotSent`] for one refused at once or whose send card was not allowed (its `message_id` then
+    /// `card:<request_id>`). `to_project` is there when the receiver is on this computer. A started run's report is
+    /// not one.
+    pub const MAIL_SENT: &str = "mail_sent";
+    /// A message this run sent now stands at `state` (`{message_id, state, at}`, minor 74), each change once.
+    pub const MAIL_STATE: &str = "mail_state";
+    /// This run read a message ([`crate::ws::MailFact`], minor 74), filed when its read reached it, one per message
+    /// in the order read.
+    pub const MAIL_RECEIVED: &str = "mail_received";
+}
+
+/// Where a message a run sent stands (minor 74), as the apps say it: the `state` of
+/// [`notice::MAIL_SENT`] and [`notice::MAIL_STATE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MailLabel {
+    /// Its computer isn't answering; it is offered again for a day.
+    NotYetSent,
+    /// In the receiving session's mailbox.
+    Sent,
+    /// The receiving session read it.
+    Delivered,
+    /// Refused, never taken within a day, or its send card not allowed.
+    NotSent,
+    /// Taken but never read: expired, its session ended, or its read card not allowed.
+    NotDelivered,
 }
 
 /// Item kinds, following the thread -> turn -> item model.

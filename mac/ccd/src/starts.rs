@@ -132,6 +132,7 @@ pub(crate) async fn start_sessions(
         identity_bound: true,
         question_hold: None,
         allow_for_session: false,
+        mail: None,
     };
     let (reply, waiting) = oneshot::channel();
     let id = (from_uid.to_string(), request_id.clone());
@@ -600,8 +601,13 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     };
     let (text, words) = report_text(&header, &reply);
     let to = format!("{}@this.computer", started.main_uid);
+    // The mail's id, once a mailbox took it: the apps join it to the message the main session reads.
+    let mut message_id = None;
     if !quiet {
-        let status = daemon.send_agent_message(uid, &to, &text, None).await;
+        let status = daemon.send_report(uid, &to, &text).await;
+        if status.state == protocol::ipc::MailState::Waiting {
+            message_id = Some(status.message_id.clone());
+        }
         if matches!(status.state, protocol::ipc::MailState::Refused) {
             crate::log_error!(
                 "{uid}: its report to {} was refused: {:?}",
@@ -623,18 +629,21 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
         daemon,
         &started.main_uid,
         protocol::event::notice::REPORT,
-        json!({
-            "from_uid": uid,
-            "outcome": outcome,
-            "at": protocol::time::now_rfc3339(),
-            "commits": commits,
-            "branch": started.branch,
-            "uncommitted": uncommitted,
-            "mailed": !quiet,
-            // Read with `get`: a header past the whole's bound (a title of thousands of characters) puts `words` past
-            // its end or inside its cut line, never a reason to fail the report.
-            "text": text.get(words..).unwrap_or_default(),
-        }),
+        report_payload(
+            json!({
+                "from_uid": uid,
+                "outcome": outcome,
+                "at": protocol::time::now_rfc3339(),
+                "commits": commits,
+                "branch": started.branch,
+                "uncommitted": uncommitted,
+                "mailed": !quiet,
+                // Read with `get`: a header past the whole's bound (a title of thousands of characters) puts `words` past
+                // its end or inside its cut line, never a reason to fail the report.
+                "text": text.get(words..).unwrap_or_default(),
+            }),
+            message_id,
+        ),
     )
     .await;
     let finished = started.finished || ending == Ending::Finished;
@@ -876,6 +885,14 @@ fn reply_text(payload: &serde_json::Value) -> String {
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// A report notice's `payload`, naming the mail it rode when one was taken (`message_id`).
+fn report_payload(mut payload: serde_json::Value, message_id: Option<String>) -> serde_json::Value {
+    if let Some(message_id) = message_id {
+        payload["message_id"] = message_id.into();
+    }
+    payload
 }
 
 /// File the notice `kind` with `payload` on the run `uid`.

@@ -194,7 +194,6 @@ fn tools(starts: bool) -> Value {
             "description": "Read the messages other Claude Code and Codex sessions sent you, \
                 and what became of the messages you sent. Takes no arguments.",
             "inputSchema": {"type": "object", "properties": {}},
-            "annotations": {"readOnlyHint": true},
         },
     ]);
     if starts {
@@ -587,15 +586,15 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, ["msg_sessions", "msg_send", "msg_read"]);
-        // Decisions 178 and 180: the two tools that only read are marked so, and the one
-        // that sends is not.
+        // Listing sessions is marked as only reading; reading and sending a message are not, so each asks as the
+        // session's mode says.
         let read_only: Vec<bool> = list["result"]["tools"]
             .as_array()
             .unwrap()
             .iter()
             .map(|t| t["annotations"]["readOnlyHint"] == true)
             .collect();
-        assert_eq!(read_only, [true, false, true]);
+        assert_eq!(read_only, [true, false, false]);
         let unknown = reply(
             r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#,
             no_daemon,

@@ -1058,7 +1058,13 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     reports to its starter: the notice `report`, and a message whose [`ipc::MailEnvelope::answer_to`] names the
 ///     starter on the started run's side. Its End reports only a last message not yet reported, which
 ///     `started_by.report_pending` says it has. A daemon below 73 sends none of these.
-pub const PROTOCOL_MINOR: u32 = 73;
+///   * `74` — **Messages between sessions, as each side's mode asks.**
+///
+///     A `msg_read` card carries [`ws::ApprovalCard::mail`], the messages that read hands over. Each session's log
+///     says what it sent and read: the notices `mail_sent`, `mail_state` and `mail_received`, with the states of
+///     [`event::MailLabel`]; a started run's `report` notice names its message with `message_id`. A daemon below 74
+///     sends none of these.
+pub const PROTOCOL_MINOR: u32 = 74;
 
 #[cfg(test)]
 mod ledger_tests {
