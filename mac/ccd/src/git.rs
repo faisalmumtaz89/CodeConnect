@@ -99,9 +99,1109 @@ pub async fn collect(
     }
 }
 
-/// The branch checked out in `cwd`; `None` outside a repository, on a detached
-/// head, or when git cannot answer within `timeout`.
-pub async fn branch(cwd: &str, configured_bin: Option<&str>, timeout: Duration) -> Option<String> {
+/// Outcome of an in-process `.git/HEAD` branch lookup.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FastBranch {
+    /// Resolved unambiguously without spawning `git`.
+    Resolved(Option<String>),
+    /// Unusual layout, custom `git_bin`, `GIT_*` override, non-owner directory,
+    /// permission error, or potentially ambiguous ref name — fall back to `git symbolic-ref`.
+    Fallback,
+}
+
+enum Probe {
+    Present(std::fs::Metadata),
+    Missing,
+    Error,
+}
+
+fn probe_lstat(path: &Path) -> Probe {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Probe::Present(meta),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Probe::Missing,
+        // ENOTDIR when probing e.g. `refs/tags/foo/bar` while `refs/tags/foo` is a file.
+        #[cfg(unix)]
+        Err(err) if err.raw_os_error() == Some(libc::ENOTDIR) => Probe::Missing,
+        Err(_) => Probe::Error,
+    }
+}
+
+fn is_dot_git_component(component: &std::ffi::OsStr) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        component
+            .to_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(".git"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        component == ".git"
+    }
+}
+
+/// Read a small git metadata file (`HEAD`, `.git`, `commondir`, `config`) capped
+/// at `cap` bytes without following a symlink on the target file itself.
+fn read_small_regular_file(path: &Path, cap: usize) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > cap as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() > cap {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Whether any `GIT_*` environment override that alters repository discovery or
+/// ref/config resolution is present in the daemon process environment.
+pub(crate) fn has_git_discovery_env_override() -> bool {
+    const VARS: &[&str] = &[
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ];
+    VARS.iter().any(|k| std::env::var_os(k).is_some())
+}
+
+#[cfg(unix)]
+fn owned_by_current_euid(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let euid = unsafe { libc::geteuid() };
+    // Under `sudo`, git's `ensure_valid_ownership` compares against `SUDO_UID` rather than 0.
+    if euid == 0 && std::env::var_os("SUDO_UID").is_some() {
+        return false;
+    }
+    meta.uid() == euid
+}
+
+#[cfg(not(unix))]
+fn owned_by_current_euid(_meta: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// Strict subset of git's `check_refname_format` for a branch name under `refs/heads/`.
+/// Returns `false` for any illegal or unusual pattern so git decides.
+fn is_simple_valid_branch_name(branch: &str) -> bool {
+    if branch.is_empty()
+        || branch == "@"
+        || branch.starts_with('/')
+        || branch.ends_with('/')
+        || branch.ends_with('.')
+        || branch.contains("..")
+        || branch.contains("//")
+        || branch.contains("@{")
+    {
+        return false;
+    }
+    for ch in branch.chars() {
+        if ch.is_control()
+            || ch.is_whitespace()
+            || matches!(ch, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        {
+            return false;
+        }
+    }
+    for component in branch.split('/') {
+        if component.is_empty() || component.starts_with('.') || component.ends_with(".lock") {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_valid_git_config_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Strip an unquoted trailing `#` or `;` comment from a config value and reject
+/// unclosed quotes or backslash line continuations so git handles complex files.
+fn parse_simple_config_value(raw: &str) -> Option<&str> {
+    if raw.ends_with('\\') {
+        return None;
+    }
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut comment_at = None;
+    for (idx, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            '#' | ';' if !in_quotes => {
+                comment_at = Some(idx);
+                break;
+            }
+            _ => {}
+        }
+    }
+    if in_quotes || escaped {
+        return None;
+    }
+    let body = match comment_at {
+        Some(idx) => &raw[..idx],
+        None => raw,
+    };
+    Some(body.trim())
+}
+
+/// Conservative check on `<common_dir>/config`: only proceed in-process when
+/// `config` is a normal format-version-0 file without `[extensions]`, `[include]`,
+/// `[includeIf]`, or structural/syntax anomalies. Returns `None` to fall back to git.
+fn config_allows_fast_path(common_dir: &Path) -> Option<bool> {
+    const MAX_CONFIG_BYTES: usize = 64 * 1024;
+    let config_path = common_dir.join("config");
+    match probe_lstat(&config_path) {
+        Probe::Missing => return Some(false),
+        Probe::Error => return None,
+        Probe::Present(meta) => {
+            if !meta.file_type().is_file()
+                || meta.len() > MAX_CONFIG_BYTES as u64
+                || !owned_by_current_euid(&meta)
+            {
+                return None;
+            }
+        }
+    }
+    let content = read_small_regular_file(&config_path, MAX_CONFIG_BYTES)?;
+    let mut seen_section = false;
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') {
+            if !line.ends_with(']') {
+                return None;
+            }
+            let header = &line[1..line.len() - 1];
+            if header.is_empty() {
+                return None;
+            }
+            // Reject stray brackets or unclosed/malformed subsection quotes.
+            let mut in_quotes = false;
+            let mut escaped = false;
+            for ch in header.chars() {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                match ch {
+                    '\\' if in_quotes => escaped = true,
+                    '"' => in_quotes = !in_quotes,
+                    '[' | ']' if !in_quotes => return None,
+                    _ => {}
+                }
+            }
+            if in_quotes || escaped {
+                return None;
+            }
+            // Split on both ASCII whitespace (`[section "sub"]`) and `.` (`[section.sub]`).
+            let section = header
+                .split(|c: char| c.is_ascii_whitespace() || c == '.')
+                .next()
+                .unwrap_or("");
+            if !is_valid_git_config_key(section)
+                || section.eq_ignore_ascii_case("extensions")
+                || section.eq_ignore_ascii_case("include")
+                || section.eq_ignore_ascii_case("includeif")
+            {
+                return None;
+            }
+            seen_section = true;
+            continue;
+        }
+        if !seen_section {
+            return None;
+        }
+        if let Some((key, val)) = line.split_once('=') {
+            let key = key.trim();
+            if !is_valid_git_config_key(key) {
+                return None;
+            }
+            let ver = parse_simple_config_value(val)?;
+            if key.eq_ignore_ascii_case("repositoryformatversion") && ver != "0" {
+                return None;
+            }
+        } else {
+            // Valueless boolean key (e.g. `bare` or `bare # comment`).
+            let key = parse_simple_config_value(line)?;
+            if !is_valid_git_config_key(key)
+                || key.eq_ignore_ascii_case("repositoryformatversion")
+            {
+                return None;
+            }
+        }
+    }
+    Some(true)
+}
+
+/// Check whether `refs/heads/<branch>` could be shortened ambiguously by
+/// `git symbolic-ref --short HEAD` (e.g. when a matching `refs/tags/<branch>`,
+/// `refs/remotes/<branch>`, or per-worktree `git_dir/refs/<branch>` exists).
+fn branch_name_may_be_ambiguous(git_dir: &Path, common_dir: &Path, branch: &str) -> bool {
+    if !is_simple_valid_branch_name(branch) {
+        return true;
+    }
+    let refs_dir = common_dir.join("refs");
+    let mut candidates = vec![
+        git_dir.join(branch),
+        refs_dir.join(branch),
+        refs_dir.join("tags").join(branch),
+        refs_dir.join("remotes").join(branch),
+        refs_dir.join("remotes").join(branch).join("HEAD"),
+    ];
+    if git_dir != common_dir {
+        candidates.push(common_dir.join(branch));
+        candidates.push(git_dir.join("refs").join(branch));
+    }
+    for path in &candidates {
+        match probe_lstat(path) {
+            Probe::Missing => {}
+            Probe::Present(_) | Probe::Error => return true,
+        }
+    }
+    let packed = common_dir.join("packed-refs");
+    match probe_lstat(&packed) {
+        Probe::Missing => {}
+        Probe::Error => return true,
+        Probe::Present(meta) => {
+            const MAX_PACKED_REFS_BYTES: u64 = 256 * 1024;
+            if !meta.file_type().is_file() || meta.len() > MAX_PACKED_REFS_BYTES {
+                return true;
+            }
+            let Ok(content) = std::fs::read_to_string(&packed) else {
+                return true;
+            };
+            let ref_plain = format!("refs/{branch}");
+            let ref_tag = format!("refs/tags/{branch}");
+            let ref_remote = format!("refs/remotes/{branch}");
+            let ref_remote_head = format!("refs/remotes/{branch}/HEAD");
+            for line in content.lines() {
+                if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+                    continue;
+                }
+                if let Some((_, refname)) = line.split_once(' ') {
+                    if refname == branch
+                        || refname == ref_plain
+                        || refname == ref_tag
+                        || refname == ref_remote
+                        || refname == ref_remote_head
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Verify `<common_dir>` satisfies git's `is_git_directory()` check (`objects/` is
+/// a searchable directory, `refs/` is a directory, and not a reftable store).
+fn verify_files_git_directory(common_dir: &Path) -> bool {
+    let objects = common_dir.join("objects");
+    let Probe::Present(obj_meta) = probe_lstat(&objects) else {
+        return false;
+    };
+    if !obj_meta.file_type().is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(cstr) = std::ffi::CString::new(objects.as_os_str().as_bytes()) else {
+            return false;
+        };
+        if unsafe { libc::access(cstr.as_ptr(), libc::X_OK) } != 0 {
+            return false;
+        }
+    }
+    let Probe::Present(refs_meta) = probe_lstat(&common_dir.join("refs")) else {
+        return false;
+    };
+    if !refs_meta.file_type().is_dir() {
+        return false;
+    }
+    if !matches!(probe_lstat(&common_dir.join("reftable")), Probe::Missing) {
+        return false;
+    }
+    match probe_lstat(&common_dir.join("refs/heads")) {
+        Probe::Present(m) if m.file_type().is_file() => return false,
+        Probe::Error => return false,
+        _ => {}
+    }
+    true
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    mode: u32,
+    uid: u32,
+    size: i64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+}
+
+#[cfg(unix)]
+impl FileStamp {
+    fn from_cstr(path: &std::ffi::CStr) -> Option<Self> {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::lstat(path.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        Some(FileStamp {
+            dev: st.st_dev as u64,
+            ino: st.st_ino as u64,
+            mode: st.st_mode as u32,
+            uid: st.st_uid,
+            size: st.st_size as i64,
+            mtime_sec: st.st_mtime as i64,
+            mtime_nsec: st.st_mtime_nsec as i64,
+            ctime_sec: st.st_ctime as i64,
+            ctime_nsec: st.st_ctime_nsec as i64,
+        })
+    }
+
+    /// True only when both mtime and ctime are at least 2 full seconds in the
+    /// past, eliminating kernel coarse-tick (racy-git) same-jiffy false hits.
+    fn is_settled(&self, now_sec: i64) -> bool {
+        self.mtime_sec < now_sec - 1 && self.ctime_sec < now_sec - 1
+    }
+}
+
+#[cfg(unix)]
+struct CachedBranchEntry {
+    /// Index of `.git/HEAD` inside `checks` (always validated via `lstat`, even
+    /// when Linux `inotify` watches the surrounding directories, so ancestor
+    /// renames / `chmod 000` / `HEAD` replacements are always caught).
+    head_idx: usize,
+    /// Pre-encoded NUL-terminated paths + expected kernel stat stamps
+    /// (`cwd`, `.git`, `.git/HEAD`, `.git/config`, `.git/objects`, `.git/refs`,
+    /// `.git/refs/tags`, plus optional `packed-refs` and `refs/remotes`).
+    checks: Vec<(std::ffi::CString, FileStamp)>,
+    /// True only on Linux local kernel filesystems when all `checks` paths have
+    /// active `inotify` watches registered *before* a final `is_valid_full` check.
+    inotify_watched: bool,
+    #[cfg(target_os = "linux")]
+    wds: Vec<i32>,
+    branch: Option<String>,
+}
+
+#[cfg(unix)]
+impl CachedBranchEntry {
+    fn is_valid_head(&self, euid: u32) -> bool {
+        let (path, expected) = &self.checks[self.head_idx];
+        let Some(cur) = FileStamp::from_cstr(path) else {
+            return false;
+        };
+        cur == *expected && cur.uid == euid
+    }
+
+    fn is_valid_full(&self, euid: u32) -> bool {
+        for (path, expected) in &self.checks {
+            let Some(cur) = FileStamp::from_cstr(path) else {
+                return false;
+            };
+            if cur != *expected || cur.uid != euid {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn is_valid(&self, euid: u32) -> bool {
+        if self.inotify_watched {
+            self.is_valid_head(euid)
+        } else {
+            self.is_valid_full(euid)
+        }
+    }
+}
+
+#[cfg(unix)]
+struct BranchCacheInner {
+    entries: std::collections::HashMap<String, std::sync::Arc<CachedBranchEntry>>,
+    #[cfg(target_os = "linux")]
+    wd_to_cwd: std::collections::HashMap<i32, String>,
+}
+
+#[cfg(unix)]
+struct BranchCache {
+    #[cfg(target_os = "linux")]
+    inotify_fd: i32,
+    /// Serializes `read(inotify_fd)` + eviction so a concurrent reader can
+    /// never observe `EAGAIN` while another thread still holds drained events
+    /// that have not yet evicted `inner.entries`. Lock order: `drain_lock` -> `inner`.
+    #[cfg(target_os = "linux")]
+    drain_lock: std::sync::Mutex<()>,
+    inner: std::sync::RwLock<BranchCacheInner>,
+}
+
+#[cfg(target_os = "linux")]
+const BRANCH_INOTIFY_MASK: u32 = libc::IN_MODIFY
+    | libc::IN_ATTRIB
+    | libc::IN_MOVED_FROM
+    | libc::IN_MOVED_TO
+    | libc::IN_CREATE
+    | libc::IN_DELETE
+    | libc::IN_DELETE_SELF
+    | libc::IN_MOVE_SELF;
+
+#[cfg(target_os = "linux")]
+fn is_local_inotify_fs(path: &std::ffi::CStr) -> bool {
+    let mut sfs: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut sfs) } != 0 {
+        return false;
+    }
+    // Exclude overlayfs (lower-layer copy-up can miss inotify watches), NFS,
+    // CIFS, and FUSE so they always use full multi-lstat validation.
+    matches!(
+        sfs.f_type as u64,
+        0xEF53       // EXT4 / EXT2 / EXT3
+        | 0x01021994 // TMPFS
+        | 0x58465342 // XFS
+        | 0x9123683E // BTRFS
+    )
+}
+
+#[cfg(unix)]
+impl BranchCache {
+    fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        let inotify_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        BranchCache {
+            #[cfg(target_os = "linux")]
+            inotify_fd,
+            #[cfg(target_os = "linux")]
+            drain_lock: std::sync::Mutex::new(()),
+            inner: std::sync::RwLock::new(BranchCacheInner {
+                entries: std::collections::HashMap::new(),
+                #[cfg(target_os = "linux")]
+                wd_to_cwd: std::collections::HashMap::new(),
+            }),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remove_wds(&self, inner: &mut BranchCacheInner, wds: &[i32]) {
+        if self.inotify_fd < 0 {
+            return;
+        }
+        for &wd in wds {
+            inner.wd_to_cwd.remove(&wd);
+            unsafe {
+                libc::inotify_rm_watch(self.inotify_fd, wd);
+            }
+        }
+    }
+
+    /// Non-blocking serialized drain of the single Linux `inotify` fd (no-op
+    /// `EAGAIN` in ~0.3 us when nothing changed; evicts affected entries before
+    /// releasing `drain_lock` so no concurrent caller can serve stale state).
+    fn drain_watches(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            if self.inotify_fd < 0 {
+                return;
+            }
+            let _drain_guard = self
+                .drain_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut buf = [0u8; 4096];
+            let mut overflow = false;
+            let mut dirty_wds: Vec<i32> = Vec::new();
+            loop {
+                let n = unsafe {
+                    libc::read(
+                        self.inotify_fd,
+                        buf.as_mut_ptr() as *mut libc::c_void,
+                        buf.len(),
+                    )
+                };
+                if n < 0 {
+                    let err = std::io::Error::last_os_error();
+                    match err.kind() {
+                        std::io::ErrorKind::Interrupted => continue,
+                        std::io::ErrorKind::WouldBlock => break,
+                        _ => {
+                            // Fail closed on unexpected read errors.
+                            overflow = true;
+                            break;
+                        }
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+                let n = n as usize;
+                let mut offset = 0usize;
+                let hdr_size = std::mem::size_of::<libc::inotify_event>();
+                while offset + hdr_size <= n {
+                    let ev = unsafe {
+                        std::ptr::read_unaligned(
+                            buf.as_ptr().add(offset) as *const libc::inotify_event
+                        )
+                    };
+                    if (ev.mask & libc::IN_Q_OVERFLOW) != 0 {
+                        overflow = true;
+                    } else if ev.wd >= 0 {
+                        // Including `IN_IGNORED`: `remove_wds` already removed `wd`
+                        // from `wd_to_cwd`, so an `IN_IGNORED` for a tracked `wd`
+                        // means the kernel dropped the watch and we must evict.
+                        dirty_wds.push(ev.wd);
+                    }
+                    let step = hdr_size.saturating_add(ev.len as usize);
+                    if step == 0 {
+                        break;
+                    }
+                    offset = offset.saturating_add(step);
+                }
+            }
+            if !overflow && dirty_wds.is_empty() {
+                return;
+            }
+            if let Ok(mut inner) = self.inner.write() {
+                if overflow {
+                    let all_wds: Vec<i32> = inner.wd_to_cwd.keys().copied().collect();
+                    self.remove_wds(&mut inner, &all_wds);
+                    inner.entries.clear();
+                } else {
+                    for wd in dirty_wds {
+                        if let Some(cwd) = inner.wd_to_cwd.get(&wd).cloned() {
+                            if let Some(removed) = inner.entries.remove(&cwd) {
+                                self.remove_wds(&mut inner, &removed.wds);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Look up `cwd` and validate outside the `RwLock` (never holding the global
+    /// cache lock across filesystem syscalls). Evicts stale entries if invalid.
+    fn get_validated(&self, cwd: &str, euid: u32) -> Option<Option<String>> {
+        let entry = {
+            let inner = self.inner.read().ok()?;
+            inner.entries.get(cwd).cloned()?
+        };
+        if entry.is_valid(euid) {
+            return Some(entry.branch.clone());
+        }
+        self.evict_if_same(cwd, &entry);
+        None
+    }
+
+    /// Snapshot `Arc<CachedBranchEntry>` handles for a batch of paths under one
+    /// short `RwLock::read` so callers validate outside the lock with a single
+    /// lock acquisition.
+    fn snapshot_entries(&self, paths: &[&str]) -> Vec<Option<std::sync::Arc<CachedBranchEntry>>> {
+        let Ok(inner) = self.inner.read() else {
+            return vec![None; paths.len()];
+        };
+        paths
+            .iter()
+            .map(|cwd| inner.entries.get(*cwd).cloned())
+            .collect()
+    }
+
+    /// Evict `cwd` only if it is still the exact `Arc` that failed validation.
+    fn evict_if_same(&self, cwd: &str, entry: &std::sync::Arc<CachedBranchEntry>) {
+        if let Ok(mut inner) = self.inner.write() {
+            if inner
+                .entries
+                .get(cwd)
+                .is_some_and(|cur| std::sync::Arc::ptr_eq(cur, entry))
+            {
+                if let Some(removed) = inner.entries.remove(cwd) {
+                    #[cfg(target_os = "linux")]
+                    self.remove_wds(&mut inner, &removed.wds);
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = removed;
+                }
+            }
+        }
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut, unused_variables))]
+    fn insert(&self, cwd: String, mut entry: CachedBranchEntry, euid: u32) {
+        const MAX_BRANCH_CACHE_ENTRIES: usize = 256;
+        let Ok(mut inner) = self.inner.write() else {
+            return;
+        };
+        if let Some(old) = inner.entries.remove(&cwd) {
+            #[cfg(target_os = "linux")]
+            self.remove_wds(&mut inner, &old.wds);
+            #[cfg(not(target_os = "linux"))]
+            let _ = old;
+        }
+        if inner.entries.len() >= MAX_BRANCH_CACHE_ENTRIES {
+            #[cfg(target_os = "linux")]
+            {
+                let all_wds: Vec<i32> = inner.wd_to_cwd.keys().copied().collect();
+                self.remove_wds(&mut inner, &all_wds);
+            }
+            inner.entries.clear();
+        }
+        #[cfg(target_os = "linux")]
+        if self.inotify_fd >= 0
+            && entry
+                .checks
+                .iter()
+                .all(|(_, s)| s.dev == entry.checks[0].1.dev)
+            && is_local_inotify_fs(&entry.checks[0].0)
+        {
+            let mut added = Vec::with_capacity(entry.checks.len());
+            let mut ok = true;
+            for (cstr, _) in &entry.checks {
+                let wd = unsafe {
+                    libc::inotify_add_watch(self.inotify_fd, cstr.as_ptr(), BRANCH_INOTIFY_MASK)
+                };
+                // Reject watch errors and alias collisions (e.g. bind-mounted shared inodes).
+                if wd < 0 || inner.wd_to_cwd.contains_key(&wd) || added.contains(&wd) {
+                    ok = false;
+                    break;
+                }
+                added.push(wd);
+            }
+            if ok {
+                // Re-verify all stamps strictly AFTER watch registration to close TOCTOU.
+                // If anything changed in the window, drop the watches and do NOT insert stale data.
+                if entry.is_valid_full(euid) {
+                    for &wd in &added {
+                        inner.wd_to_cwd.insert(wd, cwd.clone());
+                    }
+                    entry.wds = added;
+                    entry.inotify_watched = true;
+                } else {
+                    for wd in added {
+                        unsafe {
+                            libc::inotify_rm_watch(self.inotify_fd, wd);
+                        }
+                    }
+                    return;
+                }
+            } else {
+                for wd in added {
+                    unsafe {
+                        libc::inotify_rm_watch(self.inotify_fd, wd);
+                    }
+                }
+            }
+        }
+        inner.entries.insert(cwd, std::sync::Arc::new(entry));
+    }
+}
+
+#[cfg(unix)]
+fn branch_cache() -> &'static BranchCache {
+    static CACHE: std::sync::OnceLock<BranchCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(BranchCache::new)
+}
+
+/// Drain any pending kernel `inotify` events on the branch cache once before a
+/// batch of [`probe_projects_fast_batch`] calls.
+pub(crate) fn drain_branch_cache_watches() {
+    #[cfg(unix)]
+    branch_cache().drain_watches();
+}
+
+#[cfg(unix)]
+fn build_cached_branch_entry(
+    cwd: &Path,
+    git_dir: &Path,
+    branch: Option<&str>,
+    has_config: bool,
+) -> Option<CachedBranchEntry> {
+    use std::os::unix::ffi::OsStrExt;
+    if !has_config {
+        return None;
+    }
+    let euid = unsafe { libc::geteuid() };
+    if euid == 0 && std::env::var_os("SUDO_UID").is_some() {
+        return None;
+    }
+    // For multi-component branch names (e.g. `feature/x`), only cache when the
+    // first component does not already exist under `.git/`, `refs/`, `refs/tags/`,
+    // or `refs/remotes/`, so creating an ambiguous nested ref must modify one of
+    // those stamped directories directly.
+    if let Some(b) = branch {
+        if let Some((first, _)) = b.split_once('/') {
+            let refs = git_dir.join("refs");
+            if !matches!(probe_lstat(&git_dir.join(first)), Probe::Missing)
+                || !matches!(probe_lstat(&refs.join(first)), Probe::Missing)
+                || !matches!(probe_lstat(&refs.join("tags").join(first)), Probe::Missing)
+                || !matches!(probe_lstat(&refs.join("remotes").join(first)), Probe::Missing)
+            {
+                return None;
+            }
+        }
+    }
+    let now_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    let mut paths = vec![
+        cwd.to_path_buf(),
+        git_dir.to_path_buf(),
+        git_dir.join("HEAD"),
+        git_dir.join("config"),
+        git_dir.join("objects"),
+        git_dir.join("refs"),
+        git_dir.join("refs/tags"),
+    ];
+    let head_idx = 2;
+    let packed = git_dir.join("packed-refs");
+    if matches!(probe_lstat(&packed), Probe::Present(_)) {
+        paths.push(packed);
+    }
+    let remotes = git_dir.join("refs/remotes");
+    if matches!(probe_lstat(&remotes), Probe::Present(_)) {
+        paths.push(remotes);
+    }
+    let mut checks = Vec::with_capacity(paths.len());
+    for p in paths {
+        let cstr = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+        let stamp = FileStamp::from_cstr(&cstr)?;
+        // Never cache symlinks or recently modified inodes (racy-stat protection).
+        if (stamp.mode & libc::S_IFMT as u32) == libc::S_IFLNK as u32
+            || stamp.uid != euid
+            || !stamp.is_settled(now_sec)
+        {
+            return None;
+        }
+        checks.push((cstr, stamp));
+    }
+    Some(CachedBranchEntry {
+        head_idx,
+        checks,
+        inotify_watched: false,
+        #[cfg(target_os = "linux")]
+        wds: Vec::new(),
+        branch: branch.map(str::to_string),
+    })
+}
+
+/// Resolve the checked-out branch in `cwd` purely in-process by reading `.git/HEAD`
+/// (supporting normal repos, subdirectories, and worktree/submodule `.git` files),
+/// falling back to `git symbolic-ref` whenever anything is non-standard or ambiguous.
+pub(crate) fn branch_fast_sync(
+    cwd: &str,
+    configured_bin: Option<&str>,
+    git_available: bool,
+) -> FastBranch {
+    if !git_available {
+        return FastBranch::Resolved(None);
+    }
+    if configured_bin.is_some() || has_git_discovery_env_override() {
+        return FastBranch::Fallback;
+    }
+    drain_branch_cache_watches();
+    #[cfg(unix)]
+    {
+        let euid = unsafe { libc::geteuid() };
+        if !(euid == 0 && std::env::var_os("SUDO_UID").is_some()) {
+            if let Some(found) = branch_cache().get_validated(cwd, euid) {
+                return FastBranch::Resolved(found);
+            }
+        }
+    }
+    branch_fast_sync_no_env_uncached(cwd)
+}
+
+/// Uncached core of [`branch_fast_sync`] when the caller has already verified
+/// `git_available && configured_bin.is_none() && !has_git_discovery_env_override()`
+/// and checked `branch_cache()`.
+fn branch_fast_sync_no_env_uncached(cwd: &str) -> FastBranch {
+
+    let start = Path::new(cwd);
+    let start_meta = match std::fs::metadata(start) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return FastBranch::Resolved(None);
+        }
+        Err(_) => return FastBranch::Fallback,
+    };
+    if !start_meta.is_dir() {
+        return FastBranch::Resolved(None);
+    }
+    // Inside a `.git` directory or bare repo: let git decide.
+    if start
+        .components()
+        .any(|c| is_dot_git_component(c.as_os_str()))
+        || !matches!(probe_lstat(&start.join("HEAD")), Probe::Missing)
+    {
+        return FastBranch::Fallback;
+    }
+
+    // Fast probe at `cwd/.git` first (the 99.9% case: project root is repo root).
+    // Only canonicalize and walk physical ancestors when `cwd/.git` is absent so
+    // symlinks in intermediate directories match `getcwd()` inside a child `git`.
+    let mut is_direct_root = false;
+    let (worktree_top, dot_git, top_meta, dot_meta) = match probe_lstat(&start.join(".git")) {
+        Probe::Present(dot_meta) => {
+            is_direct_root = true;
+            (start.to_path_buf(), start.join(".git"), start_meta, dot_meta)
+        }
+        Probe::Error => return FastBranch::Fallback,
+        Probe::Missing => {
+            let Ok(canon) = std::fs::canonicalize(start) else {
+                return FastBranch::Fallback;
+            };
+            if canon
+                .components()
+                .any(|c| is_dot_git_component(c.as_os_str()))
+            {
+                return FastBranch::Fallback;
+            }
+            #[cfg(unix)]
+            let start_dev = {
+                use std::os::unix::fs::MetadataExt;
+                let Ok(meta) = std::fs::metadata(&canon) else {
+                    return FastBranch::Fallback;
+                };
+                meta.dev()
+            };
+            let mut found = None;
+            let mut cur = canon.as_path();
+            loop {
+                let Ok(cur_meta) = std::fs::metadata(cur) else {
+                    return FastBranch::Fallback;
+                };
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if cur_meta.dev() != start_dev {
+                        break;
+                    }
+                }
+                // Bare repo ancestor (e.g. `repo.git/hooks`) has `HEAD` directly.
+                if !matches!(probe_lstat(&cur.join("HEAD")), Probe::Missing) {
+                    return FastBranch::Fallback;
+                }
+                let dot_git = cur.join(".git");
+                match probe_lstat(&dot_git) {
+                    Probe::Present(dot_meta) => {
+                        found = Some((cur.to_path_buf(), dot_git, cur_meta, dot_meta));
+                        break;
+                    }
+                    Probe::Error => return FastBranch::Fallback,
+                    Probe::Missing => {}
+                }
+                let Some(parent) = cur.parent() else {
+                    break;
+                };
+                if parent == cur {
+                    break;
+                }
+                cur = parent;
+            }
+            match found {
+                Some(hit) => hit,
+                None => return FastBranch::Resolved(None),
+            }
+        }
+    };
+
+    // Match git's `safe.directory` ownership check.
+    if !owned_by_current_euid(&top_meta) || !owned_by_current_euid(&dot_meta) {
+        return FastBranch::Fallback;
+    }
+
+    let is_dir_dot_git = dot_meta.file_type().is_dir();
+    let git_dir = if is_dir_dot_git {
+        dot_git
+    } else if dot_meta.file_type().is_file() {
+        let Some(content) = read_small_regular_file(&dot_git, PROBE_CAP) else {
+            return FastBranch::Fallback;
+        };
+        // Git's `read_gitfile_gently` requires exact `"gitdir: "` (single space).
+        let Some(rest) = content.strip_prefix("gitdir: ") else {
+            return FastBranch::Fallback;
+        };
+        let raw_target = rest.trim_end_matches(['\r', '\n']);
+        if raw_target.is_empty() || raw_target.starts_with([' ', '\t']) {
+            return FastBranch::Fallback;
+        }
+        let target_path = Path::new(raw_target);
+        let git_dir = if target_path.is_absolute() {
+            target_path.to_path_buf()
+        } else {
+            worktree_top.join(target_path)
+        };
+        let Probe::Present(gd_meta) = probe_lstat(&git_dir) else {
+            return FastBranch::Fallback;
+        };
+        if !gd_meta.file_type().is_dir() || !owned_by_current_euid(&gd_meta) {
+            return FastBranch::Fallback;
+        }
+        git_dir
+    } else {
+        return FastBranch::Fallback;
+    };
+
+    // Resolve `<git_dir>/commondir` unconditionally (applies to both `.git` files and dirs).
+    let commondir_file = git_dir.join("commondir");
+    let has_commondir;
+    let common_dir = match probe_lstat(&commondir_file) {
+        Probe::Missing => {
+            has_commondir = false;
+            git_dir.clone()
+        }
+        Probe::Error => return FastBranch::Fallback,
+        Probe::Present(_) => {
+            has_commondir = true;
+            let Some(rel) = read_small_regular_file(&commondir_file, PROBE_CAP) else {
+                return FastBranch::Fallback;
+            };
+            let rel = rel.trim_end_matches(['\r', '\n']);
+            if rel.is_empty() {
+                return FastBranch::Fallback;
+            }
+            let rel_path = Path::new(rel);
+            let cd = if rel_path.is_absolute() {
+                rel_path.to_path_buf()
+            } else {
+                git_dir.join(rel_path)
+            };
+            let Probe::Present(cd_meta) = probe_lstat(&cd) else {
+                return FastBranch::Fallback;
+            };
+            if !cd_meta.file_type().is_dir() || !owned_by_current_euid(&cd_meta) {
+                return FastBranch::Fallback;
+            }
+            cd
+        }
+    };
+
+    if !verify_files_git_directory(&common_dir) {
+        return FastBranch::Fallback;
+    }
+    let Some(has_config) = config_allows_fast_path(&common_dir) else {
+        return FastBranch::Fallback;
+    };
+
+    let Some(head_raw) = read_small_regular_file(&git_dir.join("HEAD"), PROBE_CAP) else {
+        return FastBranch::Fallback;
+    };
+    let head = head_raw.trim_end_matches(['\r', '\n']);
+    let resolved = if let Some(rest) = head.strip_prefix("ref:") {
+        let target = rest.trim_start_matches([' ', '\t']);
+        let Some(branch) = target.strip_prefix("refs/heads/") else {
+            return FastBranch::Fallback;
+        };
+        if branch_name_may_be_ambiguous(&git_dir, &common_dir, branch) {
+            return FastBranch::Fallback;
+        }
+        Some(branch.to_string())
+    } else if (head.len() == 40 || head.len() == 64)
+        && head.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        // Detached HEAD: 40-char SHA-1 or 64-char SHA-256 hex OID.
+        None
+    } else {
+        return FastBranch::Fallback;
+    };
+
+    // Populate zero-staleness cache for settled normal directory repo roots.
+    #[cfg(unix)]
+    if is_direct_root && is_dir_dot_git && !has_commondir {
+        if let Some(entry) =
+            build_cached_branch_entry(start, &git_dir, resolved.as_deref(), has_config)
+        {
+            let euid = unsafe { libc::geteuid() };
+            branch_cache().insert(cwd.to_string(), entry, euid);
+        }
+    }
+
+    FastBranch::Resolved(resolved)
+}
+
+/// Combined `exists` (`is_dir`) + in-process branch check for a batch of project
+/// rows, hoisting `geteuid()`, `SUDO_UID`, and a single short `BranchCache` read
+/// lock across the batch while still validating every entry outside the lock.
+/// Callers should call [`drain_branch_cache_watches`] once beforehand.
+pub(crate) fn probe_projects_fast_batch(
+    paths: &[&str],
+    configured_bin: Option<&str>,
+    git_available: bool,
+    env_override: bool,
+) -> Vec<(bool, FastBranch)> {
+    let can_fast = git_available && configured_bin.is_none() && !env_override;
+    #[cfg(unix)]
+    let (cache, euid, cached_entries) = if can_fast {
+        let euid = unsafe { libc::geteuid() };
+        if !(euid == 0 && std::env::var_os("SUDO_UID").is_some()) {
+            let cache = branch_cache();
+            let entries = cache.snapshot_entries(paths);
+            (Some(cache), euid, entries)
+        } else {
+            (None, euid, Vec::new())
+        }
+    } else {
+        (None, 0, Vec::new())
+    };
+
+    let mut out = Vec::with_capacity(paths.len());
+    for (idx, &cwd) in paths.iter().enumerate() {
+        #[cfg(not(unix))]
+        let _ = idx;
+        #[cfg(unix)]
+        if let Some(cache) = cache {
+            if let Some(entry) = cached_entries[idx].as_ref() {
+                if entry.is_valid(euid) {
+                    out.push((true, FastBranch::Resolved(entry.branch.clone())));
+                    continue;
+                }
+                cache.evict_if_same(cwd, entry);
+            }
+        }
+        if !Path::new(cwd).is_dir() {
+            out.push((false, FastBranch::Resolved(None)));
+            continue;
+        }
+        if !git_available {
+            out.push((true, FastBranch::Resolved(None)));
+            continue;
+        }
+        if !can_fast {
+            out.push((true, FastBranch::Fallback));
+            continue;
+        }
+        out.push((true, branch_fast_sync_no_env_uncached(cwd)));
+    }
+    out
+}
+
+/// Fallback `git symbolic-ref --quiet --short HEAD` subprocess call.
+pub(crate) async fn branch_via_git(
+    cwd: &str,
+    configured_bin: Option<&str>,
+    timeout: Duration,
+) -> Option<String> {
     let git = git_bin(configured_bin)?;
     let out = run(
         &git,
@@ -114,6 +1214,23 @@ pub async fn branch(cwd: &str, configured_bin: Option<&str>, timeout: Duration) 
     .ok()?;
     let name = out.stdout.trim();
     (out.ok && !name.is_empty()).then(|| name.to_string())
+}
+
+/// The branch checked out in `cwd`; `None` outside a repository, on a detached
+/// head, or when git cannot answer within `timeout`.
+pub async fn branch(cwd: &str, configured_bin: Option<&str>, timeout: Duration) -> Option<String> {
+    if configured_bin.is_none() {
+        let cwd_owned = cwd.to_string();
+        if let Ok(FastBranch::Resolved(found)) = tokio::task::spawn_blocking(move || {
+            let has_git = git_bin(None).is_some();
+            branch_fast_sync(&cwd_owned, None, has_git)
+        })
+        .await
+        {
+            return found;
+        }
+    }
+    branch_via_git(cwd, configured_bin, timeout).await
 }
 
 /// The top folder of the work tree `cwd` is in, as git names it; `None` outside a
@@ -5581,5 +6698,248 @@ lint-only-in-bashrc
         assert_eq!(remotes.head, "git@github.com:fork/repo.git");
         assert_eq!(remotes.target, "https://github.com/owner/repo.git");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn branch_fast_sync_matches_git_symbolic_ref_across_layouts() {
+        let base = std::env::temp_dir().join(format!(
+            "ccd-fast-branch-{}-{}",
+            std::process::id(),
+            protocol::time::now_unix_ms()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let timeout = Duration::from_secs(10);
+
+        // 1. Non-git directory.
+        let non_git = base.join("plain");
+        std::fs::create_dir_all(&non_git).unwrap();
+        assert_eq!(
+            branch_fast_sync(non_git.to_str().unwrap(), None, true),
+            FastBranch::Resolved(None)
+        );
+        assert_eq!(branch(non_git.to_str().unwrap(), None, timeout).await, None);
+
+        // 2. Unborn branch.
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_sync(&repo, &["init", "-q", "-b", "feature/unborn"]);
+        assert_eq!(
+            branch_fast_sync(repo.to_str().unwrap(), None, true),
+            FastBranch::Resolved(Some("feature/unborn".into()))
+        );
+        assert_eq!(
+            branch(repo.to_str().unwrap(), None, timeout).await,
+            branch_via_git(repo.to_str().unwrap(), None, timeout).await
+        );
+
+        // 3. Normal committed branch + nested subdirectory.
+        git_sync(&repo, &["config", "user.email", "test@example.com"]);
+        git_sync(&repo, &["config", "user.name", "Test"]);
+        let sub = repo.join("a/b");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("file.txt"), "hello\n").unwrap();
+        git_sync(&repo, &["add", "."]);
+        git_sync(&repo, &["commit", "-q", "-m", "init"]);
+        assert_eq!(
+            branch_fast_sync(sub.to_str().unwrap(), None, true),
+            FastBranch::Resolved(Some("feature/unborn".into()))
+        );
+        assert_eq!(
+            branch(sub.to_str().unwrap(), None, timeout).await,
+            Some("feature/unborn".into())
+        );
+
+        // 4. Linked worktree (`.git` file + `commondir`).
+        let wt = base.join("wt");
+        git_sync(&repo, &["worktree", "add", "-q", "-b", "wt/topic", wt.to_str().unwrap()]);
+        assert_eq!(
+            branch_fast_sync(wt.to_str().unwrap(), None, true),
+            FastBranch::Resolved(Some("wt/topic".into()))
+        );
+        assert_eq!(
+            branch(wt.to_str().unwrap(), None, timeout).await,
+            branch_via_git(wt.to_str().unwrap(), None, timeout).await
+        );
+
+        // 5. Detached HEAD in worktree.
+        git_sync(&wt, &["checkout", "-q", "--detach", "HEAD"]);
+        assert_eq!(
+            branch_fast_sync(wt.to_str().unwrap(), None, true),
+            FastBranch::Resolved(None)
+        );
+        assert_eq!(branch(wt.to_str().unwrap(), None, timeout).await, None);
+
+        // 6. Ambiguous branch + tag with the same name falls back to git (`heads/main`).
+        git_sync(&repo, &["checkout", "-q", "-b", "main"]);
+        git_sync(&repo, &["tag", "main"]);
+        assert_eq!(
+            branch_fast_sync(repo.to_str().unwrap(), None, true),
+            FastBranch::Fallback
+        );
+        assert_eq!(
+            branch(repo.to_str().unwrap(), None, timeout).await,
+            Some("heads/main".into())
+        );
+
+        // 7. Ambiguous tag packed into `packed-refs` also falls back cleanly.
+        git_sync(&repo, &["pack-refs", "--all"]);
+        assert_eq!(
+            branch_fast_sync(repo.to_str().unwrap(), None, true),
+            FastBranch::Fallback
+        );
+        assert_eq!(
+            branch(repo.to_str().unwrap(), None, timeout).await,
+            Some("heads/main".into())
+        );
+
+        // 8. Custom configured_bin forces fallback.
+        assert_eq!(
+            branch_fast_sync(repo.to_str().unwrap(), Some("/usr/bin/git"), true),
+            FastBranch::Fallback
+        );
+
+        // 9. No git installed resolves None.
+        assert_eq!(
+            branch_fast_sync(repo.to_str().unwrap(), None, false),
+            FastBranch::Resolved(None)
+        );
+
+        // 10. Subdirectory of a bare repo (e.g. `bare.git/hooks`) falls back and matches git.
+        let bare = base.join("bare.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        git_sync(&bare, &["init", "--bare", "-q", "-b", "bare-main"]);
+        let bare_hooks = bare.join("hooks");
+        std::fs::create_dir_all(&bare_hooks).unwrap();
+        assert_eq!(
+            branch_fast_sync(bare_hooks.to_str().unwrap(), None, true),
+            FastBranch::Fallback
+        );
+        assert_eq!(
+            branch(bare_hooks.to_str().unwrap(), None, timeout).await,
+            branch_via_git(bare_hooks.to_str().unwrap(), None, timeout).await
+        );
+
+        // 11. Incomplete/fake `.git` directory without `objects/` and `refs/` inside a real repo
+        // falls back so git walks up to the enclosing real repository.
+        let fake_sub = repo.join("fake-sub");
+        std::fs::create_dir_all(fake_sub.join(".git")).unwrap();
+        std::fs::write(fake_sub.join(".git/HEAD"), "ref: refs/heads/bogus\n").unwrap();
+        assert_eq!(
+            branch_fast_sync(fake_sub.to_str().unwrap(), None, true),
+            FastBranch::Fallback
+        );
+        assert_eq!(
+            branch(fake_sub.to_str().unwrap(), None, timeout).await,
+            branch_via_git(fake_sub.to_str().unwrap(), None, timeout).await
+        );
+
+        // 12. Strict `gitdir: ` whitespace check (no space or double space falls back).
+        for bad_gitfile in ["gitdir:/tmp/nope\n", "gitdir:  /tmp/nope\n"] {
+            let bad_dir = base.join("bad-gitfile");
+            let _ = std::fs::remove_dir_all(&bad_dir);
+            std::fs::create_dir_all(&bad_dir).unwrap();
+            std::fs::write(bad_dir.join(".git"), bad_gitfile).unwrap();
+            assert_eq!(
+                branch_fast_sync(bad_dir.to_str().unwrap(), None, true),
+                FastBranch::Fallback
+            );
+            assert_eq!(
+                branch(bad_dir.to_str().unwrap(), None, timeout).await,
+                branch_via_git(bad_dir.to_str().unwrap(), None, timeout).await
+            );
+        }
+
+        // 13. Per-worktree ref ambiguity in linked worktree (`git_dir/refs/bisect/bad`).
+        let wt2 = base.join("wt2");
+        git_sync(
+            &repo,
+            &["worktree", "add", "-q", "-b", "bisect/bad", wt2.to_str().unwrap()],
+        );
+        let wt2_gitfile = std::fs::read_to_string(wt2.join(".git")).unwrap();
+        let wt2_gitdir = PathBuf::from(wt2_gitfile.strip_prefix("gitdir: ").unwrap().trim());
+        std::fs::create_dir_all(wt2_gitdir.join("refs/bisect")).unwrap();
+        let head_out = std::process::Command::new(git_bin(None).unwrap())
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        let head_sha = String::from_utf8(head_out.stdout).unwrap();
+        std::fs::write(wt2_gitdir.join("refs/bisect/bad"), head_sha).unwrap();
+        assert_eq!(
+            branch_fast_sync(wt2.to_str().unwrap(), None, true),
+            FastBranch::Fallback
+        );
+        assert_eq!(
+            branch(wt2.to_str().unwrap(), None, timeout).await,
+            branch_via_git(wt2.to_str().unwrap(), None, timeout).await
+        );
+
+        // 14. Permission-denied subdirectory (`EACCES`) inside real repo falls back cleanly.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let no_exec = repo.join("no-exec-sub");
+            std::fs::create_dir_all(&no_exec).unwrap();
+            std::fs::set_permissions(&no_exec, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(
+                branch_fast_sync(no_exec.to_str().unwrap(), None, true),
+                FastBranch::Fallback
+            );
+            assert_eq!(
+                branch(no_exec.to_str().unwrap(), None, timeout).await,
+                branch_via_git(no_exec.to_str().unwrap(), None, timeout).await
+            );
+            std::fs::set_permissions(&no_exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        // 15. Illegal refname sequences rejected by `is_simple_valid_branch_name`.
+        for bad in [
+            "", "@", "a//b", "a..b", "a~1", "a^2", "a:b", "a?b", "a*b", "a[0]", "a@{0}",
+            ".hidden", "a/.hidden", "a.lock", "a/b.lock", "a.", "/a", "a/", "a b", "a\u{00A0}b",
+        ] {
+            assert!(!is_simple_valid_branch_name(bad), "should reject {bad:?}");
+        }
+        for ok in ["main", "feature/sub/dir", "release-1.2.3", "v2_rc+1"] {
+            assert!(is_simple_valid_branch_name(ok), "should accept {ok:?}");
+        }
+
+        // 16. Strict `.git/config` validation rejects includes, dot-extensions, valueless
+        // `repositoryformatversion`, pre-section lines, and unclosed quotes.
+        for bad_cfg in [
+            "[include]\n\tpath = /tmp/other\n",
+            "[includeIf \"gitdir:/tmp/\"]\n\tpath = /tmp/other\n",
+            "[extensions.foo]\n\tbar = 1\n",
+            "[core]\n\trepositoryformatversion\n",
+            "[core]\n\trepositoryformatversion = 1\n",
+            "orphan = 1\n[core]\n\trepositoryformatversion = 0\n",
+            "[core]\n\tname = \"unclosed\n",
+            "[core \"unclosed]\n\ta = 1\n",
+        ] {
+            let cfg_dir = base.join("bad-cfg");
+            let _ = std::fs::remove_dir_all(&cfg_dir);
+            std::fs::create_dir_all(&cfg_dir).unwrap();
+            std::fs::write(cfg_dir.join("config"), bad_cfg).unwrap();
+            assert_eq!(
+                config_allows_fast_path(&cfg_dir),
+                None,
+                "config should fall back to git:\n{bad_cfg}"
+            );
+        }
+
+        // 17. Branch starting with an existing `.git/<dir>` (`info/foo`) is NOT cached
+        // because creating `.git/info/foo` would not modify `.git` itself.
+        #[cfg(unix)]
+        {
+            let info_repo = base.join("info-repo");
+            std::fs::create_dir_all(&info_repo).unwrap();
+            git_sync(&info_repo, &["init", "-q", "-b", "info/foo"]);
+            assert!(
+                build_cached_branch_entry(&info_repo, &info_repo.join(".git"), Some("info/foo"), true)
+                    .is_none(),
+                "must not cache branch whose first component exists under .git/"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

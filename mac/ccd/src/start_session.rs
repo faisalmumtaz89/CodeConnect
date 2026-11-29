@@ -93,6 +93,7 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
                     // What the account said of itself was its old sign-in's: read again, with its sign-in.
                     ended.account_facts.forget(&signed);
                     ended.account_facts.forget_signed();
+                    ended.agents.invalidate_in_flight();
                     tokio::spawn(async move { refresh_facts(&ended).await });
                 },
                 &environment,
@@ -608,12 +609,60 @@ fn folder_trust_unavailable(what: &str, err: anyhow::Error) -> ServerMessage {
 /// from it rather than wait seconds on login shells. Empty until the first list
 /// after the daemon starts, which waits for the check. And what each agent last
 /// offered a start, kept by its version ([`offer`]).
-#[derive(Default)]
+struct ActiveCheck {
+    id: u64,
+    /// Queued next check for callers that arrived AFTER the currently running
+    /// probe started. When the current probe finishes, it hands this sender off
+    /// to one follow-up probe starting strictly AFTER all queued callers arrived.
+    next: Option<(
+        watch::Sender<Option<Vec<AgentAvailability>>>,
+        watch::Receiver<Option<Vec<AgentAvailability>>>,
+    )>,
+}
+
+enum CheckSlot {
+    Run {
+        id: u64,
+        generation: u64,
+    },
+    Wait {
+        rx: watch::Receiver<Option<Vec<AgentAvailability>>>,
+        gen_rx: watch::Receiver<u64>,
+        wait_gen: u64,
+    },
+}
+
 pub struct KnownAgents {
     /// The last check, with the accounts it was made on: a list answers from it only while those are still the ones
     /// each agent's starts use.
     last: Mutex<Option<(Selections, Vec<AgentAvailability>)>>,
     offers: Mutex<HashMap<String, (String, Offer)>>,
+    /// Monotonic invalidation epoch bumped *while holding `in_flight`* on
+    /// `forget` / `invalidate_in_flight` so `claim_or_queue` and `take_next_or_finish`
+    /// can never observe the new generation before `in_flight` is cleared.
+    generation: std::sync::atomic::AtomicU64,
+    /// Broadcasts generation bumps so waiters parked on a running probe wake
+    /// immediately on `forget()` instead of waiting up to `PROBE_TIMEOUT`.
+    generation_tx: watch::Sender<u64>,
+    /// Trailing-edge linearizable single-flight table keyed by active account
+    /// selections: at most one probe runs per `Selections` at a time, while every
+    /// caller receives a probe that started at or after its own arrival.
+    in_flight: Mutex<HashMap<Selections, ActiveCheck>>,
+    next_flight_id: std::sync::atomic::AtomicU64,
+}
+
+impl Default for KnownAgents {
+    fn default() -> Self {
+        let (generation_tx, _) = watch::channel(0u64);
+        KnownAgents {
+            last: Mutex::new(None),
+            offers: Mutex::new(HashMap::new()),
+            generation: std::sync::atomic::AtomicU64::new(0),
+            generation_tx,
+            in_flight: Mutex::new(HashMap::new()),
+            next_flight_id: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
 }
 
 /// Each agent's account a check was made on, in [`AGENTS`]' order; None is its Default.
@@ -627,8 +676,23 @@ impl KnownAgents {
             .map(|(_, agents)| agents.clone())
     }
 
+    #[cfg(test)]
     pub(crate) fn set(&self, selections: Selections, agents: Vec<AgentAvailability>) {
         *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some((selections, agents));
+    }
+
+    pub(crate) fn set_if_current(
+        &self,
+        expected_gen: u64,
+        selections: Selections,
+        agents: Vec<AgentAvailability>,
+    ) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        if self.generation.load(std::sync::atomic::Ordering::Acquire) != expected_gen {
+            return false;
+        }
+        *last = Some((selections, agents));
+        true
     }
 
     /// What `agent` offered on `account` at `version`, if that is the version it was asked at.
@@ -645,11 +709,84 @@ impl KnownAgents {
             .map(|(_, offer)| offer.clone())
     }
 
+    /// Detach any currently running or queued probes and bump the generation
+    /// *under `in_flight.lock()`* so no concurrent `claim_or_queue` or
+    /// `take_next_or_finish` can observe the new generation before `in_flight`
+    /// is cleared or before `generation_tx` advances monotonically.
+    pub(crate) fn invalidate_in_flight(&self) {
+        let mut flights = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+        let prev = self
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let next_gen = prev.wrapping_add(1);
+        flights.clear();
+        let _ = self.generation_tx.send_replace(next_gen);
+    }
+
     /// What `agent` offered on `account` (an account's id; `None`, its Default) is forgotten, so the next list asks it
     /// again: its sign-in has changed.
     pub(crate) fn forget(&self, agent: &AgentKind, account: Option<&str>) {
-        let mut offers = self.offers.lock().unwrap_or_else(|p| p.into_inner());
-        offers.remove(&account_key(agent, account));
+        {
+            let mut offers = self.offers.lock().unwrap_or_else(|p| p.into_inner());
+            offers.remove(&account_key(agent, account));
+        }
+        self.invalidate_in_flight();
+    }
+
+    /// Claim leadership to run a probe now, or queue on the trailing next probe
+    /// (which will start strictly after this call) if one is already running.
+    fn claim_or_queue(&self, selections: &Selections) -> CheckSlot {
+        let mut flights = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+        let generation = self.generation.load(std::sync::atomic::Ordering::Acquire);
+        if let Some(active) = flights.get_mut(selections) {
+            let rx = match active.next.as_ref() {
+                Some((_, rx)) => rx.clone(),
+                None => {
+                    let (tx, rx) = watch::channel(None);
+                    let waiter = rx.clone();
+                    active.next = Some((tx, rx));
+                    waiter
+                }
+            };
+            return CheckSlot::Wait {
+                rx,
+                gen_rx: self.generation_tx.subscribe(),
+                wait_gen: generation,
+            };
+        }
+        let id = self
+            .next_flight_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        flights.insert(selections.clone(), ActiveCheck { id, next: None });
+        CheckSlot::Run { id, generation }
+    }
+
+    /// Promote the queued `next` probe (if any) under the same runner `id`,
+    /// otherwise remove the slot. Returns `None` if this runner was superseded.
+    fn take_next_or_finish(
+        &self,
+        selections: &Selections,
+        id: u64,
+    ) -> Option<(watch::Sender<Option<Vec<AgentAvailability>>>, u64)> {
+        let mut flights = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+        let active = flights.get_mut(selections)?;
+        if active.id != id {
+            return None;
+        }
+        if let Some((tx, _rx)) = active.next.take() {
+            let generation = self.generation.load(std::sync::atomic::Ordering::Acquire);
+            Some((tx, generation))
+        } else {
+            flights.remove(selections);
+            None
+        }
+    }
+
+    fn abandon_check(&self, selections: &Selections, id: u64) {
+        let mut flights = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+        if flights.get(selections).is_some_and(|a| a.id == id) {
+            flights.remove(selections);
+        }
     }
 
     fn keep(
@@ -677,13 +814,22 @@ fn account_key(agent: &AgentKind, account: Option<&str>) -> String {
     }
 }
 
-/// Each agent's account its starts use now, read once: the accounts a check is made on.
-fn active_accounts(daemon: &Daemon) -> Vec<Option<crate::accounts::AccountEnv>> {
-    let root = protocol::root_dir();
+/// Convert active account query results for [`AGENTS`] into [`AccountEnv`] entries,
+/// falling back to `None` (Default) on any per-agent lookup error.
+fn account_envs_from_rows(
+    root: &Path,
+    rows: Vec<anyhow::Result<Option<crate::store::Account>>>,
+) -> Vec<Option<crate::accounts::AccountEnv>> {
     AGENTS
         .iter()
-        .map(
-            |agent| match crate::accounts::AccountEnv::active(&daemon.store, &root, agent) {
+        .zip(rows)
+        .map(|(agent, res)| {
+            let env = res.and_then(|opt| match opt {
+                Some(account) => crate::accounts::AccountEnv::for_account(root, &account)
+                    .map_err(anyhow::Error::from),
+                None => Ok(None),
+            });
+            match env {
                 Ok(account) => account,
                 Err(err) => {
                     crate::log_error!(
@@ -692,8 +838,8 @@ fn active_accounts(daemon: &Daemon) -> Vec<Option<crate::accounts::AccountEnv>> 
                     );
                     None
                 }
-            },
-        )
+            }
+        })
         .collect()
 }
 
@@ -704,22 +850,159 @@ fn selections(accounts: &[Option<crate::accounts::AccountEnv>]) -> Selections {
         .collect()
 }
 
+/// Cancellation guard that releases the runner slot (and wakes any queued waiters)
+/// if a runner task is dropped before completing.
+struct CheckFlightGuard {
+    daemon: Arc<Daemon>,
+    selections: Selections,
+    id: u64,
+    armed: bool,
+}
+
+impl CheckFlightGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CheckFlightGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.daemon.agents.abandon_check(&self.selections, self.id);
+        }
+    }
+}
+
+async fn run_trailing_checks(
+    daemon: Arc<Daemon>,
+    accounts: Vec<Option<crate::accounts::AccountEnv>>,
+    sels: Selections,
+    mut guard: CheckFlightGuard,
+    mut tx: watch::Sender<Option<Vec<AgentAvailability>>>,
+    mut gen_at_start: u64,
+) {
+    loop {
+        if daemon
+            .agents
+            .generation
+            .load(std::sync::atomic::Ordering::Acquire)
+            != gen_at_start
+        {
+            drop(tx);
+            guard.disarm();
+            return;
+        }
+        let checked = check_agents(
+            &daemon.agents,
+            &phone_environment(),
+            &accounts,
+            daemon.config.claude_bin.as_deref(),
+            daemon.config.codex_bin.as_deref(),
+            daemon.config.agy_bin.as_deref(),
+        )
+        .await;
+        let fresh = daemon
+            .agents
+            .set_if_current(gen_at_start, sels.clone(), checked.clone());
+        let next = daemon.agents.take_next_or_finish(&sels, guard.id);
+        if fresh {
+            let _ = tx.send_replace(Some(checked));
+        } else {
+            // Superseded by `forget` mid-probe: drop sender without sending `Some`
+            // so waiters wake on `Err` and start a fresh post-`forget` probe.
+            drop(tx);
+        }
+        match next {
+            Some((next_tx, next_gen)) => {
+                tx = next_tx;
+                gen_at_start = next_gen;
+            }
+            None => {
+                guard.disarm();
+                return;
+            }
+        }
+    }
+}
+
 /// The agents as a check finds them now, each on the account its starts use, kept for the next list.
+///
+/// Uses trailing-edge linearizable single-flight per `Selections`: at most one
+/// `check_agents` executes at a time, while every caller receives the result of
+/// a probe that began strictly at or after its own arrival.
 async fn check_and_keep(
     daemon: &Arc<Daemon>,
     accounts: &[Option<crate::accounts::AccountEnv>],
 ) -> Vec<AgentAvailability> {
-    let checked = check_agents(
-        &daemon.agents,
-        &phone_environment(),
-        accounts,
-        daemon.config.claude_bin.as_deref(),
-        daemon.config.codex_bin.as_deref(),
-        daemon.config.agy_bin.as_deref(),
-    )
-    .await;
-    daemon.agents.set(selections(accounts), checked.clone());
-    checked
+    let sels = selections(accounts);
+    loop {
+        match daemon.agents.claim_or_queue(&sels) {
+            CheckSlot::Run { id, generation } => {
+                let mut guard = CheckFlightGuard {
+                    daemon: Arc::clone(daemon),
+                    selections: sels.clone(),
+                    id,
+                    armed: true,
+                };
+                let checked = check_agents(
+                    &daemon.agents,
+                    &phone_environment(),
+                    accounts,
+                    daemon.config.claude_bin.as_deref(),
+                    daemon.config.codex_bin.as_deref(),
+                    daemon.config.agy_bin.as_deref(),
+                )
+                .await;
+                let _ = daemon
+                    .agents
+                    .set_if_current(generation, sels.clone(), checked.clone());
+                if let Some((next_tx, next_gen)) =
+                    daemon.agents.take_next_or_finish(&sels, guard.id)
+                {
+                    let trailing_daemon = Arc::clone(daemon);
+                    let trailing_accounts = accounts.to_vec();
+                    let trailing_sels = sels;
+                    // Hand ownership of `guard` to the trailing runner so this
+                    // caller returns its own result immediately while keeping
+                    // strict 1-at-a-time concurrency and cancellation safety.
+                    tokio::spawn(async move {
+                        run_trailing_checks(
+                            trailing_daemon,
+                            trailing_accounts,
+                            trailing_sels,
+                            guard,
+                            next_tx,
+                            next_gen,
+                        )
+                        .await;
+                    });
+                } else {
+                    guard.disarm();
+                }
+                return checked;
+            }
+            CheckSlot::Wait {
+                mut rx,
+                mut gen_rx,
+                wait_gen,
+            } => {
+                tokio::select! {
+                    res = rx.wait_for(Option::is_some) => {
+                        if let Ok(done) = res {
+                            if let Some(checked) = done.as_ref() {
+                                return checked.clone();
+                            }
+                        }
+                    }
+                    _ = gen_rx.wait_for(|&g| g != wait_gen) => {
+                        // `forget()` / `invalidate_in_flight()` fired mid-flight:
+                        // wake immediately instead of waiting for the stale probe.
+                    }
+                }
+                // Runner was cancelled or superseded by `forget()`; loop to claim or queue again.
+            }
+        }
+    }
 }
 
 async fn check_agents(
@@ -1523,12 +1806,74 @@ pub(crate) fn last_line(bytes: &[u8]) -> Option<String> {
 /// list, and when it finds the agents changed, the same folders go out again with
 /// them, so a sign-in, an install or an update shows without another list. Both
 /// are sent from here, so the second always follows the first.
+fn resolve_project_rows(
+    rows: Vec<crate::store::ProjectRow>,
+    configured_git_bin: Option<&str>,
+    git_available: bool,
+    env_override: bool,
+) -> (Vec<Project>, Vec<usize>) {
+    let paths: Vec<&str> = rows.iter().map(|row| row.path.as_str()).collect();
+    let probed = crate::git::probe_projects_fast_batch(
+        &paths,
+        configured_git_bin,
+        git_available,
+        env_override,
+    );
+    let mut projects = Vec::with_capacity(rows.len());
+    let mut fallback_indices = Vec::new();
+    for (i, (row, (exists, branch_res))) in rows.into_iter().zip(probed).enumerate() {
+        let git_branch = match branch_res {
+            crate::git::FastBranch::Resolved(branch) => branch,
+            crate::git::FastBranch::Fallback => {
+                fallback_indices.push(i);
+                None
+            }
+        };
+        projects.push(Project {
+            name: crate::project_label::project_label(&row.path),
+            path: row.path,
+            last_used: row.last_used,
+            last_agent: row.last_agent,
+            git_branch,
+            exists,
+        });
+    }
+    (projects, fallback_indices)
+}
+
 pub(crate) async fn list_projects(
     daemon: &Arc<Daemon>,
     replies: &tokio::sync::mpsc::UnboundedSender<ServerMessage>,
 ) {
-    let rows = match daemon.db.projects().await {
-        Ok(rows) => rows,
+    let store = Arc::clone(&daemon.store);
+    let configured_git_bin = daemon.config.git_bin.clone();
+    let root = protocol::root_dir();
+    let batch = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let agent_names: Vec<&str> = AGENTS.iter().map(AgentKind::as_str).collect();
+        let (rows, account_rows) = store.projects_and_active_accounts(&agent_names)?;
+        let accounts = account_envs_from_rows(&root, account_rows);
+        let git_bin_ref = configured_git_bin.as_deref();
+        let git_available = crate::git::git_bin(git_bin_ref).is_some();
+        let env_override = crate::git::has_git_discovery_env_override();
+        if git_available && git_bin_ref.is_none() && !env_override {
+            crate::git::drain_branch_cache_watches();
+        }
+        let (projects, fallback_indices) =
+            resolve_project_rows(rows, git_bin_ref, git_available, env_override);
+        Ok((projects, fallback_indices, accounts))
+    })
+    .await;
+
+    let (mut projects, fallback_indices, accounts) = match batch {
+        Ok(Ok(data)) => data,
+        Ok(Err(err)) => {
+            crate::log_error!("could not list projects: {err:#}");
+            let _ = replies.send(ServerMessage::Error {
+                code: "projects_unavailable".into(),
+                message: format!("could not read the project list: {err}"),
+            });
+            return;
+        }
         Err(err) => {
             crate::log_error!("could not list projects: {err:#}");
             let _ = replies.send(ServerMessage::Error {
@@ -1538,38 +1883,42 @@ pub(crate) async fn list_projects(
             return;
         }
     };
+
     let git_bin = daemon.config.git_bin.as_deref();
-    // A few at a time: every git child holds pipes, and two hundred at once
-    // would spend the daemon's descriptors.
-    let projects = futures_util::stream::iter(rows)
-        .map(|row| async move {
-            let exists = Path::new(&row.path).is_dir();
-            let git_branch = if exists {
-                crate::git::branch(&row.path, git_bin, BRANCH_TIMEOUT).await
-            } else {
-                None
-            };
-            Project {
-                name: crate::project_label::project_label(&row.path),
-                path: row.path,
-                last_used: row.last_used,
-                last_agent: row.last_agent,
-                git_branch,
-                exists,
-            }
-        })
-        .buffered(BRANCH_READS_AT_ONCE)
-        .collect::<Vec<_>>();
-    // Each agent's account, read once for this list: the last check answers only if it was made on these.
-    let accounts = active_accounts(daemon);
     let known = daemon.agents.get(&selections(&accounts));
-    let agents = async {
+
+    // Only rows whose `.git/HEAD` could not be resolved unambiguously in-process
+    // spawn `git symbolic-ref`, bounded to avoid spending file descriptors.
+    let fallbacks_fut = async {
+        if fallback_indices.is_empty() {
+            return Vec::new();
+        }
+        let paths: Vec<(usize, String)> = fallback_indices
+            .into_iter()
+            .map(|idx| (idx, projects[idx].path.clone()))
+            .collect();
+        futures_util::stream::iter(paths)
+            .map(|(idx, path)| async move {
+                (
+                    idx,
+                    crate::git::branch_via_git(&path, git_bin, BRANCH_TIMEOUT).await,
+                )
+            })
+            .buffered(BRANCH_READS_AT_ONCE)
+            .collect::<Vec<_>>()
+            .await
+    };
+    let agents_fut = async {
         match &known {
             Some(known) => known.clone(),
             None => check_and_keep(daemon, &accounts).await,
         }
     };
-    let (projects, agents) = tokio::join!(projects, agents);
+    let (resolved_fallbacks, agents) = tokio::join!(fallbacks_fut, agents_fut);
+    for (idx, branch) in resolved_fallbacks {
+        projects[idx].git_branch = branch;
+    }
+
     let _ = replies.send(ServerMessage::Projects {
         projects: projects.clone(),
         agents: agents.clone(),
@@ -1577,6 +1926,9 @@ pub(crate) async fn list_projects(
     if known.is_none() {
         return;
     }
+    // Yield so the WebSocket loop flushes the immediate `Projects` frame to TCP
+    // before `check_and_keep` runs synchronous `fork`/`exec` for login-shell probes.
+    tokio::task::yield_now().await;
     let checked = check_and_keep(daemon, &accounts).await;
     if checked != agents {
         let _ = replies.send(ServerMessage::Projects {
@@ -7400,5 +7752,93 @@ esac"#;
             probe_slowest < Duration::from_millis(400),
             "a probe took {probe_slowest:?}: held by a child started beside it"
         );
+    }
+
+    #[test]
+    fn known_agents_trailing_edge_and_generation_guard() {
+        let known = KnownAgents::default();
+        let sels: Selections = vec![None, None, None];
+        let mk = |signed: bool| {
+            vec![AgentAvailability {
+                agent: AgentKind::Claude,
+                available: true,
+                detail: None,
+                models: Vec::new(),
+                signed_in: Some(signed),
+            }]
+        };
+
+        // 1. Caller 1 claims leadership; Callers 2 & 3 queue on one shared trailing check.
+        let CheckSlot::Run {
+            id: id1,
+            generation: gen1,
+        } = known.claim_or_queue(&sels)
+        else {
+            panic!("first caller must claim Run");
+        };
+        let CheckSlot::Wait {
+            rx: rx2,
+            gen_rx: gen_rx2,
+            wait_gen: wait_gen2,
+        } = known.claim_or_queue(&sels)
+        else {
+            panic!("second caller must Wait on trailing next");
+        };
+        let CheckSlot::Wait {
+            rx: rx3,
+            gen_rx: gen_rx3,
+            wait_gen: wait_gen3,
+        } = known.claim_or_queue(&sels)
+        else {
+            panic!("third caller must share trailing next");
+        };
+        assert_eq!(wait_gen2, gen1);
+        assert_eq!(wait_gen3, gen1);
+
+        // 2. While caller 1 is running, `forget()` bumps generation and detaches `in_flight`.
+        known.forget(&AgentKind::Claude, None);
+        // Queued waiters' sender was dropped AND generation watch advanced immediately.
+        assert!(rx2.has_changed().is_err());
+        assert!(rx3.has_changed().is_err());
+        assert_ne!(*gen_rx2.borrow(), wait_gen2);
+        assert_ne!(*gen_rx3.borrow(), wait_gen3);
+        drop((rx2, gen_rx2, rx3, gen_rx3));
+
+        // 3. A post-forget caller claims leadership at the newer generation and writes fresh state.
+        let CheckSlot::Run {
+            id: id2,
+            generation: gen2,
+        } = known.claim_or_queue(&sels)
+        else {
+            panic!("post-forget caller must claim fresh Run");
+        };
+        assert_ne!(gen1, gen2);
+        assert!(known.set_if_current(gen2, sels.clone(), mk(true)));
+        assert!(known.take_next_or_finish(&sels, id2).is_none());
+
+        // 4. Slower pre-forget leader finishes last: MUST NOT overwrite `last` or disturb slots.
+        assert!(!known.set_if_current(gen1, sels.clone(), mk(false)));
+        assert!(known.take_next_or_finish(&sels, id1).is_none());
+        assert_eq!(known.get(&sels).unwrap()[0].signed_in, Some(true));
+
+        // 5. Trailing-edge handoff: caller 4 runs, caller 5 queues, caller 4 hands off `next`.
+        let CheckSlot::Run {
+            id: id4,
+            generation: gen4,
+        } = known.claim_or_queue(&sels)
+        else {
+            panic!("caller 4 must claim Run");
+        };
+        let CheckSlot::Wait { rx: rx5, .. } = known.claim_or_queue(&sels) else {
+            panic!("caller 5 must queue Wait");
+        };
+        assert!(known.set_if_current(gen4, sels.clone(), mk(false)));
+        let (tx_next, gen_next) = known
+            .take_next_or_finish(&sels, id4)
+            .expect("queued next must be promoted");
+        assert!(known.set_if_current(gen_next, sels.clone(), mk(true)));
+        let _ = tx_next.send_replace(Some(mk(true)));
+        assert_eq!(rx5.borrow().as_ref().unwrap()[0].signed_in, Some(true));
+        assert!(known.take_next_or_finish(&sels, id4).is_none());
     }
 }

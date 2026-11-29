@@ -2649,24 +2649,25 @@ impl Store {
 
     /// The folders sessions have started in, most recent first, at most
     /// [`MAX_PROJECTS`].
+    #[cfg(test)]
     pub fn projects(&self) -> Result<Vec<ProjectRow>> {
         let conn = self.read();
-        let mut stmt = conn.prepare(
-            "SELECT path, last_used, last_agent FROM projects
-              WHERE path != ''
-              ORDER BY last_used DESC, path
-              LIMIT ?1",
-        )?;
-        let rows = stmt
-            .query_map(params![MAX_PROJECTS], |row| {
-                Ok(ProjectRow {
-                    path: row.get(0)?,
-                    last_used: row.get(1)?,
-                    last_agent: AgentKind::from_str_lossy(&row.get::<_, String>(2)?),
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        projects_in(&conn)
+    }
+
+    /// Read the project list and each agent's active account in one SQLite read
+    /// lock so `list_projects` pays one reader acquisition and one blocking hop.
+    pub fn projects_and_active_accounts(
+        &self,
+        agents: &[&str],
+    ) -> Result<(Vec<ProjectRow>, Vec<Result<Option<Account>>>)> {
+        let conn = self.read();
+        let projects = projects_in(&conn)?;
+        let accounts = agents
+            .iter()
+            .map(|agent| active_account_in(&conn, agent))
+            .collect();
+        Ok((projects, accounts))
     }
 
     /// The run ccd started, for either agent, for the app's start request `request_id`,
@@ -4328,16 +4329,8 @@ impl Store {
 
     /// The account `agent`'s starts use now; `None` is its Default, the agent as it is on this computer.
     pub fn active_account(&self, agent: &str) -> Result<Option<Account>> {
-        Ok(self
-            .read()
-            .query_row(
-                "SELECT a.id, a.agent, a.label
-                   FROM account_selection AS s JOIN accounts AS a ON a.id = s.account_id
-                  WHERE s.agent = ?1 AND a.agent = ?1",
-                params![agent],
-                account_from,
-            )
-            .optional()?)
+        let conn = self.read();
+        active_account_in(&conn, agent)
     }
 
     /// Makes `id` the account `agent`'s starts use, or its Default for `None`, and marks `agent`'s live runs on another
@@ -7336,6 +7329,36 @@ fn test_second_daemon_drops_allow_ssh(conn: &Connection) {
     let second = Connection::open(&armed).unwrap();
     second.busy_timeout(std::time::Duration::ZERO).unwrap();
     let _ = second.execute_batch("ALTER TABLE pairing_codes DROP COLUMN allow_ssh;");
+}
+
+fn projects_in(conn: &Connection) -> Result<Vec<ProjectRow>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT path, last_used, last_agent FROM projects
+          WHERE path != ''
+          ORDER BY last_used DESC, path
+          LIMIT ?1",
+    )?;
+    let rows = stmt
+        .query_map(params![MAX_PROJECTS], |row| {
+            Ok(ProjectRow {
+                path: row.get(0)?,
+                last_used: row.get(1)?,
+                last_agent: AgentKind::from_str_lossy(&row.get::<_, String>(2)?),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn active_account_in(conn: &Connection, agent: &str) -> Result<Option<Account>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.id, a.agent, a.label
+           FROM account_selection AS s JOIN accounts AS a ON a.id = s.account_id
+          WHERE s.agent = ?1 AND a.agent = ?1",
+    )?;
+    Ok(stmt
+        .query_row(params![agent], account_from)
+        .optional()?)
 }
 
 fn check_device_active_in(conn: &Connection, device_id: &str) -> Result<bool> {
