@@ -299,9 +299,12 @@ public enum MessageWords {
     /// Why Allow is closed on a read card whose messages didn't come with it.
     public static let cantShowMessages = "The messages can’t be shown here"
     /// A sent message's row: the session it went to, or for one the app doesn't list, where it is.
+    /// What isn't known (a send refused before it had a recipient names no computer) is left out.
     public static func messageTo(_ title: String?, project: String?, computer: String) -> String {
         if let title { return "Message to “\(title)”" }
-        return project.map { "Message to a session in \($0) on \(computer)" } ?? "Message to a session on \(computer)"
+        return "Message to a session"
+            + (project.map { $0.isEmpty ? "" : " in \($0)" } ?? "")
+            + (computer.isEmpty ? "" : " on \(computer)")
     }
     /// Where a sent message stands, latest only; a message in its mailbox or read says when.
     public static func state(_ label: MailLabel, at: Date) -> String {

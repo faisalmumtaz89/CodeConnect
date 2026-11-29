@@ -48,6 +48,14 @@ final class RecordedMailTests: XCTestCase {
             ])
     }
 
+    /// A send refused before it had a recipient (no computer, no project) is still named in whole words.
+    func testASendWithNoRecipientIsNamedWithoutAComputer() throws {
+        let rows = try rows("main_session_log")
+        let refused = try XCTUnwrap(rows.first { $0.sentMail?.messageID == "01K1B3XQ8ZC0DE5FGH7JKMS005" })
+        XCTAssertEqual(refused.title, "Message to a session")
+        XCTAssertEqual(MessageWords.messageTo(nil, project: "router", computer: ""), "Message to a session in router")
+    }
+
     func testTheOtherSessionsLogDrawsEachMessageOnce() throws {
         let rows = try rows("other_session_log")
         XCTAssertEqual(rows.compactMap { $0.receivedMail?.messageID }, ["01K1B3XQ8ZC0DE5FGH7JKMS003"])
