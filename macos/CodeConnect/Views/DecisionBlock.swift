@@ -54,8 +54,12 @@ struct DecisionBlock: View {
     /// Why no answer can go now, in Kit's order: refusals stop here.
     private var refusalBlocked: String? { model.answerBlockedReason(for: approval, inFlight: inFlight) }
     /// …and an answer that says yes also waits for the command to have been on screen. A message card's Allow works
-    /// at once, as the conversation's own answers do: the card shows the whole message.
-    private var assentBlocked: String? { refusalBlocked ?? (step == nil ? gate.blockedReason : nil) }
+    /// at once, as the conversation's own answers do: the card shows the whole message. A read card whose messages
+    /// can't be shown can only be denied or stopped.
+    private var assentBlocked: String? {
+        refusalBlocked ?? DecisionCard.assentBlocked(card: approval.card, agent: summary?.agent)
+            ?? (step == nil ? gate.blockedReason : nil)
+    }
     /// The message step a card is, if it is one: a session sending or reading a message.
     private var step: MessageCard.Step? { MessageCard.step(card: approval.card, agent: summary?.agent) }
 
