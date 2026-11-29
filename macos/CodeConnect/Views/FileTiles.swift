@@ -268,7 +268,7 @@ private struct DropPlate: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.window.opacity(0.86), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.palette.dropDashBorder, style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("session.drop.plate")
     }
@@ -296,7 +296,7 @@ struct FileTypeMark: View {
                         .fixedSize()
                         .padding(.horizontal, 2)
                         .background(Theme.raised, in: RoundedRectangle(cornerRadius: 2))
-                        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+                        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Theme.palette.badgeBorder, lineWidth: 0.5))
                         .padding(.bottom, height / 8)
                 }
             }
@@ -418,7 +418,7 @@ private struct FileTile: View {
                         Image(systemName: "arrow.clockwise").font(.system(size: 7.5, weight: .bold)).foregroundStyle(Theme.text)
                             .frame(width: 14, height: 14)
                             .background(Theme.sheet, in: Circle())
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.18)))
+                            .overlay(Circle().strokeBorder(Theme.palette.badgeBorder))
                             .contentShape(Circle().inset(by: -4))
                     }
                     .buttonStyle(.hover(radius: 7, over: true, id: "session.composer.file.\(file.id).retry"))
@@ -471,7 +471,7 @@ private struct Progress: View {
     var body: some View {
         GeometryReader { space in
             ZStack(alignment: .leading) {
-                Rectangle().fill(Color.white.opacity(0.08))
+                Rectangle().fill(Theme.palette.usageTrack)
                 Rectangle().fill(Theme.text).frame(width: space.size.width * min(1, max(0, fraction)))
             }
         }
@@ -504,7 +504,7 @@ private struct CornerButton: View {
             Image(systemName: symbol).font(.system(size: 7.5, weight: .bold)).foregroundStyle(Theme.text)
                 .frame(width: 16, height: 16)
                 .background(Theme.sheet, in: Circle())
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.12)))
+                .overlay(Circle().strokeBorder(Theme.menuBorder))
                 .contentShape(Circle())
         }
         .buttonStyle(.hover(radius: 8, over: true, id: id))

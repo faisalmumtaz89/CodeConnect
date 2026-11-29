@@ -191,6 +191,7 @@ struct BranchNaming: View {
 }
 
 /// One fact about the new worktree, on one line: its label whole, then its value, cut in the middle where too long.
+@MainActor
 private func fact(_ label: String, @ViewBuilder value: () -> some View) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 5) {
         Text(label).foregroundStyle(Theme.text3).fixedSize()

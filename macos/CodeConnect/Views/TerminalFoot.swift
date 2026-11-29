@@ -24,7 +24,12 @@ struct TerminalFoot: View {
                     if offline {
                         Offline(computer: computer) { model.connection.retryNow() }
                     } else {
-                        ShellHost(session: row.summary.sessionUID, terminal: model.terminal)
+                        ShellHost(
+                            session: row.summary.sessionUID,
+                            terminal: model.terminal,
+                            palette: Theme.palette,
+                            font: Theme.terminalNSFont()
+                        )
                     }
                 }
             }
@@ -170,10 +175,19 @@ final class Shells {
     }
 }
 
-/// The shell's screen: SwiftTerm's Mac terminal in the app's terminal colours and Menlo, read out as a text area.
+/// The shell's screen: SwiftTerm's Mac terminal in the app's terminal colours and active code font, read out as a text area.
 final class ShellView: TerminalView {
     /// Nothing has been fed to this screen yet.
     var isNew = true
+    private var appliedPaletteKey: TerminalPaletteKey?
+    private var appliedFont: NSFont?
+
+    private struct TerminalPaletteKey: Equatable {
+        let isDark: Bool
+        let bg: UInt32
+        let fg: UInt32
+        let ansi: [UInt32]
+    }
 
     // A stopped screen (its shell exited, or another device took it) is kept for reading and selecting until the
     // person types: what the terminal reports for the program on it (mouse, focus, answers to its queries) goes
@@ -201,14 +215,49 @@ final class ShellView: TerminalView {
     }
 
     override init(frame: CGRect) {
-        super.init(frame: frame, font: NSFont(name: Theme.codeFace, size: 11.5))
+        let initialFont = Theme.terminalNSFont()
+        super.init(frame: frame, font: initialFont)
+        self.appliedFont = initialFont
         getTerminal().options.ansi256PaletteStrategy = .xterm
         getTerminal().changeScrollback(10_000)
-        nativeBackgroundColor = NSColor(Theme.terminal)
-        nativeForegroundColor = NSColor(Theme.terminalText)
-        caretColor = NSColor(Theme.terminalText)
         optionAsMetaKey = false
         setAccessibilityIdentifier("terminal.view")
+        applyAppearance(palette: Theme.palette, font: initialFont)
+    }
+
+    /// Updates terminal colors, 16-color ANSI palette, layer background, and font cleanly.
+    /// Strictly guards `font` assignment because SwiftTerm's `font` setter runs `resetFont()`
+    /// and `selectNone()`, which would trigger a PTY resize and clear selection on color-only switches.
+    func applyAppearance(palette: ResolvedPalette, font nextFont: NSFont) {
+        let key = TerminalPaletteKey(
+            isDark: palette.isDark,
+            bg: palette.terminalColor.hex,
+            fg: palette.terminalTextColor.hex,
+            ansi: palette.ansi16.map(\.hex)
+        )
+        if appliedPaletteKey != key {
+            appliedPaletteKey = key
+            let bg = Theme.nsColor(palette.terminalColor)
+            let fg = Theme.nsColor(palette.terminalTextColor)
+            appearance = NSAppearance(named: Theme.appearanceName(isDark: palette.isDark, increasedContrast: palette.increasedContrast))
+            nativeBackgroundColor = bg
+            nativeForegroundColor = fg
+            caretColor = fg
+            layer?.backgroundColor = bg.cgColor
+            // SwiftTerm 16-color ANSI channels are 16-bit UInt16 (0...65535 = 8-bit * 257).
+            let ansiColors = palette.ansi16.map { c in
+                SwiftTerm.Color(
+                    red: UInt16(c.red8) * 257,
+                    green: UInt16(c.green8) * 257,
+                    blue: UInt16(c.blue8) * 257
+                )
+            }
+            installColors(ansiColors)
+        }
+        if appliedFont != nextFont {
+            appliedFont = nextFont
+            self.font = nextFont
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("not from a nib") }
@@ -276,17 +325,26 @@ private final class ShellContainer: NSView {
 private struct ShellHost: NSViewRepresentable {
     let session: String
     let terminal: RunTerminal
+    let palette: ResolvedPalette
+    let font: NSFont
+    @Environment(\.agentsShown) private var agentsShown
 
     func makeNSView(context: Context) -> NSView {
         let container = ShellContainer()
         container.wantsLayer = true
-        container.layer?.backgroundColor = NSColor(Theme.terminal).cgColor
+        container.layer?.backgroundColor = Theme.nsColor(palette.terminalColor).cgColor
         mount(in: container, context: context)
         return container
     }
 
     func updateNSView(_ container: NSView, context: Context) {
-        if context.coordinator.session != session { mount(in: container, context: context) }
+        if context.coordinator.session != session {
+            container.layer?.backgroundColor = Theme.nsColor(palette.terminalColor).cgColor
+            mount(in: container, context: context)
+        } else if agentsShown, let view = container.subviews.first as? ShellView {
+            container.layer?.backgroundColor = Theme.nsColor(palette.terminalColor).cgColor
+            view.applyAppearance(palette: palette, font: font)
+        }
     }
 
     static func dismantleNSView(_ container: NSView, coordinator: Coordinator) {
@@ -299,6 +357,7 @@ private struct ShellHost: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.leave()
         let view = Shells.shared.view(for: session)
+        view.applyAppearance(palette: palette, font: font)
         view.removeFromSuperview()
         // Pinned, not framed: the container is mounted before it has a size, and a frame inset from an empty one is
         // null, which grows with the container from an origin at infinity.
