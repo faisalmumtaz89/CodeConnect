@@ -3,6 +3,41 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.36
+
+- On the Mac, a Claude Code or Codex session can ask to start sessions for parts of its work. The ask is read whole
+  in the conversation, in place of the call that made it, and Start works at once. You approve each ask: its sessions
+  start together, each with its title, model, mode and brief shown as they will be sent, and any of them
+  can be changed first, the model and mode from the same menus as a new session's. Keep in This Session declines;
+  words typed in the ask go to the session with Send Instead, and nothing starts.
+- Start first commits any uncommitted changes in the session, with its Changes panel's own Commit, then starts each
+  session in a worktree of its own on the same computer, branched from the session's work, on a branch named from
+  its title (the session's branch, then the title in lowercase letters, digits, underscores and dashes). Files git
+  ignores that the project's .worktreeinclude names are copied into each one, as Claude Code does for its worktrees.
+- A started session reports to the session that started it: its last message, how the turn ended, and its commits.
+  It reports each turn until one finishes, and after that each turn that read a message from that session, whose
+  answer is the report. When it ends, it reports only a last message the session that started it doesn't have yet.
+  A busy session gets the report when its own turn ends. In its conversation the report is one row, "From “…” ·
+  finished · 4:31 PM" and its words, in place of the rows of the session reading its messages.
+- In the list, started sessions sit under the session that started them, and the session's conversation shows them
+  working. Both keep up as each one works and ends.
+- Every session's header names its project as the list does, then its branch and computer. A started session's
+  header also says which session started it, and a click there opens that session. Its conversation
+  opens with who started it and when, and its first message, the brief, is marked as from that session.
+- A started session's Changes panel compares its work with the branch of the session that started it. In place of
+  Create PR it says that session merges the branch, and it never mentions pushing. Once that session has merged the
+  branch, Archive Session is offered.
+- Ending a started session says the session that started it gets a report only when there is one to send.
+  Ending or archiving a session ends or archives the sessions it started with it. Archive takes only those whose
+  work is already merged, and the card names the rest.
+- A failed check has Send to ‹agent›, and a conflicting file has Ask ‹agent› to Resolve. Each sends the agent the
+  failure, or both sides of the conflict, as a message of its own; for a file changed on one side and deleted on the
+  other, the message names the file.
+- Fixed: ⌘↩ and ⌘D answered a waiting card even while a confirmation such as End Session's was open over the
+  window, an Allow card's included. They now wait until the confirmation is answered.
+- Fixed: the line after a commit names the commit's message as well as its files and short id; the iPhone's next
+  build follows.
+
 ## CodeConnect 0.19.35
 
 - On the Mac, sessions are grouped by project, a project being its repository. Each project sits under a header that
