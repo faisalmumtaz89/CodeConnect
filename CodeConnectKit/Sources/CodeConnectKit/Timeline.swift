@@ -962,55 +962,46 @@ public enum TimelineBuilder {
     }
 
     /// **The rows of a daemon that files its mail (minor 74)**, for an app that draws its messages as boxes and rows:
-    /// no codeconnect `msg_*` tool row and no mail wake, since each message is drawn by its own `mail_sent` or
-    /// `mail_received` notice; no row for a report never mailed; and no received box for a report's message, which its
-    /// report row stands for. Below 74 no message is filed, and `withoutReportWakes` keeps the rows that carry them.
-    /// What came before the first message filed (all of a conversation from before minor 74, or the part of one from
-    /// before its computer moved to 74) keeps the rows that carry its messages, as `withoutReportWakes` does, but for the
-    /// call that filed a message: a tool row whose result names a filed message (ccd's "Message <id> …") goes, as does
-    /// the wake just before a read that goes.
+    /// each message is drawn by its own `mail_sent` or `mail_received` notice, so a CodeConnect mail row goes unless it
+    /// carries a message no notice carries: its result names a message that was never filed (ccd's "Message <id> …"), as
+    /// a send or read from before minor 74 does. `msg_sessions`, a read with nothing waiting, and a send that was denied
+    /// or is still going name none. A mail wake goes with the read it leads to. A report never mailed draws no row, and a report's own message no box. A conversation
+    /// with no message filed is left as `withoutReportWakes` leaves it.
     public static func withoutMailRows(_ items: [TimelineItem]) -> [TimelineItem] {
         let filed = Set(items.compactMap { item -> String? in
             guard case .notice(let notice) = item.content else { return nil }
             return notice.sentMail?.messageID ?? notice.receivedMail?.messageID
         })
-        guard let first = items.firstIndex(where: { item in
-            if case .notice(let notice) = item.content { notice.sentMail != nil || notice.receivedMail != nil } else { false }
-        }) else { return withoutReportWakes(items) }
+        guard !filed.isEmpty else { return withoutReportWakes(items) }
         let reported = Set(items.compactMap { item -> String? in
             if case .notice(let notice) = item.content { notice.report?.messageID } else { nil }
         })
-        func isMailTool(_ item: TimelineItem) -> Bool {
-            guard case .tool(let tool) = item.content else { return false }
-            return tool.name.hasPrefix("mcp__codeconnect__msg_") || tool.name.hasPrefix("mcp_codeconnect_msg_")
+        /// For a CodeConnect mail row: whether it stays, as the one copy of a message never filed.
+        func mailRowStays(_ item: TimelineItem) -> Bool? {
+            guard case .tool(let tool) = item.content,
+                tool.name.hasPrefix("mcp__codeconnect__msg_") || tool.name.hasPrefix("mcp_codeconnect_msg_")
+            else { return nil }
+            guard let output = tool.output else { return false }
+            return output.matches(of: #/Message (\S+) /#).contains { !filed.contains(String($0.1)) }
         }
         func isWake(_ item: TimelineItem) -> Bool {
             guard case .notice(let notice) = item.content else { return false }
             return notice.kind == .taskReport && notice.title == NoticeItem.mailWake.title
         }
-        // Before the first message filed, a call goes only when its result names a filed message.
-        func names(_ item: TimelineItem) -> Bool {
-            guard case .tool(let tool) = item.content, let output = tool.output else { return false }
-            return output.matches(of: #/Message (\S+) /#).contains { filed.contains(String($0.1)) }
-        }
-        var gone = Set<Int>()
-        for index in items.indices {
+        let kept = items.indices.compactMap { index -> TimelineItem? in
             let item = items[index]
-            if index >= first {
-                if isMailTool(item) || isWake(item) { gone.insert(index) }
-            } else if isMailTool(item), names(item) {
-                gone.insert(index)
-                if index > 0, isWake(items[index - 1]) { gone.insert(index - 1) }
+            if let stays = mailRowStays(item) { return stays ? item : nil }
+            if isWake(item) {
+                // The read it leads to: the next mail row before the next wake.
+                let read = items[(index + 1)...].prefix { !isWake($0) }.first { mailRowStays($0) != nil }
+                return read.flatMap(mailRowStays) == true ? item : nil
             }
-        }
-        let earlier = withoutReportWakes(items[..<first].enumerated().filter { !gone.contains($0.offset) }.map(\.element))
-        return earlier + items[first...].enumerated().compactMap { offset, item -> TimelineItem? in
-            if gone.contains(first + offset) { return nil }
             guard case .notice(let notice) = item.content else { return item }
             if let report = notice.report { return report.mailed ? item : nil }
             if let received = notice.receivedMail, reported.contains(received.messageID) { return nil }
             return item
         }
+        return withoutReportWakes(kept)
     }
 
     /// The wakes that delivered reports (51): a msg_read row whose every message is a report still awaiting delivery (its

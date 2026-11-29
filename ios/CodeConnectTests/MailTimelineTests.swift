@@ -81,13 +81,13 @@ final class MailTimelineTests: XCTestCase {
     // MARK: The rows a daemon that files its mail draws
 
     /// A Codex call of a CodeConnect tool, its result as ccd words it ("Message <id> …").
-    private func codexToolCall(_ tool: String, result: String = "") throws -> Event {
+    private func codexToolCall(_ tool: String, result: String = "", server: String = "codeconnect") throws -> Event {
         seq += 1
         let content: [JSONValue] = result.isEmpty ? [] : [.object(["type": .string("text"), "text": .string(result)])]
         let object: [String: JSONValue] = [
             "kind": .string("codex_mcpToolCall"),
             "payload": .object([
-                "tool": .string(tool), "server": .string("codeconnect"), "status": .string("completed"),
+                "tool": .string(tool), "server": .string(server), "status": .string("completed"),
                 "arguments": .object([:]), "result": .object(["content": .array(content)]),
             ]),
             "seq": .int(seq), "session_id": .string(uid), "session_uid": .string(uid), "source": .string("codex"),
@@ -105,6 +105,35 @@ final class MailTimelineTests: XCTestCase {
                 "branch": .string("cc/settings-alpha"), "uncommitted": .bool(false), "mailed": .bool(mailed),
                 "message_id": .string(messageID),
             ])
+    }
+
+    /// A session's first exchange, in the log's order: looking up the sessions, a read with nothing waiting, a denied
+    /// send, the wake and (after another call) the read that filed a message, the send that filed one. Only the messages
+    /// and the other call stand.
+    func testTheFirstExchangeLeavesOnlyItsMessages() throws {
+        let items = TimelineBuilder.build([
+            try codexToolCall("msg_sessions", result: "01M8 · router · lumen5090"),
+            try codexToolCall("msg_read", result: "No new messages."),
+            try codexToolCall("msg_send", result: "The person denied this."),
+            try event(
+                "mail_sent",
+                [
+                    "message_id": .string("card:r1"), "to_uid": .string("u9"), "to_computer": .string("studio"),
+                    "text": .string("Hi"), "at": .string("2026-11-29T16:11:00.000Z"), "state": .string("not_sent"),
+                ]),
+            try event("mail_nudge", ["message": .string("You have CodeConnect messages.")]),
+            try codexToolCall("search", result: "found", server: "docs"),
+            try codexToolCall("msg_read", result: "Message m2 from u1@lumen5090:\nThe default one."), try received("m2"),
+            try codexToolCall("msg_send"), try sent("m3"),
+        ])
+        let rows = TimelineBuilder.withoutMailRows(items).map { row -> String in
+            switch row.content {
+            case .tool(let tool): return tool.name
+            case .notice(let notice): return notice.sentMail?.messageID ?? notice.receivedMail?.messageID ?? notice.title
+            default: return "other"
+            }
+        }
+        XCTAssertEqual(rows, ["card:r1", "mcp__docs__search", "m2", "m3"])
     }
 
     func testMessagesStandForTheirToolRowsAndWakes() throws {
