@@ -473,7 +473,7 @@ pub struct AgentEntry {
     pub label: String,
     /// `Claude` or `Codex`.
     pub agent: String,
-    /// The last component of its working directory.
+    /// Its project, as the session list names it ([`crate::event::SessionSummary::project_label`]).
     pub project: String,
 }
 

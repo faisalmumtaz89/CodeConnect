@@ -15,7 +15,7 @@
     "from": "01K1B3XQ8ZC0DE5FGH7JKMR3B1@this.computer",
     "label": "cc-1@this.computer",
     "message_id": "01K1B3XQ8ZC0DE5FGH7JKMR3M0",
-    "project": "devices",
+    "project": "app",
     "text": "“Devices pane” · finished · 1 commit on cc/settings-devices; uncommitted changes stay in its worktree\n\nDone: the devices pane."
   },
   "report_notice": {

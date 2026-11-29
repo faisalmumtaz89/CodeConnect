@@ -2120,10 +2120,16 @@ impl Daemon {
         );
     }
 
+    /// What the list calls the run `row` ([`crate::project_label::run_label`]), by the repository kept for its folder.
+    pub(crate) async fn run_project(&self, row: &SessionRow) -> String {
+        let repos = self.db.run_repos().await.unwrap_or_default();
+        project_in(&repos, row)
+    }
+
     /// What the fleet would call this run, from the cwd the daemon has persisted.
     async fn effective_project_label(&self, session_uid: &str) -> String {
         match self.db.get_session(session_uid.to_string()).await {
-            Ok(Some(row)) => crate::project_label::project_label(&row.cwd),
+            Ok(Some(row)) => self.run_project(&row).await,
             // No row: the run is gone. Say nothing rather than reach for its
             // name.
             Ok(None) => String::new(),
@@ -5408,7 +5414,7 @@ impl Daemon {
                 // not be running — and two rules for one name produce two
                 // names. Lexical, so it costs nothing on a read this hot. See
                 // `project_label`.
-                project_label: crate::project_label::project_label(&row.cwd),
+                project_label: crate::project_label::run_label(&row.cwd, repo.as_ref()),
                 // An archived run's worktree and branch are gone: only a run that keeps them is listed so.
                 in_worktree: !archived.contains(&row.session_uid)
                     && crate::project_label::in_worktree(&row.cwd),
@@ -7651,6 +7657,18 @@ pub(crate) async fn git_gate_in(
     let mut gates = gates.lock().await;
     gates.retain(|_, gate| Arc::strong_count(gate) > 1);
     Arc::clone(gates.entry(cwd.to_string()).or_default())
+}
+
+/// What the list calls the run `row`, by `repos`, the repositories kept for the runs' folders ([`Store::run_repos`]).
+pub(crate) fn project_in(
+    repos: &HashMap<String, (String, protocol::event::RepoFact)>,
+    row: &SessionRow,
+) -> String {
+    let repo = repos
+        .get(&row.session_uid)
+        .filter(|(cwd, _)| *cwd == row.cwd)
+        .map(|(_, repo)| repo);
+    crate::project_label::run_label(&row.cwd, repo)
 }
 
 /// How long Archive waits for the run it ended to read `exited`.
@@ -10954,6 +10972,152 @@ mod tests {
         );
         call.abort();
         let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A run is named by its repository wherever it is named** (P1: one project has one name): a run in the main
+    /// checkout, in a folder below it, in a worktree of its own inside it or in a linked worktree beside it is named
+    /// for the repository once ccd has read it, in the list, on a card, in a message it sends or is sent and in the
+    /// agents a session lists; a run in no repository keeps its folder's name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_is_named_by_its_repository_wherever_it_is_named() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let base =
+            std::env::temp_dir().join(format!("ccd-names-{}-{}", std::process::id(), thread_tag()));
+        let repo = base.join("punch");
+        std::fs::create_dir_all(repo.join("mac")).unwrap();
+        std::fs::create_dir_all(base.join("loose")).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@example.com"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "cc/a",
+                ".claude/worktrees/cc+a",
+            ],
+            &["worktree", "add", "-q", "-b", "cc/wt", "../punch-wt"],
+        ] {
+            git_in(&repo, args);
+        }
+        let base = base.canonicalize().unwrap();
+        let runs = [
+            ("01K1B3XQ8ZC0DE5FGH7JKMNB01", base.join("punch"), "punch"),
+            (
+                "01K1B3XQ8ZC0DE5FGH7JKMNB02",
+                base.join("punch/mac"),
+                "punch",
+            ),
+            (
+                "01K1B3XQ8ZC0DE5FGH7JKMNB03",
+                base.join("punch/.claude/worktrees/cc+a"),
+                "punch",
+            ),
+            ("01K1B3XQ8ZC0DE5FGH7JKMNB04", base.join("punch-wt"), "punch"),
+            ("01K1B3XQ8ZC0DE5FGH7JKMNB05", base.join("loose"), "loose"),
+        ];
+        for (uid, cwd, _) in &runs {
+            hosted_run(&daemon, uid, cwd.to_str().unwrap());
+            daemon
+                .store
+                .note_mail_minor(uid, protocol::PROTOCOL_MINOR)
+                .unwrap();
+            daemon.refresh_tree(uid);
+        }
+        for _ in 0..200 {
+            let mut read = 0;
+            for (uid, _, _) in &runs[..4] {
+                read += usize::from(summary_of(&daemon, uid).await.repo.is_some());
+            }
+            if read == 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        for (uid, cwd, name) in &runs {
+            assert_eq!(
+                summary_of(&daemon, uid).await.project_label,
+                *name,
+                "the list names {cwd:?}"
+            );
+        }
+
+        // To the run in a folder below the checkout, whose own folder is named otherwise.
+        let (main, worktree) = (runs[1].0, runs[2].0);
+        hosted_card(
+            &daemon,
+            worktree,
+            1,
+            "toolu_names",
+            "Bash",
+            json!({"command": "ls"}),
+        )
+        .await;
+        let carded = daemon
+            .inner
+            .lock()
+            .await
+            .pending
+            .get(&(worktree.to_string(), "toolu_names".to_string()))
+            .map(|pending| pending.project_label.clone());
+        assert_eq!(carded.as_deref(), Some("punch"), "its card");
+
+        daemon
+            .send_agent_message(worktree, &format!("{main}@this.computer"), "Ready?", None)
+            .await;
+        let (_, batch) = daemon.offer_agent_messages(main).await.unwrap();
+        assert_eq!(batch.facts[0].from_project, "punch", "the message it sent");
+        let sent = daemon
+            .store
+            .events_after(worktree, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.payload["notification_type"] == protocol::event::notice::MAIL_SENT)
+            .expect("its mail_sent");
+        assert_eq!(sent.payload["to_project"], "punch", "whom it sent to");
+        hosted_card(
+            &daemon,
+            worktree,
+            2,
+            "toolu_names_send",
+            "mcp__codeconnect__msg_send",
+            json!({"to": format!("{main}@this.computer"), "text": "Denied."}),
+        )
+        .await;
+        daemon
+            .close_mail_card(worktree, "toolu_names_send", false)
+            .await;
+        let unsent = daemon
+            .store
+            .events_after(worktree, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.payload["message_id"] == "card:toolu_names_send")
+            .expect("its unsent message");
+        assert_eq!(
+            unsent.payload["to_project"], "punch",
+            "whom it did not send to"
+        );
+
+        let (you, agents) = daemon
+            .list_agents_on(None, worktree, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(you.project, "punch", "the agents it lists: itself");
+        for agent in agents {
+            let loose = agent.address.starts_with(runs[4].0);
+            assert_eq!(
+                agent.project,
+                if loose { "loose" } else { "punch" },
+                "{agent:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// **A started session's header has its branch after a restart** (Release 3, 52): until ccd reads the run's tree

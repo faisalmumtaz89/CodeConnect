@@ -501,9 +501,11 @@ pub struct SessionSummary {
     /// Request ids currently awaiting a human. Non-empty == push-worthy.
     #[serde(default)]
     pub blocked_on: Vec<String>,
-    /// **What to call this run out loud.** The final component of `cwd` — the
-    /// project someone is working in — resolved by the daemon rather than by
-    /// each client, so that a surface using it agrees with every other one.
+    /// **What to call this run out loud.** The project someone is working in:
+    /// the name of the repository `cwd` is in, once the daemon has read it (a
+    /// folder below its main checkout and a worktree inside or beside it alike),
+    /// else the final component of `cwd` — resolved by the daemon rather than
+    /// by each client, so that a surface using it agrees with every other one.
     ///
     /// Empty when `cwd` names no project (empty, `/`, or unusable). Empty is
     /// also what an older daemon sends, since it does not know the field, and a

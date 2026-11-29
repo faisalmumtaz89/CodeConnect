@@ -19,7 +19,7 @@
             {
               "at": "2026-11-29T16:13:00.000Z",
               "from_computer": "this.computer",
-              "from_project": "devices",
+              "from_project": "app",
               "from_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3B1",
               "message_id": "01K1B3XQ8ZC0DE5FGH7JKMS001",
               "text": "“Devices pane” · finished · 1 commit on cc/settings-devices; uncommitted changes stay in its worktree\n\nDone: the devices pane."
@@ -287,7 +287,7 @@
       "payload": {
         "at": "2026-11-29T16:13:00.000Z",
         "from_computer": "this.computer",
-        "from_project": "devices",
+        "from_project": "app",
         "from_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3B1",
         "message_id": "01K1B3XQ8ZC0DE5FGH7JKMS001",
         "notification_type": "mail_received",
