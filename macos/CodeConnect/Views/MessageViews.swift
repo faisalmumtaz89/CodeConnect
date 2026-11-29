@@ -164,6 +164,8 @@ struct SentRow: View {
 struct ReceivedBox: View {
     let mail: MailFact
     var outcome: String? = nil
+    /// In place of the mail's text: a report's words.
+    var words: String? = nil
     /// This computer's name, for an address's "this.computer".
     let here: String?
     let id: String
@@ -178,7 +180,7 @@ struct ReceivedBox: View {
                     project: mail.fromProject.displaySafe, branch: nil,
                     computer: addressComputer(mail.fromComputer, here: here),
                     os: nil),
-            text: mail.text, id: id, time: mail.at, outcome: outcome, folds: true)
+            text: words ?? mail.text, id: id, time: mail.at, outcome: outcome, folds: true)
     }
 }
 
