@@ -11,10 +11,23 @@ import XCTest
 final class BlockRowFinishedCallTests: XCTestCase {
 
     func testAnAllowedCommandThatHasFinishedIsNotRunning() async throws {
+        let shown = try await allowed(through: 7)
+        XCTAssertEqual(shown.activity?.argument?.contains("touch"), true, "the command answered is the row's")
+        XCTAssertEqual(StartAskWords.doing(shown), shown.status.label)
+    }
+
+    /// Between the answer (seq 6) and the result (seq 7) the command runs, and the row says so.
+    func testAnAllowedCommandStillRunningIsRunning() async throws {
+        let row = try await allowed(through: 6)
+        XCTAssertEqual(StartAskWords.doing(row), "Running touch /work/marker.txt")
+    }
+
+    /// The capture's session after its first `count` events, as the fleet shows it.
+    private func allowed(through count: Int) async throws -> FleetRow {
         let url = try XCTUnwrap(
             Bundle(for: type(of: self)).url(forResource: "phone-turn-stream-0.153.4", withExtension: "json"))
         let frames = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url))["frames"]?.arrayValue)
-        let events = frames.dropFirst().prefix(7)
+        let events = frames.dropFirst().prefix(count)
         let uid = try XCTUnwrap(events.first?["event"]?["session_uid"]?.stringValue)
 
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("block-row-\(UUID().uuidString)")
@@ -25,20 +38,21 @@ final class BlockRowFinishedCallTests: XCTestCase {
         let summary: JSONValue = .object([
             "session_uid": .string(uid), "session_id": .string("cc-1"), "cwd": .string("/work"),
             "project_label": .string("work"), "lifecycle": .string("live"), "link": .string("attached"),
-            "last_seq": .int(7), "agent": .string("codex"), "codex_link": .string("subscribed"), "blocked_on": .array([]),
+            "last_seq": .int(Int64(count)), "agent": .string("codex"), "codex_link": .string("subscribed"), "blocked_on": .array([]),
             "created_at": .string("2026-09-07T00:00:00Z"), "updated_at": .string("2026-09-07T00:00:00Z"),
         ])
         for frame in [JSONValue.object(["type": .string("sessions"), "sessions": .array([summary])])] + events {
             model.connection.injectForTesting(try XCTUnwrap(try JSONDecoder().decode(ServerMessage.self, from: JSONEncoder().encode(frame))))
         }
-        var row: FleetRow?
+        // The row once it has stopped changing: every event built into its session.
+        var seen: FleetRow?
         for _ in 0..<100 {
-            if let first = model.fleet.first, first.activity != nil { row = first; break }
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(50))
+            guard let row = model.fleet.first, row.activity != nil else { continue }
+            if row == seen { return row }
+            seen = row
         }
-        let shown = try XCTUnwrap(row, "no fleet row with an activity: \(model.fleet)")
-        XCTAssertEqual(shown.activity?.argument?.contains("touch"), true, "the answered card for the command is last")
-        XCTAssertEqual(StartAskWords.doing(shown), shown.status.label)
+        return try XCTUnwrap(seen, "no fleet row with an activity: \(model.fleet)")
     }
 
     // MARK: A waiting row names its card
