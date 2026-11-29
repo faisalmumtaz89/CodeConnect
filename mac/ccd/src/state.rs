@@ -725,11 +725,10 @@ impl Daemon {
                 // database and the lock below admits no awaits.
                 let mut labels: HashMap<String, String> = HashMap::new();
                 // The card's agent, resolved here for the same reason the label
-                // is: `blocked_runs` reads it under a lock that admits no awaits.
-                // A row whose session has since gone is dropped rather than
-                // guessed — a recovered card counted under the wrong agent would
-                // be a doorbell authorized to devices that cannot open it, which
-                // is the failure the agent-scoped count exists to prevent.
+                // is: the lock below admits no awaits. It decides how the card is
+                // answered and closed (a Codex card through its link, an agent
+                // host's through the host), so a row whose session has since gone
+                // is dropped rather than guessed.
                 let mut agents: HashMap<String, protocol::agent::AgentKind> = HashMap::new();
                 let mut ended: HashSet<String> = HashSet::new();
                 // Runs started in an agent host: their cards are the host's, held
@@ -768,8 +767,8 @@ impl Daemon {
                     let Some(agent) = agents.get(&row.session_uid).cloned() else {
                         crate::log_error!(
                             "recovery: dropping a pending card for {} whose run is gone; its \
-                             agent cannot be known, and a card counted under the wrong one \
-                             rings phones that cannot open it",
+                             agent, which decides how the card is answered and closed, cannot \
+                             be known",
                             row.session_uid
                         );
                         continue;
