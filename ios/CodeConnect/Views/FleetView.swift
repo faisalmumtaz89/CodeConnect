@@ -880,7 +880,8 @@ struct FleetView: View {
             return Project(
                 id: id,
                 name: lead.label.project,
-                path: FleetGroup.shellPath(ProjectList.home(lead)),
+                // The daemon's folder, drawn: `displaySafe`, as `shownCwd` is.
+                path: FleetGroup.shellPath(ProjectList.home(lead).displaySafe),
                 machineName: lead.machineName,
                 // Control is the promise and its presence is not news, so a
                 // card has no header note and an observe-only row says so

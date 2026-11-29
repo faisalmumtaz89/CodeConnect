@@ -1027,7 +1027,7 @@ struct SessionDetailView: View {
             }
         }
         .background(CC.color.bg)
-        .environment(\.openSession, onOpenSession)
+        .environment(\.openSession, OpenSessionAction(open: onOpenSession))
         .ccNavigationChrome()
         // Empty: the title is the bar's principal item, the project over its
         // path, which a title string cannot draw.

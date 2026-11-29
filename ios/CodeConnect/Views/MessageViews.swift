@@ -1,9 +1,14 @@
 import CodeConnectKit
 import SwiftUI
 
+/// Opens another session by its key, from a message's header or a started session's strip.
+struct OpenSessionAction {
+    let open: (String) -> Void
+    func callAsFunction(_ key: String) { open(key) }
+}
+
 extension EnvironmentValues {
-    /// Opens another session by its key, from a message's header or a started session's strip.
-    @Entry var openSession: (String) -> Void = { _ in }
+    @Entry var openSession = OpenSessionAction { _ in }
 }
 
 /// Where the other session is, as its own header writes it: project › branch · computer, the computer by its mark.

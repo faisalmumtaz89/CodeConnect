@@ -1467,7 +1467,7 @@ struct DecisionCardView: View {
             // that outlives the card, so it waits on the same read gate as
             // Allow — never less than a one-time Allow.
             if offersAllowForSession {
-                if let caption = DecisionCard.sessionRuleCaption(card: approval.card) {
+                if let caption = DecisionCard.sessionRuleCaption(card: approval.card, namingOwnStep: true) {
                     // The whole sentence on screen, as the Mac shows it: the
                     // bare rule above the button did not say it is a grant.
                     Text(CardWords.allowingGrants(caption))
