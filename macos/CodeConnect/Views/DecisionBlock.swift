@@ -25,6 +25,7 @@ struct DecisionBlock: View {
     /// leave of the foot, so the answers never leave the window.
     @State private var answersHeight: CGFloat = 0
     @Environment(\.pendingSlot) private var slot
+    @Environment(Machines.self) private var machines
     /// The conversation's follow, for a card drawn in the column; nil at the pane's foot.
     @Environment(\.conversationTail) private var tail
 
@@ -43,7 +44,7 @@ struct DecisionBlock: View {
         DecisionCard.answerSurface(
             card: approval.card, agent: summary?.agent, hold: (live ?? approval).questionHold,
             hookOnlyApprovals: model.daemonProfile.answersApprovalsByHook,
-            resolvesCodexCards: model.daemonProfile.resolvesCodexCards)
+            resolvesCodexCards: model.daemonProfile.resolvesCodexCards, showsReadMail: true)
     }
 
     private var actionable: Bool {
@@ -52,8 +53,15 @@ struct DecisionBlock: View {
 
     /// Why no answer can go now, in Kit's order: refusals stop here.
     private var refusalBlocked: String? { model.answerBlockedReason(for: approval, inFlight: inFlight) }
-    /// …and an answer that says yes also waits for the command to have been on screen.
-    private var assentBlocked: String? { refusalBlocked ?? gate.blockedReason }
+    /// …and an answer that says yes also waits for the command to have been on screen. A message card's Allow works
+    /// at once, as the conversation's own answers do: the card shows the whole message. A read card whose messages
+    /// can't be shown can only be denied or stopped.
+    private var assentBlocked: String? {
+        refusalBlocked ?? DecisionCard.assentBlocked(card: approval.card, agent: summary?.agent)
+            ?? (step == nil ? gate.blockedReason : nil)
+    }
+    /// The message step a card is, if it is one: a session sending or reading a message.
+    private var step: MessageCard.Step? { MessageCard.step(card: approval.card, agent: summary?.agent) }
 
     /// This Mac can answer it now, so at the foot its answers take the reply box's place.
     private var answerable: Bool {
@@ -148,11 +156,52 @@ struct DecisionBlock: View {
         approval.card.primaryText(verification: approval.card.verification, agent: summary?.agent)
     }
 
+    /// A message this session asks to send, read from what the card's hash covers; nil for any other card.
+    private var outgoing: MessageCard.Outgoing? { MessageCard.outgoing(card: approval.card, agent: summary?.agent) }
+
+    /// The message to send in its box: to the session it names, where that session is, the text. One the app doesn't
+    /// list is named by its computer, from the address.
+    private func sendBox(_ outgoing: MessageCard.Outgoing) -> some View {
+        let to = machines.fleet.first { $0.summary.sessionUID == outgoing.toUID }
+        return MessageBox(
+            header: MessageWords.to(to?.title) + (to == nil ? " · \(computer(outgoing.computer))" : ""), opens: to?.id,
+            place: to.map { PlaceLine($0, machines: machines) }, text: outgoing.text, id: "\(id).message")
+    }
+
+    /// The messages a read would hand over, each in its box, oldest first; "No new messages" when none waits.
+    @ViewBuilder private func readBoxes(_ mail: [MailFact]) -> some View {
+        if mail.isEmpty {
+            Text(MessageWords.noNewMessages).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
+                .accessibilityIdentifier("\(id).noMessages")
+        } else {
+            VStack(spacing: 8) {
+                ForEach(Array(mail.enumerated()), id: \.offset) { index, fact in
+                    let from = machines.fleet.first { $0.summary.sessionUID == fact.fromUID }
+                    // A sender the app doesn't list: its project and computer, from the mail.
+                    MessageBox(
+                        header: MessageWords.from(from?.title), opens: from?.id,
+                        place: from.map { PlaceLine($0, machines: machines) }
+                            ?? PlaceLine(
+                                project: fact.fromProject.displaySafe, branch: nil,
+                                computer: computer(fact.fromComputer), os: nil),
+                        text: fact.text, id: "\(id).mail.\(index)")
+                }
+            }
+        }
+    }
+
+    /// A computer as an address names it: its Tailscale name, or ccd's "this.computer" (no Tailscale reading, mail.rs),
+    /// which is the asking session's own computer.
+    private func computer(_ address: String) -> String {
+        guard address == "this.computer" else { return address.displaySafe }
+        return machines.fleet.first { $0.id == approval.sessionKey }?.machineName ?? address
+    }
+
     private var asked: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
                 if actionable { StateIcon(status: .blocked) }
-                Text(CardWords.asks(agentName, approval.card.toolName))
+                Text(CardWords.asks(agentName, card: approval.card, kind: summary?.agent))
                     .font(Theme.ui(12.5, .medium))
                     .foregroundStyle(actionable ? Theme.text : Theme.text2)
                 Spacer(minLength: 8)
@@ -162,27 +211,36 @@ struct DecisionBlock: View {
                 }
                 MoreWaiting(count: slot?.more ?? 0)
             }
-            VStack(spacing: 0) {
-                Text(command)
-                    .font(Theme.mono(12))
-                    .foregroundStyle(Theme.text)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 10)
-                    .padding(.trailing, CopyButton.slot)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
-                // The command block's bottom edge: on screen once, and the command has been.
-                Color.clear.frame(height: 1)
-                    .onScrollVisibilityChange(threshold: 1) { if $0 { gate.hasSeenCommand = true } }
+            if let outgoing {
+                // A message to send: in its box, whole, as it will reach the other session.
+                sendBox(outgoing)
+            } else if step == .read, let mail = approval.card.mail {
+                readBoxes(mail)
+            } else {
+                VStack(spacing: 0) {
+                    Text(command)
+                        .font(Theme.mono(12))
+                        .foregroundStyle(Theme.text)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 10)
+                        .padding(.trailing, CopyButton.slot)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
+                    // The command block's bottom edge: on screen once, and the command has been.
+                    Color.clear.frame(height: 1)
+                        .onScrollVisibilityChange(threshold: 1) { if $0 { gate.hasSeenCommand = true } }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("\(id).command")
+                // Outside the command's one spoken element, so Copy is a control of its own.
+                .overlay(alignment: .trailing) {
+                    CopyButton(text: command, id: "\(id).command.copy").padding(.bottom, 1)
+                }
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("\(id).command")
-            // Outside the command's one spoken element, so Copy is a control of its own.
-            .overlay(alignment: .trailing) { CopyButton(text: command, id: "\(id).command.copy").padding(.bottom, 1) }
-            if summary?.agent == .claude || summary?.agent == .antigravity { fullInput }
-            if let why = CodexCard.reason(in: approval.card.toolInput) {
+            if inputShown != nil { fullInput }
+            if step == nil, let why = CodexCard.reason(in: approval.card.toolInput) {
                 Text(why).font(Theme.ui(12)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
             }
             changes
@@ -244,8 +302,15 @@ struct DecisionBlock: View {
         if let openings { openings.allChanges = true } else { ownAllChanges = true }
     }
 
-    /// Every field a Claude tool was called with, as the iPhone offers it under "Full tool input", and the ids the
-    /// answer is checked against. Codex cards show no wire. Display-safe: JSON leaves direction marks as they are.
+    /// What the call is given, for the reader to check before Allow: Claude's and Antigravity's tool input, a Codex
+    /// MCP-tool call's arguments; nil for any other card.
+    private var inputShown: String? {
+        summary?.agent == .claude || summary?.agent == .antigravity
+            ? approval.card.shownToolInput : CodexCard.callArguments(approval.card)?.displaySafe
+    }
+
+    /// What the call is given (`inputShown`), as the iPhone offers it under "Full tool input", and the ids the answer
+    /// is checked against. Display-safe: JSON leaves direction marks as they are.
     @ViewBuilder private var fullInput: some View {
         Button { toggleInput() } label: {
             HStack(spacing: 6) {
@@ -263,7 +328,7 @@ struct DecisionBlock: View {
         #endif
         if showInput {
             VStack(alignment: .leading, spacing: 6) {
-                Text(approval.card.shownToolInput)
+                Text(inputShown ?? "")
                     .font(Theme.mono(11.5))
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -286,7 +351,7 @@ struct DecisionBlock: View {
             .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
             .accessibilityIdentifier("\(id).input.text")
             .overlay(alignment: .trailing) {
-                CopyButton(text: approval.card.shownToolInput, id: "\(id).input.copy")
+                CopyButton(text: inputShown ?? "", id: "\(id).input.copy")
             }
         }
     }
