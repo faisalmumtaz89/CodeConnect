@@ -22,7 +22,7 @@ struct StartAskBlock: View {
     @Environment(\.conversationTail) private var tail
     @State private var sending = false
     @FocusState private var wordsFocused: Bool
-    /// A row's title or brief being edited: Esc leaves it.
+    /// A row's title or brief being edited: Esc leaves it before it closes the run.
     @FocusState private var editing: String?
     /// Each row's chips that open a menu, in the window: where its menu opens.
     @State private var chipFrames: [Chip: CGRect] = [:]
@@ -129,6 +129,8 @@ struct StartAskBlock: View {
             }
         }
         .onChange(of: editing) { _, field in if field != nil { tail?.leave() } }
+        // Esc is the field's while one is edited: the window's Esc would close the run.
+        .focusedValue(\.composerHoldsEscape, editing != nil ? true : nil)
     }
 
     private var thisSession: FleetRow? { machines.fleet.first { $0.id == key } }
