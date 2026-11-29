@@ -130,12 +130,12 @@ struct Earlier: View {
 }
 
 extension Conversation {
-    /// The Mac's rows draw no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). The
-    /// iPhone keeps it.
+    /// The Mac's rows draw no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). One
+    /// that started nothing (ccd's failed result) keeps its row, which says why. The iPhone keeps them all.
     static func withoutStartCalls(_ items: [TimelineItem]) -> [TimelineItem] {
         items.filter { item in
             guard case .tool(let tool) = item.content else { return true }
-            return !tool.name.hasSuffix(StartAsk.toolName)
+            return !tool.name.hasSuffix(StartAsk.toolName) || tool.status == .failed
         }
     }
 }

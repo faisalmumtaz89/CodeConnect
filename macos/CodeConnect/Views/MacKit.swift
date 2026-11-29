@@ -853,8 +853,8 @@ private struct RightClick: NSViewRepresentable {
         let items: [Item]
         /// Its trailing edge on the rect's, where the leading edge would be.
         let trailing: Bool
-        /// In place of items, a panel of its own, as wide as it makes itself: a start ask's row menus, opened from a
-        /// conversation row that would clip them.
+        /// In place of items, a panel of its own, as wide as it makes itself and as tall as what is above its rect,
+        /// where it opens: a start ask's row menus, opened from a conversation row that would clip them.
         var panel: AnyView? = nil
     }
 
@@ -940,14 +940,14 @@ private struct RowMenuHost: ViewModifier {
 
     /// Its top leading corner: its leading edge on the rect's (its trailing edge, for a `trailing` menu), below it where
     /// it fits, above it where it would cross the window's bottom, inside the window's sides. A right-click's point: its
-    /// top leading corner there.
+    /// top leading corner there. A panel stands above its rect, in the room it sized itself to.
     private func place(_ shown: RowMenu.Shown, in bounds: CGRect) -> CGPoint {
         let rect = shown.rect
         let point = rect.size == .zero
         let gap = point ? 0 : Theme.panelGap
         let below = rect.maxY + gap
         let above = rect.minY - gap - size.height
-        let y = below + size.height <= bounds.maxY || above < bounds.minY ? below : above
+        let y = shown.panel == nil && (below + size.height <= bounds.maxY || above < bounds.minY) ? below : above
         let leading = shown.trailing && !point ? rect.maxX - size.width : rect.minX
         return CGPoint(x: PanelPlace.place(widest: size.width, leading: leading, box: bounds).x, y: y)
     }
