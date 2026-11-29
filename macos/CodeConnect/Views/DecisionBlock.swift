@@ -190,12 +190,8 @@ struct DecisionBlock: View {
         }
     }
 
-    /// A computer as an address names it: its Tailscale name, or ccd's "this.computer" (no Tailscale reading, mail.rs),
-    /// which is the asking session's own computer.
-    private func computer(_ address: String) -> String {
-        guard address == "this.computer" else { return address.displaySafe }
-        return machines.fleet.first { $0.id == approval.sessionKey }?.machineName ?? address
-    }
+    /// A computer as an address names it, ccd's "this.computer" being this card's own computer.
+    private func computer(_ address: String) -> String { addressComputer(address, here: model.machineName) }
 
     private var asked: some View {
         VStack(alignment: .leading, spacing: 10) {

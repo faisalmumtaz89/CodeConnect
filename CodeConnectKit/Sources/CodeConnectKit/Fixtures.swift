@@ -137,7 +137,8 @@ enum Fixtures {
         /// with none, Codex's read card. `msgLog` is the main's whole log: the report, one read's three messages (a
         /// 60-line one, the report's, one from a session no computer here lists) and its sends in every state (56, 59,
         /// 60), with the session it wrote to listed.
-        case msgSend, msgSendCodex, msgSendCodexNoSession, msgRead, msgReadEmpty, msgReadCodex, msgLog
+        /// `msgLogDenied` is that log as a denied read leaves it: without the report's message, which never came in.
+        case msgSend, msgSendCodex, msgSendCodexNoSession, msgRead, msgReadEmpty, msgReadCodex, msgLog, msgLogDenied
 
         init?(_ raw: String?) {
             guard let raw, let value = Variant(rawValue: raw) else { return nil }
@@ -151,7 +152,7 @@ enum Fixtures {
             case .spoofedCommand: return [spoofedCard]
             case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started, .startAsk, .askKept,
                 .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex,
-                .msgLog:
+                .msgLog, .msgLogDenied:
                 return []
             case .single: return deckCards.filter { $0.sessionID == "fx-1" }
             case .sessionGrant: return [sessionGrantCard]
@@ -171,7 +172,7 @@ enum Fixtures {
             case .deck, .stacked, .longOutput, .wideTool, .mcpApproval, .spoofedCommand, .empty,
                 .single, .timeline, .timelineLongName, .hostedSettings, .sessionGrant, .antigravity, .started, .startAsk,
                 .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty,
-                .msgReadCodex, .msgLog:
+                .msgReadCodex, .msgLog, .msgLogDenied:
                 return 0
             }
         }
@@ -189,7 +190,9 @@ enum Fixtures {
             case .hostedSettings: return 5
             case .antigravity, .startAsk, .askKept: return 1
             case .started, .reported: return 3
-            case .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex, .msgLog: return 4
+            case .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex, .msgLog,
+                .msgLogDenied:
+                return 4
             case .timeline, .timelineLongName: return 7
             }
         }
@@ -634,13 +637,19 @@ enum Fixtures {
         case .msgRead: card = "claude_msg_read"
         case .msgReadEmpty: card = "claude_msg_read_empty"
         case .msgReadCodex: card = "codex_msg_read"
-        case .msgLog: card = nil
+        case .msgLog, .msgLogDenied: card = nil
         default: return nil
         }
         guard let recording = mailRecording else { return [] }
+        let report = (recording["main_session_log"]?.arrayValue ?? [])
+            .first { $0["payload"]?["notification_type"]?.stringValue == "report" }?["payload"]?["message_id"]
         let chosen: [JSONValue] =
             card.flatMap { recording["cards"]?[$0] }.map { [$0] }
-            ?? (recording["main_session_log"]?.arrayValue ?? []) + (recording["other_session_log"]?.arrayValue ?? [])
+            ?? ((recording["main_session_log"]?.arrayValue ?? []) + (recording["other_session_log"]?.arrayValue ?? []))
+            .filter {
+                variant != .msgLogDenied || $0["payload"]?["notification_type"]?.stringValue != "mail_received"
+                    || $0["payload"]?["message_id"] != report
+            }
         var next: [String: Int64] = [:]
         let events: [JSONValue] = chosen.compactMap { event in
             guard var e = event.objectValue, let uid = e["session_uid"]?.stringValue else { return nil }

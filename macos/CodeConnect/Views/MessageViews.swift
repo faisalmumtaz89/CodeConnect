@@ -108,13 +108,16 @@ extension PlaceLine {
 /// now, a chevron when that session is listed, and its text under it in grey. A click opens the session it went to.
 struct SentRow: View {
     let mail: NoticeItem.SentMail
+    /// This computer's name, for an address's "this.computer".
+    let here: String?
     let id: String
     @Environment(Machines.self) private var machines
     @Environment(\.openSession) private var openSession
 
     var body: some View {
         let to = machines.fleet.first { $0.summary.sessionUID == mail.toUID }
-        let line = MessageWords.messageTo(to?.title, project: mail.toProject, computer: mail.toComputer)
+        let line = MessageWords.messageTo(
+            to?.title, project: mail.toProject, computer: addressComputer(mail.toComputer, here: here))
             + " · " + MessageWords.state(mail.state, at: mail.at)
         let label = VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 7) {
@@ -136,6 +139,7 @@ struct SentRow: View {
             Button { openSession(to.id) } label: { label.contentShape(Rectangle()) }
                 .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: id))
                 .accessibilityLabel(line)
+                .accessibilityValue(mail.text.displaySafe)
                 .accessibilityIdentifier(id)
         } else {
             label.accessibilityElement(children: .combine).accessibilityIdentifier(id)
@@ -148,6 +152,8 @@ struct SentRow: View {
 struct ReceivedBox: View {
     let mail: MailFact
     var outcome: String? = nil
+    /// This computer's name, for an address's "this.computer".
+    let here: String?
     let id: String
     @Environment(Machines.self) private var machines
 
@@ -157,7 +163,8 @@ struct ReceivedBox: View {
             header: MessageWords.from(from?.title), opens: from?.id,
             place: from.map { PlaceLine($0, machines: machines) }
                 ?? PlaceLine(
-                    project: mail.fromProject.displaySafe, branch: nil, computer: mail.fromComputer.displaySafe,
+                    project: mail.fromProject.displaySafe, branch: nil,
+                    computer: addressComputer(mail.fromComputer, here: here),
                     os: nil),
             text: mail.text, id: id, time: mail.at, outcome: outcome, folds: true)
     }
@@ -194,4 +201,10 @@ struct BriefBox: View {
             place: main.map { PlaceLine($0, machines: machines) },
             text: text, id: id, folds: true)
     }
+}
+
+/// A computer as a message's address names it: its Tailscale name, or ccd's "this.computer" (no Tailscale reading,
+/// mail.rs), which is the computer the session runs on: `here`.
+func addressComputer(_ address: String, here: String?) -> String {
+    address == "this.computer" ? here ?? address : address.displaySafe
 }
