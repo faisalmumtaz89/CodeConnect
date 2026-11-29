@@ -1029,6 +1029,7 @@ struct SessionDetailView: View {
             }
         }
         .background(CC.color.bg)
+        .environment(\.openSession, onOpenSession)
         .ccNavigationChrome()
         // Empty: the title is the bar's principal item, the project over its
         // path, which a title string cannot draw.
@@ -1739,7 +1740,7 @@ private struct SessionTimeline: View {
                     // of its own and 0.57–0.61s with it folded in.
                     // Drawn rows, not items: a reply already ends its turn, so
                     // its "Turn complete" row is left out (`TimelineBuilder.drawn`).
-                    let rows = TimelineBuilder.drawn(state.timeline)
+                    let rows = PhoneRows.drawn(state.timeline)
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
                         VStack(alignment: .leading, spacing: 0) {
                             TimelineRow(
@@ -1846,7 +1847,7 @@ private struct SessionTimeline: View {
                 // the pill said "Latest" over rows never seen.
                 guard tailWatch.isAway else { return }
                 tailWatch.newSinceLeaving += TimelineEnd.rowsAfter(
-                    old, in: TimelineBuilder.drawn(state.timeline))
+                    old, in: PhoneRows.drawn(state.timeline))
             }
             .onChange(of: model.isReadyToPage(key)) { _, ready in
                 if ready { pageAnchor.wake() }
@@ -1879,20 +1880,20 @@ private struct SessionTimeline: View {
                 // The anchor maps list rows to items, so it is handed the rows the
                 // list draws (`TimelineBuilder.drawn`), never the items behind them.
                 pageAnchor.timeline = { [weak model, key] in
-                    TimelineBuilder.drawn(model?.shown(for: key)?.timeline ?? [])
+                    PhoneRows.drawn(model?.shown(for: key)?.timeline ?? [])
                 }
                 pageAnchor.pageBackOnItsOwn = { [weak model, key] in
                     model?.pageBackOnItsOwn(key: key)
                 }
                 model.onWindowChange(of: key) { [weak anchor = pageAnchor] shown, next, change in
                     anchor?.willChange(
-                        shown: TimelineBuilder.drawn(shown), next: TimelineBuilder.drawn(next),
+                        shown: PhoneRows.drawn(shown), next: PhoneRows.drawn(next),
                         change: change)
                 }
                 model.onCatchUpLanding(of: key) { [weak anchor = pageAnchor] shown, next in
                     anchor?.catchUpWillLand(
-                        shown: TimelineBuilder.drawn(shown.timeline),
-                        next: TimelineBuilder.drawn(next.timeline),
+                        shown: PhoneRows.drawn(shown.timeline),
+                        next: PhoneRows.drawn(next.timeline),
                         endMoves: TimelineEnd(shown.timeline, drawnThrough: shown.drawnThrough)
                             != TimelineEnd(next.timeline, drawnThrough: next.drawnThrough))
                 }

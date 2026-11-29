@@ -42,7 +42,11 @@ struct TimelineRow: View {
     var body: some View {
         switch item.content {
         case .userMessage(let text, let isCommand):
-            UserMessageRow(text: text, date: item.date, isCommand: isCommand, notSent: item.notSent)
+            if let main = item.briefFrom {
+                BriefBox(text: text, mainUID: main, date: item.date, id: "session.brief.\(item.id)")
+            } else {
+                UserMessageRow(text: text, date: item.date, isCommand: isCommand, notSent: item.notSent)
+            }
         case .agentMessage(let text, let isInterrupted):
             AgentMessageRow(
                 text: text, isInterrupted: isInterrupted,
@@ -63,7 +67,18 @@ struct TimelineRow: View {
                 ) { onOpenApproval(approval) }
             }
         case .notice(let notice):
-            NoticeRow(notice: notice, date: item.date)
+            if let sent = notice.sentMail {
+                SentRow(mail: sent)
+            } else if let received = notice.receivedMail {
+                // A report's own message carries its report: how its turn ended, and its words.
+                ReceivedBox(mail: received, report: notice.report)
+            } else if let report = notice.report {
+                ReportBox(report: report)
+            } else if let startedBy = notice.startedBy {
+                StartedByRow(startedBy: startedBy)
+            } else {
+                NoticeRow(notice: notice, date: item.date)
+            }
         }
     }
 }
