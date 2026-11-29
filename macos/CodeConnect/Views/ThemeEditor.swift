@@ -92,12 +92,7 @@ struct ThemeEditor: View {
 
     var body: some View {
         let p = currentPalette
-        let resolved = ResolvedPalette(
-            palette: p,
-            polarity: polarity,
-            isLegacyDefaultDark: false,
-            increasedContrast: store.effectiveIncreasedContrast
-        )
+        let resolved = ResolvedPalette(palette: p, polarity: polarity, isLegacyDefaultDark: false)
         let failingChecks = p.contrastChecks(resolved: resolved).filter { !$0.passesAA }
 
         withEditorConfirmations(editorContent(palette: p, resolved: resolved, failingChecks: failingChecks))
@@ -116,7 +111,9 @@ struct ThemeEditor: View {
                 headerBar(palette: p)
 
                 AppearancePreviewStage(
-                    palette: resolved,
+                    palette: store.effectiveIncreasedContrast
+                        ? ResolvedPalette(palette: p, polarity: polarity, isLegacyDefaultDark: false, increasedContrast: true)
+                        : resolved,
                     typography: store.activeTypography,
                     themeName: AppTheme.sanitizedName(draft.name).isEmpty ? "Untitled Theme" : draft.name,
                     mode: previewMode
