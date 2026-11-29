@@ -44,7 +44,7 @@ struct DecisionBlock: View {
         DecisionCard.answerSurface(
             card: approval.card, agent: summary?.agent, hold: (live ?? approval).questionHold,
             hookOnlyApprovals: model.daemonProfile.answersApprovalsByHook,
-            resolvesCodexCards: model.daemonProfile.resolvesCodexCards)
+            resolvesCodexCards: model.daemonProfile.resolvesCodexCards, showsReadMail: true)
     }
 
     private var actionable: Bool {
@@ -156,15 +156,40 @@ struct DecisionBlock: View {
     private var outgoing: MessageCard.Outgoing? { MessageCard.outgoing(card: approval.card, agent: summary?.agent) }
 
     /// The message to send in its box: to the session it names, where that session is, the text. One the app doesn't
-    /// list is named by its computer, from the address: ccd's "this.computer" (no Tailscale reading, mail.rs) is the
-    /// asking session's own computer.
+    /// list is named by its computer, from the address.
     private func sendBox(_ outgoing: MessageCard.Outgoing) -> some View {
         let to = machines.fleet.first { $0.summary.sessionUID == outgoing.toUID }
-        let own = machines.fleet.first { $0.id == approval.sessionKey }?.machineName
-        let computer = outgoing.computer == "this.computer" ? own ?? outgoing.computer : outgoing.computer
         return MessageBox(
-            header: MessageWords.to(to?.title) + (to == nil ? " · \(computer)" : ""), opens: to?.id,
+            header: MessageWords.to(to?.title) + (to == nil ? " · \(computer(outgoing.computer))" : ""), opens: to?.id,
             place: to.map { PlaceLine($0, machines: machines) }, text: outgoing.text, id: "\(id).message")
+    }
+
+    /// The messages a read would hand over, each in its box, oldest first; "No new messages" when none waits.
+    @ViewBuilder private func readBoxes(_ mail: [MailFact]) -> some View {
+        if mail.isEmpty {
+            Text(MessageWords.noNewMessages).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
+                .accessibilityIdentifier("\(id).noMessages")
+        } else {
+            VStack(spacing: 8) {
+                ForEach(Array(mail.enumerated()), id: \.offset) { index, fact in
+                    let from = machines.fleet.first { $0.summary.sessionUID == fact.fromUID }
+                    // A sender the app doesn't list: its project and computer, from the mail.
+                    MessageBox(
+                        header: MessageWords.from(from?.title), opens: from?.id,
+                        place: from.map { PlaceLine($0, machines: machines) }
+                            ?? PlaceLine(
+                                project: fact.fromProject, branch: nil, computer: computer(fact.fromComputer), os: nil),
+                        text: fact.text, id: "\(id).mail.\(index)")
+                }
+            }
+        }
+    }
+
+    /// A computer as an address names it: its Tailscale name, or ccd's "this.computer" (no Tailscale reading, mail.rs),
+    /// which is the asking session's own computer.
+    private func computer(_ address: String) -> String {
+        guard address == "this.computer" else { return address }
+        return machines.fleet.first { $0.id == approval.sessionKey }?.machineName ?? address
     }
 
     private var asked: some View {
@@ -184,6 +209,8 @@ struct DecisionBlock: View {
             if let outgoing {
                 // A message to send: in its box, whole, as it will reach the other session.
                 sendBox(outgoing)
+            } else if step == .read, let mail = approval.card.mail {
+                readBoxes(mail)
             } else {
                 VStack(spacing: 0) {
                     Text(command)
@@ -208,7 +235,7 @@ struct DecisionBlock: View {
                 }
             }
             if inputShown != nil { fullInput }
-            if outgoing == nil, let why = CodexCard.reason(in: approval.card.toolInput) {
+            if step == nil, let why = CodexCard.reason(in: approval.card.toolInput) {
                 Text(why).font(Theme.ui(12)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
             }
             changes
