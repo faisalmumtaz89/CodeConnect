@@ -713,7 +713,8 @@ enum Fixtures {
                 {"agent":"\(agent)","blocked_on":\(request.map { "[\"\($0)\"]" } ?? "[]"),"codex_link":\(
                     agent == "codex" ? "\"subscribed\"" : "\"none\""),"created_at":"\(rfc3339(now))",\
                 "cwd":"/Users/dev/\(folder)","last_seq":\(next[uid] ?? 0),"lifecycle":"live","link":"attached",\
-                "permission_mode":{"seq":1,"value":"default"},"session_id":"\(uid)","session_uid":"\(uid)",\
+                "permission_mode":{"seq":1,"value":"default"},"project_label":"\(folder)","session_id":"\(uid)",\
+                "session_uid":"\(uid)",\
                 \(startedBy.map { "\"started_by\":{\"session_uid\":\"\($0)\"}," } ?? "")\
                 "title":"\(title)","updated_at":"\(rfc3339(now))"}
                 """
