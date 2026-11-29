@@ -108,9 +108,10 @@ public enum DecisionCard {
     /// `permission_suggestions`), so a person reads exactly what the grant covers,
     /// which can be broader than the one command on the card. `nil` when there is
     /// no such rule, which is exactly when `allow_for_session` is false. None on a message card: its grant is that
-    /// step, which the card's heading already names.
+    /// step, which the card's heading already names. Only Claude's cards carry these suggestions, so the card is read in
+    /// Claude's spelling.
     public static func sessionRuleCaption(card: ApprovalCard) -> String? {
-        guard MessageCard.step(card: card) == nil, let suggestions = card.permissionSuggestions?.arrayValue else {
+        guard MessageCard.step(card: card, agent: .claude) == nil, let suggestions = card.permissionSuggestions?.arrayValue else {
             return nil
         }
         let rules =

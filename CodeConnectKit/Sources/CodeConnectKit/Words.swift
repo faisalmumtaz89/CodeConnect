@@ -247,8 +247,8 @@ public enum CardWords {
         }
     }
     /// The card's heading, naming a message card's step rather than its tool.
-    public static func asks(_ agent: String, card: ApprovalCard) -> String {
-        switch MessageCard.step(card: card) {
+    public static func asks(_ agent: String, card: ApprovalCard, kind: AgentKind?) -> String {
+        switch MessageCard.step(card: card, agent: kind) {
         case .send: "\(agent) asks to send a message"
         case .read: "\(agent) asks to read a message"
         case nil: asks(agent, card.toolName)
@@ -278,6 +278,17 @@ public enum CardWords {
 }
 
 /// The ask to start sessions (Release 3, 49), as the Mac words it.
+/// A message between sessions, as its box names the other session (Release 4).
+public enum MessageWords {
+    /// On a send card: the session it goes to, or "To a session" for one the app doesn't list. Curly quotes mark a
+    /// session's title, and "a session" isn't one.
+    public static func to(_ title: String?) -> String { "To \(title.map { "“\($0)”" } ?? "a session")" }
+    /// On a received box: the session it came from, or "From a session" for one the app doesn't list.
+    public static func from(_ title: String?) -> String { "From \(title.map { "“\($0)”" } ?? "a session")" }
+    /// A read card with nothing waiting: an agent checking on what it sent.
+    public static let noNewMessages = "No new messages"
+}
+
 public enum StartAskWords {
     public static func heading(_ count: Int) -> String { "Start \(count) session\(count == 1 ? "" : "s")?" }
     public static func start(_ count: Int) -> String { "Start \(count) Session\(count == 1 ? "" : "s")" }
