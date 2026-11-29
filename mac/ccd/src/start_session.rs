@@ -743,6 +743,12 @@ impl KnownAgents {
         if self.generation.load(std::sync::atomic::Ordering::Acquire) != expected_gen {
             return false;
         }
+        if last
+            .as_ref()
+            .is_some_and(|(cur_sels, cur_agents)| cur_sels == &selections && cur_agents == &agents)
+        {
+            return true;
+        }
         *last = Some((selections, agents));
         self.last_gen
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -2568,6 +2574,251 @@ fn missing(agent: &AgentKind) -> (StartFailure, String) {
     )
 }
 
+#[cfg(unix)]
+const MAX_BINARY_VERSION_CACHE_ENTRIES: usize = 16;
+
+/// Minimum size (20 MiB) for a standalone native agent binary eligible for
+/// `--version` caching (real standalone Claude Code is ~200–355 MiB; native
+/// Codex is ~40+ MiB). Rejects compiled toolchain shims/dispatchers such as
+/// `volta-shim`, `proto` shims, `/bin/sh`, and small wrappers whose target
+/// version can change without modifying the shim binary.
+#[cfg(unix)]
+const MIN_STANDALONE_NATIVE_BINARY_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Maximum lifetime of a cached native-binary `--version` entry. Live
+/// `lstat`/`stat` validation catches binary upgrades immediately; the TTL
+/// bounds exposure even if a large compiled wrapper reads external state.
+#[cfg(unix)]
+const NATIVE_VERSION_CACHE_TTL: Duration = Duration::from_secs(30);
+
+#[cfg(unix)]
+#[derive(Clone, PartialEq, Eq)]
+struct NativeBinaryStamp {
+    lstat: crate::git::FileStamp,
+    target_stat: Option<crate::git::FileStamp>,
+}
+
+#[cfg(unix)]
+fn is_standalone_native_executable(path: &Path, min_bytes: u64) -> bool {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+    else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < min_bytes {
+        return false;
+    }
+    let mut magic = [0u8; 4];
+    if file.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        magic == [0x7f, b'E', b'L', b'F']
+    }
+    #[cfg(target_os = "macos")]
+    {
+        matches!(
+            magic,
+            [0xfe, 0xed, 0xfa, 0xce]
+                | [0xce, 0xfa, 0xed, 0xfe]
+                | [0xfe, 0xed, 0xfa, 0xcf]
+                | [0xcf, 0xfa, 0xed, 0xfe]
+                | [0xca, 0xfe, 0xba, 0xbe]
+                | [0xbe, 0xba, 0xfe, 0xca]
+                | [0xca, 0xfe, 0xba, 0xbf]
+                | [0xbf, 0xba, 0xfe, 0xca]
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = magic;
+        false
+    }
+}
+
+#[cfg(unix)]
+impl NativeBinaryStamp {
+    /// Capture settled filesystem stamps for a standalone native executable
+    /// binary (ELF on Linux, Mach-O on macOS, >= [`MIN_STANDALONE_NATIVE_BINARY_BYTES`]).
+    /// Rejects relative paths, scripts (`#!`), compiled toolchain shims
+    /// (`volta-shim`, `proto`, etc.), and recently modified files (`!is_settled`).
+    fn capture(path: &Path) -> Option<Self> {
+        Self::capture_with_min_size(path, MIN_STANDALONE_NATIVE_BINARY_BYTES)
+    }
+
+    fn capture_with_min_size(path: &Path, min_bytes: u64) -> Option<Self> {
+        if !path.is_absolute() || !is_executable_file(path) {
+            return None;
+        }
+        let now_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs() as i64;
+        let lstat = crate::git::FileStamp::from_path_lstat(path).ok()?;
+        if !lstat.is_settled(now_sec) {
+            return None;
+        }
+        let target_stat = if lstat.is_symlink() {
+            let tst = crate::git::FileStamp::from_path_stat(path).ok()?;
+            if !tst.is_settled(now_sec) {
+                return None;
+            }
+            Some(tst)
+        } else {
+            None
+        };
+        if !is_standalone_native_executable(path, min_bytes) {
+            return None;
+        }
+        let stamp = Self { lstat, target_stat };
+        stamp.matches_live(path).then_some(stamp)
+    }
+
+    fn matches_live(&self, path: &Path) -> bool {
+        if !is_executable_file(path) {
+            return false;
+        }
+        if crate::git::FileStamp::from_path_lstat(path).ok() != Some(self.lstat) {
+            return false;
+        }
+        if let Some(expected_target) = self.target_stat {
+            if crate::git::FileStamp::from_path_stat(path).ok() != Some(expected_target) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct NativeBinaryVersionKey {
+    path: PathBuf,
+    environment: Vec<(OsString, OsString)>,
+}
+
+#[cfg(unix)]
+impl NativeBinaryVersionKey {
+    fn new(path: &Path, effective_env: &HashMap<OsString, OsString>) -> Self {
+        let mut env: Vec<(OsString, OsString)> = effective_env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        env.sort_unstable();
+        Self {
+            path: path.to_path_buf(),
+            environment: env,
+        }
+    }
+}
+
+#[cfg(unix)]
+#[derive(Clone)]
+struct CachedBinaryVersion {
+    stamp: NativeBinaryStamp,
+    number: (u32, u32, u32),
+    version: String,
+    captured_at: std::time::Instant,
+}
+
+#[cfg(unix)]
+type WarmVersionResult = Option<((u32, u32, u32), String)>;
+#[cfg(unix)]
+type WarmVersionInFlightSlot = (u64, watch::Receiver<Option<WarmVersionResult>>);
+
+#[cfg(unix)]
+struct NativeBinaryVersionState {
+    #[cfg(not(test))]
+    next_id: u64,
+    cached: HashMap<NativeBinaryVersionKey, CachedBinaryVersion>,
+    in_flight: HashMap<NativeBinaryVersionKey, WarmVersionInFlightSlot>,
+}
+
+#[cfg(unix)]
+fn native_binary_version_state() -> &'static Mutex<NativeBinaryVersionState> {
+    static STATE: std::sync::OnceLock<Mutex<NativeBinaryVersionState>> = std::sync::OnceLock::new();
+    STATE.get_or_init(|| {
+        Mutex::new(NativeBinaryVersionState {
+            #[cfg(not(test))]
+            next_id: 0,
+            cached: HashMap::new(),
+            in_flight: HashMap::new(),
+        })
+    })
+}
+
+#[cfg(all(unix, not(test)))]
+struct NativeVersionLeaderGuard {
+    key: Option<NativeBinaryVersionKey>,
+    id: u64,
+    tx: Option<watch::Sender<Option<WarmVersionResult>>>,
+}
+
+#[cfg(all(unix, not(test)))]
+impl NativeVersionLeaderGuard {
+    fn remove_now(&mut self) {
+        if let Some(key) = self.key.take() {
+            let mut state = native_binary_version_state()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if state
+                .in_flight
+                .get(&key)
+                .is_some_and(|(id, _)| *id == self.id)
+            {
+                state.in_flight.remove(&key);
+            }
+        }
+    }
+
+    fn finish(mut self, res: WarmVersionResult) {
+        self.remove_now();
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(res));
+        }
+    }
+}
+
+#[cfg(all(unix, not(test)))]
+impl Drop for NativeVersionLeaderGuard {
+    fn drop(&mut self) {
+        self.remove_now();
+        drop(self.tx.take());
+    }
+}
+
+#[cfg(unix)]
+fn insert_cached_native_version(
+    key: NativeBinaryVersionKey,
+    stamp: NativeBinaryStamp,
+    number: (u32, u32, u32),
+    version: String,
+) {
+    let mut state = native_binary_version_state()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if !state.cached.contains_key(&key) && state.cached.len() >= MAX_BINARY_VERSION_CACHE_ENTRIES {
+        state.cached.clear();
+    }
+    state.cached.insert(
+        key,
+        CachedBinaryVersion {
+            stamp,
+            number,
+            version,
+            captured_at: std::time::Instant::now(),
+        },
+    );
+}
+
 /// The version the `agent` at `path` reports with `--version`, as written, refused
 /// when it reports none (or does not exit 0) or one below `floor`.
 async fn version_at_floor_with_env(
@@ -2577,6 +2828,82 @@ async fn version_at_floor_with_env(
     path: &Path,
     floor: (u32, u32, u32),
 ) -> Result<String, (StartFailure, String)> {
+    #[cfg(test)]
+    assert!(
+        environment
+            .get(OsStr::new("HOME"))
+            .is_some_and(|home| under_temporary(Path::new(home))),
+        "a test's login shell would start outside a temporary home: {:?}",
+        environment.get(OsStr::new("HOME"))
+    );
+
+    let too_old = |version: String| {
+        let (major, minor, patch) = floor;
+        (
+            StartFailure::LaunchFailed,
+            format!(
+                "{} {version} on {} is older than {major}.{minor}.{patch}, the oldest \
+                 CodeConnect works with.",
+                product(agent),
+                this_computer()
+            ),
+        )
+    };
+
+    #[cfg(unix)]
+    let cache_key = NativeBinaryVersionKey::new(path, resolved_env.unwrap_or(environment));
+
+    #[cfg(unix)]
+    {
+        let (cached, in_flight_rx) = {
+            let state = native_binary_version_state()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            (
+                state.cached.get(&cache_key).cloned(),
+                state.in_flight.get(&cache_key).map(|(_, rx)| rx.clone()),
+            )
+        };
+        if let Some(entry) = cached {
+            let fresh = entry.captured_at.elapsed() <= NATIVE_VERSION_CACHE_TTL;
+            let live_ok = if fresh {
+                let p = path.to_path_buf();
+                let stamp = entry.stamp.clone();
+                tokio::task::spawn_blocking(move || stamp.matches_live(&p))
+                    .await
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if live_ok {
+                if entry.number < floor {
+                    return Err(too_old(entry.version));
+                }
+                return Ok(entry.version);
+            }
+            let mut state = native_binary_version_state()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if state
+                .cached
+                .get(&cache_key)
+                .is_some_and(|cur| cur.stamp == entry.stamp && cur.captured_at == entry.captured_at)
+            {
+                state.cached.remove(&cache_key);
+            }
+        } else if let Some(mut rx) = in_flight_rx {
+            // Coalesce onto an already-running background warm for the exact same
+            // `(path, effective_env)` instead of spawning a duplicate subprocess.
+            if let Ok(guard) = rx.wait_for(Option::is_some).await {
+                if let Some(Some((number, version))) = guard.clone() {
+                    if number >= floor {
+                        return Ok(version);
+                    }
+                }
+            }
+        }
+    }
+
     let unread = || {
         crate::log_warn!(
             "{} at {} did not report its version",
@@ -2592,6 +2919,16 @@ async fn version_at_floor_with_env(
             ),
         )
     };
+
+    #[cfg(unix)]
+    let pre_stamp = {
+        let p = path.to_path_buf();
+        tokio::task::spawn_blocking(move || NativeBinaryStamp::capture(&p))
+            .await
+            .ok()
+            .flatten()
+    };
+
     let said = probe_output_with_env(
         environment,
         resolved_env,
@@ -2605,18 +2942,23 @@ async fn version_at_floor_with_env(
         .as_deref()
         .and_then(version_in)
         .ok_or_else(unread)?;
+
     if number < floor {
-        let (major, minor, patch) = floor;
-        return Err((
-            StartFailure::LaunchFailed,
-            format!(
-                "{} {version} on {} is older than {major}.{minor}.{patch}, the oldest \
-                 CodeConnect works with.",
-                product(agent),
-                this_computer()
-            ),
-        ));
+        return Err(too_old(version));
     }
+
+    #[cfg(unix)]
+    if let Some(stamp) = pre_stamp {
+        let p = path.to_path_buf();
+        let check = stamp.clone();
+        let still_valid = tokio::task::spawn_blocking(move || check.matches_live(&p))
+            .await
+            .unwrap_or(false);
+        if still_valid {
+            insert_cached_native_version(cache_key, stamp, number, version.clone());
+        }
+    }
+
     Ok(version)
 }
 
@@ -4389,15 +4731,18 @@ pub(crate) async fn resolve_login_shell_env(
     }
 }
 
-/// Opportunistically warm the clean-home login-shell environment cache in the
-/// background after a paired device completes `hello`, so the user's first
-/// `start_session` or `list_projects` does not wait for a login shell.
+/// Opportunistically warm the clean-home login-shell environment cache (and,
+/// when a settled standalone native ELF/Mach-O Claude binary is found, its
+/// read-only `--version` stamp) in the background after a paired device
+/// completes `hello`, so the user's first `start_session` or `list_projects`
+/// does not wait for a login shell or `--version` probe.
 ///
 /// Only runs when [`CleanHomeGuard::capture`] confirms the home directory has
-/// zero user rc files (`ENOENT`) and settled system rc files — never executes
-/// arbitrary user startup scripts on `hello`.
+/// zero user rc files (`ENOENT`) and settled system rc files AND
+/// `resolve_login_shell_env` confirms `clean_home == true`. Never falls back
+/// to a login shell or executes user rc scripts, shims, or script stubs on `hello`.
 #[cfg(not(test))]
-pub(crate) fn spawn_warm_login_shell_env() {
+pub(crate) fn spawn_warm_login_shell_env(claude_bin: Option<String>) {
     #[cfg(unix)]
     tokio::spawn(async move {
         let warm_env = tokio::task::spawn_blocking(|| {
@@ -4408,10 +4753,117 @@ pub(crate) fn spawn_warm_login_shell_env() {
         .await
         .ok()
         .flatten();
-        if let Some(env) = warm_env {
-            let _ = resolve_login_shell_env(&env).await;
+        let Some(env) = warm_env else {
+            return;
+        };
+        let Some(login_env) = resolve_login_shell_env(&env).await else {
+            return;
+        };
+        if !login_env.clean_home {
+            return;
+        }
+        let home = home_in(&env);
+        let login_path = path_from_resolved(Some(&login_env.env));
+        let home_for_scan = home.clone();
+        let native_claude = tokio::task::spawn_blocking(move || {
+            let launcher = crate::state::codex_launcher().ok();
+            let path = claude_path_from_login_path(
+                &home_for_scan,
+                claude_bin.as_deref(),
+                login_path.as_deref(),
+                launcher.as_deref(),
+            )?;
+            let stamp = NativeBinaryStamp::capture(&path)?;
+            Some((path, stamp))
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some((path, pre_stamp)) = native_claude else {
+            return;
+        };
+
+        let cache_key = NativeBinaryVersionKey::new(&path, &login_env.env);
+        let leader_guard = {
+            let mut state = native_binary_version_state()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if state.cached.get(&cache_key).is_some_and(|entry| {
+                entry.stamp == pre_stamp && entry.captured_at.elapsed() <= NATIVE_VERSION_CACHE_TTL
+            }) {
+                return;
+            }
+            if state.in_flight.contains_key(&cache_key) {
+                return;
+            }
+            state.next_id = state.next_id.wrapping_add(1);
+            let id = state.next_id;
+            let (tx, rx) = watch::channel(None);
+            state.in_flight.insert(cache_key.clone(), (id, rx));
+            NativeVersionLeaderGuard {
+                key: Some(cache_key.clone()),
+                id,
+                tx: Some(tx),
+            }
+        };
+
+        // Direct execution ONLY — never fall back to `agent_command` (login shell)
+        // during background `hello` warming.
+        let child_env = build_direct_env(&env, &login_env.env, None, &home);
+        let mut direct = tokio::process::Command::new(&path);
+        direct
+            .arg("--version")
+            .env_clear()
+            .envs(child_env)
+            .current_dir(&home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        // SAFETY: `setsid` is async-signal-safe and touches nothing of the parent's.
+        unsafe {
+            direct.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let Ok(child) = crate::spawn::spawn(&mut direct) else {
+            leader_guard.finish(None);
+            return;
+        };
+        let Some(said) = agent_output_child(child, PROBE_TIMEOUT)
+            .await
+            .filter(|output| output.status.success())
+        else {
+            leader_guard.finish(None);
+            return;
+        };
+        let Some((number, version)) = last_line(&said.stdout).as_deref().and_then(version_in)
+        else {
+            leader_guard.finish(None);
+            return;
+        };
+        if number < CLAUDE_FLOOR {
+            leader_guard.finish(None);
+            return;
+        }
+        let check_path = path.clone();
+        let check_stamp = pre_stamp.clone();
+        let still_valid =
+            tokio::task::spawn_blocking(move || check_stamp.matches_live(&check_path))
+                .await
+                .unwrap_or(false);
+        if still_valid {
+            insert_cached_native_version(cache_key, pre_stamp, number, version.clone());
+            leader_guard.finish(Some((number, version)));
+        } else {
+            leader_guard.finish(None);
         }
     });
+    #[cfg(not(unix))]
+    let _ = claude_bin;
 }
 
 #[cfg(unix)]
@@ -9620,6 +10072,51 @@ esac"#;
         );
         assert!(try_fast_list_projects(&daemon).is_some());
 
+        // 2b. Trailing set_if_current with IDENTICAL (selections, agents) preserves
+        // the fast Projects frame, while a real agent change invalidates immediately.
+        let cur_agents_gen = daemon
+            .agents
+            .generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        assert!(daemon.agents.set_if_current(
+            cur_agents_gen,
+            vec![None, None, None],
+            initial_agents.clone()
+        ));
+        assert!(
+            try_fast_list_projects(&daemon).is_some(),
+            "unchanged set_if_current must not self-invalidate fast Projects frame"
+        );
+        let changed_agents = vec![AgentAvailability {
+            agent: AgentKind::Claude,
+            available: false,
+            detail: Some("changed".into()),
+            models: Vec::new(),
+            signed_in: Some(false),
+        }];
+        assert!(daemon.agents.set_if_current(
+            cur_agents_gen,
+            vec![None, None, None],
+            changed_agents
+        ));
+        assert!(
+            try_fast_list_projects(&daemon).is_none(),
+            "changed set_if_current must immediately invalidate fast Projects frame"
+        );
+
+        // Restore initial_agents and repopulate before step 3.
+        daemon
+            .agents
+            .set(vec![None, None, None], initial_agents.clone());
+        let (tx2b, mut rx2b) = tokio::sync::mpsc::unbounded_channel();
+        let list_daemon2b = Arc::clone(&daemon);
+        let task2b = tokio::spawn(async move {
+            list_projects(&list_daemon2b, &tx2b).await;
+        });
+        let _ = rx2b.recv().await.expect("repopulated Projects frame");
+        task2b.abort();
+        assert!(try_fast_list_projects(&daemon).is_some());
+
         // 3. KnownAgents invalidation immediately invalidates fast path.
         daemon.agents.invalidate_in_flight();
         assert!(
@@ -9645,6 +10142,71 @@ esac"#;
         assert!(
             try_fast_list_projects(&daemon).is_none(),
             "SQLite write_epoch advance must immediately invalidate fast Projects frame"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_binary_stamp_rejects_small_shims_and_scripts_and_invalidates_on_retarget() {
+        use std::os::unix::fs::PermissionsExt;
+        struct DirGuard(PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "ccd-opt7-native-{}",
+            &protocol::uid::new().unwrap()[16..]
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let _dir = DirGuard(root.clone());
+
+        // 1. Shell script is always rejected (even with min_bytes = 0).
+        let script = root.join("stub-claude");
+        std::fs::write(&script, "#!/bin/sh\necho 2.1.326\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            NativeBinaryStamp::capture_with_min_size(&script, 0).is_none(),
+            "shell script stubs must never be admitted to native binary version cache"
+        );
+
+        // 2. Relative paths are always rejected.
+        assert!(NativeBinaryStamp::capture_with_min_size(Path::new("bin/sh"), 0).is_none());
+
+        // 3. Small native binaries (< 20 MiB, e.g. /bin/sh or volta-shim/proto shims)
+        // are rejected by default `capture`, while `capture_with_min_size(_, 0)` accepts
+        // settled ELF/Mach-O executables.
+        let native_bin = Path::new("/bin/sh");
+        assert!(
+            NativeBinaryStamp::capture(native_bin).is_none(),
+            "small native binaries/shims (< 20 MiB) must not be cached"
+        );
+        let stamp = NativeBinaryStamp::capture_with_min_size(native_bin, 0)
+            .expect("/bin/sh must be a settled native ELF/Mach-O executable");
+        assert!(stamp.matches_live(native_bin));
+
+        // 4. Symlink pointing to native binary invalidates immediately when retargeted.
+        let link = root.join("claude-link");
+        std::os::unix::fs::symlink(native_bin, &link).unwrap();
+        // Wait >2s so symlink ctime+mtime settle.
+        std::thread::sleep(Duration::from_millis(2100));
+        let link_stamp = NativeBinaryStamp::capture_with_min_size(&link, 0)
+            .expect("settled symlink to native binary must be accepted");
+        assert!(link_stamp.matches_live(&link));
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&script, &link).unwrap();
+        assert!(
+            !link_stamp.matches_live(&link),
+            "retargeting symlink must immediately invalidate NativeBinaryStamp"
+        );
+
+        // 5. NativeBinaryVersionKey isolates different effective environments.
+        let env_a = environment(&[("HOME", "/tmp/a"), ("PATH", "/usr/bin:/bin")]);
+        let env_b = environment(&[("HOME", "/tmp/b"), ("PATH", "/usr/bin:/bin")]);
+        assert_ne!(
+            NativeBinaryVersionKey::new(native_bin, &env_a),
+            NativeBinaryVersionKey::new(native_bin, &env_b)
         );
     }
 }

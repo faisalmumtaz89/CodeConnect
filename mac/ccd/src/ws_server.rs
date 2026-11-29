@@ -1107,7 +1107,9 @@ where
                         peers_sent = Some(serde_json::to_string(&frame)?);
                         send(&mut sink, &frame).await?;
                         #[cfg(not(test))]
-                        crate::start_session::spawn_warm_login_shell_env();
+                        crate::start_session::spawn_warm_login_shell_env(
+                            daemon.config.claude_bin.clone(),
+                        );
                     }
                     // The ack carried what a re-read would, so the first
                     // re-read is a whole period after it.

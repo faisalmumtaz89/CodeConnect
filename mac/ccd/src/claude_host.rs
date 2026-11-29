@@ -264,8 +264,7 @@ async fn start_within_env(
         .await
     {
         Ok(Some(existing)) => return answer_for(existing),
-        // Its branch and repository, read on a task of its own while it comes up.
-        Ok(None) => daemon.refresh_tree(&uid),
+        Ok(None) => {}
         Err(err) => return failed(format!("could not record the session: {err:#}")),
     }
     let deadline = Instant::now() + timeout;
@@ -1380,6 +1379,11 @@ async fn link(
                         refused = status == OutcomeStatus::Refused;
                         if live {
                             daemon.mail_run_live(&uid).await;
+                            // Read branch and repository facts once the host has
+                            // transitioned to Live so git subprocesses neither contend
+                            // with startup nor run on failed launches, while covering
+                            // timeouts, cancelled callers, and H8 restart recovery.
+                            daemon.refresh_tree(&uid);
                         }
                     }
                     Ok(false) => {
