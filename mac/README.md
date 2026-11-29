@@ -690,8 +690,9 @@ phone telling the daemon where to send a notification; `>= 7` adds
 `>= 9` and `>= 10` added the composer's recovery and the native confirmation after
 a typed slash command (gone in X12: nothing is typed into a pane); `>= 11` adds
 `SessionSummary.project_label` —
-the daemon resolving what a run is *called* (the last component of its working
-directory), so that every surface that names a run, including a **direct**
+the daemon resolving what a run is *called* (its repository's name once the
+daemon has read the repository it works in, a folder below the main checkout or a
+worktree alike; else the last component of its working directory), so that every surface that names a run, including a **direct**
 notification the phone cannot compose for itself, uses one string (relay
 notifications, introduced at minor 14, deliberately carry no project label and
 are titled `CodeConnect`); `>= 13` added the live
