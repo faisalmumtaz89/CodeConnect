@@ -144,7 +144,7 @@ struct FileDiffView: View {
     }
 
     private func quiet(_ text: String, mono: Bool) -> some View {
-        Text(text.displaySafe).font(mono ? Theme.mono(11) : Theme.ui(11)).foregroundStyle(Theme.text3)
+        Text(text.displaySafe).font(mono ? Theme.code(11) : Theme.ui(11)).foregroundStyle(Theme.text3)
             .padding(.horizontal, 12)
             .padding(.vertical, 3)
     }
