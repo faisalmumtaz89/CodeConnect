@@ -98,7 +98,6 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     private let sizer = NSHostingController(rootView: AnyView(EmptyView()))
     private var appliedMetricsVersion: UInt64
     private var pendingTypographyRemeasure = false
-    private var isAgentsShown: Bool
     private var appliedAppearance: (isDark: Bool, increasedContrast: Bool)?
 
     init(
@@ -110,7 +109,6 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         self.tail = tail
         self.latest = latest
         self.appliedMetricsVersion = metricsVersion
-        self.isAgentsShown = agentsShown
         super.init()
         // First: the scroll view's background setting lives on its clip view, so a clip swapped in later drew its own.
         scroll.contentView = PageClip()
@@ -181,7 +179,6 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     /// Re-measures visible rows once on typography changes, deferred while Settings covers the conversation.
     /// Color-only theme switches never increment `metricsVersion`, so they incur zero row measurement.
     func syncTypography(metricsVersion: UInt64, agentsShown: Bool) {
-        isAgentsShown = agentsShown
         if metricsVersion != appliedMetricsVersion {
             appliedMetricsVersion = metricsVersion
             pendingTypographyRemeasure = true
@@ -353,7 +350,6 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     /// further out is measured when it comes near. Applied on the next turn, outside any table call; a row the reader
     /// opened to read (the column stopped following: `left()`) grows below its top.
     private func reported(_ place: String, _ height: CGFloat) {
-        guard isAgentsShown else { return }
         guard let index = entries.firstIndex(where: { $0.place == place }), nearScreen().contains(index),
             abs(layout.rows[index].height - ceil(height)) > 0.5
         else { return }
