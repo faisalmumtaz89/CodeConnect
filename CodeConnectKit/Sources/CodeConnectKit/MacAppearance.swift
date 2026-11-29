@@ -1367,9 +1367,7 @@ public struct ResolvedPalette: Equatable, Sendable {
         self.selected = baseChromeInk.color(opacity: increasedContrast ? 0.14 : (dark ? 0.075 : 0.085))
         self.selectedBorder = increasedContrast ? baseChromeInk.color(opacity: dark ? 0.34 : 0.46) : .clear
         self.hover = baseChromeInk.color(opacity: increasedContrast ? 0.08 : (dark ? 0.04 : 0.045))
-        self.overHoverVeil = dark
-            ? Color.white.opacity(0.06)
-            : (baseAccent.relativeLuminance < 0.2 ? Color.white.opacity(0.14) : baseChromeInk.color(opacity: 0.08))
+        self.overHoverVeil = dark ? Color.white.opacity(0.06) : ThemeColor(0x808080).color(opacity: 0.16)
         self.disabledOpacity = increasedContrast ? 0.58 : 0.45
 
         let resolvedInputTop = raw.inputTop ?? (dark
