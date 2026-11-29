@@ -1,0 +1,68 @@
+@testable import CodeConnectKit
+import CryptoKit
+import XCTest
+
+/// Release 4: a Codex MCP-tool card asks what Claude's cards ask, so it is answered Allow, Deny, and Allow for this
+/// session when Codex offers it, and each answer goes to ccd as the option it stands for (`accept`, `decline`,
+/// `acceptForSession`). Every other Codex card keeps its numbered options.
+@MainActor
+final class CodexMCPCardTests: XCTestCase {
+    /// A Codex card as ccd raises it: its options in the input, `display_text` its tool and canonical input.
+    private func card(_ tool: String, options: [String], extra: [String: JSONValue] = [:]) throws -> ApprovalCard {
+        var input = extra
+        input["options"] = .array(options.map { .object(["id": .string($0), "label": .string($0)]) })
+        let text = "\(tool)\n\(JSONValue.object(input).canonicalJSONString)"
+        let hash = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        let object: [String: JSONValue] = [
+            "request_id": .string("r1"), "payload_hash": .string(hash), "tool_name": .string(tool),
+            "tool_input": .object(input), "display_text": .string(text),
+        ]
+        return try JSONDecoder().decode(ApprovalCard.self, from: Data(JSONValue.object(object).canonicalJSONString.utf8))
+    }
+
+    private let call: [String: JSONValue] = [
+        "tool": .string("create_issue"), "server": .string("github"), "message": .string(""), "arguments": .object([:]),
+    ]
+
+    private func surface(_ card: ApprovalCard) -> DecisionCard.AnswerSurface {
+        DecisionCard.answerSurface(card: card, agent: .codex, hold: nil, hookOnlyApprovals: true)
+    }
+
+    func testAnMCPCardIsAnsweredAllowOrDeny() throws {
+        XCTAssertEqual(
+            surface(try card("MCP tool", options: ["accept", "acceptForSession", "decline"], extra: call)),
+            .allowDeny(allowForSession: true))
+        // Codex offers the session grant only when the request allows it.
+        XCTAssertEqual(
+            surface(try card("MCP tool", options: ["accept", "decline"], extra: call)), .allowDeny(allowForSession: false))
+    }
+
+    func testAnyOtherCodexCardKeepsItsOptions() throws {
+        let fourth = try card("MCP tool", options: ["accept", "acceptForSession", "decline", "cancel"], extra: call)
+        guard case .codexOptions(let options) = surface(fourth) else { return XCTFail("\(surface(fourth))") }
+        XCTAssertEqual(options.map(\.id), ["accept", "acceptForSession", "decline", "cancel"])
+        let command = try card("command", options: ["accept", "decline"], extra: ["command": .string("ls")])
+        guard case .codexOptions = surface(command) else { return XCTFail("\(surface(command))") }
+    }
+
+    func testEachAnswerGoesAsTheOptionItStandsFor() throws {
+        let mcp = try card("MCP tool", options: ["accept", "acceptForSession", "decline"], extra: call)
+        XCTAssertEqual(AppModel.wire(.allow, card: mcp, agent: .codex), .optionId("accept"))
+        XCTAssertEqual(AppModel.wire(.deny, card: mcp, agent: .codex), .optionId("decline"))
+        XCTAssertEqual(AppModel.wire(.optionId("acceptForSession"), card: mcp, agent: .codex), .optionId("acceptForSession"))
+    }
+
+    func testOtherCardsAreSentAsAnswered() throws {
+        let command = try card("command", options: ["accept", "decline"], extra: ["command": .string("ls")])
+        XCTAssertEqual(AppModel.wire(.allow, card: command, agent: .codex), .allow)
+        XCTAssertEqual(AppModel.wire(.deny, card: command, agent: .codex), .deny)
+        // The same card's shape on another agent's session is that agent's to answer.
+        let mcp = try card("MCP tool", options: ["accept", "decline"], extra: call)
+        XCTAssertEqual(AppModel.wire(.allow, card: mcp, agent: .claude), .allow)
+    }
+
+    func testAnMCPCardNamesTheToolItWouldCall() throws {
+        let mcp = try card("MCP tool", options: ["accept", "decline"], extra: call)
+        XCTAssertEqual(mcp.primaryText(verification: mcp.verification, agent: .codex), "github · create_issue")
+    }
+}

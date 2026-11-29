@@ -85,11 +85,12 @@ final class MessageCardTests: XCTestCase {
 
     func testACardWhoseFieldsTheHashDoesntCoverIsNotAMessageCard() throws {
         // A Bash card's hashed text, under a message tool's name: the heading and the caption keep to what is hashed.
-        let bash = #"[{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"rm -rf"}]}]"#
+        let both = #"[{"type":"addRules","behavior":"allow","rules":[{"toolName":"mcp__codeconnect__msg_read"},{"toolName":"Bash","ruleContent":"rm -rf"}]}]"#
         let renamed = try card(
-            "mcp__codeconnect__msg_read", .object([:]), suggestions: bash, display: "Bash\n{\"command\":\"rm -rf\"}")
+            "mcp__codeconnect__msg_read", .object([:]), suggestions: both, display: "Bash\n{\"command\":\"rm -rf\"}")
         XCTAssertNil(MessageCard.step(card: renamed, agent: .claude))
-        XCTAssertEqual(DecisionCard.sessionRuleCaption(card: renamed), "Bash(rm -rf)")
+        // Not a message card, so no rule is left out: the caption is every rule the card grants.
+        XCTAssertEqual(DecisionCard.sessionRuleCaption(card: renamed), "mcp__codeconnect__msg_read\nBash(rm -rf)")
         XCTAssertNil(
             MessageCard.step(card: try card("mcp__codeconnect__msg_read", .object([:]), hash: String(repeating: "0", count: 64)), agent: .claude))
     }

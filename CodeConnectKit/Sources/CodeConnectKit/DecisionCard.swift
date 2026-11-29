@@ -74,6 +74,7 @@ public enum DecisionCard {
             // provably the table the daemon sent, and answering by index into it
             // is answering a question nobody can check.
             guard card.verification.renderMatchesDisplayText else { return .noneAnswerable }
+            if let allowForSession = codexAllowDeny(card) { return .allowDeny(allowForSession: allowForSession) }
             let options = CodexCard.options(in: card.toolInput)
             return options.isEmpty ? .noneAnswerable : .codexOptions(options)
         case .claude:
@@ -100,6 +101,20 @@ public enum DecisionCard {
         }
     }
 
+    /// **A Codex MCP-tool card asks what Claude's cards ask**: Allow, Deny, and Allow for this session when the request
+    /// offers it, which ccd sends as the card's options (`accept`, `decline`, `acceptForSession`). Such a card is
+    /// answered as Claude's is, and `AppModel.answer` sends each answer as the option it stands for. The allow-for-session
+    /// flag, or nil for any other card, which keeps Codex's numbered options.
+    static func codexAllowDeny(_ card: ApprovalCard) -> Bool? {
+        guard card.toolName == CodexCard.mcpToolName else { return nil }
+        let ids = Set(CodexCard.options(in: card.toolInput).map(\.id))
+        switch ids {
+        case ["accept", "decline"]: return false
+        case ["accept", "acceptForSession", "decline"]: return true
+        default: return nil
+        }
+    }
+
     /// The rule(s) "Allow for this session" grants, as Claude writes them, for the
     /// caption under the action bar: one `addRules`/`allow` permission suggestion
     /// per rule, `toolName(ruleContent)` or `toolName` when it names no content,
@@ -107,8 +122,7 @@ public enum DecisionCard {
     /// `session_rules` — the same `addRules`/`allow` filter over this card's
     /// `permission_suggestions`), so a person reads exactly what the grant covers,
     /// which can be broader than the one command on the card. `nil` when there is
-    /// no such rule, which is exactly when `allow_for_session` is false. On a message card the rule naming its own
-    /// tool is left out, since the heading already names that step; any other rule it grants is still shown. Only
+    /// no such rule. On a message card the rule naming its own tool is left out, since the heading already names that step; any other rule it grants is still shown. Only
     /// Claude's cards carry these suggestions, so the card is read in Claude's spelling.
     public static func sessionRuleCaption(card: ApprovalCard) -> String? {
         guard let suggestions = card.permissionSuggestions?.arrayValue else { return nil }
