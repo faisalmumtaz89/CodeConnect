@@ -25,6 +25,7 @@ struct DecisionBlock: View {
     /// leave of the foot, so the answers never leave the window.
     @State private var answersHeight: CGFloat = 0
     @Environment(\.pendingSlot) private var slot
+    @Environment(Machines.self) private var machines
     /// The conversation's follow, for a card drawn in the column; nil at the pane's foot.
     @Environment(\.conversationTail) private var tail
 
@@ -148,11 +149,23 @@ struct DecisionBlock: View {
         approval.card.primaryText(verification: approval.card.verification, agent: summary?.agent)
     }
 
+    /// A message this session asks to send, read from what the card's hash covers; nil for any other card.
+    private var outgoing: MessageCard.Outgoing? { MessageCard.outgoing(card: approval.card, agent: summary?.agent) }
+
+    /// The message to send in its box: to the session it names, where that session is, the text. One the app doesn't
+    /// list is named by its computer, from the address.
+    private func sendBox(_ outgoing: MessageCard.Outgoing) -> some View {
+        let to = machines.fleet.first { $0.summary.sessionUID == outgoing.toUID }
+        return MessageBox(
+            header: MessageWords.to(to?.title) + (to == nil ? " · \(outgoing.computer)" : ""), opens: to?.id,
+            place: to.map { PlaceLine($0, machines: machines) }, text: outgoing.text, id: "\(id).message")
+    }
+
     private var asked: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
                 if actionable { StateIcon(status: .blocked) }
-                Text(CardWords.asks(agentName, approval.card.toolName))
+                Text(CardWords.asks(agentName, card: approval.card, kind: summary?.agent))
                     .font(Theme.ui(12.5, .medium))
                     .foregroundStyle(actionable ? Theme.text : Theme.text2)
                 Spacer(minLength: 8)
@@ -162,27 +175,40 @@ struct DecisionBlock: View {
                 }
                 MoreWaiting(count: slot?.more ?? 0)
             }
-            VStack(spacing: 0) {
-                Text(command)
-                    .font(Theme.mono(12))
-                    .foregroundStyle(Theme.text)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 10)
-                    .padding(.trailing, CopyButton.slot)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
-                // The command block's bottom edge: on screen once, and the command has been.
-                Color.clear.frame(height: 1)
-                    .onScrollVisibilityChange(threshold: 1) { if $0 { gate.hasSeenCommand = true } }
+            if let outgoing {
+                // A message to send: in its box, whole, as it will reach the other session.
+                VStack(spacing: 0) {
+                    sendBox(outgoing)
+                    // The box's bottom edge: on screen once, and the message has been.
+                    Color.clear.frame(height: 1)
+                        .onScrollVisibilityChange(threshold: 1) { if $0 { gate.hasSeenCommand = true } }
+                }
+            } else {
+                VStack(spacing: 0) {
+                    Text(command)
+                        .font(Theme.mono(12))
+                        .foregroundStyle(Theme.text)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 10)
+                        .padding(.trailing, CopyButton.slot)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
+                    // The command block's bottom edge: on screen once, and the command has been.
+                    Color.clear.frame(height: 1)
+                        .onScrollVisibilityChange(threshold: 1) { if $0 { gate.hasSeenCommand = true } }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("\(id).command")
+                // Outside the command's one spoken element, so Copy is a control of its own.
+                .overlay(alignment: .trailing) {
+                    CopyButton(text: command, id: "\(id).command.copy").padding(.bottom, 1)
+                }
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("\(id).command")
-            // Outside the command's one spoken element, so Copy is a control of its own.
-            .overlay(alignment: .trailing) { CopyButton(text: command, id: "\(id).command.copy").padding(.bottom, 1) }
-            if summary?.agent == .claude || summary?.agent == .antigravity { fullInput }
-            if let why = CodexCard.reason(in: approval.card.toolInput) {
+            // A Codex send card's address is in its input, as Claude's and Antigravity's are.
+            if summary?.agent == .claude || summary?.agent == .antigravity || outgoing != nil { fullInput }
+            if outgoing == nil, let why = CodexCard.reason(in: approval.card.toolInput) {
                 Text(why).font(Theme.ui(12)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
             }
             changes
