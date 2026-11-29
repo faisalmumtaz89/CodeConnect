@@ -71,6 +71,10 @@ final class StartedNoticeTests: XCTestCase {
         XCTAssertEqual(
             StartAskWords.doing(row(.blocked, "", FleetActivity(tool: "Bash", argument: "git status", running: false))),
             "Waiting for you")
+        // Ended while it waited on its card: stopping, whatever the card asked.
+        XCTAssertEqual(
+            StartAskWords.doing(row(.stopping, "Bash git push origin main", FleetActivity(tool: "Bash", argument: "git push origin main"))),
+            "Stopping")
         XCTAssertEqual(StartAskWords.doing(row(.running, "Reading the panes", nil)), "Reading the panes")
         XCTAssertEqual(StartAskWords.doing(row(.done, "", nil)), "Done")
     }
