@@ -16150,14 +16150,39 @@ mod tests {
             .send_agent_message_on(None, &a, &format!("{elsewhere}@laptop"), "x", None)
             .await;
         assert!(refusal(status).contains("Tailscale"));
+        // A known computer's name goes to that computer: offline now, it is not answering, and the message is kept
+        // and offered again for a day.
         let status = daemon
             .send_agent_message_on(Some(&tailnet), &a, &format!("{b}@linux-box"), "x", None)
             .await;
-        assert!(
-            refusal(status).contains("linux-box is offline"),
-            "a known computer's name goes to that computer"
+        assert_eq!(status.state, MailState::Sent, "{status:?}");
+        assert_eq!(
+            status.reason.as_deref(),
+            Some("linux-box isn't answering; CodeConnect offers it again until it does or a day passes")
         );
         assert!(read(&b, "o6").is_empty());
+        daemon.sweep_mail_on(Some(&tailnet)).await;
+        assert_eq!(
+            daemon
+                .db
+                .unsent_mail()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|m| m.message_id == status.message_id)
+                .count(),
+            1,
+            "still offered after a sweep with it offline"
+        );
+        let later = protocol::time::now_unix_ms() + 2 * crate::mail::LIMITS.unread_ms;
+        daemon.store.sweep_mail(later, crate::mail::LIMITS).unwrap();
+        daemon.note_mail_states().await;
+        let last = mail_notices(&daemon, &a, protocol::event::notice::MAIL_STATE)
+            .into_iter()
+            .filter(|n| n["message_id"] == status.message_id.as_str())
+            .map(|n| n["state"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(last, [json!("not_sent")], "a day on, never taken: not sent");
     }
 
     /// **The refusals a session is shown speak of sessions and messages**: a pair over its hourly limit, and a store
@@ -16255,7 +16280,11 @@ mod tests {
         assert!(refusal(send(to("studio"), long).await).contains("too long"));
         let stranger = format!("{}@nowhere", protocol::uid::new().unwrap());
         assert!(refusal(send(stranger, hi()).await).contains("not a computer"));
-        assert!(refusal(send(to("linux-box"), hi()).await).contains("offline"));
+        // An offline computer of the person's is not a refusal: it isn't answering, and the message waits for it.
+        assert_eq!(
+            send(to("linux-box"), hi()).await.state,
+            protocol::ipc::MailState::Sent
+        );
         for device in ["phone", "desktop"] {
             assert!(
                 refusal(send(to(device), hi()).await).contains("CodeConnect does not run on"),
