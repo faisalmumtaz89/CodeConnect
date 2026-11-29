@@ -64,17 +64,13 @@ final class DenyWordsTests: XCTestCase {
             cache: EventCache(),
             codexSpentLedger: CodexSpentLedger(defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
         model.connection.simulateConnectedForTesting()
+        let codex = agent == "codex"
         model.connection.simulateCapabilitiesForTesting(
             Capabilities(
                 canApproveReliably: true, sendText: true,
-                extra: ["hook_only_approvals": .bool(true), "codex_compose": .bool(true)]),
+                extra: codex ? ["codex_compose": .bool(true)] : ["hook_only_approvals": .bool(true)]),
             minor: 19)
-        let summary = try JSONDecoder().decode(
-            SessionSummary.self,
-            from: Data(
-                #"{"session_uid":"\#(uid)","session_id":"cc-1","cwd":"/work","project_label":"work","lifecycle":"live","link":"attached","last_seq":1,"created_at":"2026-09-04T21:31:59.000Z","updated_at":"2026-09-04T21:31:59.000Z","blocked_on":[],"agent":"\#(agent)","codex_link":"subscribed"}"#
-                    .utf8))
-        model.connection.injectForTesting(.sessions([summary]))
+        model.connection.injectForTesting(.sessions([try summary(agent: agent)]))
         try await XCTUnwrap(model.statesForTesting[uid]).settleForTesting()
         let sent = Sent()
         model.connection.sendStub = { [weak connection = model.connection] message in
@@ -102,6 +98,17 @@ final class DenyWordsTests: XCTestCase {
             return .sent(matched: "work")
         }
         return (model, sent)
+    }
+
+    /// The session as ccd lists it: a Codex run with its link, an Antigravity one with none, and any cards it waits on.
+    private func summary(agent: String, pending: [String] = []) throws -> SessionSummary {
+        let link = agent == "codex" ? #","codex_link":"subscribed""# : ""
+        let cards = pending.enumerated().map { #"{"request_id":"\#($1)","seq":\#($0 + 2)}"# }.joined(separator: ",")
+        return try JSONDecoder().decode(
+            SessionSummary.self,
+            from: Data(
+                #"{"session_uid":"\#(uid)","session_id":"cc-1","cwd":"/work","project_label":"work","lifecycle":"live","link":"attached","last_seq":1,"created_at":"2026-09-04T21:31:59.000Z","updated_at":"2026-09-04T21:31:59.000Z","blocked_on":[],"pending":[\#(cards)],"agent":"\#(agent)"\#(link)}"#
+                    .utf8))
     }
 
     private func item(_ card: ApprovalCard) -> ApprovalItem {
@@ -135,6 +142,19 @@ final class DenyWordsTests: XCTestCase {
         XCTAssertEqual(Set(sent.composeIDs).count, 2, "\(sent.composeIDs)")
     }
 
+    /// A Codex run takes no message while a card waits on it: the words wait for the card to leave, then go.
+    func testCodexWordsWaitForTheSessionToTakeAMessage() async throws {
+        let (model, sent) = try await model(agent: "codex")
+        model.connection.injectForTesting(.sessions([try summary(agent: "codex", pending: ["r9"])]))
+        let attempt = await model.answer(item: item(try mcpCard()), decision: .text("Use the tests."))
+        guard case .applied = attempt else { return XCTFail("\(attempt)") }
+        try? await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(sent.texts, [], "nothing goes while a card waits on the run")
+        model.connection.injectForTesting(.sessions([try summary(agent: "codex")]))
+        await settle { !sent.texts.isEmpty }
+        XCTAssertEqual(sent.texts, ["Use the tests."])
+    }
+
     func testADenyThatDidntApplySendsNothing() async throws {
         let (model, sent) = try await model(agent: "antigravity", applies: false)
         let bash = try card("Bash", ["command": .string("rm -rf build")])
@@ -154,5 +174,24 @@ final class DenyWordsTests: XCTestCase {
         await settle { drafts.lastSend != nil }
         XCTAssertEqual(drafts.reply, "and the docs\n\nUse the tests.")
         XCTAssertNotNil(drafts.lastSend)
+    }
+
+    /// Words that may have landed (the send left, no answer came back) are not offered again: a second send of them
+    /// could be a second message.
+    func testWordsThatMayHaveLandedAreNotOfferedAgain() async throws {
+        let (model, _) = try await model(agent: "antigravity")
+        var tried = false
+        model.connection.sendTextStub = { _, _ in
+            tried = true
+            throw ConnectionError.sentButUnanswered
+        }
+        let drafts = try XCTUnwrap(model.drafts(for: uid))
+        drafts.reply = "and the docs"
+        let bash = try card("Bash", ["command": .string("rm -rf build")])
+        _ = await model.answer(item: item(bash), decision: .text("Use the tests."))
+        await settle { tried }
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(tried)
+        XCTAssertEqual(drafts.reply, "and the docs")
     }
 }

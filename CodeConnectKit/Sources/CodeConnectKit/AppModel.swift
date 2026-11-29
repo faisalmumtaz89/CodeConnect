@@ -3767,7 +3767,7 @@ public final class AppModel {
             return Self.commentAttempt(for: result, matched: runLabel(for: key).project)
         } catch let refusal as DaemonConnection.CodexRefusal {
             listAgainAfterAMove(moving)
-            return .refused(Self.sentence(for: refusal, verb: "carry this comment"))
+            return .refused(Self.sentence(for: refusal, verb: card == nil ? "carry this comment" : "send your words"))
         } catch ConnectionError.sentButUnanswered {
             return .indeterminate(Self.sentNoAnswerSentence)
         } catch {
@@ -4003,21 +4003,27 @@ public final class AppModel {
     static let afterDenyWait: Duration = .seconds(10)
 
     /// **The words typed on a Deny whose agent takes none**, sent as the session's next message once the Deny is
-    /// applied and the session takes a message. A Codex run's are marked with the card, so the same words after two
-    /// cards are two messages. Words that don't go return to the reply box, after any draft there, with the composer's
-    /// own outcome.
+    /// applied. A Codex run takes a message only once the card has left it, and its words are marked with the card, so
+    /// the same words after two cards are two messages. Words that surely didn't go (refused, or failed before they
+    /// left) return to the reply box, after any draft there, with the composer's own outcome; words that may have
+    /// landed are not offered again.
     private func sayAfterDeny(_ words: String, card: ApprovalCard, to key: String) {
         Task { @MainActor in
-            let clock = ContinuousClock()
-            let deadline = clock.now + Self.afterDenyWait
-            while composeBlocked(for: key) != nil, clock.now < deadline {
-                try? await Task.sleep(for: .milliseconds(250))
+            let result: ComposeAttempt
+            if summary(for: key)?.isCodex == true {
+                let clock = ContinuousClock()
+                let deadline = clock.now + Self.afterDenyWait
+                while composeBlocked(for: key) != nil, clock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                result = await composeComment(text: words, to: key, card: card.requestID)
+            } else {
+                result = await send(text: words, to: key)
             }
-            let result =
-                summary(for: key)?.isCodex == true
-                ? await composeComment(text: words, to: key, card: card.requestID)
-                : await send(text: words, to: key)
-            if case .sent = result { return }
+            switch result {
+            case .refused, .failed: break
+            default: return
+            }
             guard let drafts = drafts(for: key) else { return }
             drafts.reply = drafts.reply.isEmpty ? words : drafts.reply + "\n\n" + words
             drafts.lastSend = result
