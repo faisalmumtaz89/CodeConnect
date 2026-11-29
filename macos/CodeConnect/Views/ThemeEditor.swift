@@ -231,8 +231,8 @@ struct ThemeEditor: View {
             )
         case .reset:
             return Confirmation(
-                title: "Reset \(polarity.label) colors?",
-                message: "Every customized color in this \(polarity.label.lowercased()) palette returns to its starting value.",
+                title: "Reset \(polarity.label) colors and animation?",
+                message: "Every customized color and the Start Screen animation in this \(polarity.label.lowercased()) palette return to their starting values.",
                 answers: [
                     .init(title: "Cancel", kind: .cancel, id: "settings.appearance.editor.reset.cancel"),
                     .init(title: "Reset", kind: .destructive, id: "settings.appearance.editor.reset.confirm") {
