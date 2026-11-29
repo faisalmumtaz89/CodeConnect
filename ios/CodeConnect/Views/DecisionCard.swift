@@ -129,6 +129,15 @@ struct DecisionCardView: View {
     /// there is one: the hold moves while the card is open.
     private var hold: QuestionHold? { (live ?? approval).questionHold }
 
+    /// What Allow and Deny act on, as VoiceOver says it: a message card's step, or the tool's call.
+    private var spokenCall: String {
+        switch MessageCard.step(card: approval.card, agent: sessionAgent) {
+        case .send: "message send"
+        case .read: "message read"
+        case nil: "\(approval.card.toolName) call"
+        }
+    }
+
     /// The Codex option table, or empty for a Claude card.
     private var codexOptions: [CodexCard.Option] {
         if case .codexOptions(let options) = answerSurface { return options }
@@ -293,7 +302,7 @@ struct DecisionCardView: View {
             ) {
                 // Its own accessibility element, deliberately: "Bash" is the
                 // first thing a reader — human or automated — looks for.
-                Text(CardWords.asks(sessionAgent?.displayName ?? "The agent", approval.card.toolName))
+                Text(CardWords.asks(sessionAgent?.displayName ?? "The agent", card: approval.card, kind: sessionAgent))
                     .ccType(CC.type.title)
                     .foregroundStyle(CC.text.primary)
                 CCAdaptiveSpacer(minLength: CC.space.xs)
@@ -1469,7 +1478,7 @@ struct DecisionCardView: View {
         // identical warnings side by side read as two problems.
         .disabled(denyBlockedReason != nil)
         .accessibilityHint(denyBlockedReason ?? "")
-        .accessibilityLabel("Deny this \(approval.card.toolName) call")
+        .accessibilityLabel("Deny this \(spokenCall)")
     }
 
     private var allowControl: some View {
@@ -1485,7 +1494,7 @@ struct DecisionCardView: View {
         }
         // The arming morph: the fill animates in when the gate opens.
         .ccAnimation(CC.motion.medium, value: gate)
-        .accessibilityLabel("Allow this \(approval.card.toolName) call")
+        .accessibilityLabel("Allow this \(spokenCall)")
     }
 
     private var denyReasonField: some View {

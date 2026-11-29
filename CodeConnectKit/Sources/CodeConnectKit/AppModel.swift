@@ -3994,7 +3994,14 @@ public final class AppModel {
         defer { answersInFlight.remove(item.id) }
         let attempt = await sendAnswer(item: item, decision: decision)
         answerAttempts[item.id] = attempt
-        if case .applied = attempt, let followUp { sayAfterDeny(followUp, card: item.card, to: item.sessionKey) }
+        if let followUp {
+            switch attempt {
+            case .applied: sayAfterDeny(followUp, card: item.card, to: item.sessionKey)
+            // The Deny may stand, but its outcome never came back, so its words never left: they wait in the reply box.
+            case .sentUnconfirmed, .indeterminate: keepInReplyBox(followUp, for: item.sessionKey, outcome: nil)
+            default: break
+            }
+        }
         return attempt
     }
 
@@ -4006,7 +4013,7 @@ public final class AppModel {
     /// applied. A Codex run takes a message only once the card has left it, and its words are marked with the card, so
     /// the same words after two cards are two messages. Words that surely didn't go (refused, or failed before they
     /// left) return to the reply box, after any draft there, with the composer's own outcome; words that may have
-    /// landed are not offered again.
+    /// landed are not offered again, and the reply box says their outcome is unknown.
     private func sayAfterDeny(_ words: String, card: ApprovalCard, to key: String) {
         Task { @MainActor in
             let result: ComposeAttempt
@@ -4021,13 +4028,18 @@ public final class AppModel {
                 result = await send(text: words, to: key)
             }
             switch result {
-            case .refused, .failed: break
-            default: return
+            case .refused, .failed: keepInReplyBox(words, for: key, outcome: result)
+            case .indeterminate: drafts(for: key)?.lastSend = result
+            case .sent, .alreadyApplied: break
             }
-            guard let drafts = drafts(for: key) else { return }
-            drafts.reply = drafts.reply.isEmpty ? words : drafts.reply + "\n\n" + words
-            drafts.lastSend = result
         }
+    }
+
+    /// A Deny's words that haven't gone, after any draft in the session's reply box, with the composer's outcome.
+    private func keepInReplyBox(_ words: String, for key: String, outcome: ComposeAttempt?) {
+        guard let drafts = drafts(for: key) else { return }
+        drafts.reply = drafts.reply.isEmpty ? words : drafts.reply + "\n\n" + words
+        if let outcome { drafts.lastSend = outcome }
     }
 
     /// What became of this card by now, as the truth has it, or nil while it is

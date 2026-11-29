@@ -193,5 +193,22 @@ final class DenyWordsTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(tried)
         XCTAssertEqual(drafts.reply, "and the docs")
+        // The reply box says their outcome is unknown.
+        guard case .indeterminate = drafts.lastSend else { return XCTFail("\(String(describing: drafts.lastSend))") }
+    }
+
+    /// The Deny's own answer never came back: it may stand, but its words never left, so they wait in the reply box.
+    func testWordsOfADenyWhoseAnswerWasLostWaitInTheReplyBox() async throws {
+        let (model, sent) = try await model(agent: "antigravity")
+        model.connection.sendStub = { message in
+            if case .answer = message { throw ConnectionError.sentButUnanswered }
+        }
+        let drafts = try XCTUnwrap(model.drafts(for: uid))
+        let bash = try card("Bash", ["command": .string("rm -rf build")])
+        let attempt = await model.answer(item: item(bash), decision: .text("Use the tests."))
+        guard case .sentUnconfirmed = attempt else { return XCTFail("\(attempt)") }
+        XCTAssertEqual(drafts.reply, "Use the tests.")
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(sent.texts, [])
     }
 }
