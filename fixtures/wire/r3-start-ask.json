@@ -206,6 +206,7 @@
       "codex_link": "none",
       "created_at": "2026-11-28T12:00:00.000Z",
       "cwd": "/tmp/r3/app",
+      "git_branch": "cc/settings-devices-pane",
       "last_seq": 0,
       "lifecycle": "live",
       "link": "detached",

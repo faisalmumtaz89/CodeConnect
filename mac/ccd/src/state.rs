@@ -5461,12 +5461,14 @@ impl Daemon {
                 // Read from the cache `refresh_tree` fills, never from git here:
                 // this listing is answered on every fleet refresh.
                 // Until its tree is read (after a restart, a run no longer live), a started run lists the branch
-                // it was started on.
-                git_branch: tree.and_then(|tree| tree.branch.clone()).or_else(|| {
-                    started
+                // it was started on, unless it is archived, its branch gone with its worktree.
+                git_branch: match tree {
+                    Some(tree) => tree.branch.clone(),
+                    None if !archived.contains(&row.session_uid) => started
                         .get(&row.session_uid)
-                        .map(|(_, branch)| branch.clone())
-                }),
+                        .map(|(_, branch)| branch.clone()),
+                    None => None,
+                },
                 diff_stat: tree.and_then(|tree| tree.diff_stat),
                 relaunchable: relaunchable.contains(&row.session_uid),
                 switching: None,
@@ -10994,6 +10996,43 @@ mod tests {
             Some("cc/settings"),
             "the branch its tree has checked out"
         );
+        git_in(&main, &["checkout", "-q", "--detach"]);
+        daemon.refresh_tree(child);
+        for _ in 0..200 {
+            branch = summary_of(&daemon, child).await.git_branch;
+            if branch.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(branch, None, "its tree has no branch checked out");
+
+        // An archived one's branch is gone with its worktree.
+        let archived = "01K1B3XQ8ZC0DE5FGH7JKMNA96";
+        seed_run_in(
+            &daemon,
+            archived,
+            &main,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Exited,
+        );
+        daemon
+            .store
+            .keep_started_session(archived, main_uid, "cc/settings-beta", "beta")
+            .unwrap();
+        daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(archived, "cc-2"),
+                    EventKind::Notification,
+                    json!({"notification_type": protocol::event::notice::ARCHIVED}),
+                    Source::Daemon,
+                )
+                .with_source_event_id("archived".to_string()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(summary_of(&daemon, archived).await.git_branch, None);
         let _ = std::fs::remove_dir_all(&main);
     }
 
