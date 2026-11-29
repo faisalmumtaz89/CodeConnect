@@ -345,7 +345,8 @@ struct FleetView: View {
             .environment(
                 machines.models.first { $0.starter.starts[requestID] != nil } ?? model)
         } else {
-            SessionDetailView(route: route, onStartNew: startNew)
+            SessionDetailView(
+                route: route, onStartNew: startNew, onOpenSession: { path.append(SessionRoute(key: $0)) })
                 .environment(owner(route.key))
                 .id(route.key)
         }

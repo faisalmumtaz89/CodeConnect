@@ -929,6 +929,8 @@ struct SessionDetailView: View {
     let route: SessionRoute
     /// A new session with another agent's model, from this one's settings sheet (`HostedSettingsSheet.onStartNew`).
     var onStartNew: (StartSeed) -> Void = { _ in }
+    /// Opens another session by its key: a started session's main, from its strip.
+    var onOpenSession: (String) -> Void = { _ in }
 
     @Environment(AppModel.self) private var model
     @Environment(Machines.self) private var machines
@@ -997,8 +999,15 @@ struct SessionDetailView: View {
     /// the card and the lock screen use.
     private var label: RunLabel { model.runLabel(for: key) }
 
+    /// The session's project as the list names its group (`ProjectList.projectName`): a worktree's is its repository's,
+    /// not the worktree folder, so one project has one name.
+    private var project: String {
+        machines.fleet.first { $0.summary.sessionKey == key }.map(ProjectList.projectName) ?? label.project
+    }
+
     var body: some View {
         VStack(spacing: 0) {
+            startedByStrip
             // **The header is the bar.** The session's title and where it runs are the bar's title, its changes and
             // the rest one tap away at its end, so the conversation starts where the bar stops. What the header
             // carried only sometimes — a Codex turn's Stop, the permission note, an ended run's resume command —
@@ -1187,7 +1196,7 @@ struct SessionDetailView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             HStack(spacing: 4) {
-                Text(verbatim: label.project).lineLimit(1).truncationMode(.tail).layoutPriority(2)
+                Text(verbatim: project).lineLimit(1).truncationMode(.tail).layoutPriority(2)
                 if let branch {
                     Text(verbatim: "›").foregroundStyle(CC.text.tertiary)
                     Text(verbatim: branch).font(.system(size: 11.5, design: .monospaced))
@@ -1212,7 +1221,7 @@ struct SessionDetailView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            [summary?.title ?? label.project, label.project, branch.map { "branch \($0)" }, computer.map { "on \($0)" }]
+            [summary?.title ?? project, project, branch.map { "branch \($0)" }, computer.map { "on \($0)" }]
                 .compactMap { $0 }.joined(separator: ", "))
         .accessibilityIdentifier("session-title")
     }
@@ -1305,6 +1314,45 @@ struct SessionDetailView: View {
         .accessibilityLabel("More")
         .accessibilityIdentifier("session-more")
         .accessibilityShowsLargeContentViewer()
+    }
+
+    /// A started session's main, on its own strip under the bar (pick 2 B): "Started by “…”", its title cut at its end
+    /// with its closing quote kept; a tap opens it. Nothing when the session wasn't started by one, or its main isn't
+    /// listed.
+    @ViewBuilder
+    private var startedByStrip: some View {
+        if let main = summary?.startedBy?.sessionUID,
+            let row = machines.fleet.first(where: { $0.summary.sessionUID == main })
+        {
+            let title = row.title
+            Button {
+                onOpenSession(row.summary.sessionKey)
+            } label: {
+                HStack(spacing: CC.space.xs) {
+                    HStack(spacing: 0) {
+                        Text(verbatim: String(StartAskWords.startedByHeader(title).dropLast()))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Text(verbatim: "”").fixedSize()
+                    }
+                    Spacer(minLength: CC.space.xs)
+                    CCIcon("caret-right", size: 12, weight: .semibold)
+                        .foregroundStyle(CC.text.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .ccType(CC.type.footnote)
+                .foregroundStyle(CC.text.secondary)
+                .padding(.horizontal, CC.space.md)
+                .padding(.vertical, CC.space.sm)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(CC.color.surface)
+            .overlay(alignment: .bottom) { CCHairline() }
+            .accessibilityLabel(StartAskWords.startedByHeader(title))
+            .accessibilityHint("Opens that session")
+            .accessibilityIdentifier("session-started-by")
+        }
     }
 
     /// **What the header carried only sometimes**, under the bar and only while
