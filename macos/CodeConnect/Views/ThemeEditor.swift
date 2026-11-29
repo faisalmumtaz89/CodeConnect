@@ -1252,7 +1252,9 @@ private struct ColorTokenRow: View {
                         focusedHexRow = id
                     } else {
                         if focusedHexRow == id { focusedHexRow = nil }
-                        commitHex()
+                        // Six digits were committed as typed and Return commits the rest; leaving shows the colour
+                        // as it now is, which a Fix or Reset pressed meanwhile may have changed.
+                        hexInput = value.hexString
                     }
                 }
                 .onChange(of: focusedHexRow) { _, active in
