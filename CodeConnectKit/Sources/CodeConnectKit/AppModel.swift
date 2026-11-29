@@ -3749,7 +3749,7 @@ public final class AppModel {
     /// for the caller's own banner and keeps the diff comment's own retry: the request id is the compose
     /// hash of the words, so a re-send of the same words is recognised by the daemon and replayed, never
     /// typed twice. A refusal comes back in the app's own words, never ccd's raw sentence.
-    private func composeComment(text: String, to key: String) async -> ComposeAttempt {
+    private func composeComment(text: String, to key: String, card: String? = nil) async -> ComposeAttempt {
         guard let summary = summary(for: key) else { return .failed("This session is not in the fleet.") }
         states[key]?.rebuildNow()
         if let blocked = composeBlocked(for: key) { return .refused(blocked) }
@@ -3760,13 +3760,14 @@ public final class AppModel {
         let moving = summary.switching != nil
         do {
             let result = try await connection.compose(
-                session: reference, requestID: "say-" + hash, text: text, payloadHash: hash)
+                session: reference, requestID: "say-" + hash + (card.map { "-" + CodexHash.afterDeny(card: $0) } ?? ""),
+                text: text, payloadHash: hash)
             listAgainAfterAMove(moving)
             states[key]?.codexTurnsChanged()
             return Self.commentAttempt(for: result, matched: runLabel(for: key).project)
         } catch let refusal as DaemonConnection.CodexRefusal {
             listAgainAfterAMove(moving)
-            return .refused(Self.sentence(for: refusal, verb: "carry this comment"))
+            return .refused(Self.sentence(for: refusal, verb: card == nil ? "carry this comment" : "send your words"))
         } catch ConnectionError.sentButUnanswered {
             return .indeterminate(Self.sentNoAnswerSentence)
         } catch {
@@ -3971,6 +3972,10 @@ public final class AppModel {
             return .rejected(
                 "This session is no longer on the fleet, so nothing was sent. Answer it at \(HostDevice.current.computer("the computer", named: machineName)).")
         }
+        let (decision, followUp) = Self.wire(decision, card: item.card, agent: agent)
+        if let blocked = DecisionCard.assentBlocked(card: item.card, agent: agent), !DecisionCard.isRefusal(decision) {
+            return .rejected("\(blocked), so nothing was sent.")
+        }
         if let mismatch = Self.decisionMismatch(
             decision: decision, agent: agent,
             resolvesCodexCards: daemonProfile.resolvesCodexCards,
@@ -3992,7 +3997,52 @@ public final class AppModel {
         defer { answersInFlight.remove(item.id) }
         let attempt = await sendAnswer(item: item, decision: decision)
         answerAttempts[item.id] = attempt
+        if let followUp {
+            switch attempt {
+            case .applied: sayAfterDeny(followUp, card: item.card, to: item.sessionKey)
+            // The Deny may stand, but its outcome never came back, so its words never left: they wait in the reply box.
+            case .sentUnconfirmed, .indeterminate: keepInReplyBox(followUp, for: item.sessionKey, outcome: nil)
+            default: break
+            }
+        }
         return attempt
+    }
+
+    /// How long a Deny's words wait for the session to take a message: a Codex run refuses one while the denied card
+    /// still waits on it, which ends when the card's resolution reaches this app.
+    static let afterDenyWait: Duration = .seconds(10)
+
+    /// **The words typed on a Deny whose agent takes none**, sent as the session's next message once the Deny is
+    /// applied. A Codex run takes a message only once the card has left it, and its words are marked with the card, so
+    /// the same words after two cards are two messages. Words that surely didn't go (refused, or failed before they
+    /// left) return to the reply box, after any draft there, with the composer's own outcome; words that may have
+    /// landed are not offered again, and no note is put to them: the reply box's own unknown-outcome note says a resend
+    /// is safe, which for these words, sent under the card's own mark, it is not.
+    private func sayAfterDeny(_ words: String, card: ApprovalCard, to key: String) {
+        Task { @MainActor in
+            let result: ComposeAttempt
+            if summary(for: key)?.isCodex == true {
+                let clock = ContinuousClock()
+                let deadline = clock.now + Self.afterDenyWait
+                while composeBlocked(for: key) != nil, clock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                result = await composeComment(text: words, to: key, card: card.requestID)
+            } else {
+                result = await send(text: words, to: key)
+            }
+            switch result {
+            case .refused, .failed: keepInReplyBox(words, for: key, outcome: result)
+            case .sent, .alreadyApplied, .indeterminate: break
+            }
+        }
+    }
+
+    /// A Deny's words that haven't gone, after any draft in the session's reply box, with the composer's outcome.
+    private func keepInReplyBox(_ words: String, for key: String, outcome: ComposeAttempt?) {
+        guard let drafts = drafts(for: key) else { return }
+        drafts.reply = drafts.reply.isEmpty ? words : drafts.reply + "\n\n" + words
+        if let outcome { drafts.lastSend = outcome }
     }
 
     /// What became of this card by now, as the truth has it, or nil while it is
@@ -4013,6 +4063,28 @@ public final class AppModel {
             return .failed("This card was resolved on \(HostDevice.current.computer("the computer", named: machineName)) before your answer left, so nothing was sent.")
         }
         return nil
+    }
+
+    /// The decision as the card's agent takes it: a Codex MCP-tool card drawn with Allow and Deny
+    /// (`DecisionCard.codexAllowDeny`) is answered by the options those stand for. Any other decision is sent as given.
+    /// Words typed on a Deny whose agent's denial carries none (a Codex MCP card's `decline`, Antigravity's
+    /// `reject_once`) come back as `followUp`, sent as the next message once the Deny is applied.
+    static func wire(_ decision: AnswerDecision, card: ApprovalCard, agent: AgentKind)
+        -> (decision: AnswerDecision, followUp: String?)
+    {
+        switch (agent, decision) {
+        case (.codex, _) where DecisionCard.codexAllowDeny(card) != nil:
+            switch decision {
+            case .allow: return (.optionId("accept"), nil)
+            case .deny: return (.optionId("decline"), nil)
+            case .text(let words): return (.optionId("decline"), words)
+            default: return (decision, nil)
+            }
+        case (.antigravity, .text(let words)) where card.toolName != StartAsk.toolName:
+            return (.deny, words)
+        default:
+            return (decision, nil)
+        }
     }
 
     /// Why this decision cannot be sent to this agent, or nil when it can.

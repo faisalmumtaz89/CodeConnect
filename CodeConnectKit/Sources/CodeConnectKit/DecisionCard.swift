@@ -56,11 +56,15 @@ public enum DecisionCard {
     /// daemon has not sent one yet, or the card outlived its session. That used
     /// to default to `.claude`, which is the one answer that can transmit: an
     /// `allow` for a run whose agent nobody knows. Unknown fails closed.
+    /// `showsReadMail`: whether this app draws a read card's messages (`ApprovalCard.mail`). An app that doesn't has no
+    /// answer for a read card. One that does answers it as any card, with Allow closed while the messages can't be shown
+    /// (`assentBlocked`), so Deny and Stop still end it.
     public static func answerSurface(
         card: ApprovalCard, agent: AgentKind?, hold: QuestionHold?,
-        hookOnlyApprovals: Bool, resolvesCodexCards: Bool = true
+        hookOnlyApprovals: Bool, resolvesCodexCards: Bool = true, showsReadMail: Bool = false
     ) -> AnswerSurface {
         guard let agent else { return .noneAnswerable }
+        if MessageCard.step(card: card, agent: agent) == .read, !showsReadMail { return .noneAnswerable }
         switch agent {
         case .codex:
             // **Nothing known of the daemon.** A card is retired by the `request_id`
@@ -74,6 +78,7 @@ public enum DecisionCard {
             // provably the table the daemon sent, and answering by index into it
             // is answering a question nobody can check.
             guard card.verification.renderMatchesDisplayText else { return .noneAnswerable }
+            if let allowForSession = codexAllowDeny(card) { return .allowDeny(allowForSession: allowForSession) }
             let options = CodexCard.options(in: card.toolInput)
             return options.isEmpty ? .noneAnswerable : .codexOptions(options)
         case .claude:
@@ -100,6 +105,27 @@ public enum DecisionCard {
         }
     }
 
+    /// **Why Allow is closed on this card, whatever was read**: a read card whose messages can't be shown (none came
+    /// with it, or one couldn't be read) can't be allowed, since Allow would hand over words nobody saw. Its Deny still
+    /// works. Nil for every other card.
+    public static func assentBlocked(card: ApprovalCard, agent: AgentKind?) -> String? {
+        MessageCard.step(card: card, agent: agent) == .read && card.mail == nil ? MessageWords.cantShowMessages : nil
+    }
+
+    /// **A Codex MCP-tool card asks what Claude's cards ask**: Allow, Deny, and Allow for this session when the request
+    /// offers it, which ccd sends as the card's options (`accept`, `decline`, `acceptForSession`). Such a card is
+    /// answered as Claude's is, and `AppModel.answer` sends each answer as the option it stands for. The allow-for-session
+    /// flag, or nil for any other card, which keeps Codex's numbered options.
+    static func codexAllowDeny(_ card: ApprovalCard) -> Bool? {
+        guard card.toolName == CodexCard.mcpToolName else { return nil }
+        let ids = Set(CodexCard.options(in: card.toolInput).map(\.id))
+        switch ids {
+        case ["accept", "decline"]: return false
+        case ["accept", "acceptForSession", "decline"]: return true
+        default: return nil
+        }
+    }
+
     /// The rule(s) "Allow for this session" grants, as Claude writes them, for the
     /// caption under the action bar: one `addRules`/`allow` permission suggestion
     /// per rule, `toolName(ruleContent)` or `toolName` when it names no content,
@@ -107,9 +133,11 @@ public enum DecisionCard {
     /// `session_rules` — the same `addRules`/`allow` filter over this card's
     /// `permission_suggestions`), so a person reads exactly what the grant covers,
     /// which can be broader than the one command on the card. `nil` when there is
-    /// no such rule, which is exactly when `allow_for_session` is false.
+    /// no such rule. On a message card the rule naming its own tool is left out, since the heading already names that step; any other rule it grants is still shown. Only
+    /// Claude's cards carry these suggestions, so the card is read in Claude's spelling.
     public static func sessionRuleCaption(card: ApprovalCard) -> String? {
         guard let suggestions = card.permissionSuggestions?.arrayValue else { return nil }
+        let ownStep = MessageCard.step(card: card, agent: .claude) != nil ? card.toolName : nil
         let rules =
             suggestions
             .filter { $0["type"]?.stringValue == "addRules" && $0["behavior"]?.stringValue == "allow" }
@@ -122,6 +150,7 @@ public enum DecisionCard {
                 }
                 return tool
             }
+            .filter { $0 != ownStep }
         // One rule per line, so each starts readably when a card carries several.
         return rules.isEmpty ? nil : rules.joined(separator: "\n")
     }
@@ -183,7 +212,7 @@ public enum DecisionCard {
     public static func isRefusal(_ decision: AnswerDecision) -> Bool {
         switch decision {
         case .deny, .text, .decline: return true
-        case .optionId(let id): return id == "cancel"
+        case .optionId(let id): return id == "cancel" || id == "decline"
         default: return false
         }
     }

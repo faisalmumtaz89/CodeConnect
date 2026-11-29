@@ -246,6 +246,14 @@ public enum CardWords {
         default: "\(agent) asks to use \(tool)"
         }
     }
+    /// The card's heading, naming a message card's step rather than its tool.
+    public static func asks(_ agent: String, card: ApprovalCard, kind: AgentKind?) -> String {
+        switch MessageCard.step(card: card, agent: kind) {
+        case .send: "\(agent) asks to send a message"
+        case .read: "\(agent) asks to read a message"
+        case nil: asks(agent, card.toolName)
+        }
+    }
     public static let cantBeVerified = "Can’t be verified"
     public static let allow = "Allow"
     public static let allowForSession = "Allow for this session"
@@ -253,8 +261,10 @@ public enum CardWords {
     public static let denyAndSend = "Deny and send"
     public static func denyPrompt(_ agent: String) -> String { "What should \(agent) do instead?" }
     public static func denyTells(_ agent: String) -> String { "This call does not run, and \(agent) is told you said no." }
-    public static func denyWithReasonTells(_ agent: String) -> String {
-        "Denies the call, and \(agent) gets your reason with the denial."
+    public static func denyWithReasonTells(_ agent: String, kind: AgentKind?) -> String {
+        kind == .claude
+            ? "Denies the call, and \(agent) gets your reason with the denial."
+            : "Denies the call, then sends your words to \(agent) as your next message."
     }
     public static func allowingGrants(_ rule: String) -> String { "\(DecisionCard.sessionGrantLead) \(rule)" }
     public static let chooseOne = "Choose one"
@@ -267,6 +277,48 @@ public enum CardWords {
             : "\(count) more files would change and are not shown here."
     }
     public static let approvesThoseToo = "Approving this approves those too. Review them at the computer."
+}
+
+/// Long text folded to its first lines, as tool output and a message's box fold it, and the control that unfolds it.
+public enum FoldWords {
+    /// How many lines a folded block shows.
+    public static let lineLimit = 40
+    public static func showAll(_ lines: Int) -> String { "Show all \(lines) lines" }
+    public static let showFewer = "Show fewer lines"
+}
+
+/// A message between sessions, as its box names the other session (Release 4).
+public enum MessageWords {
+    /// On a send card: the session it goes to, or "To a session" for one the app doesn't list. Curly quotes mark a
+    /// session's title, and "a session" isn't one.
+    public static func to(_ title: String?) -> String { "To \(title.map { "“\($0)”" } ?? "a session")" }
+    /// On a received box: the session it came from, or "From a session" for one the app doesn't list.
+    public static func from(_ title: String?) -> String { "From \(title.map { "“\($0)”" } ?? "a session")" }
+    /// A read card with nothing waiting: an agent checking on what it sent.
+    public static let noNewMessages = "No new messages"
+    /// Why Allow is closed on a read card whose messages didn't come with it.
+    public static let cantShowMessages = "The messages can’t be shown here"
+    /// A sent message's row: the session it went to, or for one the app doesn't list, where it is.
+    public static func messageTo(_ title: String?, project: String?, computer: String) -> String {
+        if let title { return "Message to “\(title)”" }
+        return project.map { "Message to a session in \($0) on \(computer)" } ?? "Message to a session on \(computer)"
+    }
+    /// Where a sent message stands, latest only; a message in its mailbox or read says when.
+    public static func state(_ label: MailLabel, at: Date) -> String {
+        let time = at.formatted(.dateTime.hour().minute())
+        switch label {
+        case .sent: return "Sent \(time)"
+        case .delivered: return "Delivered \(time)"
+        case .notYetSent: return "Not yet sent"
+        case .notSent: return "Not sent"
+        case .notDelivered: return "Not delivered"
+        }
+    }
+    /// Where the other session is, as the session header writes it: project › branch · computer, the branch when
+    /// there is one.
+    public static func place(project: String, branch: String?, computer: String) -> String {
+        (branch.map { "\(project) › \($0)" } ?? project) + " · \(computer)"
+    }
 }
 
 /// The ask to start sessions (Release 3, 49), as the Mac words it.

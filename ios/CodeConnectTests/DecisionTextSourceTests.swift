@@ -69,7 +69,7 @@ final class DecisionTextSourceTests: XCTestCase {
             ]),
             ("TimelineRows.swift", [
                 "if let input = tool.input, !input.isNull {",
-                "CCMonoBlock(input.prettyJSONString, lineLimit: 40)",
+                "CCMonoBlock(input.prettyJSONString, lineLimit: FoldWords.lineLimit)",
             ]),
         ]),
         Rule(pattern: #"displayText"#, sites: []),
