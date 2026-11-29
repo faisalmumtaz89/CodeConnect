@@ -196,9 +196,11 @@ impl Daemon {
         // A run this computer knows is here, whatever name its address was written with while
         // Tailscale came and went; only a computer's name Tailscale knows is looked up first.
         let here = || async { matches!(self.db.get_session(run.to_string()).await, Ok(Some(_))) };
+        // A computer of the person's that is offline now is sent to as one not answering: kept, and offered again.
         let place = match tailnet.map(|tailnet| tailnet.locate(computer)) {
-            Some(Ok(place)) => place,
-            Some(Err(Refusal::Unknown)) | None if here().await => Place::Here,
+            Some(Ok(place)) => Some(place),
+            Some(Err(Refusal::Unknown)) | None if here().await => Some(Place::Here),
+            Some(Err(Refusal::Offline)) => None,
             Some(Err(refusal)) => return refuse(&refusal_sentence(refusal, computer)),
             None => return refuse(NO_TAILSCALE),
         };
@@ -237,14 +239,15 @@ impl Daemon {
             return refuse("CodeConnect could not name the conversation");
         };
         let (recipient_computer, to_project) = match &place {
-            Place::Here => (
+            Some(Place::Here) => (
                 String::new(),
                 match self.db.get_session(run.to_string()).await {
                     Ok(Some(row)) => Some(crate::project_label::project_label(&row.cwd)),
                     _ => None,
                 },
             ),
-            Place::Peer { name, .. } => (name.to_string(), None),
+            Some(Place::Peer { name, .. }) => (name.to_string(), None),
+            None => (computer.to_string(), None),
         };
         let sent = SentMail {
             message_id: message_id.clone(),
@@ -406,7 +409,13 @@ impl Daemon {
             return match tailnet.locate(&mail.recipient_computer) {
                 Ok(Place::Peer { name: peer, ip }) => self.carry(mail, sender, run, peer, ip).await,
                 // Not reachable this time: still sent, and offered again at the next sweep.
-                Ok(Place::Here) | Err(_) => (MailState::Sent, None),
+                Ok(Place::Here) | Err(_) => (
+                    MailState::Sent,
+                    Some(format!(
+                        "{} isn't answering; CodeConnect offers it again until it does or a day passes",
+                        mail.recipient_computer
+                    )),
+                ),
             };
         }
         let from = Sender {
@@ -808,7 +817,8 @@ impl Daemon {
             PeerRequest::PeerMailState { message_id, state } => {
                 // Only the computer the message went to says where it stands.
                 match self.db.sent_mail_computer(message_id.clone()).await {
-                    Ok(Some(went_to)) if went_to == computer => {}
+                    // Named as the sender's address spelled it, which Tailscale reads in any case.
+                    Ok(Some(went_to)) if went_to.eq_ignore_ascii_case(&computer) => {}
                     Ok(_) => return refuse("this computer sent you no such message"),
                     Err(_) => return refuse("the receiving computer could not read its messages"),
                 }
