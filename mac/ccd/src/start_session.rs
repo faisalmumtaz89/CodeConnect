@@ -609,15 +609,17 @@ fn folder_trust_unavailable(what: &str, err: anyhow::Error) -> ServerMessage {
 /// from it rather than wait seconds on login shells. Empty until the first list
 /// after the daemon starts, which waits for the check. And what each agent last
 /// offered a start, kept by its version ([`offer`]).
+type NextCheckChannel = (
+    watch::Sender<Option<Vec<AgentAvailability>>>,
+    watch::Receiver<Option<Vec<AgentAvailability>>>,
+);
+
 struct ActiveCheck {
     id: u64,
     /// Queued next check for callers that arrived AFTER the currently running
     /// probe started. When the current probe finishes, it hands this sender off
     /// to one follow-up probe starting strictly AFTER all queued callers arrived.
-    next: Option<(
-        watch::Sender<Option<Vec<AgentAvailability>>>,
-        watch::Receiver<Option<Vec<AgentAvailability>>>,
-    )>,
+    next: Option<NextCheckChannel>,
 }
 
 enum CheckSlot {
@@ -2051,17 +2053,142 @@ pub(crate) struct ReadyCodex {
     pub(crate) version: String,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ClaudePreflightKey {
+    claude_bin: Option<String>,
+    account: Option<crate::accounts::AccountEnv>,
+    environment: Vec<(OsString, OsString)>,
+}
+
+impl ClaudePreflightKey {
+    fn new(
+        environment: &HashMap<OsString, OsString>,
+        account: Option<&crate::accounts::AccountEnv>,
+        claude_bin: Option<&str>,
+    ) -> Self {
+        let mut env: Vec<(OsString, OsString)> = environment
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        env.sort_unstable();
+        Self {
+            claude_bin: claude_bin.map(str::to_string),
+            account: account.cloned(),
+            environment: env,
+        }
+    }
+}
+
+type ClaudeProbeOutcome = Result<ReadyClaude, (StartFailure, String)>;
+type InFlightPreflightSlot = (
+    u64,
+    tokio::sync::watch::Receiver<Option<ClaudeProbeOutcome>>,
+);
+
+struct InFlightPreflights {
+    next_id: u64,
+    active: HashMap<ClaudePreflightKey, InFlightPreflightSlot>,
+}
+
+fn in_flight_preflights() -> &'static std::sync::Mutex<InFlightPreflights> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<InFlightPreflights>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| {
+        std::sync::Mutex::new(InFlightPreflights {
+            next_id: 0,
+            active: HashMap::new(),
+        })
+    })
+}
+
+struct PreflightLeaderGuard {
+    key: Option<ClaudePreflightKey>,
+    id: u64,
+    tx: Option<tokio::sync::watch::Sender<Option<ClaudeProbeOutcome>>>,
+}
+
+impl PreflightLeaderGuard {
+    fn remove_now(&mut self) {
+        if let Some(key) = self.key.take() {
+            let mut guard = in_flight_preflights()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.active.get(&key).is_some_and(|(id, _)| *id == self.id) {
+                guard.active.remove(&key);
+            }
+        }
+    }
+
+    fn finish(mut self, res: &ClaudeProbeOutcome) {
+        // Remove from map BEFORE publishing so subsequent callers always run a fresh check.
+        self.remove_now();
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(res.clone()));
+        }
+    }
+}
+
+impl Drop for PreflightLeaderGuard {
+    fn drop(&mut self) {
+        // Remove the slot BEFORE dropping `tx` so woken waiters never observe a closed slot in `active`.
+        self.remove_now();
+        drop(self.tx.take());
+    }
+}
+
 /// Whether Claude Code can start here, and the claude a start runs. A refusal is
 /// the start's own answer: it is missing, below [`CLAUDE_FLOOR`], did not say its
 /// version, or is signed out.
+///
+/// Strictly concurrent calls with identical `(environment, account, claude_bin)`
+/// coalesce onto one in-flight probe (removed before completion is published so
+/// subsequent calls always probe live with zero staleness).
 pub(crate) async fn claude_preflight(
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
     claude_bin: Option<&str>,
 ) -> Result<ReadyClaude, StartSessionResult> {
-    let ready = claude_probe(environment, account, claude_bin)
-        .await
-        .map_err(|(reason, detail)| failed(reason, detail))?;
+    let key = ClaudePreflightKey::new(environment, account, claude_bin);
+    let outcome = loop {
+        enum Role {
+            Leader(PreflightLeaderGuard),
+            Waiter(tokio::sync::watch::Receiver<Option<ClaudeProbeOutcome>>),
+        }
+        let role = {
+            let mut guard = in_flight_preflights()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((_, rx)) = guard.active.get(&key) {
+                Role::Waiter(rx.clone())
+            } else {
+                guard.next_id = guard.next_id.wrapping_add(1);
+                let id = guard.next_id;
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                guard.active.insert(key.clone(), (id, rx));
+                Role::Leader(PreflightLeaderGuard {
+                    key: Some(key.clone()),
+                    id,
+                    tx: Some(tx),
+                })
+            }
+        };
+        match role {
+            Role::Leader(leader_guard) => {
+                let res = claude_probe(environment, account, claude_bin).await;
+                leader_guard.finish(&res);
+                break res;
+            }
+            Role::Waiter(mut rx) => {
+                if let Ok(guard) = rx.wait_for(|opt| opt.is_some()).await {
+                    if let Some(res) = guard.clone() {
+                        break res;
+                    }
+                }
+                // Leader was cancelled before publishing; loop around to take leadership.
+            }
+        }
+    };
+    let ready = outcome.map_err(|(reason, detail)| failed(reason, detail))?;
     if ready.signed_in == Some(false) {
         return Err(failed(
             StartFailure::LaunchFailed,
@@ -7840,5 +7967,96 @@ esac"#;
         let _ = tx_next.send_replace(Some(mk(true)));
         assert_eq!(rx5.borrow().as_ref().unwrap()[0].signed_in, Some(true));
         assert!(known.take_next_or_finish(&sels, id4).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn claude_preflight_coalesces_inflight_and_never_caches_after_completion() {
+        struct DirGuard(PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let unique = format!(
+            "ccs-preflight-sf-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&root).unwrap();
+        let _dir = DirGuard(root.clone());
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let count_file = root.join("version.count");
+        let stub = root.join("claude-stub");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf 'x\\n' >> '{}'\n  sleep 0.2\n  echo '2.1.326 (Claude Code)'\n  exit 0\nfi\nif [ \"$1\" = \"auth\" ] && [ \"$2\" = \"status\" ]; then\n  echo '{{\"loggedIn\":true}}'\n  exit 0\nfi\nexit 1\n",
+            count_file.display()
+        );
+        std::fs::write(&stub, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut env = HashMap::new();
+        env.insert(OsString::from("HOME"), home.as_os_str().to_os_string());
+        env.insert(OsString::from("SHELL"), OsString::from("/bin/sh"));
+        env.insert(OsString::from("PATH"), OsString::from("/usr/bin:/bin"));
+        let bin = stub.to_str().unwrap();
+
+        // 1. Four strictly concurrent calls coalesce onto one in-flight probe.
+        let (r1, r2, r3, r4) = tokio::join!(
+            claude_preflight(&env, None, Some(bin)),
+            claude_preflight(&env, None, Some(bin)),
+            claude_preflight(&env, None, Some(bin)),
+            claude_preflight(&env, None, Some(bin)),
+        );
+        for res in [&r1, &r2, &r3, &r4] {
+            let ready = res.as_ref().expect("preflight ok");
+            assert_eq!(ready.version, "2.1.326");
+            assert_eq!(ready.signed_in, Some(true));
+        }
+        let count_after_burst = std::fs::read_to_string(&count_file)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        assert_eq!(
+            count_after_burst, 1,
+            "concurrent calls must coalesce into 1 probe"
+        );
+
+        // 2. A call after completion always probes live (zero post-completion staleness).
+        let r5 = claude_preflight(&env, None, Some(bin))
+            .await
+            .expect("fresh preflight ok");
+        assert_eq!(r5.version, "2.1.326");
+        let count_after_fresh = std::fs::read_to_string(&count_file)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        assert_eq!(count_after_fresh, 2, "post-completion call must probe live");
+
+        // 3. Leader cancellation while a waiter is blocked cleanly hands leadership to the waiter.
+        let env_l = env.clone();
+        let bin_l = bin.to_string();
+        let leader =
+            tokio::spawn(async move { claude_preflight(&env_l, None, Some(&bin_l)).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let env_w = env.clone();
+        let bin_w = bin.to_string();
+        let waiter =
+            tokio::spawn(async move { claude_preflight(&env_w, None, Some(&bin_w)).await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        leader.abort();
+        let waiter_res = waiter
+            .await
+            .expect("waiter joined")
+            .expect("waiter succeeded");
+        assert_eq!(waiter_res.version, "2.1.326");
+        assert_eq!(waiter_res.signed_in, Some(true));
     }
 }

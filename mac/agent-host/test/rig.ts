@@ -181,17 +181,18 @@ export interface StubScript {
   settings?: { refuse?: Record<string, string>; delay_ms?: number };
 }
 
-/** Writes the stand-in claude for run `dir` (a sh wrapper running stub-claude.ts on the built host as Bun). */
+/** Writes the stand-in claude for run `dir` (a sh wrapper running stub-claude.ts on Bun). */
 export function writeStub(dir: string, script: StubScript): string {
   const file = join(dir, 'stub.json');
   writeFileSync(file, JSON.stringify({ ...script, log: join(dir, 'stub.log') }));
   const wrapper = join(dir, 'claude');
-  writeFileSync(wrapper, `#!/bin/sh\nBUN_BE_BUN=1 exec '${executable}' '${join(import.meta.dir, 'stub-claude.ts')}' '${file}' "$@"\n`);
+  const bunBin = process.env.CC_TEST_BUN ?? process.execPath;
+  writeFileSync(wrapper, `#!/bin/sh\nBUN_BE_BUN=1 exec '${bunBin}' '${join(import.meta.dir, 'stub-claude.ts')}' '${file}' "$@"\n`);
   chmodSync(wrapper, 0o755);
   return wrapper;
 }
 
-/** Writes the stand-in agy for run `dir` (a sh wrapper running stub-agy.ts on the built host as Bun). */
+/** Writes the stand-in agy for run `dir` (a sh wrapper running stub-agy.ts on Bun). */
 export function writeAgy(
   dir: string,
   script: {
@@ -207,7 +208,8 @@ export function writeAgy(
   const file = join(dir, 'agy.json');
   writeFileSync(file, JSON.stringify({ ...script, log: join(dir, 'stub.log') }));
   const wrapper = join(dir, 'agy');
-  writeFileSync(wrapper, `#!/bin/sh\nBUN_BE_BUN=1 exec '${executable}' '${join(import.meta.dir, 'stub-agy.ts')}' '${file}' "$@"\n`);
+  const bunBin = process.env.CC_TEST_BUN ?? process.execPath;
+  writeFileSync(wrapper, `#!/bin/sh\nBUN_BE_BUN=1 exec '${bunBin}' '${join(import.meta.dir, 'stub-agy.ts')}' '${file}' "$@"\n`);
   chmodSync(wrapper, 0o755);
   return wrapper;
 }

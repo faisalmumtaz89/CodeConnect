@@ -9992,10 +9992,7 @@ mod tests {
             Message::Text(r#"{"type":"ping","extra":1}"#.into()),
         ] {
             socket.send(frame).await.unwrap();
-            assert_eq!(
-                next_json(&mut socket).await.expect("pong")["type"],
-                "pong"
-            );
+            assert_eq!(next_json(&mut socket).await.expect("pong")["type"], "pong");
         }
 
         // Non-JSON whitespace (form feed \x0C and NBSP \u{00A0}) must NOT bypass serde_json:
@@ -10003,8 +10000,14 @@ mod tests {
         for bad in ["\x0c{\"type\":\"ping\"}", "\u{00A0}{\"type\":\"ping\"}"] {
             socket.send(Message::Text(bad.into())).await.unwrap();
             let err = next_json(&mut socket).await.expect("bad_request error");
-            assert_eq!(err["type"], "error", "expected bad_request for {bad:?}: {err}");
-            assert_eq!(err["code"], "bad_request", "expected bad_request for {bad:?}: {err}");
+            assert_eq!(
+                err["type"], "error",
+                "expected bad_request for {bad:?}: {err}"
+            );
+            assert_eq!(
+                err["code"], "bad_request",
+                "expected bad_request for {bad:?}: {err}"
+            );
         }
 
         // Revoking directly in Store immediately closes the socket on the next canonical ping.

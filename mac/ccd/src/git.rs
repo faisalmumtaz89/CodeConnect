@@ -230,8 +230,7 @@ fn is_valid_git_config_key(key: &str) -> bool {
     let Some(first) = bytes.next() else {
         return false;
     };
-    first.is_ascii_alphabetic()
-        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    first.is_ascii_alphabetic() && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn trim_ascii_hspace(s: &str) -> &str {
@@ -428,8 +427,7 @@ fn parse_safe_git_config(config_path: &Path, require_owner: bool) -> Option<Pars
         } else {
             // Valueless boolean key (e.g. `bare` or `bare # comment`).
             let key = parse_simple_config_value(line)?;
-            if !is_valid_git_config_key(key)
-                || key.eq_ignore_ascii_case("repositoryformatversion")
+            if !is_valid_git_config_key(key) || key.eq_ignore_ascii_case("repositoryformatversion")
             {
                 return None;
             }
@@ -487,7 +485,10 @@ fn parse_global_git_configs() -> Option<ParsedGitConfig> {
             &dev_dir.join("usr/share/git-core/gitconfig"),
             false,
         )?);
-        combined.merge(parse_safe_git_config(&dev_dir.join("usr/etc/gitconfig"), false)?);
+        combined.merge(parse_safe_git_config(
+            &dev_dir.join("usr/etc/gitconfig"),
+            false,
+        )?);
     }
     combined.merge(parse_safe_git_config(&xdg_path, false)?);
     combined.merge(parse_safe_git_config(&home_path.join(".gitconfig"), false)?);
@@ -546,9 +547,7 @@ fn packed_refs_has_no_remotes(common_dir: &Path) -> bool {
 /// Strictly validates a non-null 40-char SHA-1 hex OID (git's `files-backend`
 /// treats the all-zero null OID as `REF_ISBROKEN`).
 fn is_hex_oid_40(s: &str) -> bool {
-    s.len() == 40
-        && s.bytes().all(|b| b.is_ascii_hexdigit())
-        && s.bytes().any(|b| b != b'0')
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) && s.bytes().any(|b| b != b'0')
 }
 
 /// Lexically normalize an absolute path without resolving symlinks.
@@ -679,9 +678,7 @@ fn discover_worktree_fast_with_global_cfg(
         let content = read_small_regular_file(&dot_git, PROBE_CAP)?;
         let rest = content.strip_prefix("gitdir: ")?;
         let raw_target = rest.trim_end_matches(['\r', '\n']);
-        if raw_target.is_empty()
-            || raw_target.starts_with([' ', '\t'])
-            || raw_target.ends_with('/')
+        if raw_target.is_empty() || raw_target.starts_with([' ', '\t']) || raw_target.ends_with('/')
         {
             return None;
         }
@@ -758,7 +755,10 @@ fn discover_worktree_fast_with_global_cfg(
     };
 
     if git_dir != common_dir
-        && !matches!(probe_lstat(&git_dir.join("config.worktree")), Probe::Missing)
+        && !matches!(
+            probe_lstat(&git_dir.join("config.worktree")),
+            Probe::Missing
+        )
     {
         return None;
     }
@@ -1365,7 +1365,10 @@ fn build_cached_branch_entry(
             if !matches!(probe_lstat(&git_dir.join(first)), Probe::Missing)
                 || !matches!(probe_lstat(&refs.join(first)), Probe::Missing)
                 || !matches!(probe_lstat(&refs.join("tags").join(first)), Probe::Missing)
-                || !matches!(probe_lstat(&refs.join("remotes").join(first)), Probe::Missing)
+                || !matches!(
+                    probe_lstat(&refs.join("remotes").join(first)),
+                    Probe::Missing
+                )
             {
                 return None;
             }
@@ -1398,10 +1401,10 @@ fn build_cached_branch_entry(
         let cstr = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
         let stamp = FileStamp::from_cstr(&cstr)?;
         // Never cache symlinks or recently modified inodes (racy-stat protection).
-        if (stamp.mode & libc::S_IFMT as u32) == libc::S_IFLNK as u32
-            || stamp.uid != euid
-            || !stamp.is_settled(now_sec)
-        {
+        // `libc::mode_t` is `u16` on macOS and `u32` on Linux.
+        #[allow(clippy::unnecessary_cast)]
+        let is_symlink = (stamp.mode & (libc::S_IFMT as u32)) == (libc::S_IFLNK as u32);
+        if is_symlink || stamp.uid != euid || !stamp.is_settled(now_sec) {
             return None;
         }
         checks.push((cstr, stamp));
@@ -1447,7 +1450,6 @@ pub(crate) fn branch_fast_sync(
 /// `git_available && configured_bin.is_none() && !has_git_discovery_env_override()`
 /// and checked `branch_cache()`.
 fn branch_fast_sync_no_env_uncached(cwd: &str) -> FastBranch {
-
     let start = Path::new(cwd);
     let start_meta = match std::fs::metadata(start) {
         Ok(meta) => meta,
@@ -1475,7 +1477,12 @@ fn branch_fast_sync_no_env_uncached(cwd: &str) -> FastBranch {
     let (worktree_top, dot_git, top_meta, dot_meta) = match probe_lstat(&start.join(".git")) {
         Probe::Present(dot_meta) => {
             is_direct_root = true;
-            (start.to_path_buf(), start.join(".git"), start_meta, dot_meta)
+            (
+                start.to_path_buf(),
+                start.join(".git"),
+                start_meta,
+                dot_meta,
+            )
         }
         Probe::Error => return FastBranch::Fallback,
         Probe::Missing => {
@@ -1628,8 +1635,7 @@ fn branch_fast_sync_no_env_uncached(cwd: &str) -> FastBranch {
             return FastBranch::Fallback;
         }
         Some(branch.to_string())
-    } else if (head.len() == 40 || head.len() == 64)
-        && head.bytes().all(|b| b.is_ascii_hexdigit())
+    } else if (head.len() == 40 || head.len() == 64) && head.bytes().all(|b| b.is_ascii_hexdigit())
     {
         // Detached HEAD: 40-char SHA-1 or 64-char SHA-256 hex OID.
         None
@@ -1967,7 +1973,11 @@ pub async fn repo_fact(
             return None;
         }
         let mut lines = dirs.stdout.lines();
-        (PathBuf::from(lines.next()?), PathBuf::from(lines.next()?), false)
+        (
+            PathBuf::from(lines.next()?),
+            PathBuf::from(lines.next()?),
+            false,
+        )
     };
     let main_path = match common_path.parent() {
         Some(main) if common_path.file_name() == Some(".git".as_ref()) => {
@@ -4367,14 +4377,14 @@ async fn collect_inner(
                 let untracked_unified = untracked_unified_fut.await;
                 (combined, untracked_unified)
             } else {
-            let mut combined_args = diff_args(None);
-            combined_args.extend(["--no-relative", "-z", "--raw", "-p"]);
-            combined_args.extend(against.as_deref());
-            tokio::join!(
-                run(&git, cwd, &combined_args, timeout, combined_cap),
-                untracked_unified_fut,
-            )
-        };
+                let mut combined_args = diff_args(None);
+                combined_args.extend(["--no-relative", "-z", "--raw", "-p"]);
+                combined_args.extend(against.as_deref());
+                tokio::join!(
+                    run(&git, cwd, &combined_args, timeout, combined_cap),
+                    untracked_unified_fut,
+                )
+            };
         let combined = combined?;
         let untracked_unified = untracked_unified?;
         if !combined.ok {
@@ -7370,7 +7380,17 @@ lint-only-in-bashrc
 
         // 4. Linked worktree (`.git` file + `commondir`).
         let wt = base.join("wt");
-        git_sync(&repo, &["worktree", "add", "-q", "-b", "wt/topic", wt.to_str().unwrap()]);
+        git_sync(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "wt/topic",
+                wt.to_str().unwrap(),
+            ],
+        );
         assert_eq!(
             branch_fast_sync(wt.to_str().unwrap(), None, true),
             FastBranch::Resolved(Some("wt/topic".into()))
@@ -7472,7 +7492,14 @@ lint-only-in-bashrc
         let wt2 = base.join("wt2");
         git_sync(
             &repo,
-            &["worktree", "add", "-q", "-b", "bisect/bad", wt2.to_str().unwrap()],
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "bisect/bad",
+                wt2.to_str().unwrap(),
+            ],
         );
         let wt2_gitfile = std::fs::read_to_string(wt2.join(".git")).unwrap();
         let wt2_gitdir = PathBuf::from(wt2_gitfile.strip_prefix("gitdir: ").unwrap().trim());
@@ -7513,8 +7540,26 @@ lint-only-in-bashrc
 
         // 15. Illegal refname sequences rejected by `is_simple_valid_branch_name`.
         for bad in [
-            "", "@", "a//b", "a..b", "a~1", "a^2", "a:b", "a?b", "a*b", "a[0]", "a@{0}",
-            ".hidden", "a/.hidden", "a.lock", "a/b.lock", "a.", "/a", "a/", "a b", "a\u{00A0}b",
+            "",
+            "@",
+            "a//b",
+            "a..b",
+            "a~1",
+            "a^2",
+            "a:b",
+            "a?b",
+            "a*b",
+            "a[0]",
+            "a@{0}",
+            ".hidden",
+            "a/.hidden",
+            "a.lock",
+            "a/b.lock",
+            "a.",
+            "/a",
+            "a/",
+            "a b",
+            "a\u{00A0}b",
         ] {
             assert!(!is_simple_valid_branch_name(bad), "should reject {bad:?}");
         }
@@ -7553,8 +7598,13 @@ lint-only-in-bashrc
             std::fs::create_dir_all(&info_repo).unwrap();
             git_sync(&info_repo, &["init", "-q", "-b", "info/foo"]);
             assert!(
-                build_cached_branch_entry(&info_repo, &info_repo.join(".git"), Some("info/foo"), true)
-                    .is_none(),
+                build_cached_branch_entry(
+                    &info_repo,
+                    &info_repo.join(".git"),
+                    Some("info/foo"),
+                    true
+                )
+                .is_none(),
                 "must not cache branch whose first component exists under .git/"
             );
         }
@@ -7700,7 +7750,14 @@ lint-only-in-bashrc
         let linked = base.join("linked-wt");
         git_sync(
             &repo,
-            &["worktree", "add", "-q", "-b", "feat", linked.to_str().unwrap()],
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat",
+                linked.to_str().unwrap(),
+            ],
         );
         let wt_linked = fast_hermetic(&linked).expect("linked worktree");
         assert_eq!(wt_linked.top, std::fs::canonicalize(&linked).unwrap());
@@ -7723,7 +7780,11 @@ lint-only-in-bashrc
         std::fs::create_dir_all(&null_oid_repo).unwrap();
         git_sync(&null_oid_repo, &["init", "-q", "-b", "main"]);
         let zeros = "0".repeat(40);
-        std::fs::write(null_oid_repo.join(".git/refs/heads/main"), format!("{zeros}\n")).unwrap();
+        std::fs::write(
+            null_oid_repo.join(".git/refs/heads/main"),
+            format!("{zeros}\n"),
+        )
+        .unwrap();
         let wt_null_branch = fast_hermetic(&null_oid_repo).unwrap();
         assert_eq!(
             fast_has_head(&wt_null_branch),
@@ -7798,7 +7859,12 @@ lint-only-in-bashrc
         // 8. Adding `[remote]` disables `remotes_empty`, and remote base branch matches `from_base=true`.
         git_sync(
             &repo,
-            &["remote", "add", "origin", "https://github.com/acme/demo.git"],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/demo.git",
+            ],
         );
         let wt_rem = fast_hermetic(&repo).unwrap();
         assert!(!wt_rem.remotes_empty);
@@ -7877,8 +7943,14 @@ lint-only-in-bashrc
             toplevel(nested_broken.to_str().unwrap(), None, timeout).await,
             toplevel(nested_broken.to_str().unwrap(), Some(git_path_str), timeout).await
         );
-        let d_nested_fast =
-            collect(nested_broken.to_str().unwrap(), None, true, 64 * 1024, timeout).await;
+        let d_nested_fast = collect(
+            nested_broken.to_str().unwrap(),
+            None,
+            true,
+            64 * 1024,
+            timeout,
+        )
+        .await;
         let d_nested_slow = collect(
             nested_broken.to_str().unwrap(),
             Some(git_path_str),
@@ -7925,17 +7997,23 @@ lint-only-in-bashrc
         // 11. Strict config parser accepts valid syntax and rejects malformed syntax that git exits 128 on.
         let cfg_file = base.join("test-gitconfig");
         std::fs::write(&cfg_file, "[core]\n\tbare\n").unwrap();
-        assert!(parse_safe_git_config(&cfg_file, false)
-            .unwrap()
-            .has_core_bare_non_false);
+        assert!(
+            parse_safe_git_config(&cfg_file, false)
+                .unwrap()
+                .has_core_bare_non_false
+        );
         std::fs::write(&cfg_file, "[remote]\n\tpushDefault = upstream\n").unwrap();
-        assert!(parse_safe_git_config(&cfg_file, false)
-            .unwrap()
-            .has_remote_section);
+        assert!(
+            parse_safe_git_config(&cfg_file, false)
+                .unwrap()
+                .has_remote_section
+        );
         std::fs::write(&cfg_file, "[branch \"main\"]\n\tremote = origin\n").unwrap();
-        assert!(parse_safe_git_config(&cfg_file, false)
-            .unwrap()
-            .has_branch_section);
+        assert!(
+            parse_safe_git_config(&cfg_file, false)
+                .unwrap()
+                .has_branch_section
+        );
         for invalid in [
             "[core ]\n\tbare = false\n",
             "[foo bar]\n\tx = 1\n",

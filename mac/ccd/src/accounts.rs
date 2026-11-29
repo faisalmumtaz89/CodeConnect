@@ -72,7 +72,7 @@ fn outranking(agent: &str) -> &'static [&'static str] {
 const LABEL_MAX: usize = 64;
 
 /// An account's folder, as a start on it is given it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AccountEnv {
     id: String,
     variable: &'static str,

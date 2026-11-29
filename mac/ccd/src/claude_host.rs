@@ -361,6 +361,7 @@ async fn attach(
     deadline: Instant,
     account: Option<Option<String>>,
 ) -> Result<oneshot::Receiver<Begun>, String> {
+    let mut poll = Duration::from_millis(1);
     let record = loop {
         if let Some(record) = read_host_file(&dir.join("host.json")) {
             break record;
@@ -372,7 +373,8 @@ async fn attach(
             deadline,
             "the agent host did not write host.json",
         )?;
-        tokio::time::sleep(POLL).await;
+        tokio::time::sleep(poll).await;
+        poll = (poll * 2).min(POLL);
     };
     if record.protocol_version != HOST_PROTOCOL_VERSION {
         return Err(format!(
@@ -562,6 +564,7 @@ async fn connect(
     socket: &Path,
     mut give_up: impl FnMut() -> Result<(), String>,
 ) -> Result<UnixStream, String> {
+    let mut poll = Duration::from_millis(1);
     loop {
         match UnixStream::connect(socket).await {
             Ok(stream) => return Ok(stream),
@@ -572,7 +575,8 @@ async fn connect(
                 ) =>
             {
                 give_up()?;
-                tokio::time::sleep(POLL).await;
+                tokio::time::sleep(poll).await;
+                poll = (poll * 2).min(POLL);
             }
             Err(err) => return Err(format!("could not reach the agent host: {err}")),
         }
@@ -12891,11 +12895,16 @@ mod tests {
         let script = rig.root.join(format!("stub-{name}.json"));
         std::fs::write(&script, options.to_string()).unwrap();
         let claude = rig.root.join(format!("claude-{name}"));
+        let bun = std::env::var("CC_TEST_BUN")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| host.to_path_buf());
         std::fs::write(
             &claude,
             format!(
                 "#!/bin/sh\nBUN_BE_BUN=1 exec '{}' '{}' '{}' \"$@\"\n",
-                host.display(),
+                bun.display(),
                 repo.join("mac/agent-host/test/stub-claude.ts").display(),
                 script.display()
             ),

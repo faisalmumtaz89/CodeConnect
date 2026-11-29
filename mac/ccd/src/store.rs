@@ -172,7 +172,8 @@ impl std::ops::DerefMut for WriteGuard<'_> {
 
 impl Drop for WriteGuard<'_> {
     fn drop(&mut self) {
-        self.epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -2726,6 +2727,7 @@ impl Store {
 
     /// Read the project list and each agent's active account in one SQLite read
     /// lock so `list_projects` pays one reader acquisition and one blocking hop.
+    #[allow(clippy::type_complexity)]
     pub fn projects_and_active_accounts(
         &self,
         agents: &[&str],
@@ -7471,9 +7473,7 @@ fn active_account_in(conn: &Connection, agent: &str) -> Result<Option<Account>> 
            FROM account_selection AS s JOIN accounts AS a ON a.id = s.account_id
           WHERE s.agent = ?1 AND a.agent = ?1",
     )?;
-    Ok(stmt
-        .query_row(params![agent], account_from)
-        .optional()?)
+    Ok(stmt.query_row(params![agent], account_from).optional()?)
 }
 
 fn check_device_active_in(conn: &Connection, device_id: &str) -> Result<bool> {
@@ -18341,10 +18341,22 @@ mod tests {
 
         // Sibling device on the same tailnet_node is invalidated when either is revoked.
         store
-            .insert_device("d3", "Mac1", "hash-d3", "2026-11-05T00:00:00Z", Some("node-sib"))
+            .insert_device(
+                "d3",
+                "Mac1",
+                "hash-d3",
+                "2026-11-05T00:00:00Z",
+                Some("node-sib"),
+            )
             .unwrap();
         store
-            .insert_device("d4", "Mac2", "hash-d4", "2026-11-05T00:00:01Z", Some("node-sib"))
+            .insert_device(
+                "d4",
+                "Mac2",
+                "hash-d4",
+                "2026-11-05T00:00:01Z",
+                Some("node-sib"),
+            )
             .unwrap();
         assert!(store.device_is_active("d3").unwrap());
         assert!(store.device_is_active("d4").unwrap());

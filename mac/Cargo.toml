@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "protocol",
     "ccd",
+    "cc-agent-host",
     "codeconnect",
     "demo-daemon",
     "push-core",

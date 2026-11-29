@@ -481,7 +481,8 @@ impl std::ops::DerefMut for TrackedInnerWriteGuard<'_> {
 
 impl Drop for TrackedInnerWriteGuard<'_> {
     fn drop(&mut self) {
-        self.epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -495,7 +496,9 @@ impl TrackedInner {
     }
 
     #[cfg(test)]
-    fn try_read(&self) -> Result<tokio::sync::RwLockReadGuard<'_, Inner>, tokio::sync::TryLockError> {
+    fn try_read(
+        &self,
+    ) -> Result<tokio::sync::RwLockReadGuard<'_, Inner>, tokio::sync::TryLockError> {
         self.lock.try_read()
     }
 
@@ -4126,9 +4129,9 @@ impl Daemon {
         device_id: Option<&str>,
     ) -> Result<crate::store::Authorized<Vec<SessionSummary>>> {
         match self.sessions_snapshot_for_device(device_id).await? {
-            crate::store::Authorized::Allowed(cached) => {
-                Ok(crate::store::Authorized::Allowed((*cached.sessions).clone()))
-            }
+            crate::store::Authorized::Allowed(cached) => Ok(crate::store::Authorized::Allowed(
+                (*cached.sessions).clone(),
+            )),
             crate::store::Authorized::Revoked => Ok(crate::store::Authorized::Revoked),
         }
     }
@@ -4148,7 +4151,11 @@ impl Daemon {
         }
     }
 
-    fn try_cached_sessions(&self, write_epoch: u64, inner_epoch: u64) -> Option<Arc<CachedSessions>> {
+    fn try_cached_sessions(
+        &self,
+        write_epoch: u64,
+        inner_epoch: u64,
+    ) -> Option<Arc<CachedSessions>> {
         if (write_epoch & 1) != 0 || (inner_epoch & 1) != 0 {
             return None;
         }
@@ -4241,12 +4248,7 @@ impl Daemon {
                     sessions: Arc::new(sessions),
                     frame: std::sync::OnceLock::new(),
                 });
-                if !has_switch_moved
-                    && (w0 & 1) == 0
-                    && w0 == w1
-                    && (i0 & 1) == 0
-                    && i0 == i1
-                {
+                if !has_switch_moved && (w0 & 1) == 0 && w0 == w1 && (i0 & 1) == 0 && i0 == i1 {
                     let mut slot = self
                         .sessions_cache
                         .write()
@@ -18776,13 +18778,19 @@ mod tests {
         daemon.store.set_switch_state(TEST_UID, None).unwrap();
 
         // 6. Revocation fails closed immediately even with warm cache.
-        let _ = daemon.sessions_frame_for_device(Some(dev_id)).await.unwrap();
+        let _ = daemon
+            .sessions_frame_for_device(Some(dev_id))
+            .await
+            .unwrap();
         daemon
             .store
             .revoke_device(dev_id, &protocol::time::now_rfc3339())
             .unwrap();
         assert!(matches!(
-            daemon.sessions_frame_for_device(Some(dev_id)).await.unwrap(),
+            daemon
+                .sessions_frame_for_device(Some(dev_id))
+                .await
+                .unwrap(),
             crate::store::Authorized::Revoked
         ));
 

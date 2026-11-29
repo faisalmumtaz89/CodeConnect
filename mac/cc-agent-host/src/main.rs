@@ -1,0 +1,472 @@
+//! Native single-threaded agent host (`cc-agent-host <run dir>` / `--usage <claude>`).
+//!
+//! Speaks `mac/protocol/src/host.rs` over `<run dir>/host.sock`, owns `<run dir>/host.json`
+//! exclusively (0600; exit 3 if another host holds it), exits 4 if no `start` arrives within
+//! 30 s, and drives either Claude Code CLI (`stream-json`) or Antigravity (`agy acp`).
+
+mod acp;
+mod claude;
+mod link;
+mod usage;
+
+use std::cell::RefCell;
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use protocol::agent::AgentKind;
+use protocol::host::{HostFile, ToHost, HOST_PROTOCOL_VERSION};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::oneshot;
+
+use crate::acp::{spawn_acp, AcpDriver};
+use crate::claude::{spawn_claude, start_facts, ClaudeDriver, SettingCommand};
+use crate::link::{parse_canonical_ack, ConnHandle, Facts, Link, Outgoing};
+
+pub enum Driver {
+    None,
+    Claude(ClaudeDriver),
+    Acp(AcpDriver),
+}
+
+pub struct HostState {
+    pub link: Link,
+    pub facts: Facts,
+    pub driver: Driver,
+}
+
+impl HostState {
+    fn pending(&self) -> Vec<protocol::host::PermissionRequest> {
+        match &self.driver {
+            Driver::None => Vec::new(),
+            Driver::Claude(drv) => drv.pending(),
+            Driver::Acp(drv) => drv.pending(),
+        }
+    }
+}
+
+pub fn one_line(s: &str) -> String {
+    s.lines().next().unwrap_or("").to_string()
+}
+
+#[cfg(unix)]
+pub fn signal_name(sig: i32) -> String {
+    match sig {
+        libc::SIGHUP => "SIGHUP".into(),
+        libc::SIGINT => "SIGINT".into(),
+        libc::SIGQUIT => "SIGQUIT".into(),
+        libc::SIGILL => "SIGILL".into(),
+        libc::SIGTRAP => "SIGTRAP".into(),
+        libc::SIGABRT => "SIGABRT".into(),
+        libc::SIGBUS => "SIGBUS".into(),
+        libc::SIGFPE => "SIGFPE".into(),
+        libc::SIGKILL => "SIGKILL".into(),
+        libc::SIGSEGV => "SIGSEGV".into(),
+        libc::SIGPIPE => "SIGPIPE".into(),
+        libc::SIGALRM => "SIGALRM".into(),
+        libc::SIGTERM => "SIGTERM".into(),
+        other => format!("SIG{other}"),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--usage") {
+        let Some(claude_path) = args.get(2) else {
+            eprintln!("usage: cc-agent-host --usage <claude>");
+            std::process::exit(2);
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio current_thread runtime");
+        if let Err(err) = rt.block_on(usage::print_usage(claude_path)) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+
+    let Some(run_dir) = args.get(1) else {
+        eprintln!("usage: cc-agent-host <run dir>");
+        std::process::exit(2);
+    };
+    let run_dir = PathBuf::from(run_dir);
+    let record_path = run_dir.join("host.json");
+
+    // Create host.json exclusively (0600) before binding host.sock; a second host exits 3.
+    let mut open_opts = OpenOptions::new();
+    open_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
+    }
+    match open_opts.open(&record_path) {
+        Ok(mut file) => {
+            let host_file = HostFile {
+                protocol_version: HOST_PROTOCOL_VERSION,
+                host_pid: std::process::id() as i32,
+            };
+            let json = serde_json::to_string(&host_file).expect("HostFile serialization");
+            if let Err(err) = file.write_all(json.as_bytes()).and_then(|()| file.flush()) {
+                eprintln!("could not write {}: {err}", record_path.display());
+                std::process::exit(1);
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+            eprintln!(
+                "{} exists: another host has this run",
+                record_path.display()
+            );
+            std::process::exit(3);
+        }
+        Err(err) => {
+            eprintln!("could not create {}: {err}", record_path.display());
+            std::process::exit(1);
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio current_thread runtime");
+    let local = tokio::task::LocalSet::new();
+    rt.block_on(local.run_until(run_host(run_dir)));
+}
+
+async fn run_host(run_dir: PathBuf) {
+    let socket_path = run_dir.join("host.sock");
+    let _ = std::fs::remove_file(&socket_path);
+    let listener = match UnixListener::bind(&socket_path) {
+        Ok(l) => l,
+        Err(err) => {
+            eprintln!("could not bind {}: {err}", socket_path.display());
+            std::process::exit(1);
+        }
+    };
+
+    let state = Rc::new(RefCell::new(HostState {
+        link: Link::new(),
+        facts: Facts::default(),
+        driver: Driver::None,
+    }));
+
+    // Exit 4 if no `start` arrives within 30 s.
+    let (cancel_no_start_tx, cancel_no_start_rx) = oneshot::channel::<()>();
+    let cancel_no_start = Rc::new(RefCell::new(Some(cancel_no_start_tx)));
+    tokio::task::spawn_local(async move {
+        tokio::select! {
+            _ = cancel_no_start_rx => {}
+            _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
+                eprintln!("no start within 30 s");
+                std::process::exit(4);
+            }
+        }
+    });
+
+    let mut next_conn_id: u64 = 1;
+    loop {
+        match listener.accept().await {
+            Ok((stream, _addr)) => {
+                let conn_id = next_conn_id;
+                next_conn_id += 1;
+                spawn_connection(
+                    stream,
+                    conn_id,
+                    Rc::clone(&state),
+                    Rc::clone(&cancel_no_start),
+                );
+            }
+            Err(_) => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+    }
+}
+
+fn spawn_connection(
+    stream: UnixStream,
+    conn_id: u64,
+    state: Rc<RefCell<HostState>>,
+    cancel_no_start: Rc<RefCell<Option<oneshot::Sender<()>>>>,
+) {
+    let (mut reader, mut writer) = stream.into_split();
+    let (conn, mut close_rx_w, mut close_rx_r) = ConnHandle::new(conn_id);
+
+    // Writer task: streams 64 KiB chunks of kept frames strictly in seq order.
+    let conn_w = Rc::clone(&conn);
+    let state_w = Rc::clone(&state);
+    tokio::task::spawn_local(async move {
+        loop {
+            if conn_w.closed.get() {
+                break;
+            }
+            let gen = conn_w.attach_gen.get();
+            let written = conn_w.written_seq.get();
+            let next = state_w.borrow().link.next_chunk(conn_id, written);
+            if let Some((buf, end_seq)) = next {
+                tokio::select! {
+                    biased;
+                    _ = &mut close_rx_w => break,
+                    res = writer.write_all(&buf) => {
+                        if res.is_err() {
+                            conn_w.close();
+                            state_w.borrow_mut().link.closed(conn_id);
+                            break;
+                        }
+                        if conn_w.attach_gen.get() == gen {
+                            conn_w.written_seq.set(end_seq);
+                        }
+                    }
+                }
+                continue;
+            }
+            tokio::select! {
+                biased;
+                _ = &mut close_rx_w => break,
+                _ = conn_w.notify.notified() => {}
+            }
+        }
+        let _ = writer.shutdown().await;
+    });
+
+    // Reader task: reads raw bytes, splits complete `\n`-terminated lines (preserving split
+    // multibyte UTF-8 across chunks), and dispatches all lines in each read synchronously.
+    let conn_r = Rc::clone(&conn);
+    let state_r = Rc::clone(&state);
+    tokio::task::spawn_local(async move {
+        let mut buf = Vec::<u8>::with_capacity(8 * 1024);
+        let mut chunk = [0u8; 8 * 1024];
+        let mut scan_from = 0usize;
+        loop {
+            if conn_r.closed.get() {
+                break;
+            }
+            let read_res = tokio::select! {
+                biased;
+                _ = &mut close_rx_r => break,
+                res = reader.read(&mut chunk) => res,
+            };
+            match read_res {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if conn_r.closed.get() {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let mut start = 0usize;
+                    let mut search_from = scan_from;
+                    while let Some(rel) = buf[search_from..].iter().position(|&b| b == b'\n') {
+                        let end = search_from + rel;
+                        let mut line_bytes = &buf[start..end];
+                        if line_bytes.ends_with(b"\r") {
+                            line_bytes = &line_bytes[..line_bytes.len() - 1];
+                        }
+                        if !line_bytes.is_empty() {
+                            if let Ok(text) = std::str::from_utf8(line_bytes) {
+                                apply_line(&state_r, &conn_r, &cancel_no_start, text);
+                                if conn_r.closed.get() {
+                                    break;
+                                }
+                            }
+                        }
+                        start = end + 1;
+                        search_from = start;
+                    }
+                    if start > 0 {
+                        buf.drain(..start);
+                    }
+                    scan_from = buf.len();
+                }
+            }
+        }
+        conn_r.close();
+        state_r.borrow_mut().link.closed(conn_id);
+    });
+}
+
+fn apply_line(
+    state_rc: &Rc<RefCell<HostState>>,
+    conn: &Rc<ConnHandle>,
+    cancel_no_start: &Rc<RefCell<Option<oneshot::Sender<()>>>>,
+    text: &str,
+) {
+    if conn.closed.get() {
+        return;
+    }
+    if let Some(ack_seq) = parse_canonical_ack(text) {
+        let drained = state_rc.borrow_mut().link.ack(ack_seq);
+        if drained {
+            std::process::exit(0);
+        }
+        return;
+    }
+    let Ok(msg) = serde_json::from_str::<ToHost>(text) else {
+        return;
+    };
+
+    match msg {
+        ToHost::Attach { after } => {
+            let drained = {
+                let mut st = state_rc.borrow_mut();
+                let pending = st.pending();
+                let HostState { link, facts, .. } = &mut *st;
+                link.attach(Rc::clone(conn), after, facts, pending)
+            };
+            if drained {
+                std::process::exit(0);
+            }
+        }
+        ToHost::Ack { seq } => {
+            let drained = state_rc.borrow_mut().link.ack(seq);
+            if drained {
+                std::process::exit(0);
+            }
+        }
+        ToHost::Start {
+            uuid,
+            options,
+            prompt,
+        } => {
+            let should_spawn = {
+                let mut st = state_rc.borrow_mut();
+                if !matches!(st.driver, Driver::None) {
+                    None
+                } else {
+                    if let Some(tx) = cancel_no_start.borrow_mut().take() {
+                        let _ = tx.send(());
+                    }
+                    st.facts = start_facts(&options);
+                    let is_acp = options.agent == AgentKind::Antigravity;
+                    if is_acp {
+                        st.driver = Driver::Acp(AcpDriver::new(uuid, prompt, options));
+                        Some(true)
+                    } else {
+                        st.driver = Driver::Claude(ClaudeDriver::new(uuid, prompt, options));
+                        Some(false)
+                    }
+                }
+            };
+            match should_spawn {
+                Some(true) => spawn_acp(Rc::clone(state_rc)),
+                Some(false) => spawn_claude(Rc::clone(state_rc)),
+                None => {}
+            }
+        }
+        ToHost::Say { uuid, text } => {
+            let mut st = state_rc.borrow_mut();
+            let HostState { link, driver, .. } = &mut *st;
+            match driver {
+                Driver::None => {
+                    link.send(Outgoing::outcome_refused(
+                        uuid,
+                        "the session is not taking messages",
+                    ));
+                }
+                Driver::Claude(drv) => drv.say(link, uuid, text, false),
+                Driver::Acp(drv) => drv.say(link, uuid, text),
+            }
+        }
+        ToHost::Wake { uuid, text } => {
+            let mut st = state_rc.borrow_mut();
+            let HostState { link, driver, .. } = &mut *st;
+            match driver {
+                Driver::None => {
+                    link.send(Outgoing::outcome_refused(
+                        uuid,
+                        "the session is not taking messages",
+                    ));
+                }
+                Driver::Claude(drv) => drv.say(link, uuid, text, true),
+                Driver::Acp(drv) => drv.say(link, uuid, text),
+            }
+        }
+        ToHost::Answer {
+            uuid,
+            tool_use_id,
+            decision,
+        } => {
+            let mut st = state_rc.borrow_mut();
+            let HostState { link, driver, .. } = &mut *st;
+            match driver {
+                Driver::None => {
+                    link.send(Outgoing::outcome_refused(
+                        uuid,
+                        "the request is no longer open",
+                    ));
+                }
+                Driver::Claude(drv) => drv.answer(link, uuid, tool_use_id, decision),
+                Driver::Acp(drv) => drv.answer(link, uuid, tool_use_id, decision),
+            }
+        }
+        ToHost::SetModel {
+            uuid,
+            model,
+            effort,
+        } => {
+            let mut st = state_rc.borrow_mut();
+            let HostState { link, driver, .. } = &mut *st;
+            match driver {
+                Driver::None => {
+                    link.send(Outgoing::outcome_refused(
+                        uuid,
+                        "the session has not started",
+                    ));
+                }
+                Driver::Claude(drv) => drv.setting(
+                    link,
+                    SettingCommand::SetModel {
+                        uuid,
+                        model,
+                        effort,
+                    },
+                ),
+                Driver::Acp(drv) => drv.setting(
+                    link,
+                    SettingCommand::SetModel {
+                        uuid,
+                        model,
+                        effort,
+                    },
+                ),
+            }
+        }
+        ToHost::SetMode { uuid, mode } => {
+            let mut st = state_rc.borrow_mut();
+            let HostState { link, driver, .. } = &mut *st;
+            match driver {
+                Driver::None => {
+                    link.send(Outgoing::outcome_refused(
+                        uuid,
+                        "the session has not started",
+                    ));
+                }
+                Driver::Claude(drv) => drv.setting(link, SettingCommand::SetMode { uuid, mode }),
+                Driver::Acp(drv) => drv.setting(link, SettingCommand::SetMode { uuid, mode }),
+            }
+        }
+        ToHost::Interrupt { uuid, turn_id } => {
+            let mut st = state_rc.borrow_mut();
+            let HostState { link, driver, .. } = &mut *st;
+            match driver {
+                Driver::None => {
+                    link.send(Outgoing::outcome_refused(uuid, "that turn is not running"));
+                }
+                Driver::Claude(drv) => drv.interrupt(link, uuid, turn_id),
+                Driver::Acp(drv) => drv.interrupt(link, uuid, turn_id),
+            }
+        }
+        ToHost::Stop { .. } => {
+            let mut st = state_rc.borrow_mut();
+            let HostState { link, driver, .. } = &mut *st;
+            match driver {
+                Driver::None => {}
+                Driver::Claude(drv) => drv.stop(state_rc, link),
+                Driver::Acp(drv) => drv.stop(link),
+            }
+        }
+    }
+}

@@ -84,13 +84,19 @@ jobs:
             fi
           done
 
-      # On the runner itself: Bun's glibc build runs on the distributions
-      # people use, and here it must start and start a child (check.sh).
+      # Static musl binary, matching codeconnect and ccd, and verified to start
+      # and spawn a child here (check.sh).
       - name: Build the agent host
         run: mac/agent-host/build.sh "$RUNNER_TEMP/agent-host"
 
-      - name: Check the agent host runs here
-        run: mac/agent-host/check.sh "$RUNNER_TEMP/agent-host/cc-agent-host-linux-${{ matrix.arch }}"
+      - name: Check the agent host is static and runs here
+        run: |
+          host="$RUNNER_TEMP/agent-host/cc-agent-host-linux-${{ matrix.arch }}"
+          if readelf -l "$host" | grep -q INTERP || readelf -d "$host" | grep -q NEEDED; then
+            echo "::error::cc-agent-host is not statically linked"
+            exit 1
+          fi
+          mac/agent-host/check.sh "$host"
 
       # Its own tests (test.sh): the protocol's types against the lines ccd's
       # tests emit, and the host's rules over its socket, on this executable.
