@@ -21,11 +21,8 @@ public enum DecisionCard {
         /// as a third affirmative; false is the plain Allow/Deny. In a run started
         /// in a terminal, "Always" is still chosen at the Mac.
         case allowDeny(allowForSession: Bool)
-        /// A Codex card: **the option table and nothing else.** Every count,
-        /// including two — the `> 2` rule that suppresses Claude's redundant
-        /// yes/no pair would leave a two-option Codex card with Allow and Deny,
-        /// which are the exact two decisions it refuses, and the card would be
-        /// unanswerable.
+        /// A Codex card offering no `accept` or no "No" (`codexAllowDeny`): **its option table and nothing else**, at
+        /// every count. Every other Codex card is `allowDeny`, each answer sent as the option it stands for.
         case codexOptions([CodexCard.Option])
         /// **No answer this phone can honestly offer.** A Codex card whose
         /// options are missing or malformed, or a card on an agent this build

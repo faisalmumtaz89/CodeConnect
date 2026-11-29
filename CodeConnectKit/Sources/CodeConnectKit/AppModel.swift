@@ -2512,7 +2512,8 @@ public final class AppModel {
             return FleetActivity(
                 tool: approval.card.toolName,
                 argument: ToolSummary.principalArgument(
-                    tool: approval.card.toolName, input: approval.card.toolInput)?.firstLine)
+                    tool: approval.card.toolName, input: approval.card.toolInput)?.firstLine,
+                running: approval.isPending)
         // Prose all the way through. A user message, an agent sentence and a
         // notice have no argument to set as code.
         case .userMessage, .agentMessage, .notice:

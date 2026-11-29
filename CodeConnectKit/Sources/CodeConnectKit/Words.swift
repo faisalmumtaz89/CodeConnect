@@ -344,7 +344,7 @@ public enum StartAskWords {
     /// named; else its own sentence, else its status. A call that has finished says nothing of itself.
     public static func doing(_ row: FleetRow) -> String {
         let asking = row.status == .blocked
-        guard row.activity?.running != false || asking else { return row.status.label }
+        guard row.activity?.running != false else { return row.status.label }
         let act = row.activity.map { act($0, asking: asking) }
         if asking { return [row.status.label, act].compactMap { $0 }.joined(separator: " · ") }
         return act ?? (row.subtitle.isEmpty ? row.status.label : row.subtitle)
