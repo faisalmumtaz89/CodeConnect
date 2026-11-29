@@ -1022,7 +1022,6 @@ struct ThemeEditor: View {
         guard var pal = (dark ? draft.dark : draft.light) else { return }
 
         // 1. Anchor Background to polarity pole if near mid-grey, then guarantee Primary text vs Background.
-        let pole = ThemeColor(dark ? 0x000000 : 0xFFFFFF)
         let idealText = ThemeColor(dark ? 0xE2E2E6 : 0x161619)
         if idealText.contrastRatio(against: pal.window) < 4.6 {
             pal.window = pal.window.adjustedSurfaceForContrast(against: idealText, minRatio: 5.0, preferDark: dark)
@@ -1081,7 +1080,6 @@ struct ThemeEditor: View {
             pal.green = pal.green.adjustedForContrast(against: res.diffAddBgColor, minRatio: 4.7)
             pal.red = pal.red.adjustedForContrast(against: res.diffRemoveBgColor, minRatio: 4.7)
         }
-        _ = pole
 
         if dark { draft.dark = pal } else { draft.light = pal }
     }

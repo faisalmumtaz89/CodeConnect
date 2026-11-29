@@ -233,7 +233,7 @@ enum Theme {
     }
 }
 
-/// Lazy off-main-thread CoreText discovery of installed monospace coding fonts (~0.8 ms on macOS 27).
+/// Lazy off-main-thread CoreText discovery of installed monospace coding fonts.
 /// Automatically refreshes when the user installs or removes fonts via Font Book or Homebrew.
 @MainActor
 @Observable
