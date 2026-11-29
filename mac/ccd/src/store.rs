@@ -5810,8 +5810,8 @@ impl Store {
         let conn = self.write();
         conn.execute(
             "INSERT INTO mail_sent(message_id, context_id, in_reply_to, session_uid, recipient,
-                                   recipient_computer, text, created_ms, state, told_state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'sent', 'sent')",
+                                   recipient_computer, text, created_ms, state, told_state, noticed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'sent', 'sent', 'not_yet_sent')",
             params![
                 mail.message_id,
                 mail.context_id,
@@ -5841,12 +5841,45 @@ impl Store {
         let conn = self.write();
         conn.execute(
             "UPDATE mail_sent
-                SET state = ?2, reason = ?3, told_state = CASE WHEN ?4 THEN ?2 ELSE told_state END
+                SET state = ?2, reason = ?3, told_state = CASE WHEN ?4 THEN ?2 ELSE told_state END,
+                    taken = CASE WHEN ?2 IN ('waiting', 'read', 'expired', 'ended') THEN 1 ELSE taken END
               WHERE message_id = ?1 AND state <> ?2
                 AND (state IN ('sent', 'waiting') OR state = 'expired' AND ?2 = 'read')",
             params![message_id, state.as_str(), reason, told],
         )?;
         Ok(())
+    }
+
+    /// **Where its sent messages now stand that each session's log does not say yet**: the session, the message and
+    /// its state as a [`protocol::event::MailLabel`] word, each change once (marked said in the same transaction).
+    /// A message an expired took before any receiver did is not sent; one taken, not delivered.
+    pub fn mail_state_changes(&self) -> Result<Vec<(String, String, String)>> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changes: Vec<(String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT session_uid, message_id, label FROM (
+                    SELECT session_uid, message_id, noticed, created_ms,
+                           CASE state WHEN 'sent' THEN 'not_yet_sent'
+                                      WHEN 'waiting' THEN 'sent'
+                                      WHEN 'read' THEN 'delivered'
+                                      WHEN 'refused' THEN 'not_sent'
+                                      ELSE CASE WHEN taken = 1 THEN 'not_delivered' ELSE 'not_sent' END
+                           END AS label
+                      FROM mail_sent WHERE noticed IS NOT NULL)
+                  WHERE label <> noticed ORDER BY created_ms ASC",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (_, message_id, label) in &changes {
+            tx.execute(
+                "UPDATE mail_sent SET noticed = ?2 WHERE message_id = ?1",
+                params![message_id, label],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changes)
     }
 
     /// The computer a sent message went to, empty for this one, or `None` when
@@ -6945,7 +6978,11 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             reason             TEXT,
             told_state         TEXT NOT NULL,
             offer              TEXT,
-            offer_state        TEXT
+            offer_state        TEXT,
+            -- A receiver took it: an `expired` one is then not delivered, never not sent.
+            taken              INTEGER NOT NULL DEFAULT 0,
+            -- The state its session's log last says (`mail_sent`, then `mail_state`): a MailLabel's word.
+            noticed            TEXT
         );
 
         -- The generalized mutation ledger. `text_mutations` above is the proven
@@ -7288,6 +7325,9 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     // The usage limit a run stopped at (minor 65): its wire word, and when.
     ("run_hosts", "limit_which", "TEXT"),
     ("run_hosts", "limit_at", "TEXT"),
+    // Where a sent message stands in its session's log (minor 74).
+    ("mail_sent", "taken", "INTEGER NOT NULL DEFAULT 0"),
+    ("mail_sent", "noticed", "TEXT"),
     // The kind of device, by the app its hello names (minor 68).
     ("devices", "kind", "TEXT"),
 ];
@@ -8090,7 +8130,7 @@ fn settle_mail(
         )?;
         if *here {
             tx.execute(
-                "UPDATE mail_sent SET state = ?2
+                "UPDATE mail_sent SET state = ?2, taken = 1
                   WHERE message_id = ?1
                     AND (state IN ('sent', 'waiting') OR state = 'expired' AND ?2 = 'read')",
                 params![message_id, state],

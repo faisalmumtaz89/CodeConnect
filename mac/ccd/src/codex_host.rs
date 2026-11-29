@@ -5172,6 +5172,59 @@ mod tests {
         end_run(&rig, &uid).await;
     }
 
+    /// **A Codex send card declined says its message was not sent**, read from the call's arguments.
+    #[tokio::test]
+    async fn a_codex_send_card_declined_says_its_message_was_not_sent() {
+        let rig = rig();
+        let mut request: serde_json::Value = serde_json::from_str(MAIL_APPROVAL).unwrap();
+        request["params"]["_meta"]["tool_name"] = json!("msg_send");
+        let thread = request["params"]["threadId"].as_str().unwrap().to_string();
+        let turn = request["params"]["turnId"].as_str().unwrap().to_string();
+        let (uid, mut ws) = engine_run(&rig, "req-send", &thread, &turn).await;
+        tell(&mut ws, &request).await;
+        let card = cards_of(&rig.daemon, &uid, 1).await.remove(0);
+        let (result, _) = tokio::join!(answered(&rig.daemon, &uid, &card, "decline"), async {
+            response_to(&mut ws, &request["id"], Duration::from_secs(20)).await;
+            tell(
+                &mut ws,
+                &resolved(&request["params"]["threadId"], &request["id"]),
+            )
+            .await;
+        });
+        assert!(
+            matches!(result, protocol::ws::AnswerResult::Applied { .. }),
+            "{result:?}"
+        );
+        let sent: Vec<_> = rig
+            .daemon
+            .store
+            .events_after(&uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                event.payload["notification_type"] == protocol::event::notice::MAIL_SENT
+            })
+            .map(|event| event.payload)
+            .collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(
+            (
+                &sent[0]["message_id"],
+                &sent[0]["to_uid"],
+                &sent[0]["text"],
+                &sent[0]["state"]
+            ),
+            (
+                &json!(format!("card:{}", card.request_id)),
+                &json!("nobody"),
+                &json!("x7 probe"),
+                &json!("not_sent")
+            )
+        );
+        drop(ws);
+        end_run(&rig, &uid).await;
+    }
+
     /// **G1b (X7a): a request with no card is answered at once with an error**, so no turn
     /// waits on it: a question that does not hold its turn (X7b's written limit: [`PLAN_QUESTION`]
     /// with `isBlocking: false`), an MCP form, a request ccd has no use for, and an unknown one.

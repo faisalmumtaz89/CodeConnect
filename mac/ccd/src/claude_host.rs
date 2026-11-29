@@ -7145,6 +7145,65 @@ mod tests {
         stop(dir);
     }
 
+    /// **A send card answered any other way says its message was not sent**: the run's log has `mail_sent` for it,
+    /// named by the card, with its address and words, standing at not sent.
+    #[tokio::test]
+    async fn a_send_card_denied_says_its_message_was_not_sent() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        let input = serde_json::json!({"to": "01K1B3XQ8ZC0DE5FGH7JKMR4B0@this.computer", "text": "Hi there."});
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "permission", "seq": 3, "request": {
+                "tool_use_id": "toolu_send", "tool_name": "mcp__codeconnect__msg_send",
+                "input": input, "options": {}}}),
+        )
+        .await;
+        assert_eq!(
+            past_wakes(&mut played.lines).await,
+            Some(ToHost::Ack { seq: 3 })
+        );
+        let hash = protocol::hash::approval_payload_hash("mcp__codeconnect__msg_send", &input);
+        let Played {
+            lines, write, dir, ..
+        } = &mut played;
+        let (result, _) = tokio::join!(
+            rig.daemon.answer(
+                "toolu_send",
+                &hash,
+                AnswerDecision::Deny,
+                Some(&uid),
+                AnsweredOn::Iphone
+            ),
+            host_settles_past_wakes(lines, write, 4)
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        let sent: Vec<_> = stored(&rig, &uid)
+            .into_iter()
+            .filter(|event| {
+                event["payload"]["notification_type"] == protocol::event::notice::MAIL_SENT
+            })
+            .map(|event| event["payload"].clone())
+            .collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(
+            (
+                &sent[0]["message_id"],
+                &sent[0]["to_uid"],
+                &sent[0]["text"],
+                &sent[0]["state"]
+            ),
+            (
+                &serde_json::json!("card:toolu_send"),
+                &serde_json::json!("01K1B3XQ8ZC0DE5FGH7JKMR4B0"),
+                &serde_json::json!("Hi there."),
+                &serde_json::json!("not_sent")
+            )
+        );
+        stop(dir);
+    }
+
     /// What an agent's message to the run `uid`, from another run on this computer (`studio`,
     /// as the recorded tailnet names it), is told.
     async fn mail_from_another_run(daemon: &Arc<Daemon>, uid: &str) -> protocol::ipc::MailState {

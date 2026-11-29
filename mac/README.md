@@ -1832,6 +1832,12 @@ shared `/tmp` is not yours to change.
   checks hold, archives each session it started whose branch its branch has merged, by that
   session's own Archive, so one that is working or has changes stays; one with commits its
   branch lacks stays too. A refusal of its own archives none.
+* **Each session's log says what it sent and read** (`>= 74`): `mail_sent` when a message is
+  kept (or refused before, or its send card not allowed: `card:<request_id>`), then `mail_state`
+  at each change, in five states (not yet sent, sent, delivered, not sent, not delivered); and
+  `mail_received` for each message a read reached it with. A started run's report is no message
+  it sent: no `mail_sent` for it, and its `report` notice names the mail the main session reads
+  (`message_id`). fixtures/wire/r4-mail.json is what ccd emits.
 * **A read card holds the messages its read hands over** (`>= 74`): when a run's `msg_read`
   asks (its mode asks), ccd reserves the messages that read would take (oldest first, 16 at
   most, 32 KiB of text) and puts them on the card as `mail`, outside its hash. Allow hands over

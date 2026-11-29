@@ -165,6 +165,7 @@ db_ops! {
     fn read_mail(offer: String) -> usize;
     fn release_mail(offer: String) -> ();
     fn refuse_offered_mail(offer: String) -> usize;
+    fn mail_state_changes() -> Vec<(String, String, String)>;
     fn recover_mail() -> usize;
     fn end_mail(session_uid: String) -> usize;
     fn sent_mail_computer(message_id: String) -> Option<String>;
