@@ -171,13 +171,40 @@ enum NotBegun {
 
 /// Start `run`: its row, its folder, its host, the first attach and `start`, then the
 /// answer from the start's outcome.
+#[cfg(test)]
 pub(crate) async fn start(daemon: &Arc<Daemon>, run: Run<'_>) -> StartSessionResult {
-    start_within(daemon, run, crate::start_session::START_TIMEOUT).await
+    start_within_env(daemon, run, crate::start_session::START_TIMEOUT, None).await
+}
+
+/// [`start`], reusing an already-resolved login-shell environment so launching
+/// the agent host skips a redundant login-shell subprocess.
+pub(crate) async fn start_with_env(
+    daemon: &Arc<Daemon>,
+    run: Run<'_>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
+) -> StartSessionResult {
+    start_within_env(
+        daemon,
+        run,
+        crate::start_session::START_TIMEOUT,
+        resolved_env,
+    )
+    .await
 }
 
 /// [`start`], with `timeout` for all of it, from the row to the outcome: the tests'
 /// way to a deadline shorter than START_TIMEOUT.
+#[cfg(test)]
 async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> StartSessionResult {
+    start_within_env(daemon, run, timeout, None).await
+}
+
+async fn start_within_env(
+    daemon: &Arc<Daemon>,
+    run: Run<'_>,
+    timeout: Duration,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
+) -> StartSessionResult {
     // The run and its first message are named together, before the row: the start's
     // uuid is the one claude stamps on that message.
     let (uid, start_uuid) =
@@ -242,7 +269,18 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
         Err(err) => return failed(format!("could not record the session: {err:#}")),
     }
     let deadline = Instant::now() + timeout;
-    let begun = match bring_up(daemon, &uid, &start_uuid, &start, &run, deadline, false).await {
+    let begun = match bring_up(
+        daemon,
+        &uid,
+        &start_uuid,
+        &start,
+        &run,
+        resolved_env,
+        deadline,
+        false,
+    )
+    .await
+    {
         Ok(begun) => begun,
         // Before `start` no claude can exist (the host exits by itself at 30 s), so the
         // run has failed.
@@ -286,12 +324,14 @@ fn failed(detail: String) -> StartSessionResult {
 /// `deadline`: then what the link will commit of the start's outcome. A relaunch launches
 /// into the run's existing folder: the dead host's `host.json` removed, since a host makes
 /// its own exclusively (it removes a stale `host.sock` itself), and `host.log` appended to.
+#[allow(clippy::too_many_arguments)]
 async fn bring_up(
     daemon: &Arc<Daemon>,
     uid: &str,
     start_uuid: &str,
     start: &ToHost,
     run: &Run<'_>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
     deadline: Instant,
     relaunch: bool,
 ) -> Result<oneshot::Receiver<Begun>, String> {
@@ -319,8 +359,9 @@ async fn bring_up(
     };
     // What the log held before this launch, so a failure reads only this launch's words.
     let since = log.metadata().map(|meta| meta.len()).unwrap_or(0);
-    let mut child = crate::start_session::spawn_detached(
+    let mut child = crate::start_session::spawn_detached_with_env(
         run.environment,
+        resolved_env,
         run.account,
         &[run.host_bin.as_os_str(), dir.as_os_str()],
         Path::new(run.cwd),
@@ -361,7 +402,9 @@ async fn attach(
     deadline: Instant,
     account: Option<Option<String>>,
 ) -> Result<oneshot::Receiver<Begun>, String> {
-    let mut poll = Duration::from_millis(1);
+    const FAST_POLLS_MS: [u64; 6] = [1, 1, 1, 2, 2, 2];
+    let mut fast_idx = 0usize;
+    let mut poll = Duration::from_millis(4);
     let record = loop {
         if let Some(record) = read_host_file(&dir.join("host.json")) {
             break record;
@@ -373,8 +416,15 @@ async fn attach(
             deadline,
             "the agent host did not write host.json",
         )?;
-        tokio::time::sleep(poll).await;
-        poll = (poll * 2).min(POLL);
+        let wait = if let Some(&ms) = FAST_POLLS_MS.get(fast_idx) {
+            fast_idx += 1;
+            Duration::from_millis(ms)
+        } else {
+            let cur = poll;
+            poll = (poll * 2).min(POLL);
+            cur
+        };
+        tokio::time::sleep(wait).await;
     };
     if record.protocol_version != HOST_PROTOCOL_VERSION {
         return Err(format!(
@@ -2882,14 +2932,21 @@ async fn relaunch(
         }
     }
     let checked = async {
+        let login_env = crate::start_session::resolve_login_shell_env(&environment).await;
+        let probe_env = login_env.as_ref().map(|r| r.env.as_ref());
         // An Antigravity run goes on with the agy a start would find now.
         let binary = if antigravity {
-            crate::start_session::agy_path(&environment, daemon.config.agy_bin.as_deref())
-                .await
-                .ok_or_else(|| "Antigravity isn’t installed here".to_string())?
-        } else {
-            crate::start_session::claude_preflight(
+            crate::start_session::agy_path_with_env(
                 &environment,
+                probe_env,
+                daemon.config.agy_bin.as_deref(),
+            )
+            .await
+            .ok_or_else(|| "Antigravity isn’t installed here".to_string())?
+        } else {
+            crate::start_session::claude_preflight_with_resolved(
+                &environment,
+                probe_env,
                 account.as_ref(),
                 daemon.config.claude_bin.as_deref(),
             )
@@ -2902,7 +2959,7 @@ async fn relaunch(
         };
         let host_bin = host_binary(&daemon.config)?;
         let codeconnect = launcher.clone()?;
-        Ok::<_, String>((binary, host_bin, codeconnect))
+        Ok::<_, String>((binary, host_bin, codeconnect, login_env))
     };
     // A switch's start is ready by its message's deadline, its checks included, or it is refused with nothing sent.
     let checked = if switching {
@@ -2912,7 +2969,7 @@ async fn relaunch(
     } else {
         checked.await
     };
-    let (claude, host_bin, codeconnect) = match checked {
+    let (claude, host_bin, codeconnect, login_env) = match checked {
         Ok(checked) => checked,
         Err(why) => {
             if switching {
@@ -3023,7 +3080,20 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, &reason).await;
         }
     }
-    let begun = match bring_up(daemon, uid, &uuid, &start, &run, deadline, true).await {
+    let begun = match bring_up(
+        daemon,
+        uid,
+        &uuid,
+        &start,
+        &run,
+        login_env
+            .as_ref()
+            .and_then(crate::start_session::ResolvedLoginShellEnv::for_detached_spawn),
+        deadline,
+        true,
+    )
+    .await
+    {
         Ok(begun) => begun,
         Err(why) => {
             // Nothing was sent. Any host now recorded is this launch's own.

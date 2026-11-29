@@ -222,6 +222,25 @@ impl AccountEnv {
         argv
     }
 
+    /// Apply this account's environment overrides directly to a resolved login-shell
+    /// environment map, mirroring [`AccountEnv::argv`] (`-u <outranking>… NAME=<folder>`)
+    /// so the account's folder always wins over exports made by shell startup files.
+    pub(crate) fn apply_to_env(&self, env: &mut HashMap<OsString, OsString>) {
+        for name in self.outranking {
+            env.remove(std::ffi::OsStr::new(name));
+        }
+        env.insert(
+            OsString::from(self.variable),
+            self.folder.clone().into_os_string(),
+        );
+        if self.signing && self.variable == "CLAUDE_SECURESTORAGE_CONFIG_DIR" {
+            env.insert(
+                OsString::from("CLAUDE_CONFIG_DIR"),
+                self.folder.clone().into_os_string(),
+            );
+        }
+    }
+
     /// This account's environment for its agent's own sign-in, status and logout ([`AccountEnv::signing`]).
     pub(crate) fn signing(&self) -> AccountEnv {
         AccountEnv {

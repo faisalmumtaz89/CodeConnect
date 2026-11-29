@@ -634,10 +634,38 @@ enum CheckSlot {
     },
 }
 
+/// Pre-serialized `ServerMessage::Projects` frame validated against SQLite's
+/// `write_epoch`, `BranchCache::generation`, and `KnownAgents::last_gen` on
+/// every fast-path hit.
+struct CachedProjectsFrame {
+    write_epoch: u64,
+    branch_gen: u64,
+    agents_gen: u64,
+    paths: Vec<String>,
+    frame: Arc<String>,
+    projects: Arc<Vec<Project>>,
+    agents: Arc<Vec<AgentAvailability>>,
+    accounts: Arc<Vec<Option<crate::accounts::AccountEnv>>>,
+}
+
+/// Verified hit returned by [`try_fast_list_projects`] so `ws_server` can emit
+/// the immediate `Projects` frame inline and spawn only the trailing refresh.
+pub(crate) struct FastProjectsHit {
+    pub(crate) frame: Arc<String>,
+    projects: Arc<Vec<Project>>,
+    agents: Arc<Vec<AgentAvailability>>,
+    accounts: Arc<Vec<Option<crate::accounts::AccountEnv>>>,
+}
+
 pub struct KnownAgents {
     /// The last check, with the accounts it was made on: a list answers from it only while those are still the ones
     /// each agent's starts use.
     last: Mutex<Option<(Selections, Vec<AgentAvailability>)>>,
+    /// Monotonic counter bumped whenever `last` changes or is invalidated.
+    last_gen: std::sync::atomic::AtomicU64,
+    /// Pre-serialized `Projects` frame cache invalidated on any `write_epoch`,
+    /// `BranchCache`, or `KnownAgents` change.
+    projects_frame: std::sync::RwLock<Option<Arc<CachedProjectsFrame>>>,
     offers: Mutex<HashMap<String, (String, Offer)>>,
     /// Monotonic invalidation epoch bumped *while holding `in_flight`* on
     /// `forget` / `invalidate_in_flight` so `claim_or_queue` and `take_next_or_finish`
@@ -658,6 +686,8 @@ impl Default for KnownAgents {
         let (generation_tx, _) = watch::channel(0u64);
         KnownAgents {
             last: Mutex::new(None),
+            last_gen: std::sync::atomic::AtomicU64::new(0),
+            projects_frame: std::sync::RwLock::new(None),
             offers: Mutex::new(HashMap::new()),
             generation: std::sync::atomic::AtomicU64::new(0),
             generation_tx,
@@ -671,6 +701,7 @@ impl Default for KnownAgents {
 type Selections = Vec<Option<String>>;
 
 impl KnownAgents {
+    #[cfg(test)]
     fn get(&self, selections: &Selections) -> Option<Vec<AgentAvailability>> {
         let last = self.last.lock().unwrap_or_else(|p| p.into_inner());
         last.as_ref()
@@ -678,9 +709,28 @@ impl KnownAgents {
             .map(|(_, agents)| agents.clone())
     }
 
+    fn last_gen(&self) -> u64 {
+        self.last_gen.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn get_with_gen(&self, selections: &Selections) -> Option<(u64, Vec<AgentAvailability>)> {
+        let g0 = self.last_gen();
+        let agents = {
+            let last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+            last.as_ref()
+                .filter(|(made_on, _)| made_on == selections)
+                .map(|(_, agents)| agents.clone())
+        }?;
+        let g1 = self.last_gen();
+        (g0 == g1).then_some((g0, agents))
+    }
+
     #[cfg(test)]
     pub(crate) fn set(&self, selections: Selections, agents: Vec<AgentAvailability>) {
-        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some((selections, agents));
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        *last = Some((selections, agents));
+        self.last_gen
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 
     pub(crate) fn set_if_current(
@@ -694,6 +744,8 @@ impl KnownAgents {
             return false;
         }
         *last = Some((selections, agents));
+        self.last_gen
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         true
     }
 
@@ -719,6 +771,8 @@ impl KnownAgents {
         let mut flights = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
         let prev = self
             .generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.last_gen
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let next_gen = prev.wrapping_add(1);
         flights.clear();
@@ -817,12 +871,14 @@ fn account_key(agent: &AgentKind, account: Option<&str>) -> String {
 }
 
 /// Convert active account query results for [`AGENTS`] into [`AccountEnv`] entries,
-/// falling back to `None` (Default) on any per-agent lookup error.
+/// falling back to `None` (Default) on any per-agent lookup error. Returns
+/// `(accounts, all_ok)` so callers avoid caching partial fallback state.
 fn account_envs_from_rows(
     root: &Path,
     rows: Vec<anyhow::Result<Option<crate::store::Account>>>,
-) -> Vec<Option<crate::accounts::AccountEnv>> {
-    AGENTS
+) -> (Vec<Option<crate::accounts::AccountEnv>>, bool) {
+    let mut all_ok = true;
+    let accounts = AGENTS
         .iter()
         .zip(rows)
         .map(|(agent, res)| {
@@ -834,6 +890,7 @@ fn account_envs_from_rows(
             match env {
                 Ok(account) => account,
                 Err(err) => {
+                    all_ok = false;
                     crate::log_error!(
                         "could not read {}'s account; its Default stands: {err:#}",
                         agent.as_str()
@@ -842,7 +899,8 @@ fn account_envs_from_rows(
                 }
             }
         })
-        .collect()
+        .collect();
+    (accounts, all_ok)
 }
 
 fn selections(accounts: &[Option<crate::accounts::AccountEnv>]) -> Selections {
@@ -1015,15 +1073,17 @@ async fn check_agents(
     codex_bin: Option<&str>,
     agy_bin: Option<&str>,
 ) -> Vec<AgentAvailability> {
+    let login_env = resolve_login_shell_env(environment).await;
+    let resolved = login_env.as_ref().map(|r| r.env.as_ref());
     let (codex, claude, agy) =
-        resolve_agent_paths(environment, codex_bin, claude_bin, agy_bin).await;
+        resolve_agent_paths_with_env(environment, resolved, codex_bin, claude_bin, agy_bin).await;
     futures_util::future::join_all(AGENTS.iter().zip(accounts).map(|(agent, account)| {
         let path = match agent {
             AgentKind::Codex => codex.clone(),
             AgentKind::Antigravity => agy.clone(),
             _ => claude.clone(),
         };
-        agent_availability_with_path(agent, known, environment, account.as_ref(), path)
+        agent_availability_with_path(agent, known, environment, resolved, account.as_ref(), path)
     }))
     .await
 }
@@ -1330,9 +1390,13 @@ async fn hosted_start(
             Err(asked) => return asked,
         }
     };
+    let login_env = resolve_login_shell_env(environment).await;
+    let resolved_env = login_env.as_ref().map(|r| r.env.as_ref());
     let binary = match agent {
         AgentKind::Antigravity => {
-            match agy_path(environment, daemon.config.agy_bin.as_deref()).await {
+            match agy_path_with_env(environment, resolved_env, daemon.config.agy_bin.as_deref())
+                .await
+            {
                 Some(path) => path,
                 None => {
                     let (reason, detail) = missing(&agent);
@@ -1341,7 +1405,13 @@ async fn hosted_start(
             }
         }
         _ => {
-            match claude_preflight(environment, account, daemon.config.claude_bin.as_deref()).await
+            match claude_preflight_with_resolved(
+                environment,
+                resolved_env,
+                account,
+                daemon.config.claude_bin.as_deref(),
+            )
+            .await
             {
                 Ok(ready) => ready.path,
                 Err(refusal) => return refusal,
@@ -1415,7 +1485,7 @@ async fn hosted_start(
     } else {
         trust
     };
-    crate::claude_host::start(
+    crate::claude_host::start_with_env(
         daemon,
         crate::claude_host::Run {
             agent,
@@ -1433,6 +1503,9 @@ async fn hosted_start(
             account,
             attachments,
         },
+        login_env
+            .as_ref()
+            .and_then(ResolvedLoginShellEnv::for_detached_spawn),
     )
     .await
 }
@@ -1843,6 +1916,73 @@ fn resolve_project_rows(
     (projects, fallback_indices)
 }
 
+/// Live zero-staleness fast path for `ClientMessage::ListProjects`.
+///
+/// Hits ONLY when:
+/// - default git discovery is active (`git_bin == None`, no `GIT_*` override, `/usr/bin/git` present),
+/// - SQLite `write_epoch` is quiescent and matches the cached frame,
+/// - `KnownAgents::last_gen` matches the cached frame,
+/// - `BranchCache` drains `inotify` watches and validates every project's live
+///   `lstat(.git/HEAD)` at the cached `branch_gen`, and
+/// - `write_epoch` and `last_gen` are still unchanged after validation.
+///
+/// On any miss or invalidation, returns `None` so `ws_server` runs the full
+/// [`list_projects`] path.
+pub(crate) fn try_fast_list_projects(daemon: &Arc<Daemon>) -> Option<FastProjectsHit> {
+    if daemon.config.git_bin.is_some()
+        || crate::git::has_git_discovery_env_override()
+        || crate::git::git_bin(None).is_none()
+    {
+        return None;
+    }
+    let w0 = daemon.store.write_epoch();
+    if (w0 & 1) != 0 {
+        return None;
+    }
+    let a0 = daemon.agents.last_gen();
+    let cached = {
+        let guard = daemon
+            .agents
+            .projects_frame
+            .read()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.as_ref().cloned()?
+    };
+    if cached.write_epoch != w0 || cached.agents_gen != a0 {
+        return None;
+    }
+    if !crate::git::validate_cached_projects_at_gen(&cached.paths, cached.branch_gen) {
+        return None;
+    }
+    if daemon.store.write_epoch() != w0 || daemon.agents.last_gen() != a0 {
+        return None;
+    }
+    Some(FastProjectsHit {
+        frame: Arc::clone(&cached.frame),
+        projects: Arc::clone(&cached.projects),
+        agents: Arc::clone(&cached.agents),
+        accounts: Arc::clone(&cached.accounts),
+    })
+}
+
+/// Trailing live agent refresh spawned after [`try_fast_list_projects`] emits
+/// the immediate `Projects` frame, preserving `list_projects`'s contract that
+/// any detected agent change pushes an updated `Projects` frame with the same
+/// project list strictly after the first frame.
+pub(crate) async fn refresh_projects_after_fast_hit(
+    daemon: Arc<Daemon>,
+    replies: tokio::sync::mpsc::UnboundedSender<ServerMessage>,
+    hit: FastProjectsHit,
+) {
+    let checked = check_and_keep(&daemon, &hit.accounts).await;
+    if checked != *hit.agents {
+        let _ = replies.send(ServerMessage::Projects {
+            projects: (*hit.projects).clone(),
+            agents: checked,
+        });
+    }
+}
+
 pub(crate) async fn list_projects(
     daemon: &Arc<Daemon>,
     replies: &tokio::sync::mpsc::UnboundedSender<ServerMessage>,
@@ -1851,9 +1991,10 @@ pub(crate) async fn list_projects(
     let configured_git_bin = daemon.config.git_bin.clone();
     let root = protocol::root_dir();
     let batch = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let w0 = store.write_epoch();
         let agent_names: Vec<&str> = AGENTS.iter().map(AgentKind::as_str).collect();
         let (rows, account_rows) = store.projects_and_active_accounts(&agent_names)?;
-        let accounts = account_envs_from_rows(&root, account_rows);
+        let (accounts, all_accounts_ok) = account_envs_from_rows(&root, account_rows);
         let git_bin_ref = configured_git_bin.as_deref();
         let git_available = crate::git::git_bin(git_bin_ref).is_some();
         let env_override = crate::git::has_git_discovery_env_override();
@@ -1862,11 +2003,30 @@ pub(crate) async fn list_projects(
         }
         let (projects, fallback_indices) =
             resolve_project_rows(rows, git_bin_ref, git_available, env_override);
-        Ok((projects, fallback_indices, accounts))
+        let branch_gen = crate::git::branch_cache_generation();
+        Ok((
+            w0,
+            branch_gen,
+            all_accounts_ok,
+            git_available,
+            env_override,
+            projects,
+            fallback_indices,
+            accounts,
+        ))
     })
     .await;
 
-    let (mut projects, fallback_indices, accounts) = match batch {
+    let (
+        w0,
+        branch_gen,
+        all_accounts_ok,
+        git_available,
+        env_override,
+        mut projects,
+        fallback_indices,
+        accounts,
+    ) = match batch {
         Ok(Ok(data)) => data,
         Ok(Err(err)) => {
             crate::log_error!("could not list projects: {err:#}");
@@ -1887,7 +2047,9 @@ pub(crate) async fn list_projects(
     };
 
     let git_bin = daemon.config.git_bin.as_deref();
-    let known = daemon.agents.get(&selections(&accounts));
+    let sels = selections(&accounts);
+    let known = daemon.agents.get_with_gen(&sels);
+    let had_fallbacks = !fallback_indices.is_empty();
 
     // Only rows whose `.git/HEAD` could not be resolved unambiguously in-process
     // spawn `git symbolic-ref`, bounded to avoid spending file descriptors.
@@ -1912,13 +2074,73 @@ pub(crate) async fn list_projects(
     };
     let agents_fut = async {
         match &known {
-            Some(known) => known.clone(),
+            Some((_, known)) => known.clone(),
             None => check_and_keep(daemon, &accounts).await,
         }
     };
     let (resolved_fallbacks, agents) = tokio::join!(fallbacks_fut, agents_fut);
     for (idx, branch) in resolved_fallbacks {
         projects[idx].git_branch = branch;
+    }
+
+    // Populate the zero-staleness pre-serialized `Projects` frame cache when the
+    // snapshot is quiescent and every project's `(exists == true, git_branch)`
+    // matches `BranchCache` at `branch_gen`.
+    if daemon.config.git_bin.is_none()
+        && git_available
+        && !env_override
+        && all_accounts_ok
+        && !had_fallbacks
+        && (w0 & 1) == 0
+        && daemon.store.write_epoch() == w0
+    {
+        let agents_gen = match &known {
+            Some((a_gen, _)) => Some(*a_gen),
+            None => daemon
+                .agents
+                .get_with_gen(&sels)
+                .filter(|(_, cur)| cur == &agents)
+                .map(|(a_gen, _)| a_gen),
+        };
+        if let Some(a_gen) = agents_gen {
+            let project_checks: Vec<(String, bool, Option<String>)> = projects
+                .iter()
+                .map(|p| (p.path.clone(), p.exists, p.git_branch.clone()))
+                .collect();
+            if crate::git::validate_projects_match_at_gen(&project_checks, branch_gen)
+                && daemon.store.write_epoch() == w0
+                && daemon.agents.last_gen() == a_gen
+            {
+                let msg = ServerMessage::Projects {
+                    projects: projects.clone(),
+                    agents: agents.clone(),
+                };
+                if let Ok(frame) = serde_json::to_string(&msg) {
+                    let paths: Vec<String> =
+                        project_checks.into_iter().map(|(p, _, _)| p).collect();
+                    let mut cache = daemon
+                        .agents
+                        .projects_frame
+                        .write()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if daemon.store.write_epoch() == w0
+                        && daemon.agents.last_gen() == a_gen
+                        && crate::git::branch_cache_generation() == branch_gen
+                    {
+                        *cache = Some(Arc::new(CachedProjectsFrame {
+                            write_epoch: w0,
+                            branch_gen,
+                            agents_gen: a_gen,
+                            paths,
+                            frame: Arc::new(frame),
+                            projects: Arc::new(projects.clone()),
+                            agents: Arc::new(agents.clone()),
+                            accounts: Arc::new(accounts.clone()),
+                        }));
+                    }
+                }
+            }
+        }
     }
 
     let _ = replies.send(ServerMessage::Projects {
@@ -1951,18 +2173,21 @@ async fn agent_availability(
     account: Option<&crate::accounts::AccountEnv>,
     configured: Option<&str>,
 ) -> AgentAvailability {
+    let login_env = resolve_login_shell_env(environment).await;
+    let resolved = login_env.as_ref().map(|r| r.env.as_ref());
     let path = match agent {
-        AgentKind::Antigravity => agy_path(environment, configured).await,
-        AgentKind::Claude => claude_path(environment, configured).await,
-        _ => codex_path(environment, configured).await,
+        AgentKind::Antigravity => agy_path_with_env(environment, resolved, configured).await,
+        AgentKind::Claude => claude_path_with_env(environment, resolved, configured).await,
+        _ => codex_path_with_env(environment, resolved, configured).await,
     };
-    agent_availability_with_path(agent, known, environment, account, path).await
+    agent_availability_with_path(agent, known, environment, resolved, account, path).await
 }
 
 async fn agent_availability_with_path(
     agent: &AgentKind,
     known: &KnownAgents,
     environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
     account: Option<&crate::accounts::AccountEnv>,
     path: Option<PathBuf>,
 ) -> AgentAvailability {
@@ -1986,7 +2211,7 @@ async fn agent_availability_with_path(
         };
     }
     if *agent == AgentKind::Claude {
-        return match claude_probe_with_path(environment, account, path).await {
+        return match claude_probe_with_path(environment, resolved_env, account, path).await {
             Err((_, detail)) => unavailable(detail),
             Ok(ready) => startable(
                 agent,
@@ -1996,7 +2221,7 @@ async fn agent_availability_with_path(
             ),
         };
     }
-    match codex_probe_with_path(environment, path).await {
+    match codex_probe_with_path(environment, resolved_env, path).await {
         Err((_, detail)) => unavailable(detail),
         Ok(ready) => {
             let offer = offer(
@@ -2058,11 +2283,13 @@ struct ClaudePreflightKey {
     claude_bin: Option<String>,
     account: Option<crate::accounts::AccountEnv>,
     environment: Vec<(OsString, OsString)>,
+    resolved_env: Option<Vec<(OsString, OsString)>>,
 }
 
 impl ClaudePreflightKey {
     fn new(
         environment: &HashMap<OsString, OsString>,
+        resolved_env: Option<&HashMap<OsString, OsString>>,
         account: Option<&crate::accounts::AccountEnv>,
         claude_bin: Option<&str>,
     ) -> Self {
@@ -2071,10 +2298,17 @@ impl ClaudePreflightKey {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         env.sort_unstable();
+        let resolved_env = resolved_env.map(|m| {
+            let mut v: Vec<(OsString, OsString)> =
+                m.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            v.sort_unstable();
+            v
+        });
         Self {
             claude_bin: claude_bin.map(str::to_string),
             account: account.cloned(),
             environment: env,
+            resolved_env,
         }
     }
 }
@@ -2140,15 +2374,32 @@ impl Drop for PreflightLeaderGuard {
 /// the start's own answer: it is missing, below [`CLAUDE_FLOOR`], did not say its
 /// version, or is signed out.
 ///
-/// Strictly concurrent calls with identical `(environment, account, claude_bin)`
+/// Strictly concurrent calls with identical `(environment, resolved_env, account, claude_bin)`
 /// coalesce onto one in-flight probe (removed before completion is published so
 /// subsequent calls always probe live with zero staleness).
+#[cfg(test)]
 pub(crate) async fn claude_preflight(
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
     claude_bin: Option<&str>,
 ) -> Result<ReadyClaude, StartSessionResult> {
-    let key = ClaudePreflightKey::new(environment, account, claude_bin);
+    let login_env = resolve_login_shell_env(environment).await;
+    claude_preflight_with_resolved(
+        environment,
+        login_env.as_ref().map(|r| r.env.as_ref()),
+        account,
+        claude_bin,
+    )
+    .await
+}
+
+pub(crate) async fn claude_preflight_with_resolved(
+    environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
+    account: Option<&crate::accounts::AccountEnv>,
+    claude_bin: Option<&str>,
+) -> Result<ReadyClaude, StartSessionResult> {
+    let key = ClaudePreflightKey::new(environment, resolved_env, account, claude_bin);
     let outcome = loop {
         enum Role {
             Leader(PreflightLeaderGuard),
@@ -2174,7 +2425,8 @@ pub(crate) async fn claude_preflight(
         };
         match role {
             Role::Leader(leader_guard) => {
-                let res = claude_probe(environment, account, claude_bin).await;
+                let res =
+                    claude_probe_with_env(environment, resolved_env, account, claude_bin).await;
                 leader_guard.finish(&res);
                 break res;
             }
@@ -2229,23 +2481,48 @@ fn startable(
 /// Find the claude a start runs ([`claude_path`]) and ask it its version and its
 /// sign-in, each from the user's login shell in `environment`. Each is run itself,
 /// never through `codeconnect`. An error is the refusal's reason and its sentence.
+#[cfg(test)]
 async fn claude_probe(
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
     claude_bin: Option<&str>,
 ) -> Result<ReadyClaude, (StartFailure, String)> {
-    let path = claude_path(environment, claude_bin).await;
-    claude_probe_with_path(environment, account, path).await
+    let login_env = resolve_login_shell_env(environment).await;
+    claude_probe_with_env(
+        environment,
+        login_env.as_ref().map(|r| r.env.as_ref()),
+        account,
+        claude_bin,
+    )
+    .await
+}
+
+async fn claude_probe_with_env(
+    environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
+    account: Option<&crate::accounts::AccountEnv>,
+    claude_bin: Option<&str>,
+) -> Result<ReadyClaude, (StartFailure, String)> {
+    let path = claude_path_with_env(environment, resolved_env, claude_bin).await;
+    claude_probe_with_path(environment, resolved_env, account, path).await
 }
 
 async fn claude_probe_with_path(
     environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
     account: Option<&crate::accounts::AccountEnv>,
     path: Option<PathBuf>,
 ) -> Result<ReadyClaude, (StartFailure, String)> {
     let path = path.ok_or_else(|| missing(&AgentKind::Claude))?;
-    let version = version_at_floor(environment, &AgentKind::Claude, &path, CLAUDE_FLOOR).await?;
-    let signed_in = claude_signed_in(environment, account, &path).await;
+    let version = version_at_floor_with_env(
+        environment,
+        resolved_env,
+        &AgentKind::Claude,
+        &path,
+        CLAUDE_FLOOR,
+    )
+    .await?;
+    let signed_in = claude_signed_in_with_env(environment, resolved_env, account, &path).await;
     Ok(ReadyClaude {
         path,
         version,
@@ -2260,16 +2537,26 @@ pub(crate) async fn codex_probe(
     environment: &HashMap<OsString, OsString>,
     codex_bin: Option<&str>,
 ) -> Result<ReadyCodex, (StartFailure, String)> {
-    let path = codex_path(environment, codex_bin).await;
-    codex_probe_with_path(environment, path).await
+    let login_env = resolve_login_shell_env(environment).await;
+    let resolved = login_env.as_ref().map(|r| r.env.as_ref());
+    let path = codex_path_with_env(environment, resolved, codex_bin).await;
+    codex_probe_with_path(environment, resolved, path).await
 }
 
 async fn codex_probe_with_path(
     environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
     path: Option<PathBuf>,
 ) -> Result<ReadyCodex, (StartFailure, String)> {
     let path = path.ok_or_else(|| missing(&AgentKind::Codex))?;
-    let version = version_at_floor(environment, &AgentKind::Codex, &path, CODEX_FLOOR).await?;
+    let version = version_at_floor_with_env(
+        environment,
+        resolved_env,
+        &AgentKind::Codex,
+        &path,
+        CODEX_FLOOR,
+    )
+    .await?;
     Ok(ReadyCodex { path, version })
 }
 
@@ -2283,8 +2570,9 @@ fn missing(agent: &AgentKind) -> (StartFailure, String) {
 
 /// The version the `agent` at `path` reports with `--version`, as written, refused
 /// when it reports none (or does not exit 0) or one below `floor`.
-async fn version_at_floor(
+async fn version_at_floor_with_env(
     environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
     agent: &AgentKind,
     path: &Path,
     floor: (u32, u32, u32),
@@ -2304,8 +2592,9 @@ async fn version_at_floor(
             ),
         )
     };
-    let said = probe_output(
+    let said = probe_output_with_env(
         environment,
+        resolved_env,
         None,
         &[path.as_os_str(), OsStr::new("--version")],
     )
@@ -2390,9 +2679,42 @@ fn agy_path_from_login_path(
     protocol::claude_bin::first_runnable(not_installed_in_tests(candidates, agy_bin), None)
 }
 
+fn path_from_resolved(resolved_env: Option<&HashMap<OsString, OsString>>) -> Option<String> {
+    resolved_env?
+        .get(OsStr::new("PATH"))?
+        .to_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// Resolve `(codex, claude, agy)` using at most one login-shell `PATH` probe per pass.
 async fn resolve_agent_paths(
     environment: &HashMap<OsString, OsString>,
+    codex_bin: Option<&str>,
+    claude_bin: Option<&str>,
+    agy_bin: Option<&str>,
+) -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
+    let launcher = crate::state::codex_launcher().ok();
+    let codex = configured_runnable(codex_bin, launcher.as_deref());
+    let claude = configured_runnable(claude_bin, launcher.as_deref());
+    let agy = configured_runnable(agy_bin, None);
+    if codex.is_some() && claude.is_some() && agy.is_some() {
+        return (codex, claude, agy);
+    }
+    let login_env = resolve_login_shell_env(environment).await;
+    resolve_agent_paths_with_env(
+        environment,
+        login_env.as_ref().map(|r| r.env.as_ref()),
+        codex_bin,
+        claude_bin,
+        agy_bin,
+    )
+    .await
+}
+
+async fn resolve_agent_paths_with_env(
+    environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
     codex_bin: Option<&str>,
     claude_bin: Option<&str>,
     agy_bin: Option<&str>,
@@ -2405,7 +2727,10 @@ async fn resolve_agent_paths(
         return (codex, claude, agy);
     }
     let home = home_in(environment);
-    let login_path = login_shell_path(environment).await;
+    let login_path = match path_from_resolved(resolved_env) {
+        Some(path) => Some(path),
+        None => login_shell_path(environment).await,
+    };
     if codex.is_none() {
         codex = codex_path_from_login_path(
             &home,
@@ -2431,8 +2756,9 @@ async fn resolve_agent_paths(
 /// Where the claude a start runs is, from [`protocol::claude_bin`]'s list with the login
 /// shell's `PATH`: config.json's `claude_bin`, every `claude` on that `PATH`, then the
 /// well-known install locations; the first that is a program and not the launcher itself.
-async fn claude_path(
+async fn claude_path_with_env(
     environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
     claude_bin: Option<&str>,
 ) -> Option<PathBuf> {
     let launcher = crate::state::codex_launcher().ok();
@@ -2440,7 +2766,10 @@ async fn claude_path(
         return Some(found);
     }
     let home = home_in(environment);
-    let login_path = login_shell_path(environment).await;
+    let login_path = match path_from_resolved(resolved_env) {
+        Some(path) => Some(path),
+        None => login_shell_path(environment).await,
+    };
     claude_path_from_login_path(
         &home,
         claude_bin,
@@ -2485,12 +2814,23 @@ pub(crate) async fn codex_path(
     environment: &HashMap<OsString, OsString>,
     codex_bin: Option<&str>,
 ) -> Option<PathBuf> {
+    codex_path_with_env(environment, None, codex_bin).await
+}
+
+async fn codex_path_with_env(
+    environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
+    codex_bin: Option<&str>,
+) -> Option<PathBuf> {
     let launcher = crate::state::codex_launcher().ok();
     if let Some(found) = configured_runnable(codex_bin, launcher.as_deref()) {
         return Some(found);
     }
     let home = home_in(environment);
-    let login_path = login_shell_path(environment).await;
+    let login_path = match path_from_resolved(resolved_env) {
+        Some(path) => Some(path),
+        None => login_shell_path(environment).await,
+    };
     codex_path_from_login_path(&home, codex_bin, login_path.as_deref(), launcher.as_deref())
 }
 
@@ -2500,11 +2840,22 @@ pub(crate) async fn agy_path(
     environment: &HashMap<OsString, OsString>,
     agy_bin: Option<&str>,
 ) -> Option<PathBuf> {
+    agy_path_with_env(environment, None, agy_bin).await
+}
+
+pub(crate) async fn agy_path_with_env(
+    environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
+    agy_bin: Option<&str>,
+) -> Option<PathBuf> {
     if let Some(found) = configured_runnable(agy_bin, None) {
         return Some(found);
     }
     let home = home_in(environment);
-    let login_path = login_shell_path(environment).await;
+    let login_path = match path_from_resolved(resolved_env) {
+        Some(path) => Some(path),
+        None => login_shell_path(environment).await,
+    };
     agy_path_from_login_path(&home, agy_bin, login_path.as_deref())
 }
 
@@ -2531,8 +2882,9 @@ pub(crate) async fn gh_path(
 
 /// The `PATH` the user's login shell in `environment` sets up.
 async fn login_shell_path(environment: &HashMap<OsString, OsString>) -> Option<String> {
-    probe_output(
+    probe_output_with_env(
         environment,
+        None,
         None,
         &[
             OsStr::new("/bin/sh"),
@@ -2553,8 +2905,25 @@ pub(crate) async fn claude_signed_in(
     account: Option<&crate::accounts::AccountEnv>,
     path: &Path,
 ) -> Option<bool> {
-    let output = probe_output(
+    let login_env = resolve_login_shell_env(environment).await;
+    claude_signed_in_with_env(
         environment,
+        login_env.as_ref().map(|r| r.env.as_ref()),
+        account,
+        path,
+    )
+    .await
+}
+
+async fn claude_signed_in_with_env(
+    environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
+    account: Option<&crate::accounts::AccountEnv>,
+    path: &Path,
+) -> Option<bool> {
+    let output = probe_output_with_env(
+        environment,
+        resolved_env,
         account,
         &[path.as_os_str(), OsStr::new("auth"), OsStr::new("status")],
     )
@@ -2600,16 +2969,40 @@ fn version_in(line: &str) -> Option<((u32, u32, u32), String)> {
     })
 }
 
-/// One probe command from the user's login shell, in their home folder, with its
-/// stdout; `None` when it could not run or did not end within [`PROBE_TIMEOUT`].
+#[cfg(test)]
 async fn probe_output(
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
     args: &[&OsStr],
 ) -> Option<std::process::Output> {
+    probe_output_with_env(environment, None, account, args).await
+}
+
+/// One probe command from the user's login shell, in their home folder, with its
+/// stdout; `None` when it could not run or did not end within [`PROBE_TIMEOUT`].
+/// Falls back transparently to [`agent_command`] through the login shell when a
+/// direct spawn fails (e.g., `ENOEXEC` on a shebangless executable script).
+async fn probe_output_with_env(
+    environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
+    account: Option<&crate::accounts::AccountEnv>,
+    args: &[&OsStr],
+) -> Option<std::process::Output> {
+    let home = home_in(environment);
+    if let Some(mut direct) = direct_agent_command(environment, resolved_env, account, args, &home)
+    {
+        direct
+            .current_dir(&home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Ok(child) = crate::spawn::spawn(&mut direct) {
+            return agent_output_child(child, PROBE_TIMEOUT).await;
+        }
+    }
     let mut command = agent_command(environment, account, args);
     command
-        .current_dir(home_in(environment))
+        .current_dir(home)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -3274,10 +3667,11 @@ pub(crate) async fn end_agent(child: &mut tokio::process::Child) {
     }
 }
 
-/// `command` ([`agent_command`]) run to its end within `wait`, with what it printed; past `wait`, its group is ended
-/// and there is none.
-pub(crate) async fn agent_output(
-    mut command: tokio::process::Command,
+/// Wait for an already-spawned `child` ([`agent_command`] or [`direct_agent_command`])
+/// to finish within `wait`, returning its stdout/stderr; past `wait`, its group is ended
+/// and `None` is returned.
+pub(crate) async fn agent_output_child(
+    mut child: tokio::process::Child,
     wait: std::time::Duration,
 ) -> Option<std::process::Output> {
     async fn all<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> Vec<u8> {
@@ -3287,7 +3681,6 @@ pub(crate) async fn agent_output(
         }
         bytes
     }
-    let mut child = crate::spawn::spawn(&mut command).ok()?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let ran = tokio::time::timeout(wait, async {
         let (stdout, stderr) = tokio::join!(all(stdout), all(stderr));
@@ -3306,6 +3699,796 @@ pub(crate) async fn agent_output(
             None
         }
     }
+}
+
+/// `command` ([`agent_command`]) run to its end within `wait`, with what it printed; past `wait`, its group is ended
+/// and there is none.
+pub(crate) async fn agent_output(
+    mut command: tokio::process::Command,
+    wait: std::time::Duration,
+) -> Option<std::process::Output> {
+    let child = crate::spawn::spawn(&mut command).ok()?;
+    agent_output_child(child, wait).await
+}
+
+/// Maximum lifetime of a cached clean-home login-shell environment entry.
+/// Live `lstat`/`stat` validation catches any user or system rc file change
+/// immediately; the TTL bounds exposure to exotic `/etc/profile.d` scripts that
+/// may read unmonitored files outside `/etc`.
+const LOGIN_ENV_CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// Bound the clean-home login-shell environment cache so tests with many
+/// distinct temporary homes never accumulate unbounded entries.
+const MAX_LOGIN_ENV_CACHE_ENTRIES: usize = 16;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LoginShellEnvKey {
+    program: PathBuf,
+    flags: &'static str,
+    environment: Vec<(OsString, OsString)>,
+}
+
+impl LoginShellEnvKey {
+    fn new(environment: &HashMap<OsString, OsString>) -> Self {
+        let (program, flags) = login_shell(environment);
+        let mut env: Vec<(OsString, OsString)> = environment
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        env.sort_unstable();
+        Self {
+            program,
+            flags,
+            environment: env,
+        }
+    }
+}
+
+#[cfg(unix)]
+struct EnvStampCheck {
+    path: PathBuf,
+    lstat: crate::git::FileStamp,
+    target_stat: Option<crate::git::FileStamp>,
+}
+
+/// Zero-staleness filesystem guard proving a home directory has NO user rc
+/// files (`ENOENT`) and every system startup file/directory read by the login
+/// shell is settled and unchanged.
+#[cfg(unix)]
+struct CleanHomeGuard {
+    home: PathBuf,
+    absent_paths: Vec<PathBuf>,
+    present_stamps: Vec<EnvStampCheck>,
+}
+
+#[cfg(unix)]
+impl CleanHomeGuard {
+    fn capture(environment: &HashMap<OsString, OsString>, program: &Path) -> Option<Self> {
+        // Never cache across calls when the caller specifies custom startup
+        // scripts via `ENV` or `BASH_ENV`.
+        if environment
+            .get(OsStr::new("ENV"))
+            .is_some_and(|v| !v.is_empty())
+            || environment
+                .get(OsStr::new("BASH_ENV"))
+                .is_some_and(|v| !v.is_empty())
+        {
+            return None;
+        }
+        let home = home_in(environment);
+        if !home.is_absolute() || !std::fs::metadata(&home).is_ok_and(|m| m.is_dir()) {
+            return None;
+        }
+        let now_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs() as i64;
+
+        let shell_name = program.file_name().unwrap_or_default();
+        let mut absent_paths: Vec<PathBuf> = Vec::new();
+        let mut must_be_absent: Vec<PathBuf> = Vec::new();
+        if shell_name == "bash" {
+            for name in [".bash_profile", ".bash_login", ".profile", ".bashrc"] {
+                must_be_absent.push(home.join(name));
+            }
+        } else if shell_name == "zsh" {
+            let zdotdir = match environment
+                .get(OsStr::new("ZDOTDIR"))
+                .filter(|v| !v.is_empty())
+            {
+                Some(v) => {
+                    let p = PathBuf::from(v);
+                    if !p.is_absolute() {
+                        return None;
+                    }
+                    p
+                }
+                None => home.clone(),
+            };
+            // Require system zshenv files to be absent: `/etc/zshenv` or Debian/Ubuntu
+            // `/etc/zsh/zshenv` can redirect `ZDOTDIR` (e.g., XDG `$HOME/.config/zsh`),
+            // causing `zsh -lic` to execute user startup scripts outside `$HOME`.
+            must_be_absent.push(PathBuf::from("/etc/zshenv"));
+            must_be_absent.push(PathBuf::from("/etc/zsh/zshenv"));
+            for name in [".zshenv", ".zprofile", ".zshrc", ".zlogin"] {
+                must_be_absent.push(zdotdir.join(name));
+                if zdotdir != home {
+                    must_be_absent.push(home.join(name));
+                }
+            }
+        } else {
+            must_be_absent.push(home.join(".profile"));
+        }
+
+        // Cache across separate calls ONLY when every user rc file (and for zsh,
+        // system zshenv) is absent (`ENOENT`). Homes with any user rc file still
+        // resolve the login shell once per start/check, without caching across calls.
+        for path in must_be_absent {
+            match crate::git::FileStamp::from_path_lstat(&path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    absent_paths.push(path);
+                }
+                _ => return None,
+            }
+        }
+
+        // Include macOS `path_helper` files/dirs (`/etc/paths`, `/etc/paths.d`,
+        // `/etc/manpaths`, `/etc/manpaths.d`) for ALL shells because `/etc/profile`
+        // invokes `/usr/libexec/path_helper` on macOS for bash and `/bin/sh` too.
+        let (sys_files, sys_dirs): (&[&str], &[&str]) = if shell_name == "bash" {
+            (
+                &[
+                    "/etc/profile",
+                    "/etc/bash.bashrc",
+                    "/etc/bashrc",
+                    "/etc/bash_completion",
+                    "/etc/paths",
+                    "/etc/manpaths",
+                ],
+                &["/etc/profile.d", "/etc/paths.d", "/etc/manpaths.d"],
+            )
+        } else if shell_name == "zsh" {
+            (
+                &[
+                    "/etc/zprofile",
+                    "/etc/zshrc",
+                    "/etc/zlogin",
+                    "/etc/zsh/zprofile",
+                    "/etc/zsh/zshrc",
+                    "/etc/zsh/zlogin",
+                    "/etc/profile",
+                    "/etc/paths",
+                    "/etc/manpaths",
+                ],
+                &["/etc/profile.d", "/etc/paths.d", "/etc/manpaths.d"],
+            )
+        } else {
+            (
+                &["/etc/profile", "/etc/paths", "/etc/manpaths"],
+                &["/etc/profile.d", "/etc/paths.d", "/etc/manpaths.d"],
+            )
+        };
+
+        fn stamp_entry(
+            path: PathBuf,
+            now_sec: i64,
+            absent_paths: &mut Vec<PathBuf>,
+            present_stamps: &mut Vec<EnvStampCheck>,
+        ) -> Option<bool> {
+            match crate::git::FileStamp::from_path_lstat(&path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    absent_paths.push(path);
+                    Some(false)
+                }
+                Err(_) => None,
+                Ok(lstat) => {
+                    if !lstat.is_settled(now_sec) {
+                        return None;
+                    }
+                    let target_stat = if lstat.is_symlink() {
+                        let tst = crate::git::FileStamp::from_path_stat(&path).ok()?;
+                        if !tst.is_settled(now_sec) {
+                            return None;
+                        }
+                        Some(tst)
+                    } else {
+                        None
+                    };
+                    present_stamps.push(EnvStampCheck {
+                        path,
+                        lstat,
+                        target_stat,
+                    });
+                    Some(true)
+                }
+            }
+        }
+
+        let mut present_stamps: Vec<EnvStampCheck> = Vec::new();
+        for file in sys_files {
+            stamp_entry(
+                PathBuf::from(file),
+                now_sec,
+                &mut absent_paths,
+                &mut present_stamps,
+            )?;
+        }
+        for dir in sys_dirs {
+            let dir_path = PathBuf::from(dir);
+            if stamp_entry(
+                dir_path.clone(),
+                now_sec,
+                &mut absent_paths,
+                &mut present_stamps,
+            )? {
+                let entries = std::fs::read_dir(&dir_path).ok()?;
+                for entry in entries {
+                    let entry = entry.ok()?;
+                    stamp_entry(
+                        entry.path(),
+                        now_sec,
+                        &mut absent_paths,
+                        &mut present_stamps,
+                    )?;
+                }
+            }
+        }
+
+        Some(Self {
+            home,
+            absent_paths,
+            present_stamps,
+        })
+    }
+
+    fn is_valid(&self) -> bool {
+        if !std::fs::metadata(&self.home).is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+        for path in &self.absent_paths {
+            match crate::git::FileStamp::from_path_lstat(path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return false,
+            }
+        }
+        for check in &self.present_stamps {
+            let Ok(cur_lstat) = crate::git::FileStamp::from_path_lstat(&check.path) else {
+                return false;
+            };
+            if cur_lstat != check.lstat {
+                return false;
+            }
+            if let Some(expected_target) = check.target_stat {
+                let Ok(cur_target) = crate::git::FileStamp::from_path_stat(&check.path) else {
+                    return false;
+                };
+                if cur_target != expected_target {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Login-shell environment resolved via [`resolve_login_shell_env`].
+///
+/// `env` is always safe for probes running in `$HOME` (same working directory
+/// where the login shell ran). Direct detached agent-host spawns in arbitrary
+/// project `cwd`s are only permitted via [`Self::for_detached_spawn`] when
+/// `clean_home` is true, so user rc scripts with `cwd`-dependent hooks
+/// (`direnv`, `nvm`, `asdf`, etc.) still execute inside the session's `cwd`.
+#[derive(Clone)]
+pub(crate) struct ResolvedLoginShellEnv {
+    pub(crate) env: Arc<HashMap<OsString, OsString>>,
+    clean_home: bool,
+}
+
+impl ResolvedLoginShellEnv {
+    pub(crate) fn for_detached_spawn(&self) -> Option<&HashMap<OsString, OsString>> {
+        self.clean_home.then_some(self.env.as_ref())
+    }
+}
+
+type ResolvedLoginEnv = Option<ResolvedLoginShellEnv>;
+
+#[cfg(unix)]
+struct CachedLoginShellEnv {
+    resolved: Arc<HashMap<OsString, OsString>>,
+    guard: CleanHomeGuard,
+    captured_at: std::time::Instant,
+}
+
+type EnvInFlightSlot = (u64, watch::Receiver<Option<ResolvedLoginEnv>>);
+
+struct LoginShellEnvState {
+    next_id: u64,
+    in_flight: HashMap<LoginShellEnvKey, EnvInFlightSlot>,
+    #[cfg(unix)]
+    cached: HashMap<LoginShellEnvKey, Arc<CachedLoginShellEnv>>,
+}
+
+fn login_shell_env_state() -> &'static Mutex<LoginShellEnvState> {
+    static STATE: std::sync::OnceLock<Mutex<LoginShellEnvState>> = std::sync::OnceLock::new();
+    STATE.get_or_init(|| {
+        Mutex::new(LoginShellEnvState {
+            next_id: 0,
+            in_flight: HashMap::new(),
+            #[cfg(unix)]
+            cached: HashMap::new(),
+        })
+    })
+}
+
+struct LoginEnvLeaderGuard {
+    key: Option<LoginShellEnvKey>,
+    id: u64,
+    tx: Option<watch::Sender<Option<ResolvedLoginEnv>>>,
+}
+
+impl LoginEnvLeaderGuard {
+    fn remove_now(&mut self) {
+        if let Some(key) = self.key.take() {
+            let mut state = login_shell_env_state()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if state
+                .in_flight
+                .get(&key)
+                .is_some_and(|(id, _)| *id == self.id)
+            {
+                state.in_flight.remove(&key);
+            }
+        }
+    }
+
+    fn finish(mut self, res: &ResolvedLoginEnv) {
+        self.remove_now();
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(res.clone()));
+        }
+    }
+}
+
+impl Drop for LoginEnvLeaderGuard {
+    fn drop(&mut self) {
+        self.remove_now();
+        drop(self.tx.take());
+    }
+}
+
+/// Write NUL-delimited environment variables wrapped in nonce-tagged begin/end
+/// markers for [`parse_nul_env`]. Works identically on macOS (including 13/14
+/// where `/usr/bin/env -0` is unavailable) and Linux.
+#[cfg(unix)]
+fn write_nul_env<W, I>(writer: &mut W, nonce: &str, vars: I) -> std::io::Result<()>
+where
+    W: std::io::Write,
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    use std::os::unix::ffi::OsStrExt;
+    writer.write_all(b"\0__CC_ENV_BEGIN_")?;
+    writer.write_all(nonce.as_bytes())?;
+    writer.write_all(b"__\0")?;
+    for (k, v) in vars {
+        let kb = k.as_bytes();
+        let vb = v.as_bytes();
+        if kb.is_empty() || kb.contains(&0) || kb.contains(&b'=') || vb.contains(&0) {
+            continue;
+        }
+        writer.write_all(kb)?;
+        writer.write_all(b"=")?;
+        writer.write_all(vb)?;
+        writer.write_all(b"\0")?;
+    }
+    writer.write_all(b"__CC_ENV_END_")?;
+    writer.write_all(nonce.as_bytes())?;
+    writer.write_all(b"__\0")?;
+    writer.flush()
+}
+
+/// Early CLI entry point for `ccd --print-env-0 <nonce>`, invoked from `main()`
+/// before starting the Tokio runtime so [`probe_login_shell_env`] can dump the
+/// login shell's exact NUL-delimited environment portably across macOS 13/14/15
+/// and Linux with zero external tool dependencies.
+pub(crate) fn maybe_print_env_0() -> Option<i32> {
+    let mut args = std::env::args_os();
+    let _prog = args.next()?;
+    if args.next().as_deref() != Some(OsStr::new("--print-env-0")) {
+        return None;
+    }
+    let Some(nonce_os) = args.next() else {
+        return Some(2);
+    };
+    if args.next().is_some() {
+        return Some(2);
+    }
+    let Some(nonce) = nonce_os.to_str() else {
+        return Some(2);
+    };
+    if nonce.is_empty()
+        || !nonce
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Some(2);
+    }
+    #[cfg(unix)]
+    {
+        let stdout = std::io::stdout();
+        let mut out = std::io::BufWriter::new(stdout.lock());
+        match write_nul_env(&mut out, nonce, std::env::vars_os()) {
+            Ok(()) => Some(0),
+            Err(_) => Some(1),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        Some(1)
+    }
+}
+
+fn parse_nul_env(stdout: &[u8], nonce: &str) -> Option<HashMap<OsString, OsString>> {
+    use std::os::unix::ffi::OsStringExt;
+    let begin = format!("\0__CC_ENV_BEGIN_{nonce}__\0");
+    let end = format!("__CC_ENV_END_{nonce}__\0");
+    let begin_bytes = begin.as_bytes();
+    let end_bytes = end.as_bytes();
+    let start_pos = stdout
+        .windows(begin_bytes.len())
+        .rposition(|w| w == begin_bytes)?;
+    let payload_start = start_pos + begin_bytes.len();
+    let rest = stdout.get(payload_start..)?;
+    // Require the end marker to start on a NUL boundary (or at byte 0 of an
+    // empty payload) so a variable value ending in the marker text cannot spoof it.
+    let end_rel = rest
+        .windows(end_bytes.len())
+        .enumerate()
+        .rev()
+        .find(|&(pos, w)| w == end_bytes && (pos == 0 || rest[pos - 1] == 0))
+        .map(|(pos, _)| pos)?;
+    let payload = &rest[..end_rel];
+
+    let mut map = HashMap::new();
+    for entry in payload.split(|&b| b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let eq = entry.iter().position(|&b| b == b'=')?;
+        let key = &entry[..eq];
+        let val = &entry[eq + 1..];
+        if key.is_empty() || key == b"_" {
+            continue;
+        }
+        map.insert(
+            OsString::from_vec(key.to_vec()),
+            OsString::from_vec(val.to_vec()),
+        );
+    }
+    (!map.is_empty()).then_some(map)
+}
+
+async fn probe_login_shell_env(
+    environment: &HashMap<OsString, OsString>,
+    program: &Path,
+    flags: &'static str,
+) -> Option<HashMap<OsString, OsString>> {
+    static FALLBACK_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let nonce = protocol::uid::uuid_v4().unwrap_or_else(|_| {
+        format!(
+            "pid{}-n{}",
+            std::process::id(),
+            FALLBACK_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )
+    });
+    let mut command = tokio::process::Command::new(program);
+    command.env_clear().envs(environment.iter()).arg(flags);
+
+    // In production (`ccd`), exec our own binary with `--print-env-0 <nonce>` so
+    // NUL-delimited env capture works on macOS 13/14 (no `env -0`) and Linux with
+    // zero extra fork. In tests (`#[cfg(test)]`) or if the binary was unlinked on
+    // disk, use a portable `env -0 || perl` fallback.
+    #[cfg(not(test))]
+    let self_exe = std::env::current_exe()
+        .ok()
+        .filter(|p| is_executable_file(p));
+    #[cfg(test)]
+    let self_exe: Option<PathBuf> = None;
+
+    if let Some(exe) = self_exe {
+        command
+            .arg("exec \"$1\" --print-env-0 \"$2\"")
+            .arg("codeconnect-env")
+            .arg(exe)
+            .arg(&nonce);
+    } else {
+        command
+            .arg("command printf '\\000__CC_ENV_BEGIN_%s__\\000' \"$1\" && { /usr/bin/env -0 2>/dev/null || /usr/bin/perl -e 'print \"$_=$ENV{$_}\\0\" for keys %ENV'; } && command printf '__CC_ENV_END_%s__\\000' \"$1\"")
+            .arg("codeconnect-env")
+            .arg(&nonce);
+    }
+
+    command
+        .current_dir(home_in(environment))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    // SAFETY: `setsid` is async-signal-safe and touches nothing of the parent's.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let output = agent_output(command, PROBE_TIMEOUT).await?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_nul_env(&output.stdout, &nonce)
+}
+
+/// Resolve the environment produced by running the user's login shell once,
+/// avoiding redundant `bash -lic` / `zsh -lic` spawns across preflight checks
+/// and agent-host launch.
+///
+/// - Enforces the test temporary-home invariant unconditionally.
+/// - Strictly coalesces concurrent in-flight probes for identical inputs.
+/// - Caches across calls ONLY when the home directory has zero user rc files
+///   (`ENOENT`) and all system rc files/directories are `lstat`/`stat`-verified
+///   settled and unchanged (bounded by [`LOGIN_ENV_CACHE_TTL`]).
+/// - Returns `None` on any probe failure so callers fall back seamlessly to
+///   [`login_shell_command`].
+pub(crate) async fn resolve_login_shell_env(
+    environment: &HashMap<OsString, OsString>,
+) -> ResolvedLoginEnv {
+    #[cfg(test)]
+    assert!(
+        environment
+            .get(OsStr::new("HOME"))
+            .is_some_and(|home| under_temporary(Path::new(home))),
+        "a test's login shell would start outside a temporary home: {:?}",
+        environment.get(OsStr::new("HOME"))
+    );
+
+    let key = LoginShellEnvKey::new(environment);
+    #[cfg(unix)]
+    let mut retried_invalidation = false;
+    loop {
+        #[cfg(unix)]
+        {
+            let candidate = {
+                let state = login_shell_env_state()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                state.cached.get(&key).cloned()
+            };
+            if let Some(entry) = candidate {
+                if entry.captured_at.elapsed() <= LOGIN_ENV_CACHE_TTL && entry.guard.is_valid() {
+                    return Some(ResolvedLoginShellEnv {
+                        env: Arc::clone(&entry.resolved),
+                        clean_home: true,
+                    });
+                }
+                let mut state = login_shell_env_state()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if state
+                    .cached
+                    .get(&key)
+                    .is_some_and(|cur| Arc::ptr_eq(cur, &entry))
+                {
+                    state.cached.remove(&key);
+                }
+            }
+        }
+
+        enum Role {
+            Leader(LoginEnvLeaderGuard),
+            Waiter(watch::Receiver<Option<ResolvedLoginEnv>>),
+        }
+        let role = {
+            let mut state = login_shell_env_state()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some((_, rx)) = state.in_flight.get(&key) {
+                Role::Waiter(rx.clone())
+            } else {
+                state.next_id = state.next_id.wrapping_add(1);
+                let id = state.next_id;
+                let (tx, rx) = watch::channel(None);
+                state.in_flight.insert(key.clone(), (id, rx));
+                Role::Leader(LoginEnvLeaderGuard {
+                    key: Some(key.clone()),
+                    id,
+                    tx: Some(tx),
+                })
+            }
+        };
+
+        match role {
+            Role::Leader(leader_guard) => {
+                #[cfg(unix)]
+                let pre_guard = CleanHomeGuard::capture(environment, &key.program);
+                let probed = probe_login_shell_env(environment, &key.program, key.flags)
+                    .await
+                    .map(Arc::new);
+                #[cfg(unix)]
+                let clean_home = match (&probed, pre_guard) {
+                    (Some(resolved), Some(guard)) => {
+                        // Re-validate strictly AFTER probing to close TOCTOU if an
+                        // rc file was created or modified while the shell ran.
+                        if !guard.is_valid() {
+                            if !retried_invalidation {
+                                retried_invalidation = true;
+                                // Drop the leader guard without publishing so any
+                                // waiters also wake and re-probe cleanly.
+                                drop(leader_guard);
+                                continue;
+                            }
+                            false
+                        } else {
+                            let introduced_dynamic_rc = resolved
+                                .get(OsStr::new("ENV"))
+                                .is_some_and(|v| !v.is_empty())
+                                || resolved
+                                    .get(OsStr::new("BASH_ENV"))
+                                    .is_some_and(|v| !v.is_empty())
+                                || (key.program.file_name().unwrap_or_default() == "zsh"
+                                    && resolved
+                                        .get(OsStr::new("ZDOTDIR"))
+                                        .filter(|v| !v.is_empty())
+                                        != environment
+                                            .get(OsStr::new("ZDOTDIR"))
+                                            .filter(|v| !v.is_empty()));
+                            if !introduced_dynamic_rc {
+                                let mut state = login_shell_env_state()
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner());
+                                if state.cached.len() >= MAX_LOGIN_ENV_CACHE_ENTRIES {
+                                    state.cached.clear();
+                                }
+                                state.cached.insert(
+                                    key.clone(),
+                                    Arc::new(CachedLoginShellEnv {
+                                        resolved: Arc::clone(resolved),
+                                        guard,
+                                        captured_at: std::time::Instant::now(),
+                                    }),
+                                );
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                    (None, Some(guard)) if !guard.is_valid() && !retried_invalidation => {
+                        retried_invalidation = true;
+                        drop(leader_guard);
+                        continue;
+                    }
+                    _ => false,
+                };
+                #[cfg(not(unix))]
+                let clean_home = false;
+
+                let result = probed.map(|env| ResolvedLoginShellEnv { env, clean_home });
+                leader_guard.finish(&result);
+                return result;
+            }
+            Role::Waiter(mut rx) => {
+                if let Ok(guard) = rx.wait_for(Option::is_some).await {
+                    if let Some(res) = guard.clone() {
+                        return res;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Opportunistically warm the clean-home login-shell environment cache in the
+/// background after a paired device completes `hello`, so the user's first
+/// `start_session` or `list_projects` does not wait for a login shell.
+///
+/// Only runs when [`CleanHomeGuard::capture`] confirms the home directory has
+/// zero user rc files (`ENOENT`) and settled system rc files — never executes
+/// arbitrary user startup scripts on `hello`.
+#[cfg(not(test))]
+pub(crate) fn spawn_warm_login_shell_env() {
+    #[cfg(unix)]
+    tokio::spawn(async move {
+        let warm_env = tokio::task::spawn_blocking(|| {
+            let env = phone_environment();
+            let (program, _) = login_shell(&env);
+            CleanHomeGuard::capture(&env, &program).map(|_| env)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(env) = warm_env {
+            let _ = resolve_login_shell_env(&env).await;
+        }
+    });
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `access(2)` inspects execution permission for the calling UID/GID
+    // on a NUL-terminated path without mutating process state.
+    unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 }
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
+fn build_direct_env(
+    raw_environment: &HashMap<OsString, OsString>,
+    resolved_env: &HashMap<OsString, OsString>,
+    account: Option<&crate::accounts::AccountEnv>,
+    cwd: &Path,
+) -> HashMap<OsString, OsString> {
+    if let Some(account) = account {
+        account.link_shared(raw_environment);
+    }
+    let mut child_env = resolved_env.clone();
+    child_env.remove(OsStr::new("_"));
+    child_env.insert(OsString::from("PWD"), cwd.as_os_str().to_os_string());
+    if let Some(account) = account {
+        account.apply_to_env(&mut child_env);
+    }
+    child_env
+}
+
+fn direct_agent_command(
+    raw_environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
+    account: Option<&crate::accounts::AccountEnv>,
+    args: &[&OsStr],
+    cwd: &Path,
+) -> Option<tokio::process::Command> {
+    let resolved = resolved_env?;
+    let prog = *args.first()?;
+    let prog_path = Path::new(prog);
+    if !prog_path.is_absolute() || !is_executable_file(prog_path) {
+        return None;
+    }
+    #[cfg(test)]
+    assert!(
+        raw_environment
+            .get(OsStr::new("HOME"))
+            .is_some_and(|home| under_temporary(Path::new(home))),
+        "a test's login shell would start outside a temporary home: {:?}",
+        raw_environment.get(OsStr::new("HOME"))
+    );
+    let child_env = build_direct_env(raw_environment, resolved, account, cwd);
+    let mut command = tokio::process::Command::new(prog);
+    command
+        .args(&args[1..])
+        .env_clear()
+        .envs(child_env)
+        .kill_on_drop(true);
+    // SAFETY: `setsid` is async-signal-safe and touches nothing of the parent's.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Some(command)
 }
 
 /// `args` run as a run's agent host: through the user's login shell
@@ -3340,6 +4523,63 @@ pub(crate) fn spawn_detached(
         });
     }
     crate::spawn::spawn(&mut command)
+}
+
+/// [`spawn_detached`], executing `args[0]` directly with a previously resolved
+/// login-shell environment when `args[0]` is an absolute executable file (and
+/// falling back transparently to [`spawn_detached`] via the login shell on any
+/// direct spawn failure such as `ENOEXEC`).
+pub(crate) fn spawn_detached_with_env(
+    environment: &HashMap<OsString, OsString>,
+    resolved_env: Option<&HashMap<OsString, OsString>>,
+    account: Option<&crate::accounts::AccountEnv>,
+    args: &[&OsStr],
+    cwd: &Path,
+    uid: &str,
+    log: std::fs::File,
+) -> std::io::Result<tokio::process::Child> {
+    if let (Some(resolved), Some(&prog)) = (resolved_env, args.first()) {
+        let prog_path = Path::new(prog);
+        if prog_path.is_absolute() && is_executable_file(prog_path) {
+            #[cfg(test)]
+            assert!(
+                environment
+                    .get(OsStr::new("HOME"))
+                    .is_some_and(|home| under_temporary(Path::new(home))),
+                "a test's login shell would start outside a temporary home: {:?}",
+                environment.get(OsStr::new("HOME"))
+            );
+            let log_out = log.try_clone()?;
+            let log_err = log.try_clone()?;
+            let mut child_env = build_direct_env(environment, resolved, account, cwd);
+            child_env.insert(
+                OsString::from(protocol::ENV_SESSION_UID),
+                OsString::from(uid),
+            );
+            let mut command = tokio::process::Command::new(prog);
+            command
+                .args(&args[1..])
+                .env_clear()
+                .envs(child_env)
+                .current_dir(cwd)
+                .stdin(Stdio::null())
+                .stdout(log_out)
+                .stderr(log_err);
+            // SAFETY: `setsid` is async-signal-safe and touches nothing of the parent's.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            if let Ok(child) = crate::spawn::spawn(&mut command) {
+                return Ok(child);
+            }
+        }
+    }
+    spawn_detached(environment, account, args, cwd, uid, log)
 }
 
 /// Wait for `child` while this daemon lives, so it is never left a zombie; after it,
@@ -8058,5 +9298,353 @@ esac"#;
             .expect("waiter succeeded");
         assert_eq!(waiter_res.version, "2.1.326");
         assert_eq!(waiter_res.signed_in, Some(true));
+    }
+
+    #[tokio::test]
+    async fn resolve_login_shell_env_invalidates_immediately_on_rc_creation_and_honors_account_overrides(
+    ) {
+        struct DirGuard(PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "ccd-opt6-env-{}",
+            &protocol::uid::new().unwrap()[16..]
+        ));
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let _dir = DirGuard(root.clone());
+
+        let env = environment(&[
+            ("HOME", home.to_str().unwrap()),
+            ("SHELL", "/bin/sh"),
+            ("PATH", "/usr/bin:/bin"),
+        ]);
+
+        // 1. Clean home resolves, caches cleanly, and permits direct detached spawn.
+        let r1 = resolve_login_shell_env(&env).await.expect("env resolved");
+        assert!(!r1.env.contains_key(OsStr::new("CC_OPT6_TEST")));
+        assert!(
+            r1.for_detached_spawn().is_some(),
+            "clean home without user rc files must permit direct detached spawn"
+        );
+
+        // 2. Creating `.profile` with no-newline ANSI noise + exports IMMEDIATELY
+        // invalidates the clean-home cache on the very next call and disables direct
+        // detached spawn (so cwd-dependent user rc hooks still run in the target cwd).
+        std::fs::write(
+            home.join(".profile"),
+            "printf '\\033]1337;ShellIntegrationVersion=23;shell=sh\\007'\n\
+             export CC_OPT6_TEST=v1\n\
+             export ANTHROPIC_API_KEY=sk-from-profile\n\
+             export CLAUDE_SECURESTORAGE_CONFIG_DIR=/conflict/claude\n",
+        )
+        .unwrap();
+        let r2 = resolve_login_shell_env(&env).await.expect("env resolved");
+        assert!(
+            r2.for_detached_spawn().is_none(),
+            "home with user rc file must preserve login shell for detached cwd spawns"
+        );
+        assert_eq!(
+            r2.env
+                .get(OsStr::new("CC_OPT6_TEST"))
+                .and_then(|v| v.to_str()),
+            Some("v1")
+        );
+        assert_eq!(
+            r2.env
+                .get(OsStr::new("ANTHROPIC_API_KEY"))
+                .and_then(|v| v.to_str()),
+            Some("sk-from-profile")
+        );
+
+        // 3. Homes with user rc files are NEVER cached across calls: edits are live immediately.
+        std::fs::write(home.join(".profile"), "export CC_OPT6_TEST=v2\n").unwrap();
+        let r3 = resolve_login_shell_env(&env).await.expect("env resolved");
+        assert!(r3.for_detached_spawn().is_none());
+        assert_eq!(
+            r3.env
+                .get(OsStr::new("CC_OPT6_TEST"))
+                .and_then(|v| v.to_str()),
+            Some("v2")
+        );
+
+        // 4. AccountEnv overrides win over the login shell's own exports in build_direct_env.
+        let acct = crate::store::Account {
+            id: protocol::uid::new().unwrap(),
+            agent: "claude".into(),
+            label: "Work".into(),
+        };
+        let account_env = crate::accounts::AccountEnv::for_account(&root, &acct)
+            .unwrap()
+            .unwrap();
+        let direct = build_direct_env(&env, &r2.env, Some(&account_env), &home);
+        assert!(
+            !direct.contains_key(OsStr::new("ANTHROPIC_API_KEY")),
+            "account must unset outranking ANTHROPIC_API_KEY exported by login shell"
+        );
+        assert_eq!(
+            direct.get(OsStr::new("CLAUDE_SECURESTORAGE_CONFIG_DIR")),
+            Some(&account_env.folder().as_os_str().to_os_string()),
+            "account folder must override login shell export"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_nul_env_and_parse_nul_env_round_trip_and_enforce_nul_boundary() {
+        let nonce = "test-nonce-1234";
+        let mut buf = b"\x1b]1337;banner-without-newline\x07".to_vec();
+        let vars = vec![
+            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+            (
+                OsString::from("SPOOF"),
+                OsString::from(format!("prefix__CC_ENV_END_{nonce}__")),
+            ),
+            (OsString::from("EQUALS"), OsString::from("a=b=c")),
+            (OsString::from("_"), OsString::from("/usr/bin/ccd")),
+        ];
+        write_nul_env(&mut buf, nonce, vars).unwrap();
+
+        let parsed = parse_nul_env(&buf, nonce).expect("round-trip parsed");
+        assert_eq!(
+            parsed.get(OsStr::new("PATH")).and_then(|v| v.to_str()),
+            Some("/usr/bin:/bin")
+        );
+        assert_eq!(
+            parsed.get(OsStr::new("SPOOF")).and_then(|v| v.to_str()),
+            Some(format!("prefix__CC_ENV_END_{nonce}__").as_str()),
+            "embedded end marker without preceding NUL must not truncate payload"
+        );
+        assert_eq!(
+            parsed.get(OsStr::new("EQUALS")).and_then(|v| v.to_str()),
+            Some("a=b=c")
+        );
+        assert!(
+            !parsed.contains_key(OsStr::new("_")),
+            "`_` must be stripped from parsed env"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_output_with_env_falls_back_on_shebangless_enoexec_script() {
+        use std::os::unix::fs::PermissionsExt;
+        struct DirGuard(PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "ccd-opt6-enoexec-{}",
+            &protocol::uid::new().unwrap()[16..]
+        ));
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let _dir = DirGuard(root.clone());
+
+        let script = root.join("shebangless");
+        std::fs::write(&script, "echo ok-from-shebangless\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let env = environment(&[
+            ("HOME", home.to_str().unwrap()),
+            ("SHELL", "/bin/sh"),
+            ("PATH", "/usr/bin:/bin"),
+        ]);
+        let resolved = resolve_login_shell_env(&env).await.expect("env resolved");
+        let output = probe_output_with_env(&env, Some(&resolved.env), None, &[script.as_os_str()])
+            .await
+            .expect("shebangless script must succeed via login-shell fallback");
+        assert!(output.status.success());
+        assert_eq!(
+            last_line(&output.stdout).as_deref(),
+            Some("ok-from-shebangless")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_home_guard_rejects_relative_home_and_relative_zdotdir() {
+        let rel_home = environment(&[("HOME", "relative/home"), ("SHELL", "/bin/sh")]);
+        assert!(
+            CleanHomeGuard::capture(&rel_home, Path::new("/bin/sh")).is_none(),
+            "relative HOME must be rejected"
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "ccd-opt6-zdot-{}",
+            &protocol::uid::new().unwrap()[16..]
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let rel_zdot = environment(&[
+            ("HOME", root.to_str().unwrap()),
+            ("ZDOTDIR", "relative/zdot"),
+            ("SHELL", "/bin/zsh"),
+        ]);
+        assert!(
+            CleanHomeGuard::capture(&rel_zdot, Path::new("/bin/zsh")).is_none(),
+            "relative ZDOTDIR must be rejected"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn fast_list_projects_hits_settled_repos_and_invalidates_immediately_on_branch_db_or_agent_change(
+    ) {
+        struct DirGuard(PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "ccd-opt6-proj-{}",
+            &protocol::uid::new().unwrap()[16..]
+        ));
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let _dir = DirGuard(root.clone());
+
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        // Wait >2s so both mtime and kernel ctime satisfy FileStamp::is_settled.
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+
+        let store =
+            std::sync::Arc::new(crate::store::Store::open(&root.join("events.db")).unwrap());
+        let repo_str = repo.to_string_lossy().into_owned();
+        store
+            .begin_run(
+                &crate::store::SessionRow {
+                    session_uid: "u-opt6".into(),
+                    session_id: "u-opt6".into(),
+                    cwd: repo_str.clone(),
+                    claude_session_id: None,
+                    transcript_path: None,
+                    lifecycle: protocol::event::Lifecycle::Live,
+                    created_at: "2026-11-01T00:00:00Z".into(),
+                    updated_at: "2026-11-01T00:00:00Z".into(),
+                    agent: AgentKind::Claude,
+                    codex_thread_id: None,
+                },
+                "req-opt6",
+                None,
+                None,
+            )
+            .unwrap();
+        let daemon = crate::state::Daemon::new(
+            protocol::config::Config::default(),
+            store,
+            Arc::new(crate::apns::LoggingPushSender::new()),
+            crate::state::Endpoint {
+                host: "test.ts.net".into(),
+                port: 8787,
+                tls: false,
+            },
+        );
+        let initial_agents = vec![AgentAvailability {
+            agent: AgentKind::Claude,
+            available: true,
+            detail: None,
+            models: Vec::new(),
+            signed_in: Some(true),
+        }];
+        daemon
+            .agents
+            .set(vec![None, None, None], initial_agents.clone());
+
+        assert!(
+            try_fast_list_projects(&daemon).is_none(),
+            "cache must be cold before first list_projects"
+        );
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let list_daemon = Arc::clone(&daemon);
+        let task = tokio::spawn(async move {
+            list_projects(&list_daemon, &tx).await;
+        });
+        let first = rx.recv().await.expect("first Projects frame");
+        task.abort();
+        let expected_json = serde_json::to_string(&first).unwrap();
+
+        // 1. Fast path hits with identical pre-serialized JSON frame.
+        let hit = try_fast_list_projects(&daemon).expect("fast path must hit settled repo");
+        assert_eq!(*hit.frame, expected_json);
+
+        // 1b. validate_projects_match_at_gen rejects mismatched branch or exists=false even at matching branch_gen.
+        let cur_gen = crate::git::branch_cache_generation();
+        assert!(crate::git::validate_projects_match_at_gen(
+            &[(repo_str.clone(), true, Some("main".into()))],
+            cur_gen
+        ));
+        assert!(
+            !crate::git::validate_projects_match_at_gen(
+                &[(repo_str.clone(), false, Some("main".into()))],
+                cur_gen
+            ),
+            "exists=false project must not be admitted to fast Projects cache"
+        );
+        assert!(
+            !crate::git::validate_projects_match_at_gen(
+                &[(repo_str.clone(), true, Some("other-branch".into()))],
+                cur_gen
+            ),
+            "mismatched branch must not be admitted to fast Projects cache"
+        );
+
+        // 2. Switching branch immediately invalidates fast path (zero staleness).
+        git(&repo, &["checkout", "-q", "-b", "feature-opt6"]);
+        assert!(
+            try_fast_list_projects(&daemon).is_none(),
+            "branch checkout must immediately invalidate fast Projects frame"
+        );
+
+        // Wait >2s so the updated .git/HEAD ctime+mtime settle again, then repopulate.
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel();
+        let list_daemon2 = Arc::clone(&daemon);
+        let task2 = tokio::spawn(async move {
+            list_projects(&list_daemon2, &tx2).await;
+        });
+        let second = rx2.recv().await.expect("second Projects frame");
+        task2.abort();
+        assert!(
+            serde_json::to_string(&second)
+                .unwrap()
+                .contains("\"git_branch\":\"feature-opt6\""),
+            "repopulated frame must reflect new branch"
+        );
+        assert!(try_fast_list_projects(&daemon).is_some());
+
+        // 3. KnownAgents invalidation immediately invalidates fast path.
+        daemon.agents.invalidate_in_flight();
+        assert!(
+            try_fast_list_projects(&daemon).is_none(),
+            "KnownAgents invalidation must immediately invalidate fast Projects frame"
+        );
+
+        // Repopulate and verify SQLite write_epoch mutation invalidates fast path.
+        let (tx3, mut rx3) = tokio::sync::mpsc::unbounded_channel();
+        let list_daemon3 = Arc::clone(&daemon);
+        let task3 = tokio::spawn(async move {
+            list_projects(&list_daemon3, &tx3).await;
+        });
+        let _ = rx3.recv().await.expect("third Projects frame");
+        task3.abort();
+        assert!(try_fast_list_projects(&daemon).is_some());
+
+        daemon
+            .db
+            .set_folder_trust(repo_str, Trust::Trusted)
+            .await
+            .unwrap();
+        assert!(
+            try_fast_list_projects(&daemon).is_none(),
+            "SQLite write_epoch advance must immediately invalidate fast Projects frame"
+        );
     }
 }

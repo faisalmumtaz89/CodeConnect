@@ -1106,6 +1106,8 @@ where
                             peers_frame(&daemon, tailnet.as_ref(), peer, viewer_node.as_deref());
                         peers_sent = Some(serde_json::to_string(&frame)?);
                         send(&mut sink, &frame).await?;
+                        #[cfg(not(test))]
+                        crate::start_session::spawn_warm_login_shell_env();
                     }
                     // The ack carried what a re-read would, so the first
                     // re-read is a whole period after it.
@@ -1360,6 +1362,22 @@ where
                 )
             {
                 accounts_pushed = Some(daemon.accounts_tx.subscribe());
+            }
+            if matches!(parsed, ClientMessage::ListProjects) {
+                if let Some(hit) = crate::start_session::try_fast_list_projects(&daemon) {
+                    if hit.frame.len() <= MAX_CLIENT_MESSAGE_BYTES {
+                        write_bounded(&mut sink, Message::Text((*hit.frame).clone())).await?;
+                        let daemon = daemon.clone();
+                        let replies = replies_tx.clone();
+                        tokio::spawn(async move {
+                            crate::start_session::refresh_projects_after_fast_hit(
+                                daemon, replies, hit,
+                            )
+                            .await;
+                        });
+                        continue;
+                    }
+                }
             }
             let daemon = daemon.clone();
             let replies = replies_tx.clone();

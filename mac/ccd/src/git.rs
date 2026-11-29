@@ -963,7 +963,7 @@ fn verify_files_git_directory(common_dir: &Path) -> bool {
 
 #[cfg(unix)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
+pub(crate) struct FileStamp {
     dev: u64,
     ino: u64,
     mode: u32,
@@ -977,12 +977,9 @@ struct FileStamp {
 
 #[cfg(unix)]
 impl FileStamp {
-    fn from_cstr(path: &std::ffi::CStr) -> Option<Self> {
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::lstat(path.as_ptr(), &mut st) } != 0 {
-            return None;
-        }
-        Some(FileStamp {
+    #[allow(clippy::unnecessary_cast)]
+    fn from_stat(st: &libc::stat) -> Self {
+        FileStamp {
             dev: st.st_dev as u64,
             ino: st.st_ino as u64,
             mode: st.st_mode as u32,
@@ -992,12 +989,47 @@ impl FileStamp {
             mtime_nsec: st.st_mtime_nsec as i64,
             ctime_sec: st.st_ctime as i64,
             ctime_nsec: st.st_ctime_nsec as i64,
-        })
+        }
+    }
+
+    pub(crate) fn from_cstr(path: &std::ffi::CStr) -> Option<Self> {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::lstat(path.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        Some(Self::from_stat(&st))
+    }
+
+    pub(crate) fn from_path_lstat(path: &Path) -> std::io::Result<Self> {
+        use std::os::unix::ffi::OsStrExt;
+        let cstr = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "nul in path"))?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::lstat(cstr.as_ptr(), &mut st) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self::from_stat(&st))
+    }
+
+    pub(crate) fn from_path_stat(path: &Path) -> std::io::Result<Self> {
+        use std::os::unix::ffi::OsStrExt;
+        let cstr = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "nul in path"))?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::stat(cstr.as_ptr(), &mut st) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self::from_stat(&st))
+    }
+
+    #[allow(clippy::unnecessary_cast)]
+    pub(crate) fn is_symlink(&self) -> bool {
+        (self.mode & (libc::S_IFMT as u32)) == (libc::S_IFLNK as u32)
     }
 
     /// True only when both mtime and ctime are at least 2 full seconds in the
     /// past, eliminating kernel coarse-tick (racy-git) same-jiffy false hits.
-    fn is_settled(&self, now_sec: i64) -> bool {
+    pub(crate) fn is_settled(&self, now_sec: i64) -> bool {
         self.mtime_sec < now_sec - 1 && self.ctime_sec < now_sec - 1
     }
 }
@@ -1067,6 +1099,9 @@ struct BranchCache {
     /// that have not yet evicted `inner.entries`. Lock order: `drain_lock` -> `inner`.
     #[cfg(target_os = "linux")]
     drain_lock: std::sync::Mutex<()>,
+    /// Monotonic counter bumped under `inner.write()` on every insert or eviction
+    /// so downstream frame caches can detect any cache mutation with zero staleness.
+    generation: std::sync::atomic::AtomicU64,
     inner: std::sync::RwLock<BranchCacheInner>,
 }
 
@@ -1107,12 +1142,18 @@ impl BranchCache {
             inotify_fd,
             #[cfg(target_os = "linux")]
             drain_lock: std::sync::Mutex::new(()),
+            generation: std::sync::atomic::AtomicU64::new(0),
             inner: std::sync::RwLock::new(BranchCacheInner {
                 entries: std::collections::HashMap::new(),
                 #[cfg(target_os = "linux")]
                 wd_to_cwd: std::collections::HashMap::new(),
             }),
         }
+    }
+
+    fn bump_generation(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 
     #[cfg(target_os = "linux")]
@@ -1195,7 +1236,11 @@ impl BranchCache {
                 return;
             }
             if let Ok(mut inner) = self.inner.write() {
+                let mut mutated = false;
                 if overflow {
+                    if !inner.entries.is_empty() || !inner.wd_to_cwd.is_empty() {
+                        mutated = true;
+                    }
                     let all_wds: Vec<i32> = inner.wd_to_cwd.keys().copied().collect();
                     self.remove_wds(&mut inner, &all_wds);
                     inner.entries.clear();
@@ -1203,10 +1248,14 @@ impl BranchCache {
                     for wd in dirty_wds {
                         if let Some(cwd) = inner.wd_to_cwd.get(&wd).cloned() {
                             if let Some(removed) = inner.entries.remove(&cwd) {
+                                mutated = true;
                                 self.remove_wds(&mut inner, &removed.wds);
                             }
                         }
                     }
+                }
+                if mutated {
+                    self.bump_generation();
                 }
             }
         }
@@ -1252,6 +1301,7 @@ impl BranchCache {
                     self.remove_wds(&mut inner, &removed.wds);
                     #[cfg(not(target_os = "linux"))]
                     let _ = removed;
+                    self.bump_generation();
                 }
             }
         }
@@ -1263,13 +1313,16 @@ impl BranchCache {
         let Ok(mut inner) = self.inner.write() else {
             return;
         };
+        let mut mutated = false;
         if let Some(old) = inner.entries.remove(&cwd) {
+            mutated = true;
             #[cfg(target_os = "linux")]
             self.remove_wds(&mut inner, &old.wds);
             #[cfg(not(target_os = "linux"))]
             let _ = old;
         }
         if inner.entries.len() >= MAX_BRANCH_CACHE_ENTRIES {
+            mutated = true;
             #[cfg(target_os = "linux")]
             {
                 let all_wds: Vec<i32> = inner.wd_to_cwd.keys().copied().collect();
@@ -1313,6 +1366,9 @@ impl BranchCache {
                             libc::inotify_rm_watch(self.inotify_fd, wd);
                         }
                     }
+                    if mutated {
+                        self.bump_generation();
+                    }
                     return;
                 }
             } else {
@@ -1324,6 +1380,7 @@ impl BranchCache {
             }
         }
         inner.entries.insert(cwd, std::sync::Arc::new(entry));
+        self.bump_generation();
     }
 }
 
@@ -1338,6 +1395,121 @@ fn branch_cache() -> &'static BranchCache {
 pub(crate) fn drain_branch_cache_watches() {
     #[cfg(unix)]
     branch_cache().drain_watches();
+}
+
+/// Current monotonic generation of the in-process branch cache.
+pub(crate) fn branch_cache_generation() -> u64 {
+    #[cfg(unix)]
+    {
+        branch_cache()
+            .generation
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+/// Live zero-staleness validation for a pre-serialized `Projects` frame:
+/// drains kernel `inotify` watches, verifies `BranchCache::generation` still
+/// equals `expected_gen`, requires every path in `paths` to be present in
+/// `BranchCache` and pass live `lstat` validation outside the lock, and
+/// re-verifies `expected_gen` afterward. Returns `false` on any change, miss,
+/// or eviction so the caller falls back to a full live scan.
+pub(crate) fn validate_cached_projects_at_gen(paths: &[String], expected_gen: u64) -> bool {
+    #[cfg(unix)]
+    {
+        let euid = unsafe { libc::geteuid() };
+        if euid == 0 && std::env::var_os("SUDO_UID").is_some() {
+            return false;
+        }
+        let cache = branch_cache();
+        cache.drain_watches();
+        let entries: Vec<std::sync::Arc<CachedBranchEntry>> = {
+            let Ok(inner) = cache.inner.read() else {
+                return false;
+            };
+            if cache.generation.load(std::sync::atomic::Ordering::Acquire) != expected_gen {
+                return false;
+            }
+            let mut out = Vec::with_capacity(paths.len());
+            for cwd in paths {
+                let Some(entry) = inner.entries.get(cwd) else {
+                    return false;
+                };
+                out.push(std::sync::Arc::clone(entry));
+            }
+            out
+        };
+        for (cwd, entry) in paths.iter().zip(entries.iter()) {
+            if !entry.is_valid(euid) {
+                cache.evict_if_same(cwd, entry);
+                return false;
+            }
+        }
+        cache.generation.load(std::sync::atomic::Ordering::Acquire) == expected_gen
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (paths, expected_gen);
+        false
+    }
+}
+
+/// Like [`validate_cached_projects_at_gen`], and additionally verifies under
+/// `BranchCache::inner.read()` at `expected_gen` that every project in
+/// `projects` has `exists == true` and its `git_branch` equals the exact
+/// `BranchCache` entry at `expected_gen`. Closes the race where a concurrent
+/// branch/access change populates `BranchCache` after `resolve_project_rows`
+/// read an earlier state.
+pub(crate) fn validate_projects_match_at_gen(
+    projects: &[(String, bool, Option<String>)],
+    expected_gen: u64,
+) -> bool {
+    #[cfg(unix)]
+    {
+        let euid = unsafe { libc::geteuid() };
+        if euid == 0 && std::env::var_os("SUDO_UID").is_some() {
+            return false;
+        }
+        let cache = branch_cache();
+        cache.drain_watches();
+        let entries: Vec<std::sync::Arc<CachedBranchEntry>> = {
+            let Ok(inner) = cache.inner.read() else {
+                return false;
+            };
+            if cache.generation.load(std::sync::atomic::Ordering::Acquire) != expected_gen {
+                return false;
+            }
+            let mut out = Vec::with_capacity(projects.len());
+            for (cwd, exists, branch) in projects {
+                if !*exists {
+                    return false;
+                }
+                let Some(entry) = inner.entries.get(cwd) else {
+                    return false;
+                };
+                if entry.branch != *branch {
+                    return false;
+                }
+                out.push(std::sync::Arc::clone(entry));
+            }
+            out
+        };
+        for ((cwd, _, _), entry) in projects.iter().zip(entries.iter()) {
+            if !entry.is_valid(euid) {
+                cache.evict_if_same(cwd, entry);
+                return false;
+            }
+        }
+        cache.generation.load(std::sync::atomic::Ordering::Acquire) == expected_gen
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (projects, expected_gen);
+        false
+    }
 }
 
 #[cfg(unix)]

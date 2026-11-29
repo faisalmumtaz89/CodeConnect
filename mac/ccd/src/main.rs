@@ -64,6 +64,9 @@ use protocol::config::Config;
 const MAX_WORKERS: usize = 4;
 
 fn main() -> Result<()> {
+    if let Some(code) = crate::start_session::maybe_print_env_0() {
+        std::process::exit(code);
+    }
     let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get());
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers.min(MAX_WORKERS))
