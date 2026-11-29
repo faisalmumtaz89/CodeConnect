@@ -3,30 +3,36 @@ import XCTest
 @testable import CodeConnect
 @testable import CodeConnectKit
 
-/// **At accessibility sizes a card's quieter controls move from the bar to its footer**, for every agent whose bar holds
-/// them at the other sizes: Claude, Antigravity, an agent the app doesn't know. Not Codex, whose bar keeps its own
-/// `Come back to this` at every size.
+/// **At accessibility sizes a card's quieter controls move from the bar to its footer**, for every card answered Allow
+/// or Deny, whatever its agent: Claude, Antigravity, and a Codex MCP-tool card. Not Codex's numbered options, whose bar
+/// keeps its own `Come back to this` at every size, and not a card with no answer.
 @MainActor
 final class CardFooterControlsTests: XCTestCase {
 
-    func testAnAntigravityCardKeepsItsQuieterControlsAtAccessibilitySizes() {
-        XCTAssertTrue(DecisionCardView.footerHoldsSubordinates(agent: .antigravity, surface: .allowDeny(allowForSession: false), isAccessibilitySize: true, isActionable: true))
+    func testACardAnsweredAllowOrDenyKeepsItsQuieterControlsAtAccessibilitySizes() {
+        XCTAssertTrue(
+            DecisionCardView.footerHoldsSubordinates(
+                surface: .allowDeny(allowForSession: false), isAccessibilitySize: true, isActionable: true))
+        XCTAssertTrue(
+            DecisionCardView.footerHoldsSubordinates(
+                surface: .allowDeny(allowForSession: true), isAccessibilitySize: true, isActionable: true))
     }
 
-    func testClaudeKeepsThemAndCodexKeepsItsOwn() {
-        XCTAssertTrue(DecisionCardView.footerHoldsSubordinates(agent: .claude, surface: .allowDeny(allowForSession: false), isAccessibilitySize: true, isActionable: true))
-        XCTAssertFalse(DecisionCardView.footerHoldsSubordinates(agent: .codex, surface: .codexOptions([]), isAccessibilitySize: true, isActionable: true))
-    }
-
-    /// A Codex MCP-tool card is answered Allow or Deny, so its bar is Claude's and its quieter controls move as Claude's
-    /// do; any other Codex card keeps its own.
-    func testACodexAllowOrDenyCardMovesThemAsClaudesDoes() {
-        XCTAssertTrue(DecisionCardView.footerHoldsSubordinates(agent: .codex, surface: .allowDeny(allowForSession: true), isAccessibilitySize: true, isActionable: true))
-        XCTAssertFalse(DecisionCardView.footerHoldsSubordinates(agent: .codex, surface: .noneAnswerable, isAccessibilitySize: true, isActionable: true))
+    func testCodexOptionsKeepTheirOwnAndACardWithNoAnswerHasNone() {
+        XCTAssertFalse(
+            DecisionCardView.footerHoldsSubordinates(
+                surface: .codexOptions([]), isAccessibilitySize: true, isActionable: true))
+        XCTAssertFalse(
+            DecisionCardView.footerHoldsSubordinates(
+                surface: .noneAnswerable, isAccessibilitySize: true, isActionable: true))
     }
 
     func testTheFooterHoldsNoneAtOtherSizesOrOnACardThatCannotBeAnswered() {
-        XCTAssertFalse(DecisionCardView.footerHoldsSubordinates(agent: .antigravity, surface: .allowDeny(allowForSession: false), isAccessibilitySize: false, isActionable: true))
-        XCTAssertFalse(DecisionCardView.footerHoldsSubordinates(agent: .antigravity, surface: .allowDeny(allowForSession: false), isAccessibilitySize: true, isActionable: false))
+        XCTAssertFalse(
+            DecisionCardView.footerHoldsSubordinates(
+                surface: .allowDeny(allowForSession: false), isAccessibilitySize: false, isActionable: true))
+        XCTAssertFalse(
+            DecisionCardView.footerHoldsSubordinates(
+                surface: .allowDeny(allowForSession: false), isAccessibilitySize: true, isActionable: false))
     }
 }

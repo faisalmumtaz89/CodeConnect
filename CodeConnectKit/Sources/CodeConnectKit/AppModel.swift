@@ -4016,6 +4016,17 @@ public final class AppModel {
         return nil
     }
 
+    /// The decision as the card's agent takes it: a Codex MCP-tool card drawn with Allow and Deny
+    /// (`DecisionCard.codexAllowDeny`) is answered by the options those stand for. Any other decision is sent as given.
+    static func wire(_ decision: AnswerDecision, card: ApprovalCard, agent: AgentKind) -> AnswerDecision {
+        guard agent == .codex, DecisionCard.codexAllowDeny(card) != nil else { return decision }
+        switch decision {
+        case .allow: return .optionId("accept")
+        case .deny: return .optionId("decline")
+        default: return decision
+        }
+    }
+
     /// Why this decision cannot be sent to this agent, or nil when it can.
     ///
     /// Deliberately silent about `.unrecognised`: it is only ever *received*.
@@ -4030,17 +4041,6 @@ public final class AppModel {
     /// **A Claude approval is answered only by a daemon that returns it through
     /// the card's own hook.** An older one types the answer into whatever prompt
     /// is on screen, which can be another agent's.
-    /// The decision as the card's agent takes it: a Codex MCP-tool card drawn with Allow and Deny
-    /// (`DecisionCard.codexAllowDeny`) is answered by the options those stand for. Any other decision is sent as given.
-    static func wire(_ decision: AnswerDecision, card: ApprovalCard, agent: AgentKind) -> AnswerDecision {
-        guard agent == .codex, DecisionCard.codexAllowDeny(card) != nil else { return decision }
-        switch decision {
-        case .allow: return .optionId("accept")
-        case .deny: return .optionId("decline")
-        default: return decision
-        }
-    }
-
     static func decisionMismatch(
         decision: AnswerDecision, agent: AgentKind, resolvesCodexCards: Bool = true,
         isQuestion: Bool = false, answersQuestions: Bool = false,

@@ -52,6 +52,35 @@ final class CodexMCPCardTests: XCTestCase {
         XCTAssertEqual(AppModel.wire(.optionId("acceptForSession"), card: mcp, agent: .codex), .optionId("acceptForSession"))
     }
 
+    /// Through the one path both apps' buttons take: each tap leaves as the option it stands for.
+    func testEachTapLeavesAsItsOption() async throws {
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNPQR"
+        let model = AppModel(
+            cache: EventCache(),
+            codexSpentLedger: CodexSpentLedger(defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
+        model.connection.simulateConnectedForTesting()
+        model.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: [:]), minor: 19)
+        let summary = try JSONDecoder().decode(
+            SessionSummary.self,
+            from: Data(
+                #"{"session_uid":"\#(uid)","session_id":"cc-1","cwd":"/work","project_label":"work","lifecycle":"live","link":"attached","last_seq":1,"created_at":"2026-09-04T21:31:59.000Z","updated_at":"2026-09-04T21:31:59.000Z","blocked_on":[],"agent":"codex","codex_link":"subscribed"}"#
+                    .utf8))
+        model.connection.injectForTesting(.sessions([summary]))
+        var sent: [AnswerDecision] = []
+        model.connection.sendStub = { message in
+            if case .answer(_, _, let decision, _) = message { sent.append(decision) }
+            throw ConnectionError.notConnected
+        }
+        let card = try card("MCP tool", options: ["accept", "acceptForSession", "decline"], extra: call)
+        for decision in [AnswerDecision.allow, .deny, .optionId("acceptForSession")] {
+            let item = ApprovalItem(
+                card: card, requestedAt: Date(), sessionKey: uid, outcome: nil, codexResolution: nil, risk: nil)
+            _ = await model.answer(item: item, decision: decision)
+        }
+        XCTAssertEqual(sent, [.optionId("accept"), .optionId("decline"), .optionId("acceptForSession")])
+    }
+
     func testOtherCardsAreSentAsAnswered() throws {
         let command = try card("command", options: ["accept", "decline"], extra: ["command": .string("ls")])
         XCTAssertEqual(AppModel.wire(.allow, card: command, agent: .codex), .allow)
