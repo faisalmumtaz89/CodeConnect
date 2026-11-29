@@ -618,8 +618,8 @@ enum Fixtures {
             sessions = .array(list)
         }
         if working, var list = sessions.arrayValue,
-            let at = list.firstIndex(where: { $0["agent"]?.stringValue == "codex" }), var run = list[at].objectValue,
-            let uid = run["session_uid"], let last = run["last_seq"]?.intValue, let cwd = run["cwd"],
+            let at = list.firstIndex(where: { $0["agent"]?.stringValue == "codex" }), var child = list[at].objectValue,
+            let uid = child["session_uid"], let last = child["last_seq"]?.intValue, let cwd = child["cwd"],
             let turn = events.last(where: { $0["session_uid"] == uid && $0["turn_id"] != nil })?["turn_id"]
         {
             let call: JSONValue = .object([
@@ -633,8 +633,8 @@ enum Fixtures {
                 "source_event_id": .string("pre:exec-fx-cat"), "ts": .string(rfc3339(now)), "turn_id": turn,
             ])
             events.append(call)
-            run["last_seq"] = .int(Int64(last + 1))
-            list[at] = .object(run)
+            child["last_seq"] = .int(Int64(last + 1))
+            list[at] = .object(child)
             sessions = .array(list)
         }
         let frames: [JSONValue] =
