@@ -175,18 +175,12 @@ private struct Band: View {
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
         return HStack(spacing: 5) {
             if let starter, let main = row.summary.startedBy?.sessionUID {
-                // As wide as its words, up to the 260 pt the changes panel's "merges this branch" line gives the title,
-                // which is cut at its end with its closing quote kept; where the session runs has the rest. A click
-                // opens the session it names. A control of its own, beside the line read as one.
+                // Its title in the short form the brief and the End card use (`shortTitle`), whole; where the session
+                // runs has the rest. A click opens the session it names. A control of its own, beside the line read as
+                // one.
                 Button { openSession(main) } label: {
                     HStack(spacing: 5) {
-                        HStack(spacing: 0) {
-                            Text(verbatim: String(StartAskWords.startedByHeader(starter).dropLast())).lineLimit(1)
-                                .truncationMode(.tail)
-                            Text(verbatim: "”").fixedSize()
-                        }
-                        .frame(maxWidth: 260, alignment: .leading)
-                        .fixedSize(horizontal: true, vertical: false)
+                        Text(verbatim: StartAskWords.startedByHeader(StartAskWords.shortTitle(starter))).fixedSize()
                         Text(verbatim: "·").accessibilityHidden(true)
                     }
                 }

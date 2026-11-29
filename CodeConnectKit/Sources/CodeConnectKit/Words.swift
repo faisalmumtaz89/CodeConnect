@@ -339,12 +339,34 @@ public enum StartAskWords {
     public static func started(_ count: Int, sha: String, at: Date) -> String {
         "Started \(count) session\(count == 1 ? "" : "s") from \(sha.prefix(7)) · you approved at \(at.formatted(.dateTime.hour().minute()))"
     }
-    /// A started session's second line in the block: waiting on you (and on what), the tool it is on, else its own
+    /// A started session's second line in the block (50, 51): what it is doing, said as an act (running a command,
+    /// editing a file by its name), or what it waits on you to let it do; any other tool as it is named; else its own
     /// sentence, else its status.
     public static func doing(_ row: FleetRow) -> String {
-        let tool = row.activity.map { [$0.tool, $0.argument].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ") }
-        if row.status == .blocked { return [row.status.label, tool].compactMap { $0 }.joined(separator: " · ") }
-        return tool ?? (row.subtitle.isEmpty ? row.status.label : row.subtitle)
+        let asking = row.status == .blocked
+        let act = row.activity.map { act($0, asking: asking) }
+        if asking { return [row.status.label, act].compactMap { $0 }.joined(separator: " · ") }
+        return act ?? (row.subtitle.isEmpty ? row.status.label : row.subtitle)
+    }
+    /// A tool call as an act, or as the ask to act.
+    static func act(_ activity: FleetActivity, asking: Bool) -> String {
+        guard let argument = activity.argument, !argument.isEmpty else { return activity.tool }
+        switch activity.tool {
+        case "Bash", "command":
+            let command = activity.tool == "command" ? codexCommand(argument) : argument
+            return asking ? "asks to run \(command)" : "Running \(command)"
+        case "Edit", "Write", "MultiEdit", "NotebookEdit", "file change":
+            let file = argument.split(separator: "/").last.map(String.init) ?? argument
+            return asking ? "asks to edit \(file)" : "Editing \(file)"
+        default:
+            return "\(activity.tool) \(argument)"
+        }
+    }
+    /// A Codex command as it was written: Codex runs it through the computer's shell (`/bin/zsh -lc '…'`). A command
+    /// that needed the shell's quoting undone is shown as it ran.
+    static func codexCommand(_ line: String) -> String {
+        guard let shell = line.wholeMatch(of: #/\S*/(?:zsh|bash|sh) -lc (?:'([^']*)'|"([^"\\$`]*)")/#) else { return line }
+        return String(shell.1 ?? shell.2 ?? Substring(line))
     }
     /// A started session's report on its main: who, how its turn ended, and when.
     public static func report(from title: String?, outcome: String, at: Date?) -> String {
@@ -370,6 +392,22 @@ public enum StartAskWords {
     public static func briefFrom(_ title: String?) -> String { "From \(title.map { "“\($0)”" } ?? "another session")" }
     /// A started session's header, before where it runs.
     public static func startedByHeader(_ title: String) -> String { "Started by “\(title)”" }
+    /// A main's title where a started session names it (its header, its brief, its End card; boards 49, 52, 53), as
+    /// ccd writes it in the brief (`starts::short_title`, the shared `fixtures/wire/short-titles.json`): trimmed, whole
+    /// at 16 characters or fewer; longer, its whole words while they fit in 16, else its first word's first 16, then "…".
+    public static func shortTitle(_ title: String) -> String {
+        let limit = 16
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard title.unicodeScalars.count > limit else { return title }
+        var kept = ""
+        for word in title.split(whereSeparator: \.isWhitespace) {
+            let longer = kept.isEmpty ? String(word) : "\(kept) \(word)"
+            guard longer.unicodeScalars.count <= limit else { break }
+            kept = longer
+        }
+        if kept.isEmpty { kept = String(String.UnicodeScalarView(title.unicodeScalars.prefix(limit))) }
+        return kept + "…"
+    }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
     /// Keep in This Session's place once words are typed: it sends them.
