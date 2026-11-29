@@ -1263,7 +1263,7 @@ private struct ColorTokenRow: View {
                     }
                 }
                 .onChange(of: value) { _, next in
-                    if !hexFocused { hexInput = next.hexString }
+                    if ThemeColor(hexString: hexInput) != next { hexInput = next.hexString }
                 }
 
             Button {
