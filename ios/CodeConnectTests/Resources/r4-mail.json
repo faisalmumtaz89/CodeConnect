@@ -105,10 +105,23 @@
       "kind": "approval_request",
       "payload": {
         "card": {
+          "allow_for_session": true,
           "display_text": "mcp__codeconnect__msg_send\n{\"text\":\"Which checkpoint should the router use?\",\"to\":\"01K1B3XQ8ZC0DE5FGH7JKMR4C0@this.computer\"}",
           "generation": 0,
           "identity_bound": true,
           "payload_hash": "52546310519db31bf4637d170cf10b66235baf654a2e1f6f2bd2ba9b5b12ced9",
+          "permission_suggestions": [
+            {
+              "behavior": "allow",
+              "destination": "localSettings",
+              "rules": [
+                {
+                  "toolName": "mcp__codeconnect__msg_send"
+                }
+              ],
+              "type": "addRules"
+            }
+          ],
           "question_hold": "held",
           "request_id": "toolu_send",
           "risk": {

@@ -12217,23 +12217,31 @@ mod tests {
         let to_other = format!("{other}@this.computer");
         let to_main = format!("{main_uid}@this.computer");
 
-        // Claude's own suggestions on its request to run msg_read, as the R3 live kit recorded them through a real
-        // claude (run 13 on f662d8fd: the main session 01M8MBDPB8PYH4XDM8QWGCG6R6's event 21, its card's
-        // `permission_suggestions`), so a read card offers Allow for this session as claude's does.
+        // Claude's own suggestions on its requests to run msg_read and msg_send, as the R3 live kit recorded them
+        // through a real claude on d9c951c1 (run 15: the main session 01M8MJ3MDP3NKB2YANVZCE93SF's event 21 and the
+        // main session 01M8MJ09RQ8CVDWHJZEQ9ZTK30's event 44, each card's `permission_suggestions`), so these cards
+        // offer Allow for this session as claude's do.
         let read_suggestions = json!({"suggestions": [{
             "behavior": "allow",
             "destination": "localSettings",
             "rules": [{"toolName": "mcp__codeconnect__msg_read"}],
             "type": "addRules"
         }]});
+        let send_suggestions = json!({"suggestions": [{
+            "behavior": "allow",
+            "destination": "localSettings",
+            "rules": [{"toolName": "mcp__codeconnect__msg_send"}],
+            "type": "addRules"
+        }]});
         // Claude's cards: a send card, and a read card while nothing waits.
-        hosted_card(
+        hosted_card_with(
             &daemon,
             main_uid,
             10,
             "toolu_send",
             "mcp__codeconnect__msg_send",
             json!({"to": to_other, "text": "Which checkpoint should the router use?"}),
+            send_suggestions,
         )
         .await;
         hosted_card_with(
