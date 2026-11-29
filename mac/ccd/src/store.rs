@@ -891,6 +891,8 @@ pub struct StartedSession {
     pub branch: String,
     pub finished: bool,
     pub owed: bool,
+    /// The seq of its last message reported, 0 before one is.
+    pub reported: u64,
 }
 
 /// A batch offered to a reader: its messages, and the changes in where its own
@@ -1832,12 +1834,13 @@ impl Store {
     }
 
     /// The run `session_uid`'s start by another session, when it was started: that session's uid, its own branch,
-    /// whether a turn of it has finished, and whether a report is owed for a message from that session it read.
+    /// whether a turn of it has finished, whether a report is owed for a message from that session it read, and the
+    /// seq of its last message reported.
     pub fn started_session(&self, session_uid: &str) -> Result<Option<StartedSession>> {
         let conn = self.read();
         Ok(conn
             .query_row(
-                "SELECT main_uid, branch, finished, owed FROM started_sessions WHERE session_uid = ?1",
+                "SELECT main_uid, branch, finished, owed, reported FROM started_sessions WHERE session_uid = ?1",
                 params![session_uid],
                 |row| {
                     Ok(StartedSession {
@@ -1845,18 +1848,26 @@ impl Store {
                         branch: row.get(1)?,
                         finished: row.get(2)?,
                         owed: row.get(3)?,
+                        reported: row.get(4)?,
                     })
                 },
             )
             .optional()?)
     }
 
-    /// Keep whether the started run `session_uid` has finished a turn and owes a report.
-    pub fn keep_started_report(&self, session_uid: &str, finished: bool, owed: bool) -> Result<()> {
+    /// Keep whether the started run `session_uid` has finished a turn, owes a report, and the seq of its last message
+    /// reported.
+    pub fn keep_started_report(
+        &self,
+        session_uid: &str,
+        finished: bool,
+        owed: bool,
+        reported: u64,
+    ) -> Result<()> {
         let conn = self.write();
         conn.execute(
-            "UPDATE started_sessions SET finished = ?2, owed = ?3 WHERE session_uid = ?1",
-            params![session_uid, finished, owed],
+            "UPDATE started_sessions SET finished = ?2, owed = ?3, reported = ?4 WHERE session_uid = ?1",
+            params![session_uid, finished, owed, reported],
         )?;
         Ok(())
     }
@@ -6949,14 +6960,16 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
 
         -- A run started by another session (`SessionSummary::started_by`), with the branch it was started on; removed
         -- with the run.
-        -- `finished`: a turn of it has finished, after which only its end and a turn that read its main session's
-        -- message report; `owed`: its turn read such a message.
+        -- `finished`: a turn of it has finished, after which only a turn that read its main session's message
+        -- reports; `owed`: its turn read such a message; `reported`: the seq of its last message reported, which its
+        -- End does not send again.
         CREATE TABLE IF NOT EXISTS started_sessions(
             session_uid TEXT PRIMARY KEY,
             main_uid    TEXT NOT NULL,
             branch      TEXT NOT NULL,
             finished    INTEGER NOT NULL DEFAULT 0,
-            owed        INTEGER NOT NULL DEFAULT 0
+            owed        INTEGER NOT NULL DEFAULT 0,
+            reported    INTEGER NOT NULL DEFAULT 0
         );
 
         -- A run archived (`notice::ARCHIVED`): kept with that notice, in its transaction, so an archived run is never

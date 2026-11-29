@@ -3777,6 +3777,12 @@ impl Daemon {
         let archived = self.db.archived_runs().await?;
         let repos = self.db.run_repos().await?;
         let started = self.db.started_sessions().await?;
+        let mut pending_reports: HashSet<String> = HashSet::new();
+        for uid in started.keys() {
+            if crate::starts::report_pending(self, uid).await {
+                pending_reports.insert(uid.clone());
+            }
+        }
         // And the request event of every open card, one query per card on the
         // dedup index: the seq its pending ref names, and a Codex card's turn. The
         // cards are snapshotted first, so one raised after the snapshot is listed in
@@ -3922,6 +3928,7 @@ impl Daemon {
             &archived,
             &repos,
             &started,
+            &pending_reports,
         );
         for session in &mut sessions {
             if let (Some(fact), Some(id)) =
@@ -5125,6 +5132,7 @@ impl Daemon {
         archived: &HashSet<String>,
         repos: &HashMap<String, (String, protocol::event::RepoFact)>,
         started: &HashMap<String, String>,
+        pending_reports: &HashSet<String>,
     ) -> Vec<SessionSummary> {
         // A started run names the session that started it while that session is listed and not archived.
         let listed: HashSet<String> = rows.iter().map(|row| row.session_uid.clone()).collect();
@@ -5251,6 +5259,7 @@ impl Daemon {
                     .filter(|main| listed.contains(*main) && !archived.contains(*main))
                     .map(|main| protocol::event::StartedBy {
                         session_uid: main.clone(),
+                        report_pending: pending_reports.contains(&row.session_uid),
                     }),
             });
         }
@@ -10195,7 +10204,8 @@ mod tests {
         assert_eq!(
             summary_of(&daemon, started_uid).await.started_by,
             Some(protocol::event::StartedBy {
-                session_uid: main_uid.into()
+                session_uid: main_uid.into(),
+                report_pending: false,
             })
         );
         assert_eq!(summary_of(&daemon, main_uid).await.started_by, None);
@@ -11320,6 +11330,112 @@ mod tests {
         crate::starts::report_end(&daemon, child).await;
         assert_eq!(reports(&daemon).len(), 3, "the person's End reports");
         assert_eq!(reports(&daemon)[2]["outcome"], "you ended it");
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// The `report` notices on the session `main_uid`, oldest first.
+    fn report_notices(daemon: &Arc<Daemon>, main_uid: &str) -> Vec<serde_json::Value> {
+        daemon
+            .store
+            .events_after(main_uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.payload["notification_type"] == protocol::event::notice::REPORT)
+            .map(|event| event.payload)
+            .collect()
+    }
+
+    /// Whether the started run `child`'s listed summary says ending it reports.
+    async fn report_pending(daemon: &Arc<Daemon>, child: &str) -> bool {
+        summary_of(daemon, child)
+            .await
+            .started_by
+            .expect("a started run names its main session")
+            .report_pending
+    }
+
+    /// The person ends the started run `child` (claude's stopped end), and its end reports what it reports.
+    async fn end_started(daemon: &Arc<Daemon>, child: &str) {
+        daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(child, "cc-1"),
+                    EventKind::SessionEnd,
+                    crate::claude_host::stopped_end(),
+                    Source::Daemon,
+                )
+                .with_source_event_id("end-1".to_string()),
+            )
+            .await
+            .unwrap();
+        crate::starts::report_end(daemon, child).await;
+    }
+
+    /// **Ending a session whose last message already came back sends nothing again** (Release 3, 53): its finished
+    /// turn reported that message, so End files no second mail and no second `report` notice.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_end_after_its_last_message_came_back_sends_nothing_again() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        assert!(
+            report_pending(&daemon, child).await,
+            "its reply has not gone back"
+        );
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        assert_eq!(report_notices(&daemon, main_uid).len(), 1);
+        assert!(
+            !report_pending(&daemon, child).await,
+            "the End card names no report"
+        );
+        end_started(&daemon, child).await;
+        assert_eq!(
+            report_notices(&daemon, main_uid).len(),
+            1,
+            "End resent the report"
+        );
+        let mail = daemon
+            .store
+            .offer_mail(main_uid, "o-1", protocol::time::now_unix_ms())
+            .unwrap();
+        assert_eq!(mail.messages.len(), 1, "{mail:?}");
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **End reports a last message the main session doesn't have yet** (Release 3, 53): after its finished turn
+    /// reported, it writes again mid-turn and the person ends it; End reports that newest message.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_end_reports_a_last_message_not_yet_back() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(child, "cc-1"),
+                    EventKind::AgentMessage,
+                    json!({"message": {"content": [{"type": "text", "text": "Half the next pane."}]}}),
+                    Source::Daemon,
+                )
+                .with_source_event_id("a-2".to_string()),
+            )
+            .await
+            .unwrap();
+        assert!(
+            report_pending(&daemon, child).await,
+            "the End card names its report"
+        );
+        end_started(&daemon, child).await;
+        assert!(!report_pending(&daemon, child).await);
+        let reports = report_notices(&daemon, main_uid);
+        assert_eq!(reports.len(), 2, "End must report the new message");
+        assert_eq!(
+            (&reports[1]["outcome"], &reports[1]["text"]),
+            (&json!("you ended it"), &json!("Half the next pane."))
+        );
         let _ = std::fs::remove_dir_all(&main);
     }
 

@@ -523,8 +523,9 @@ const REPORT_BYTES: usize = protocol::ipc::MAIL_TEXT_BYTES;
 /// File the report of the run `uid`, when another session started it: how its turn (or it) ended, its commits on its
 /// branch and whether it left changes uncommitted, then its last reply, as mail to the session that started it, which
 /// wakes it as any message does, and as a `report` notice on that session. Turns report until one finishes; after
-/// that only its end does, and a turn that read a message from that session. A turn that ends because the person ends
-/// the run files nothing: its end does.
+/// that only a turn that read a message from that session does. The person's End reports only a last message that
+/// session does not have yet, and quotes it. A turn that ends because the person ends the run files nothing: its end
+/// does.
 pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end: Option<u64>) {
     // One at a time per run, so a turn's report and its run's end, or two turns, never both decide on the same flags.
     let gate = crate::state::git_gate_in(&daemon.report_gates, uid).await;
@@ -543,6 +544,18 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     // A turn ended by the person's End files nothing (its end does); a stopped turn of a run no longer live is that.
     if ending != Ending::Ended && row.lifecycle == protocol::event::Lifecycle::Stopping
         || ending == Ending::Stopped && row.lifecycle != protocol::event::Lifecycle::Live
+    {
+        return;
+    }
+    let reply = if ending == Ending::Ended {
+        last_message(daemon, uid, end).await
+    } else {
+        last_reply(daemon, uid, end).await
+    };
+    if ending == Ending::Ended
+        && reply
+            .as_ref()
+            .is_none_or(|(seq, _)| *seq <= started.reported)
     {
         return;
     }
@@ -583,7 +596,8 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     if uncommitted {
         header.push_str("; uncommitted changes stay in its worktree");
     }
-    let (text, words) = report_text(&header, &last_reply(daemon, uid, end).await);
+    let (reported, reply) = reply.unwrap_or_default();
+    let (text, words) = report_text(&header, &reply);
     let to = format!("{}@this.computer", started.main_uid);
     let status = daemon.send_agent_message(uid, &to, &text, None).await;
     if matches!(status.state, protocol::ipc::MailState::Refused) {
@@ -622,7 +636,12 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     let finished = started.finished || ending == Ending::Finished;
     if let Err(err) = daemon
         .db
-        .keep_started_report(uid.to_string(), finished, false)
+        .keep_started_report(
+            uid.to_string(),
+            finished,
+            false,
+            reported.max(started.reported),
+        )
         .await
     {
         crate::log_error!("{uid}: could not keep that it reported: {err:#}");
@@ -669,7 +688,7 @@ pub(crate) async fn owe_report(daemon: &Daemon, uid: &str) {
     if let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await {
         if let Err(err) = daemon
             .db
-            .keep_started_report(uid.to_string(), started.finished, true)
+            .keep_started_report(uid.to_string(), started.finished, true, started.reported)
             .await
         {
             crate::log_error!("{uid}: could not keep that it owes a report: {err:#}");
@@ -775,36 +794,69 @@ fn report_text(header: &str, reply: &str) -> (String, usize) {
     (format!("{}{CUT}", &whole[..end]), words)
 }
 
-/// The last reply of the run `uid`'s latest turn: its newest agent message with words (a Codex plan included) since the
-/// turn before it ended; empty when it gave none. A user message inside the turn (claude's own interrupt line) does
-/// not end it.
-async fn last_reply(daemon: &Daemon, uid: &str, end: Option<u64>) -> String {
+/// The run `uid`'s events through `end` (its newest when none), newest first, at most 500.
+async fn newest_events(
+    daemon: &Daemon,
+    uid: &str,
+    end: Option<u64>,
+) -> Vec<protocol::event::Event> {
     let through = match end {
         Some(end) => end,
         None => match daemon.db.max_seq(uid.to_string()).await {
             Ok(newest) => newest,
-            Err(_) => return String::new(),
+            Err(_) => return Vec::new(),
         },
     };
-    let events = daemon
+    let mut events = daemon
         .store
         .events_before(uid, through + 1, 500)
         .unwrap_or_default();
+    events.reverse();
+    events
+}
+
+/// The first of `events` that is an agent message with words (a Codex plan included): its seq and its words.
+fn first_reply<'a>(
+    events: impl Iterator<Item = &'a protocol::event::Event>,
+) -> Option<(u64, String)> {
+    events
+        .filter_map(|event| match &event.kind {
+            EventKind::AgentMessage => Some((event.seq, reply_text(&event.payload))),
+            EventKind::Other(kind) if kind == "codex_plan" => {
+                Some((event.seq, reply_text(&event.payload)))
+            }
+            _ => None,
+        })
+        .find(|(_, text)| !text.trim().is_empty())
+}
+
+/// The last reply of the run `uid`'s latest turn through `end`: its newest agent message with words since the turn
+/// before it ended; none when it gave none. A user message inside the turn (claude's own interrupt line) does not end
+/// it.
+async fn last_reply(daemon: &Daemon, uid: &str, end: Option<u64>) -> Option<(u64, String)> {
+    let events = newest_events(daemon, uid, end).await;
     let mut newest_first = events
         .iter()
-        .rev()
         .skip_while(|event| event.kind != EventKind::TurnComplete);
     // The turn's own end, then back to the end of the turn before it.
     newest_first.next();
-    newest_first
-        .take_while(|event| event.kind != EventKind::TurnComplete)
-        .filter_map(|event| match &event.kind {
-            EventKind::AgentMessage => Some(reply_text(&event.payload)),
-            EventKind::Other(kind) if kind == "codex_plan" => Some(reply_text(&event.payload)),
-            _ => None,
-        })
-        .find(|text| !text.trim().is_empty())
-        .unwrap_or_default()
+    first_reply(newest_first.take_while(|event| event.kind != EventKind::TurnComplete))
+}
+
+/// The run `uid`'s last message through `end`, mid-turn included: its newest agent message with words.
+async fn last_message(daemon: &Daemon, uid: &str, end: Option<u64>) -> Option<(u64, String)> {
+    first_reply(newest_events(daemon, uid, end).await.iter())
+}
+
+/// Whether the started run `uid` has a last message the session that started it does not have yet, which its End
+/// reports ([`report`]).
+pub(crate) async fn report_pending(daemon: &Daemon, uid: &str) -> bool {
+    let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await else {
+        return false;
+    };
+    last_message(daemon, uid, None)
+        .await
+        .is_some_and(|(seq, _)| seq > started.reported)
 }
 
 /// The text of an agent message: Codex's `text`, or Claude's message's text parts.
