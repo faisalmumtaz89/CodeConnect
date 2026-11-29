@@ -225,7 +225,7 @@ struct DecisionCardView: View {
                 // every size, because that one is a queue control and not an
                 // answer.
                 if Self.footerHoldsSubordinates(
-                    surface: answerSurface, isAccessibilitySize: typeSize.isAccessibilitySize,
+                    agent: sessionAgent, surface: answerSurface, isAccessibilitySize: typeSize.isAccessibilitySize,
                     isActionable: isActionable)
                 {
                     subordinateControls
@@ -863,6 +863,11 @@ struct DecisionCardView: View {
     /// carried it. Nothing here is an id or a hash.
     @ViewBuilder
     private var codexDetails: some View {
+        if let arguments = CodexCard.callArguments(approval.card) {
+            CCDisclosure("Full tool input", labelOnContentColumn: false) {
+                CCMonoBlock(arguments).onContainerEdge()
+            }
+        }
         let cwd = CodexCard.cwd(in: approval.card.toolInput)
         if cwd != nil || !changes.isEmpty {
             CCDisclosure("Details", labelOnContentColumn: false) {
@@ -1329,14 +1334,15 @@ struct DecisionCardView: View {
         isAccessibilitySize && isActionable
     }
 
-    /// Whether the card's footer holds `subordinateControls` at this size: exactly the cards whose action bar holds
-    /// them at the other sizes, the ones answered Allow or Deny. Codex's numbered options keep `Come back to this` in
-    /// their own bar at every size, and a card with no answer has no Deny with a reason to offer.
+    /// Whether the card's footer holds `subordinateControls` at this size: for every card whose action bar holds them
+    /// at the other sizes: any agent but Codex, whose own bar keeps `Come back to this` at every size, and a Codex card
+    /// answered Allow or Deny, whose bar is Claude's.
     static func footerHoldsSubordinates(
-        surface: DecisionCard.AnswerSurface, isAccessibilitySize: Bool, isActionable: Bool
+        agent: AgentKind?, surface: DecisionCard.AnswerSurface, isAccessibilitySize: Bool, isActionable: Bool
     ) -> Bool {
-        guard case .allowDeny = surface else { return false }
-        return subordinateControlsShown(isAccessibilitySize: isAccessibilitySize, isActionable: isActionable)
+        let codexBar: Bool
+        if case .allowDeny = surface { codexBar = false } else { codexBar = agent == .codex }
+        return !codexBar && subordinateControlsShown(isAccessibilitySize: isAccessibilitySize, isActionable: isActionable)
     }
 
     /// Whether the card draws **only** the queue control and no answer. True for
