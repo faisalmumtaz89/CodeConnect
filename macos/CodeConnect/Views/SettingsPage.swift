@@ -4,13 +4,14 @@ import SwiftUI
 
 /// Settings' sections, in the list's order, under their group headings.
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, computers, devices, folders, accounts
+    case general, appearance, computers, devices, folders, accounts
 
     var id: String { "settings.section.\(rawValue)" }
 
     var title: String {
         switch self {
         case .general: "General"
+        case .appearance: "Appearance"
         case .computers: "Computers"
         case .devices: DeviceGroup.tabTitle
         case .folders: FolderWords.paneTitle
@@ -21,6 +22,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .general: "gearshape"
+        case .appearance: "circle.lefthalf.filled"
         case .computers: "desktopcomputer"
         case .devices: "iphone"
         case .folders: "folder"
@@ -31,7 +33,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     /// The heading a section starts, when it is the first under it.
     var group: String? {
         switch self {
-        case .general: nil
+        case .general, .appearance: nil
         case .computers, .devices, .folders: "Your computers"
         case .accounts: "Agents"
         }
@@ -120,6 +122,7 @@ struct SettingsList: View {
             .padding(.horizontal, 10)
             .frame(height: 30)
             .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Theme.selectedBorder : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: 6, id: each.id))
@@ -129,32 +132,53 @@ struct SettingsList: View {
     }
 }
 
+/// Navigation away from Settings › Appearance when the Theme Editor may hold unsaved edits.
+enum SettingsNavigationTarget: Equatable {
+    case section(SettingsSection)
+    case close
+}
+
 /// The section chosen, as one centred column. General, Computers and Accounts are grouped cards of rows, a title and
 /// one line on the left and one control on the right; Devices and Folders are the panes they were in the Settings
-/// window.
+/// window. Appearance manages its own scroll container so the Theme Editor can pin its live preview stage above
+/// scrolling color rows.
 struct SettingsPage: View {
     let section: SettingsSection
     let add: () -> Void
     let pairAgain: (String) -> Void
+    @Binding var appearanceEditorActive: Bool
+    @Binding var pendingNavigation: SettingsNavigationTarget?
+    let onNavigate: (SettingsNavigationTarget) -> Void
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                switch section {
-                case .general: titled(section.title) { GeneralSettings() }
-                case .computers: titled(section.title) { ComputerSettings(add: add, pairAgain: pairAgain) }
-                case .devices: DevicesPane()
-                case .folders: FoldersPane()
-                case .accounts: titled(section.title) { AccountSettings() }
+        if section == .appearance {
+            AppearanceSettings(
+                editorActive: $appearanceEditorActive,
+                pendingNavigation: $pendingNavigation,
+                onNavigate: onNavigate
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.window)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    switch section {
+                    case .general: titled(section.title) { GeneralSettings() }
+                    case .appearance: EmptyView()
+                    case .computers: titled(section.title) { ComputerSettings(add: add, pairAgain: pairAgain) }
+                    case .devices: DevicesPane()
+                    case .folders: FoldersPane()
+                    case .accounts: titled(section.title) { AccountSettings() }
+                    }
                 }
+                .frame(maxWidth: 640, alignment: .leading)
+                .padding(.horizontal, 32)
+                .padding(.top, 60)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: 640, alignment: .leading)
-            .padding(.horizontal, 32)
-            .padding(.top, 60)
-            .padding(.bottom, 32)
-            .frame(maxWidth: .infinity)
+            .background(Theme.window)
         }
-        .background(Theme.window)
     }
 
     /// The section's title, 15 pt semibold, 24 pt above its first card.
@@ -816,7 +840,7 @@ private struct AccountRow: View {
             .padding(.horizontal, 10).padding(.vertical, 9)
             .background(
                 // The check alone marks the row in use; only a row a click would choose lights under the pointer.
-                lit && !inUse ? Color.white.opacity(Theme.hoverLift) : .clear,
+                lit && !inUse ? Theme.hover : .clear,
                 in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }

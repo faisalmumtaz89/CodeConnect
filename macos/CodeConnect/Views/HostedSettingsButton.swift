@@ -185,7 +185,7 @@ struct HostedSettingsButton: View {
     /// models, left to right.
     private var efforts: some View {
         SegmentedTrack(
-            options: settings.efforts, chosen: settings.selectedEffort, fill: Theme.window.opacity(0.6),
+            options: settings.efforts, chosen: settings.selectedEffort, fill: Theme.palette.effortTrackFill,
             firstPanelRow: settings.models.count,
             id: { "session.composer.effort.\($0.value)" },
             offers: settings.offers,

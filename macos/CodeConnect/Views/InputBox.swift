@@ -38,12 +38,13 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
     /// box's shadows under it.
     private var surface: some View {
         let shape = RoundedRectangle(cornerRadius: Self.radius)
+        let p = Theme.palette
         return ZStack(alignment: .top) {
             BoxShadow(radius: Self.radius)
             shape.fill(LinearGradient(
-                colors: [Color(themeHex: 0x131316), Color(themeHex: 0x101013)], startPoint: .top, endPoint: .bottom))
-            shape.strokeBorder(Color.white.opacity(0.085))
-            Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1)
+                colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom))
+            shape.strokeBorder(p.inputBorder)
+            Rectangle().fill(p.inputSheen).frame(height: 1)
                 .padding(.horizontal, Self.radius)
                 .padding(.top, 1)
         }
@@ -52,22 +53,24 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
     /// The lit rim: a fine line 4 pt outside the box all round, brightest at its top, and brighter while files are
     /// dragged over where they would land. It takes no clicks.
     private var rim: some View {
-        RoundedRectangle(cornerRadius: Self.radius + 4)
+        let p = Theme.palette
+        let stops = filesOver ? p.inputRimDropStops : p.inputRimStops
+        return RoundedRectangle(cornerRadius: Self.radius + 4)
             .strokeBorder(
                 LinearGradient(
                     stops: [
-                        .init(color: .white.opacity(filesOver ? 0.7 : 0.30), location: 0),
-                        .init(color: .white.opacity(filesOver ? 0.35 : 0.05), location: 0.6),
-                        .init(color: .white.opacity(filesOver ? 0.5 : 0.12), location: 1),
+                        .init(color: stops[0], location: 0),
+                        .init(color: stops[1], location: 0.6),
+                        .init(color: stops[2], location: 1),
                     ],
                     startPoint: .top, endPoint: .bottom),
-                lineWidth: 1)
+                lineWidth: !p.isDark && filesOver ? 1.5 : 1)
             .padding(-4)
             .allowsHitTesting(false)
     }
 }
 
-/// The box's submit: a light square with a dark arrow while it can be pressed, a faint one with a grey arrow while it
+/// The box's submit: a prominent square while it can be pressed, a faint one with a muted arrow while it
 /// cannot. What it does, when, and what it is called are its place's own.
 struct InputBoxSubmit: View {
     let enabled: Bool
@@ -76,16 +79,16 @@ struct InputBoxSubmit: View {
     let help: String
     let action: () -> Void
 
-    /// The lit fill, the app's white: the update button wears it too.
-    static let lit = Color(themeHex: 0xF4F4F5)
+    /// The lit fill, the app's active submit fill: the update button wears it too.
+    @MainActor static var lit: Color { Theme.submitFill }
 
     var body: some View {
         Button(action: action) {
             Image(systemName: "arrow.up")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(enabled ? Theme.window : Theme.text3)
+                .foregroundStyle(enabled ? Theme.onSubmit : Theme.text3)
                 .frame(width: 30, height: 30)
-                .background(enabled ? Self.lit : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
+                .background(enabled ? Self.lit : Theme.palette.inputDisabledSubmit, in: RoundedRectangle(cornerRadius: 9))
         }
         // The hover style takes a click on its whole frame, so the square's corners press; its faint face is its off look,
         // with no fade on top.
@@ -180,12 +183,13 @@ extension View {
 
     /// A chip in the box's bar, drawn around its label: 8 pt in at the sides, `InputBoxChip.height` tall, corners of 8,
     /// filled while its menu is `open`; `bordered`, the model chip's fine border. Its whole frame takes a click.
+    @MainActor
     func inputBoxChip(open: Bool, bordered: Bool = false) -> some View {
         padding(.horizontal, 8)
             .frame(height: InputBoxChip.height)
             .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
             .overlay {
-                if bordered { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08)) }
+                if bordered { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline) }
             }
             .contentShape(Rectangle())
     }
@@ -204,16 +208,17 @@ enum InputBoxLayout {
 /// has room for every chip's (`BarLayout`).
 enum InputBoxChip {
     static let height: CGFloat = 28
-    static let font = Theme.ui(12.5, .medium)
+    @MainActor static var font: Font { Theme.ui(12.5, .medium) }
     /// About four letters past "…": a chip cut to it still says which it is.
     static let floor: CGFloat = 40
 }
 
 /// The usage tip's card: its fill, its fine border (a file tile's too), and its muted words.
+@MainActor
 enum Card {
-    static let fill = Color(themeHex: 0x141418)
-    static let border = Color.white.opacity(0.09)
-    static let muted = Color(themeHex: 0x8A8A93)
+    static var fill: Color { Theme.palette.cardFill }
+    static var border: Color { Theme.cardBorder }
+    static var muted: Color { Theme.palette.cardMuted }
 }
 
 /// The input box's shadows, which the usage tip casts too: a deep soft one and a close one. A shadow's spread is the
@@ -223,9 +228,12 @@ struct BoxShadow: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius)
+        let p = Theme.palette
         ZStack {
-            shape.inset(by: 16).fill(Color.black).shadow(color: .black.opacity(0.78), radius: 30, y: 24)
-            shape.inset(by: 4).fill(Color.black).shadow(color: .black.opacity(0.5), radius: 8, y: 4)
+            shape.inset(by: p.isDark ? 16 : 12).fill(p.boxShadowBacking)
+                .shadow(color: p.boxShadowDeepColor, radius: p.boxShadowDeepRadius, y: p.boxShadowDeepY)
+            shape.inset(by: p.isDark ? 4 : 2).fill(p.boxShadowBacking)
+                .shadow(color: p.boxShadowCloseColor, radius: p.boxShadowCloseRadius, y: p.boxShadowCloseY)
         }
     }
 }

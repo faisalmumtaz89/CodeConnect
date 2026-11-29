@@ -144,7 +144,7 @@ struct FileDiffView: View {
     }
 
     private func quiet(_ text: String, mono: Bool) -> some View {
-        Text(text.displaySafe).font(mono ? Theme.mono(11) : Theme.ui(11)).foregroundStyle(Theme.text3)
+        Text(text.displaySafe).font(mono ? Theme.code(11) : Theme.ui(11)).foregroundStyle(Theme.text3)
             .padding(.horizontal, 12)
             .padding(.vertical, 3)
     }
@@ -156,12 +156,12 @@ private struct DiffLine: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             // A line number is a coordinate to look up, not a fact to read: the dimmest text, a point under the code.
-            Text(numbers).font(Theme.mono(11).monospacedDigit()).foregroundStyle(Theme.text3).accessibilityHidden(true)
+            Text(numbers).font(Theme.code(11).monospacedDigit()).foregroundStyle(Theme.text3).accessibilityHidden(true)
             Text(mark).foregroundStyle(color).frame(width: 8, alignment: .leading).accessibilityHidden(true)
             Text(shown.isEmpty ? " " : shown).foregroundStyle(color)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .font(Theme.mono(12))
+        .font(Theme.code(12))
         .padding(.horizontal, 12)
         .padding(.vertical, 1.5)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -210,8 +210,8 @@ private struct DiffLine: View {
 
     private var background: Color {
         switch line.kind {
-        case .addition: Theme.green.opacity(0.09)
-        case .deletion: Theme.red.opacity(0.09)
+        case .addition: Theme.diffAddBg
+        case .deletion: Theme.diffRemoveBg
         case .context, .note: .clear
         }
     }

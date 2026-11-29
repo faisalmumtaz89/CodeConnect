@@ -118,7 +118,7 @@ struct FleetList: View {
                         .foregroundStyle(layout.search != nil ? Theme.text : Theme.text2)
                         .frame(width: 20, height: 24)
                         .background(
-                            Color.white.opacity(layout.search != nil ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 6))
+                            layout.search != nil ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.hover(radius: 6, id: "fleet.search"))
@@ -420,7 +420,7 @@ struct FleetList: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 30)
-            .background(list.onlyNeedsYou ? Theme.amber.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .background(list.onlyNeedsYou ? Theme.palette.needsYouFill : .clear, in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: 6, id: "fleet.needsYou"))
@@ -663,7 +663,7 @@ struct FleetList: View {
                 .foregroundStyle(Theme.text3)
                 .padding(.horizontal, 5)
                 .frame(height: 16)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: 4))
                 .keyboardShortcut(escapes ? .cancelAction : nil)
                 .focusable(false)
                 .help("Clear Search")
@@ -672,7 +672,7 @@ struct FleetList: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 30)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+        .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: 6))
         .padding(.horizontal, 8)
         .padding(.bottom, 4)
     }
@@ -1019,8 +1019,8 @@ private struct ComputerFilter: View {
             // The small button, as the run header's Changes is drawn.
             .padding(.horizontal, 8)
             .frame(height: 22)
-            .background(Color.white.opacity(open ? 0.13 : 0.08), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.06)))
+            .background(open ? Theme.buttonFillActive : Theme.buttonFill, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.buttonBorder))
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: 6, id: "fleet.computers"))
@@ -1210,7 +1210,7 @@ private struct LoadMeter: View {
             .font(Theme.mono(10.5))
             .fixedSize()
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.08))
+                Capsule().fill(Theme.palette.usageTrack)
                 Capsule().fill(high ? Theme.amber : Theme.text3).frame(width: 44 * min(max(used, 0), 1))
             }
             .frame(width: 44, height: 2.5)
@@ -1348,7 +1348,7 @@ private struct FleetLine: View {
         var title = AttributedString(row.title)
         let words = highlight?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !words.isEmpty, let range = title.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) {
-            title[range].backgroundColor = Theme.amber.opacity(0.22)
+            title[range][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = Theme.palette.searchHighlight
         }
         return title
     }
@@ -1395,10 +1395,11 @@ private struct FleetLine: View {
                     path.move(to: CGPoint(x: 17.5, y: 14.5))
                     path.addLine(to: CGPoint(x: 25, y: 14.5))
                 }
-                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                .stroke(Theme.palette.guideLine, lineWidth: 1)
             }
         }
         .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Theme.selectedBorder : .clear))
         // Its computer on hover, which tells apart two runs named alike on two computers.
         .help(row.machineName ?? "")
         .task(id: AgeClock(since: since, scale: .age)) {
@@ -1582,7 +1583,7 @@ struct AgentMark: View {
         Image(systemName: agent.mark.symbol).font(.system(size: agent.mark.size, weight: .bold))
             .foregroundStyle(Theme.text2)
             .frame(width: 18, height: 18)
-            .background(Circle().fill(Color.white.opacity(0.08)))
+            .background(Circle().fill(Theme.buttonFill))
             .help(agent.productName)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(agent.productName)

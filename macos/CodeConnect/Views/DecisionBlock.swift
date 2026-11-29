@@ -215,7 +215,7 @@ struct DecisionBlock: View {
             } else {
                 VStack(spacing: 0) {
                     Text(command)
-                        .font(Theme.mono(12))
+                        .font(Theme.code(12))
                         .foregroundStyle(Theme.text)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -325,7 +325,7 @@ struct DecisionBlock: View {
         if showInput {
             VStack(alignment: .leading, spacing: 6) {
                 Text(inputShown ?? "")
-                    .font(Theme.mono(11.5))
+                    .font(Theme.code(11.5))
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                 // The ids the answer is checked against, and what the computer said of the call, as the iPhone lists

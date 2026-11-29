@@ -21,12 +21,15 @@ public struct LaunchMark: View {
     public let reduceMotion: Bool
     /// The 1024 box's side, in points.
     public let size: CGFloat
+    /// The three band fills (top, middle, bottom); defaults to the brand dark-mode greys.
+    public let bandFills: [Color]
 
-    public init(t: Double, exitAt: Double?, reduceMotion: Bool, size: CGFloat = 160) {
+    public init(t: Double, exitAt: Double?, reduceMotion: Bool, size: CGFloat = 160, fills: [Color]? = nil) {
         self.t = t
         self.exitAt = exitAt
         self.reduceMotion = reduceMotion
         self.size = size
+        self.bandFills = (fills?.count == 3 ? fills : nil) ?? Self.fills
     }
 
     public var body: some View {
@@ -37,7 +40,7 @@ public struct LaunchMark: View {
             if frame.whole {
                 let side = 568 * unit * frame.scale
                 let disc = CGRect(x: (canvas.width - side) / 2, y: (canvas.height - side) / 2, width: side, height: side)
-                context.fill(Path(ellipseIn: disc), with: .color(Self.fills[1]))
+                context.fill(Path(ellipseIn: disc), with: .color(bandFills[1]))
                 return
             }
             for index in 0..<3 {
@@ -46,7 +49,7 @@ public struct LaunchMark: View {
                     .rotated(by: -38 * .pi / 180)
                     .translatedBy(x: Self.offsets[index] + frame.along[index], y: 0)
                     .translatedBy(x: -512, y: -512)
-                context.fill(Self.parts[index].applying(transform), with: .color(Self.fills[index]))
+                context.fill(Self.parts[index].applying(transform), with: .color(bandFills[index]))
             }
         }
     }

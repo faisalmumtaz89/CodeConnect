@@ -31,9 +31,17 @@ struct CodeConnectApp: App {
     init() {
         #if DEBUG
             RenderWindow.isolateTestLaunch()
+            AppearanceStore.shared.configure(
+                defaults: RenderWindow.throwaway ? nil : .standard,
+                override: RenderWindow.throwaway ? RenderWindow.appearancePreferences : nil,
+                systemIsDark: RenderWindow.throwaway ? RenderWindow.systemIsDarkOverride : nil,
+                systemIncreasedContrast: RenderWindow.throwaway ? RenderWindow.increaseContrastOverride : nil
+            )
             _settings = State(initialValue: RenderWindow.settingsSection)
             _layout = State(initialValue: RenderWindow.layout)
             _opened = State(initialValue: RenderWindow.opened)
+        #else
+            AppearanceStore.shared.configure(defaults: .standard)
         #endif
         let installer = Installer.forThisLaunch()
         let pairing = PairingStore()
@@ -62,8 +70,8 @@ struct CodeConnectApp: App {
                 startDraft: startDraft))
                 .environment(machines)
                 .environment(setup)
-                .preferredColorScheme(.dark)
-                .tint(CC.color.accent)
+                .environment(AppearanceStore.shared)
+                .preferredColorScheme(AppearanceStore.shared.preferredColorScheme)
                 .environment(\.updates, updates)
                 // Pin to Top and Hide Project outlast the launch; a render's do not.
                 .onChange(of: layout.pinned) { keepLayout() }
@@ -82,10 +90,17 @@ struct CodeConnectApp: App {
             AddCommands(pending: $pendingAdd)
             SettingsCommands(settings: $settings)
             PaneCommands()
-            // View › Refresh: every computer asked for its runs again, as the iPhone's pull to refresh asks.
+            // View › Refresh & Text Size
             CommandGroup(after: .sidebar) {
                 Button("Refresh") { machines.refreshFleet() }
                     .keyboardShortcut("r")
+                Divider()
+                Button("Larger Text") { AppearanceStore.shared.updateTypography { $0.stepLarger() } }
+                    .keyboardShortcut("+", modifiers: .command)
+                Button("Smaller Text") { AppearanceStore.shared.updateTypography { $0.stepSmaller() } }
+                    .keyboardShortcut("-", modifiers: .command)
+                Button("Actual Size") { AppearanceStore.shared.updateTypography { $0.resetSizes() } }
+                    .keyboardShortcut("0", modifiers: .command)
             }
             CommandGroup(after: .appInfo) {
                 if let updates {
@@ -105,14 +120,86 @@ struct CodeConnectApp: App {
     }
 }
 
-/// Dark only, as the iPhone app is: pinned for the whole app, so menus, alerts and sheets the
-/// system draws are dark too, whatever the Mac is set to.
+/// Coordinates AppKit's global `NSApp.appearance` and real-time macOS system appearance / Increase
+/// Contrast observation with `AppearanceStore.shared` before frame 1 and even while the main window
+/// is closed.
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var appearanceObservation: NSKeyValueObservation?
+    private var accessibilityObserver: NSObjectProtocol?
+    private var lastAppliedAppAppearance: NSAppearance.Name??
+
     func applicationWillFinishLaunching(_ notification: Notification) {
-        NSApp.appearance = NSAppearance(named: .darkAqua)
+        let store = AppearanceStore.shared
+        #if DEBUG
+            let isolateSystem = RenderWindow.throwaway
+        #else
+            let isolateSystem = false
+        #endif
+
+        if !isolateSystem {
+            store.systemIsDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            store.systemIncreasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+
+            appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { app, _ in
+                MainActor.assumeIsolated {
+                    guard app.appearance == nil else { return }
+                    let isDark = app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    AppearanceStore.shared.systemIsDark = isDark
+                }
+            }
+
+            accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    AppearanceStore.shared.systemIncreasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+                }
+            }
+        }
+
+        syncAppAppearance()
+        trackAppearanceStore()
+
         #if DEBUG
             RenderWindow.keepInactive()
         #endif
+    }
+
+    private func trackAppearanceStore() {
+        withObservationTracking {
+            let store = AppearanceStore.shared
+            _ = store.keepsAppAppearanceSystem
+            _ = store.activeIsDark
+            _ = store.effectiveIncreasedContrast
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.syncAppAppearance()
+                self.trackAppearanceStore()
+            }
+        }
+    }
+
+    private func syncAppAppearance() {
+        let store = AppearanceStore.shared
+        let target: NSAppearance.Name? = store.keepsAppAppearanceSystem
+            ? nil
+            : Theme.appearanceName(isDark: store.activeIsDark, increasedContrast: store.effectiveIncreasedContrast)
+
+        guard lastAppliedAppAppearance != .some(target) else { return }
+        lastAppliedAppAppearance = .some(target)
+        NSApp.appearance = target.flatMap(NSAppearance.init(named:))
+
+        // Synchronously refresh system polarity when returning to nil so KVO never lags on equal appearance.
+        if target == nil {
+            #if DEBUG
+                if RenderWindow.throwaway { return }
+            #endif
+            store.systemIsDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
     }
 
     /// Closing the main window leaves the app running in the Dock; ⌘Q quits. (An app whose one window scene is a
@@ -144,7 +231,9 @@ struct RootView: View {
             .environment(machines.linkModel)
             // Set Up waits for the splash: its intro, then a cut to the sheet.
             .sheet(isPresented: Binding(get: { setup.shown && LaunchSurface.state.over }, set: { setup.shown = $0 })) {
-                SetupView().environment(setup).environment(machines)
+                ThemeRoot(content: SetupView().environment(setup).environment(machines))
+                    .environment(AppearanceStore.shared)
+                    .preferredColorScheme(AppearanceStore.shared.preferredColorScheme)
             }
             #if DEBUG
                 .renderLook()
