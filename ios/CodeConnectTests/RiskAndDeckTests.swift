@@ -238,7 +238,7 @@ final class RiskAndDeckTests: XCTestCase {
     /// A refusal is the safe direction: Deny, Deny with a reason, Decline and a Codex card's "No" (`cancel`), the one
     /// refusal among the options the daemon offers. The Mac answers a refusing option under its refusal's gate.
     func testARefusalIsDenyDeclineOrCancel() {
-        let refusals: [AnswerDecision] = [.deny, .text("not that"), .decline, .optionId("cancel")]
+        let refusals: [AnswerDecision] = [.deny, .text("not that"), .decline, .optionId("cancel"), .optionId("decline")]
         let affirmative: [AnswerDecision] = [
             .allow, .option(index: 1), .optionId("accept"), .optionId("acceptForSession"),
             .optionId("acceptWithExecpolicyAmendment"), .optionId("Cancel"), .answers([QuestionAnswer()]),

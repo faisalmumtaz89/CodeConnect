@@ -3973,6 +3973,9 @@ public final class AppModel {
                 "This session is no longer on the fleet, so nothing was sent. Answer it at \(HostDevice.current.computer("the computer", named: machineName)).")
         }
         let (decision, followUp) = Self.wire(decision, card: item.card, agent: agent)
+        if let blocked = DecisionCard.assentBlocked(card: item.card, agent: agent), !DecisionCard.isRefusal(decision) {
+            return .rejected("\(blocked), so nothing was sent.")
+        }
         if let mismatch = Self.decisionMismatch(
             decision: decision, agent: agent,
             resolvesCodexCards: daemonProfile.resolvesCodexCards,

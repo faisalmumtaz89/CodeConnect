@@ -599,7 +599,7 @@ struct CCMonoBlock: View {
                 if !isExpanded { tailWatch?.open() }
                 withAnimation(CC.motion.small) { isExpanded.toggle() }
             } label: {
-                Text(isExpanded ? "Show fewer lines" : "Show all \(runs.count) lines")
+                Text(isExpanded ? FoldWords.showFewer : FoldWords.showAll(runs.count))
                     .ccType(CC.type.badgeLabel)
                     .foregroundStyle(CC.text.secondary)
                     .textCase(.uppercase)

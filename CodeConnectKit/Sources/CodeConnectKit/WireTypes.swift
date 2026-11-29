@@ -95,6 +95,12 @@ public enum EngineNotice {
     public static let sessionsStarted = "sessions_started"
     /// A started session's report on its main (Release 3): who, how its turn ended, when, and its words.
     public static let report = "report"
+    /// This run sent a message (minor 74), filed once, before it goes anywhere.
+    public static let mailSent = "mail_sent"
+    /// A message this run sent now stands at a new state (minor 74), each change once.
+    public static let mailState = "mail_state"
+    /// This run read a message (minor 74), one per message in the order read.
+    public static let mailReceived = "mail_received"
     /// A session started by another's ask (Release 3): that session, and when the ask was approved.
     public static let startedBy = "started_by"
     /// A run archived from its Changes panel (minor 67): its `worktree` removed and its local `branch` deleted.
@@ -2124,6 +2130,17 @@ public struct ApprovalCard: Codable, Sendable, Hashable {
     /// the daemon would apply. Absent — older daemons, or no such rule — reads
     /// as false; the phone then shows only Allow and Deny.
     public var allowForSession: Bool? = nil
+    /// The read card's messages as the wire carries them (minor 74), read through `mail`. Kept as JSON so a batch this
+    /// build can't read never costs the card itself.
+    var mailWire: JSONValue? = nil
+
+    /// On a read card (minor 74), the messages its read hands over, oldest first: exactly what Allow delivers. `[]`
+    /// when none is waiting; nil on every other card, from an older daemon, or when any message can't be read, so a
+    /// read card is never answered on a batch only partly shown. Outside `payloadHash`, as `risk` is.
+    public var mail: [MailFact]? {
+        guard let mailWire, mailWire != .null else { return nil }
+        return mailWire.decoded([MailFact].self)
+    }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
@@ -2136,6 +2153,58 @@ public struct ApprovalCard: Codable, Sendable, Hashable {
         case risk
         case questionHold = "question_hold"
         case allowForSession = "allow_for_session"
+        case mailWire = "mail"
+    }
+}
+
+/// Where a message a session sent stands (minor 74), latest only.
+public enum MailLabel: String, Sendable, Hashable {
+    /// Its computer isn't answering; it is offered again for a day.
+    case notYetSent = "not_yet_sent"
+    /// In the receiving session's mailbox.
+    case sent
+    /// The receiving session read it.
+    case delivered
+    /// Refused, never taken within a day, or its send card not allowed.
+    case notSent = "not_sent"
+    /// Taken but never read: expired, its session ended, or its read card not allowed.
+    case notDelivered = "not_delivered"
+}
+
+/// One message as a session reads it (minor 74): on a read card (`ApprovalCard.mail`) and in a `mail_received` notice.
+public struct MailFact: Decodable, Sendable, Hashable {
+    public let messageID: String
+    /// The session that sent it.
+    public let fromUID: String
+    /// The computer it was sent from, as its address names it: its Tailscale name, or `this.computer`.
+    public let fromComputer: String
+    /// The sending session's project.
+    public let fromProject: String
+    public let text: String
+    /// When this computer took it.
+    public let at: Date
+
+    enum CodingKeys: String, CodingKey {
+        case messageID = "message_id"
+        case fromUID = "from_uid"
+        case fromComputer = "from_computer"
+        case fromProject = "from_project"
+        case text
+        case at
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        messageID = try c.decode(String.self, forKey: .messageID)
+        fromUID = try c.decode(String.self, forKey: .fromUID)
+        fromComputer = try c.decode(String.self, forKey: .fromComputer)
+        fromProject = try c.decode(String.self, forKey: .fromProject)
+        text = try c.decode(String.self, forKey: .text)
+        let stamp = try c.decode(String.self, forKey: .at)
+        guard let at = ISO8601.parse(stamp) else {
+            throw DecodingError.dataCorruptedError(forKey: .at, in: c, debugDescription: "not RFC 3339: \(stamp)")
+        }
+        self.at = at
     }
 }
 

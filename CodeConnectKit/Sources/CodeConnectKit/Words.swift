@@ -279,6 +279,14 @@ public enum CardWords {
     public static let approvesThoseToo = "Approving this approves those too. Review them at the computer."
 }
 
+/// Long text folded to its first lines, as tool output and a message's box fold it, and the control that unfolds it.
+public enum FoldWords {
+    /// How many lines a folded block shows.
+    public static let lineLimit = 40
+    public static func showAll(_ lines: Int) -> String { "Show all \(lines) lines" }
+    public static let showFewer = "Show fewer lines"
+}
+
 /// A message between sessions, as its box names the other session (Release 4).
 public enum MessageWords {
     /// On a send card: the session it goes to, or "To a session" for one the app doesn't list. Curly quotes mark a
@@ -288,6 +296,29 @@ public enum MessageWords {
     public static func from(_ title: String?) -> String { "From \(title.map { "“\($0)”" } ?? "a session")" }
     /// A read card with nothing waiting: an agent checking on what it sent.
     public static let noNewMessages = "No new messages"
+    /// Why Allow is closed on a read card whose messages didn't come with it.
+    public static let cantShowMessages = "The messages can’t be shown here"
+    /// A sent message's row: the session it went to, or for one the app doesn't list, where it is.
+    public static func messageTo(_ title: String?, project: String?, computer: String) -> String {
+        if let title { return "Message to “\(title)”" }
+        return project.map { "Message to a session in \($0) on \(computer)" } ?? "Message to a session on \(computer)"
+    }
+    /// Where a sent message stands, latest only; a message in its mailbox or read says when.
+    public static func state(_ label: MailLabel, at: Date) -> String {
+        let time = at.formatted(.dateTime.hour().minute())
+        switch label {
+        case .sent: return "Sent \(time)"
+        case .delivered: return "Delivered \(time)"
+        case .notYetSent: return "Not yet sent"
+        case .notSent: return "Not sent"
+        case .notDelivered: return "Not delivered"
+        }
+    }
+    /// Where the other session is, as the session header writes it: project › branch · computer, the branch when
+    /// there is one.
+    public static func place(project: String, branch: String?, computer: String) -> String {
+        (branch.map { "\(project) › \($0)" } ?? project) + " · \(computer)"
+    }
 }
 
 /// The ask to start sessions (Release 3, 49), as the Mac words it.
