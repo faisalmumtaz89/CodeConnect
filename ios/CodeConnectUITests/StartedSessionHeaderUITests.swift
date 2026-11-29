@@ -5,7 +5,7 @@ import XCTest
 /// main and the two sessions its ask started, alpha (Claude) and beta (Codex).
 final class StartedSessionHeaderUITests: XCTestCase {
 
-    private let alpha = "01M8HNA4KC4YBV951C1Q2CWV81"
+    private let alpha = "01M8MJ3QEGG47JQZSJ6ESY8RA4"
     private let mainTitle = "KIT-MAIN pass 3: start two sessions."
 
     override func setUpWithError() throws {
@@ -38,7 +38,7 @@ final class StartedSessionHeaderUITests: XCTestCase {
 
     /// The main itself has no strip.
     func testAMainHasNoStrip() {
-        let app = launch("01M8HNA10Z5QM6XNW42GFNC0Q7")
+        let app = launch("01M8MJ3MDP3NKB2YANVZCE93SF")
         XCTAssertTrue(app.otherElements["session-title"].waitForExistence(timeout: 25))
         XCTAssertFalse(app.buttons["session-started-by"].exists)
     }

@@ -9,7 +9,7 @@ final class ProjectGroupUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-CC_FIXTURE", "started", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
-        XCTAssertTrue(app.buttons["session-01M8HNA4KC4YBV951C1Q2CWV81"].waitForExistence(timeout: 25), "alpha's row")
+        XCTAssertTrue(app.buttons["session-01M8MJ3QEGG47JQZSJ6ESY8RA4"].waitForExistence(timeout: 25), "alpha's row")
         // One card's path line, its repository's: not one per worktree.
         let paths = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '~/p-claude-3-keep'"))
         XCTAssertEqual(paths.count, 1, paths.debugDescription)

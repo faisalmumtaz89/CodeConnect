@@ -4,7 +4,7 @@ import XCTest
 /// recorded run whose ask waits; `askKept` is the same ask after ccd's own Keep in This Session, answered on a Mac.
 final class StartAskUITests: XCTestCase {
 
-    private let main = "01M8HNA10Z5QM6XNW42GFNC0Q7"
+    private let main = "01M8MJ3MDP3NKB2YANVZCE93SF"
 
     override func setUpWithError() throws {
         continueAfterFailure = true

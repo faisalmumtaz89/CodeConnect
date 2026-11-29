@@ -54,7 +54,7 @@ final class MessageBoxUITests: XCTestCase {
 
     /// A report from before messages named their id is a box too.
     func testAnEarlierReportIsABox() {
-        let app = launch("reported", "01M8HNA10Z5QM6XNW42GFNC0Q7")
+        let app = launch("reported", "01M8MJ3MDP3NKB2YANVZCE93SF")
         let header = any(app, "label BEGINSWITH %@", "From “alpha” · Finished · ")
         XCTAssertTrue(header.waitForExistence(timeout: 25), "the report's box")
     }
@@ -64,7 +64,7 @@ final class MessageBoxUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-CC_FIXTURE", "reported", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
-        let row = app.buttons["session-01M8HNA10Z5QM6XNW42GFNC0Q7"]
+        let row = app.buttons["session-01M8MJ3MDP3NKB2YANVZCE93SF"]
         XCTAssertTrue(row.waitForExistence(timeout: 25), "the main's row")
         XCTAssertTrue(row.label.contains("From “alpha” · finished"), row.label)
         XCTAssertFalse(row.label.contains("a started session"), row.label)
@@ -72,7 +72,7 @@ final class MessageBoxUITests: XCTestCase {
 
     /// A started session opens with who started it, at one time, and its brief in the box, from its main, never YOU.
     func testAStartedSessionsBriefIsFromItsMain() {
-        let app = launch("started", "01M8HNA4KC4YBV951C1Q2CWV81")
+        let app = launch("started", "01M8MJ3QEGG47JQZSJ6ESY8RA4")
         let line = app.descendants(matching: .any)["session.startedByLine"]
         XCTAssertTrue(line.waitForExistence(timeout: 25), "the opening line")
         XCTAssertTrue(line.label.hasPrefix("Started by “KIT-MAIN pass 3: start two sessions.” · you approved at "), line.label)
