@@ -5832,17 +5832,7 @@ impl Daemon {
         let (read, urls) = {
             let gate = self.git_gate(&row.cwd).await;
             let _one_at_a_time = gate.lock().await;
-            let read = crate::git::run_git(&row.cwd, git_bin, timeout).await;
-            let urls = match &read {
-                Ok(git) => match &git.branch {
-                    Some(branch) => {
-                        crate::git::push_remote_urls(&row.cwd, git_bin, branch, timeout).await
-                    }
-                    None => None,
-                },
-                Err(_) => None,
-            };
-            (read, urls)
+            crate::git::run_git_with_pr_remotes(&row.cwd, git_bin, timeout).await
         };
         let Ok(mut git) = read else {
             return Ok(read);

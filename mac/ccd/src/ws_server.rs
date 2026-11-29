@@ -1998,6 +1998,37 @@ impl Drop for UploadOwner {
     }
 }
 
+/// Count serialized UTF-8 bytes without allocating a buffer.
+struct CountingWriter(usize);
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Exact byte length of `text` once serialized as a JSON string by `serde_json`
+/// (including its surrounding quotes).
+fn json_str_encoded_len(text: &str) -> usize {
+    let mut extra = 2usize;
+    for &byte in text.as_bytes() {
+        if byte < 0x20 {
+            extra += match byte {
+                0x08 | 0x0c | b'\n' | b'\r' | b'\t' => 1,
+                _ => 5,
+            };
+        } else if byte == b'"' || byte == b'\\' {
+            extra += 1;
+        }
+    }
+    text.len() + extra
+}
+
 /// Keep a diff inside one WebSocket frame *after* JSON escaping.
 ///
 /// The 512KB cap (`protocol::ws::MAX_DIFF_BYTES`) is on the diff text. JSON
@@ -2014,14 +2045,17 @@ fn fit_diff_in_a_frame(unified: String, truncated: bool, reserved: usize) -> (St
     let ceiling = MAX_CLIENT_MESSAGE_BYTES
         .saturating_sub(4096)
         .saturating_sub(reserved);
-    if encoded_len(&unified) <= ceiling {
+    // Even if every byte escaped to `\u00XX`, a short string cannot exceed `ceiling`.
+    if unified.len().saturating_mul(6).saturating_add(2) <= ceiling
+        || json_str_encoded_len(&unified) <= ceiling
+    {
         return (unified, truncated);
     }
 
     // Halve until it fits. At most a handful of rounds from any real diff, and
     // each round is a byte-count, not a re-encode of the whole message.
     let mut text = unified;
-    while encoded_len(&text) > ceiling && !text.is_empty() {
+    while json_str_encoded_len(&text) > ceiling && !text.is_empty() {
         let mut end = text.len() / 2;
         while end > 0 && !text.is_char_boundary(end) {
             end -= 1;
@@ -2036,33 +2070,48 @@ fn fit_diff_in_a_frame(unified: String, truncated: bool, reserved: usize) -> (St
 const FILES_FRAME_BUDGET: usize = 256 * 1024;
 
 /// Keep a diff's `files` inside [`FILES_FRAME_BUDGET`] once encoded: the longest run of
-/// files from the start that fits, saying so when any are left out. A thousand deep paths
+/// files from the start that fits, saying so when any are left out, along with the exact
+/// encoded byte length of the returned `Option<Vec<DiffFile>>`. A thousand deep paths
 /// would otherwise crowd the diff out of its frame.
+fn fit_files_in_a_frame_with_len(
+    files: Option<Vec<protocol::ws::DiffFile>>,
+    truncated: bool,
+) -> (Option<Vec<protocol::ws::DiffFile>>, bool, usize) {
+    let Some(mut files) = files else {
+        // JSON `null` encodes to 4 bytes.
+        return (None, truncated, 4);
+    };
+    // `[` and `]`, then each file and the comma before every one but the first.
+    let mut used = 2;
+    let mut fits = 0;
+    for file in &files {
+        let next = used + encoded_len(file) + usize::from(fits > 0);
+        if next > FILES_FRAME_BUDGET {
+            break;
+        }
+        used = next;
+        fits += 1;
+    }
+    let cut = truncated || fits < files.len();
+    files.truncate(fits);
+    (Some(files), cut, used)
+}
+
+#[cfg(test)]
 fn fit_files_in_a_frame(
     files: Option<Vec<protocol::ws::DiffFile>>,
     truncated: bool,
 ) -> (Option<Vec<protocol::ws::DiffFile>>, bool) {
-    let Some(mut files) = files else {
-        return (None, truncated);
-    };
-    // `[` and `]`, then each file and the comma before every one but the first.
-    let mut used = 2;
-    let fits = files
-        .iter()
-        .take_while(|file| {
-            used += encoded_len(file) + usize::from(used > 2);
-            used <= FILES_FRAME_BUDGET
-        })
-        .count();
-    let cut = truncated || fits < files.len();
-    files.truncate(fits);
-    (Some(files), cut)
+    let (files, cut, _) = fit_files_in_a_frame_with_len(files, truncated);
+    (files, cut)
 }
 
 fn encoded_len<T: serde::Serialize + ?Sized>(value: &T) -> usize {
-    serde_json::to_string(value)
-        .map(|text| text.len())
-        .unwrap_or(0)
+    let mut counter = CountingWriter(0);
+    match serde_json::to_writer(&mut counter, value) {
+        Ok(()) => counter.0,
+        Err(_) => 0,
+    }
 }
 
 /// Build the ack, attaching the new credentials when this hello was a pairing.
@@ -3228,11 +3277,16 @@ fn fitted_hunks(
     budget: usize,
 ) -> (Vec<protocol::ws::ConflictHunk>, bool) {
     // The array as encoded: its brackets, and a comma or bracket after each hunk.
-    let mut used = 1;
+    let mut used = 1usize;
     let fit = hunks
         .iter()
         .take_while(|hunk| {
-            used += serde_json::to_string(hunk).map_or(usize::MAX, |text| text.len()) + 1;
+            let mut counter = CountingWriter(0);
+            let len = match serde_json::to_writer(&mut counter, hunk) {
+                Ok(()) => counter.0,
+                Err(_) => return false,
+            };
+            used = used.saturating_add(len).saturating_add(1);
             used <= budget
         })
         .count();
@@ -3306,9 +3360,9 @@ async fn diff_reply(daemon: &Arc<Daemon>, session_id: String, from_base: bool) -
             files: None,
             files_truncated: false,
         });
-    let (files, files_truncated) = fit_files_in_a_frame(diff.files, diff.files_truncated);
-    let (unified, truncated) =
-        fit_diff_in_a_frame(diff.unified, diff.truncated, encoded_len(&files));
+    let (files, files_truncated, files_len) =
+        fit_files_in_a_frame_with_len(diff.files, diff.files_truncated);
+    let (unified, truncated) = fit_diff_in_a_frame(diff.unified, diff.truncated, files_len);
     ServerMessage::Diff {
         session_id,
         unified,
@@ -5641,6 +5695,61 @@ mod tests {
             serde_json::to_string(&text).unwrap().len() <= MAX_CLIENT_MESSAGE_BYTES,
             "still too large"
         );
+    }
+
+    #[test]
+    fn json_str_encoded_len_and_files_len_match_serde_json_exactly() {
+        // Every single ASCII scalar 0x00..=0x7f must match serde_json byte-for-byte.
+        for code in 0u8..=0x7f {
+            let s = (code as char).to_string();
+            assert_eq!(
+                json_str_encoded_len(&s),
+                serde_json::to_string(&s).unwrap().len(),
+                "mismatch for ASCII byte 0x{code:02x}"
+            );
+        }
+        for sample in [
+            "",
+            "plain diff line\n+added\t\"quoted\"\\slash\r\x08\x0c\x00\x1f\x7f",
+            "unicode \u{0080} \u{2028} \u{2029} 🚀 café",
+        ] {
+            assert_eq!(
+                json_str_encoded_len(sample),
+                serde_json::to_string(sample).unwrap().len(),
+                "mismatch for {sample:?}"
+            );
+            assert_eq!(
+                encoded_len(sample),
+                serde_json::to_string(sample).unwrap().len()
+            );
+        }
+
+        // fit_files_in_a_frame_with_len must report exact encoded length for None, empty,
+        // non-truncated, and truncated lists (without counting rejected trailing items).
+        let (none_files, none_cut, none_len) = fit_files_in_a_frame_with_len(None, false);
+        assert!(!none_cut);
+        assert_eq!(none_len, serde_json::to_string(&none_files).unwrap().len());
+
+        let (empty_files, empty_cut, empty_len) =
+            fit_files_in_a_frame_with_len(Some(vec![]), false);
+        assert!(!empty_cut);
+        assert_eq!(
+            empty_len,
+            serde_json::to_string(&empty_files).unwrap().len()
+        );
+
+        let make = |n: usize| protocol::ws::DiffFile {
+            path: format!("{}/{n}.rs", "d/".repeat(200)),
+            old_path: None,
+            status: protocol::ws::DiffFileStatus::Modified,
+            added: Some(n as u64),
+            removed: Some(1),
+            binary: false,
+        };
+        let many: Vec<_> = (0..protocol::ws::MAX_DIFF_FILES).map(make).collect();
+        let (kept_files, cut, kept_len) = fit_files_in_a_frame_with_len(Some(many), false);
+        assert!(cut);
+        assert_eq!(kept_len, serde_json::to_string(&kept_files).unwrap().len());
     }
 
     #[test]

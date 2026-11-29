@@ -56,11 +56,13 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
         ClientMessage::SignInAccount { .. } | ClientMessage::RemoveAccount { .. }
     );
     let (codex, claude, agy) = if runs_agent {
-        (
-            codex_path(&environment, daemon.config.codex_bin.as_deref()).await,
-            claude_path(&environment, daemon.config.claude_bin.as_deref()).await,
-            agy_path(&environment, daemon.config.agy_bin.as_deref()).await,
+        resolve_agent_paths(
+            &environment,
+            daemon.config.codex_bin.as_deref(),
+            daemon.config.claude_bin.as_deref(),
+            daemon.config.agy_bin.as_deref(),
         )
+        .await
     } else {
         (None, None, None)
     };
@@ -274,9 +276,13 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
         return;
     }
     let environment = phone_environment();
-    let codex = codex_path(&environment, daemon.config.codex_bin.as_deref()).await;
-    let claude = claude_path(&environment, daemon.config.claude_bin.as_deref()).await;
-    let agy = agy_path(&environment, daemon.config.agy_bin.as_deref()).await;
+    let (codex, claude, agy) = resolve_agent_paths(
+        &environment,
+        daemon.config.codex_bin.as_deref(),
+        daemon.config.claude_bin.as_deref(),
+        daemon.config.agy_bin.as_deref(),
+    )
+    .await;
     if let Some(asked) = signed {
         let agents = crate::accounts::Agents {
             codex: codex.as_deref(),
@@ -724,13 +730,15 @@ async fn check_agents(
     codex_bin: Option<&str>,
     agy_bin: Option<&str>,
 ) -> Vec<AgentAvailability> {
+    let (codex, claude, agy) =
+        resolve_agent_paths(environment, codex_bin, claude_bin, agy_bin).await;
     futures_util::future::join_all(AGENTS.iter().zip(accounts).map(|(agent, account)| {
-        let configured = match agent {
-            AgentKind::Codex => codex_bin,
-            AgentKind::Antigravity => agy_bin,
-            _ => claude_bin,
+        let path = match agent {
+            AgentKind::Codex => codex.clone(),
+            AgentKind::Antigravity => agy.clone(),
+            _ => claude.clone(),
         };
-        agent_availability(agent, known, environment, account.as_ref(), configured)
+        agent_availability_with_path(agent, known, environment, account.as_ref(), path)
     }))
     .await
 }
@@ -1460,23 +1468,27 @@ async fn project_git(daemon: &Arc<Daemon>, path: String) -> ServerMessage {
     let Some(entries) = crate::git::worktrees(&path, git_bin, GIT_READ_TIMEOUT).await else {
         return ServerMessage::ProjectGit { path, git: None };
     };
-    let mut worktrees = Vec::with_capacity(entries.len());
-    for (index, entry) in entries.iter().enumerate() {
-        worktrees.push(Worktree {
-            main: index == 0,
-            branch: entry.branch.clone(),
-            dirty: !entry.prunable
-                && crate::git::dirty(&entry.path, git_bin, GIT_READ_TIMEOUT).await,
-            missing: entry.prunable,
-            path: entry.path.clone(),
-        });
-    }
-    let mut branches: Vec<String> = crate::git::local_branches(&path, git_bin, GIT_READ_TIMEOUT)
-        .await
+    let worktrees_fut = futures_util::stream::iter(entries.into_iter().enumerate())
+        .map(|(index, entry)| async move {
+            let dirty =
+                !entry.prunable && crate::git::dirty(&entry.path, git_bin, GIT_READ_TIMEOUT).await;
+            Worktree {
+                main: index == 0,
+                branch: entry.branch,
+                dirty,
+                missing: entry.prunable,
+                path: entry.path,
+            }
+        })
+        .buffered(BRANCH_READS_AT_ONCE)
+        .collect::<Vec<_>>();
+    let branches_fut = crate::git::local_branches(&path, git_bin, GIT_READ_TIMEOUT);
+    let (worktrees, local_branches) = tokio::join!(worktrees_fut, branches_fut);
+    let mut branches: Vec<String> = local_branches
         .unwrap_or_default()
         .into_iter()
         .filter(|branch| {
-            !entries
+            !worktrees
                 .iter()
                 .any(|entry| entry.branch.as_deref() == Some(branch.as_str()))
         })
@@ -1577,12 +1589,28 @@ pub(crate) async fn list_projects(
 /// Whether `agent` can start here, and what it offers a start: Claude Code as
 /// [`claude_probe`] finds it, Codex as [`codex_probe`] does, `configured` being that
 /// agent's binary from config.json.
+#[cfg(test)]
 async fn agent_availability(
     agent: &AgentKind,
     known: &KnownAgents,
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
     configured: Option<&str>,
+) -> AgentAvailability {
+    let path = match agent {
+        AgentKind::Antigravity => agy_path(environment, configured).await,
+        AgentKind::Claude => claude_path(environment, configured).await,
+        _ => codex_path(environment, configured).await,
+    };
+    agent_availability_with_path(agent, known, environment, account, path).await
+}
+
+async fn agent_availability_with_path(
+    agent: &AgentKind,
+    known: &KnownAgents,
+    environment: &HashMap<OsString, OsString>,
+    account: Option<&crate::accounts::AccountEnv>,
+    path: Option<PathBuf>,
 ) -> AgentAvailability {
     let unavailable = |detail: String| AgentAvailability {
         agent: agent.clone(),
@@ -1593,7 +1621,7 @@ async fn agent_availability(
     };
     // Antigravity is startable where an agy is found, with what agy offers.
     if *agent == AgentKind::Antigravity {
-        return match agy_path(environment, configured).await {
+        return match path {
             Some(agy) => {
                 let offer = agy_offer(known, environment, &agy, account)
                     .await
@@ -1604,7 +1632,7 @@ async fn agent_availability(
         };
     }
     if *agent == AgentKind::Claude {
-        return match claude_probe(environment, account, configured).await {
+        return match claude_probe_with_path(environment, account, path).await {
             Err((_, detail)) => unavailable(detail),
             Ok(ready) => startable(
                 agent,
@@ -1614,7 +1642,7 @@ async fn agent_availability(
             ),
         };
     }
-    match codex_probe(environment, configured).await {
+    match codex_probe_with_path(environment, path).await {
         Err((_, detail)) => unavailable(detail),
         Ok(ready) => {
             let offer = offer(
@@ -1727,9 +1755,16 @@ async fn claude_probe(
     account: Option<&crate::accounts::AccountEnv>,
     claude_bin: Option<&str>,
 ) -> Result<ReadyClaude, (StartFailure, String)> {
-    let path = claude_path(environment, claude_bin)
-        .await
-        .ok_or_else(|| missing(&AgentKind::Claude))?;
+    let path = claude_path(environment, claude_bin).await;
+    claude_probe_with_path(environment, account, path).await
+}
+
+async fn claude_probe_with_path(
+    environment: &HashMap<OsString, OsString>,
+    account: Option<&crate::accounts::AccountEnv>,
+    path: Option<PathBuf>,
+) -> Result<ReadyClaude, (StartFailure, String)> {
+    let path = path.ok_or_else(|| missing(&AgentKind::Claude))?;
     let version = version_at_floor(environment, &AgentKind::Claude, &path, CLAUDE_FLOOR).await?;
     let signed_in = claude_signed_in(environment, account, &path).await;
     Ok(ReadyClaude {
@@ -1746,9 +1781,15 @@ pub(crate) async fn codex_probe(
     environment: &HashMap<OsString, OsString>,
     codex_bin: Option<&str>,
 ) -> Result<ReadyCodex, (StartFailure, String)> {
-    let path = codex_path(environment, codex_bin)
-        .await
-        .ok_or_else(|| missing(&AgentKind::Codex))?;
+    let path = codex_path(environment, codex_bin).await;
+    codex_probe_with_path(environment, path).await
+}
+
+async fn codex_probe_with_path(
+    environment: &HashMap<OsString, OsString>,
+    path: Option<PathBuf>,
+) -> Result<ReadyCodex, (StartFailure, String)> {
+    let path = path.ok_or_else(|| missing(&AgentKind::Codex))?;
     let version = version_at_floor(environment, &AgentKind::Codex, &path, CODEX_FLOOR).await?;
     Ok(ReadyCodex { path, version })
 }
@@ -1811,6 +1852,103 @@ async fn version_at_floor(
     Ok(version)
 }
 
+/// Fast-path check for an explicit config binary path before spawning a login shell.
+fn configured_runnable(configured: Option<&str>, launcher: Option<&Path>) -> Option<PathBuf> {
+    let path = configured.map(PathBuf::from)?;
+    protocol::claude_bin::first_runnable(not_installed_in_tests(vec![path], configured), launcher)
+}
+
+fn claude_path_from_login_path(
+    home: &Path,
+    claude_bin: Option<&str>,
+    login_path: Option<&str>,
+    launcher: Option<&Path>,
+) -> Option<PathBuf> {
+    let path_hits = login_path
+        .map(|path| protocol::claude_bin::hits_on(OsStr::new(path), Some(home), "claude"))
+        .unwrap_or_default();
+    protocol::claude_bin::first_runnable(
+        not_installed_in_tests(
+            protocol::claude_bin::candidates(claude_bin, home, path_hits),
+            claude_bin,
+        ),
+        launcher,
+    )
+}
+
+fn codex_path_from_login_path(
+    home: &Path,
+    codex_bin: Option<&str>,
+    login_path: Option<&str>,
+    launcher: Option<&Path>,
+) -> Option<PathBuf> {
+    let path_hits = login_path
+        .map(|path| protocol::claude_bin::hits_on(OsStr::new(path), Some(home), "codex"))
+        .unwrap_or_default();
+    protocol::claude_bin::first_runnable(
+        not_installed_in_tests(
+            protocol::codex_bin::candidates(codex_bin, home, path_hits),
+            codex_bin,
+        ),
+        launcher,
+    )
+}
+
+fn agy_path_from_login_path(
+    home: &Path,
+    agy_bin: Option<&str>,
+    login_path: Option<&str>,
+) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = agy_bin.map(PathBuf::from).into_iter().collect();
+    if let Some(path) = login_path {
+        candidates.extend(protocol::claude_bin::hits_on(
+            OsStr::new(path),
+            Some(home),
+            "agy",
+        ));
+    }
+    candidates.push(home.join(".local/bin/agy"));
+    protocol::claude_bin::first_runnable(not_installed_in_tests(candidates, agy_bin), None)
+}
+
+/// Resolve `(codex, claude, agy)` using at most one login-shell `PATH` probe per pass.
+async fn resolve_agent_paths(
+    environment: &HashMap<OsString, OsString>,
+    codex_bin: Option<&str>,
+    claude_bin: Option<&str>,
+    agy_bin: Option<&str>,
+) -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
+    let launcher = crate::state::codex_launcher().ok();
+    let mut codex = configured_runnable(codex_bin, launcher.as_deref());
+    let mut claude = configured_runnable(claude_bin, launcher.as_deref());
+    let mut agy = configured_runnable(agy_bin, None);
+    if codex.is_some() && claude.is_some() && agy.is_some() {
+        return (codex, claude, agy);
+    }
+    let home = home_in(environment);
+    let login_path = login_shell_path(environment).await;
+    if codex.is_none() {
+        codex = codex_path_from_login_path(
+            &home,
+            codex_bin,
+            login_path.as_deref(),
+            launcher.as_deref(),
+        );
+    }
+    if claude.is_none() {
+        claude = claude_path_from_login_path(
+            &home,
+            claude_bin,
+            login_path.as_deref(),
+            launcher.as_deref(),
+        );
+    }
+    if agy.is_none() {
+        agy = agy_path_from_login_path(&home, agy_bin, login_path.as_deref());
+    }
+    (codex, claude, agy)
+}
+
 /// Where the claude a start runs is, from [`protocol::claude_bin`]'s list with the login
 /// shell's `PATH`: config.json's `claude_bin`, every `claude` on that `PATH`, then the
 /// well-known install locations; the first that is a program and not the launcher itself.
@@ -1818,14 +1956,16 @@ async fn claude_path(
     environment: &HashMap<OsString, OsString>,
     claude_bin: Option<&str>,
 ) -> Option<PathBuf> {
-    let home = home_in(environment);
-    let path_hits = login_path_hits(environment, &home, "claude").await;
     let launcher = crate::state::codex_launcher().ok();
-    protocol::claude_bin::first_runnable(
-        not_installed_in_tests(
-            protocol::claude_bin::candidates(claude_bin, &home, path_hits),
-            claude_bin,
-        ),
+    if let Some(found) = configured_runnable(claude_bin, launcher.as_deref()) {
+        return Some(found);
+    }
+    let home = home_in(environment);
+    let login_path = login_shell_path(environment).await;
+    claude_path_from_login_path(
+        &home,
+        claude_bin,
+        login_path.as_deref(),
         launcher.as_deref(),
     )
 }
@@ -1866,16 +2006,13 @@ pub(crate) async fn codex_path(
     environment: &HashMap<OsString, OsString>,
     codex_bin: Option<&str>,
 ) -> Option<PathBuf> {
-    let home = home_in(environment);
-    let path_hits = login_path_hits(environment, &home, "codex").await;
     let launcher = crate::state::codex_launcher().ok();
-    protocol::claude_bin::first_runnable(
-        not_installed_in_tests(
-            protocol::codex_bin::candidates(codex_bin, &home, path_hits),
-            codex_bin,
-        ),
-        launcher.as_deref(),
-    )
+    if let Some(found) = configured_runnable(codex_bin, launcher.as_deref()) {
+        return Some(found);
+    }
+    let home = home_in(environment);
+    let login_path = login_shell_path(environment).await;
+    codex_path_from_login_path(&home, codex_bin, login_path.as_deref(), launcher.as_deref())
 }
 
 /// The `agy` an Antigravity start runs: config `agy_bin`, else the first on the login
@@ -1884,11 +2021,12 @@ pub(crate) async fn agy_path(
     environment: &HashMap<OsString, OsString>,
     agy_bin: Option<&str>,
 ) -> Option<PathBuf> {
+    if let Some(found) = configured_runnable(agy_bin, None) {
+        return Some(found);
+    }
     let home = home_in(environment);
-    let mut candidates: Vec<PathBuf> = agy_bin.map(PathBuf::from).into_iter().collect();
-    candidates.extend(login_path_hits(environment, &home, "agy").await);
-    candidates.push(home.join(".local/bin/agy"));
-    protocol::claude_bin::first_runnable(not_installed_in_tests(candidates, agy_bin), None)
+    let login_path = login_shell_path(environment).await;
+    agy_path_from_login_path(&home, agy_bin, login_path.as_deref())
 }
 
 /// The `gh` a run's Changes panel reads GitHub with: config `gh_bin`, else the first on the
@@ -1897,19 +2035,23 @@ pub(crate) async fn gh_path(
     environment: &HashMap<OsString, OsString>,
     gh_bin: Option<&str>,
 ) -> Option<PathBuf> {
+    if let Some(found) = configured_runnable(gh_bin, None) {
+        return Some(found);
+    }
     let home = home_in(environment);
     let mut candidates: Vec<PathBuf> = gh_bin.map(PathBuf::from).into_iter().collect();
-    candidates.extend(login_path_hits(environment, &home, "gh").await);
+    if let Some(path) = login_shell_path(environment).await {
+        candidates.extend(protocol::claude_bin::hits_on(
+            OsStr::new(&path),
+            Some(&home),
+            "gh",
+        ));
+    }
     protocol::claude_bin::first_runnable(not_installed_in_tests(candidates, gh_bin), None)
 }
 
-/// Every `name` on the `PATH` the user's login shell in `environment` sets up, in
-/// its order.
-async fn login_path_hits(
-    environment: &HashMap<OsString, OsString>,
-    home: &Path,
-    name: &str,
-) -> Vec<PathBuf> {
+/// The `PATH` the user's login shell in `environment` sets up.
+async fn login_shell_path(environment: &HashMap<OsString, OsString>) -> Option<String> {
     probe_output(
         environment,
         None,
@@ -1922,8 +2064,6 @@ async fn login_path_hits(
     .await
     .filter(|output| output.status.success())
     .and_then(|output| last_line(&output.stdout))
-    .map(|path| protocol::claude_bin::hits_on(OsStr::new(&path), Some(home), name))
-    .unwrap_or_default()
 }
 
 /// Whether `claude auth status` says the claude at `path` is signed in: exit 0 with
