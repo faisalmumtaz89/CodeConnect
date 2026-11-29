@@ -16246,6 +16246,39 @@ mod tests {
         );
     }
 
+    /// **A message to an offline computer, addressed in other letters' case, still hears where it stands from it**:
+    /// once that computer took and read it, its word on it is taken.
+    #[tokio::test]
+    async fn an_offline_computer_addressed_in_another_case_still_tells_its_sender() {
+        use protocol::peer::{PeerReply, PeerRequest};
+        let daemon = test_daemon();
+        let tailnet = six_nodes();
+        let sender = protocol::uid::new().unwrap();
+        seed_codex_session(&daemon, &sender, "cc-2");
+        daemon.mail_run_live(&sender).await;
+        let run = protocol::uid::new().unwrap();
+        let status = daemon
+            .send_agent_message_on(
+                Some(&tailnet),
+                &sender,
+                &format!("{run}@Linux-Box"),
+                "hi",
+                None,
+            )
+            .await;
+        assert_eq!(status.state, protocol::ipc::MailState::Sent, "{status:?}");
+        let told = PeerRequest::PeerMailState {
+            message_id: status.message_id,
+            state: protocol::ipc::MailState::Read,
+        };
+        assert_eq!(
+            daemon
+                .serve_peer_on(Some(&tailnet), "100.64.0.3".parse().unwrap(), told)
+                .await,
+            PeerReply::PeerMailStateTaken
+        );
+    }
+
     /// **What an agent's message is told, case by case**, on this computer as the
     /// recorded tailnet names it (`studio`; `desktop` online, `linux-box` offline).
     #[tokio::test]

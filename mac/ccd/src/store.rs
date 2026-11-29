@@ -5844,7 +5844,9 @@ impl Store {
                 SET state = ?2, reason = ?3, told_state = CASE WHEN ?4 THEN ?2 ELSE told_state END,
                     taken = CASE WHEN ?2 IN ('waiting', 'read', 'expired', 'ended') THEN 1 ELSE taken END
               WHERE message_id = ?1 AND state <> ?2
-                AND (state IN ('sent', 'waiting') OR state = 'expired' AND ?2 = 'read')",
+                AND (state = 'sent'
+                     OR state = 'waiting' AND ?2 IN ('read', 'expired', 'ended')
+                     OR state = 'expired' AND ?2 = 'read')",
             params![message_id, state.as_str(), reason, told],
         )?;
         Ok(())
@@ -10505,6 +10507,35 @@ mod tests {
         let again = store.offer_mail(&receiver.uid, &card, now).unwrap();
         assert_eq!(offered_ids(&again), first);
         assert!(again.more_pending);
+    }
+
+    /// **A message its receiver took never goes back**: a send's own late answer that it is still being sent (its
+    /// sweep's offer having been taken meanwhile) changes nothing, nor does a late refusal.
+    #[test]
+    fn a_taken_message_never_goes_back() {
+        let (store, _path, _, sender) = mail_store();
+        let now = 1_000_000_000;
+        store.file_sent_mail(&sent("m1", &sender), now).unwrap();
+        store
+            .note_sent_mail("m1", protocol::ipc::MailState::Waiting, None, false)
+            .unwrap();
+        assert_eq!(store.mail_state_changes().unwrap().len(), 1);
+        for late in [
+            protocol::ipc::MailState::Sent,
+            protocol::ipc::MailState::Refused,
+        ] {
+            store.note_sent_mail("m1", late, None, true).unwrap();
+            assert!(
+                store.mail_state_changes().unwrap().is_empty(),
+                "{late:?} moved it back"
+            );
+        }
+        store
+            .note_sent_mail("m1", protocol::ipc::MailState::Read, None, false)
+            .unwrap();
+        let changes = store.mail_state_changes().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].2, "delivered");
     }
 
     /// **A read card holds messages, never its run's own updates**: what became of the run's sent messages is its

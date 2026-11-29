@@ -817,7 +817,8 @@ impl Daemon {
             PeerRequest::PeerMailState { message_id, state } => {
                 // Only the computer the message went to says where it stands.
                 match self.db.sent_mail_computer(message_id.clone()).await {
-                    Ok(Some(went_to)) if went_to == computer => {}
+                    // Named as the sender's address spelled it, which Tailscale reads in any case.
+                    Ok(Some(went_to)) if went_to.eq_ignore_ascii_case(&computer) => {}
                     Ok(_) => return refuse("this computer sent you no such message"),
                     Err(_) => return refuse("the receiving computer could not read its messages"),
                 }
