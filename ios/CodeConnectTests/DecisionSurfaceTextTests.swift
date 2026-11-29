@@ -426,11 +426,10 @@ final class DecisionSurfaceTextTests: XCTestCase {
             assertScreenIsSafe(
                 spoken, name,
                 expected: [
-                    "command_wrapped": [
-                        "start with `git push origin \u{FFFD}niam", "\u{FFFD}etomer eht",
-                        "/work/\u{FFFD}ppa-tset", "app\u{FFFD}",
-                    ],
-                    "command_tokens": ["start with `git push '\u{FFFD}niam"],
+                    // A command card draws Allow and Deny, never Codex's permanent "don't ask again for commands that
+                    // start with…", so that option's label is not on screen.
+                    "command_wrapped": ["\u{FFFD}etomer eht", "/work/\u{FFFD}ppa-tset", "app\u{FFFD}"],
+                    "command_tokens": [],
                     "file_change": ["\u{FFFD}txt.olleh", "\u{FFFD}hs.nimda", "\u{FFFD}elif eht"],
                 ][name] ?? [])
         }

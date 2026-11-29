@@ -112,18 +112,21 @@ public enum DecisionCard {
         MessageCard.step(card: card, agent: agent) == .read && card.mail == nil ? MessageWords.cantShowMessages : nil
     }
 
-    /// **A Codex MCP-tool card asks what Claude's cards ask**: Allow, Deny, and Allow for this session when the request
-    /// offers it, which ccd sends as the card's options (`accept`, `decline`, `acceptForSession`). Such a card is
-    /// answered as Claude's is, and `AppModel.answer` sends each answer as the option it stands for. The allow-for-session
-    /// flag, or nil for any other card, which keeps Codex's numbered options.
+    /// **A Codex card asks what Claude's cards ask** (02): Allow, Deny, and Allow for this session where the request
+    /// offers it, among the options ccd sends: `accept`, `acceptForSession` (a file change, an MCP tool call), and Codex's
+    /// own "No" (`codexRefusal`). Such a card is answered as Claude's is, and `AppModel.answer` sends each answer as the
+    /// option it stands for; the permanent "don't ask again for commands that start with…" is never sent. The
+    /// allow-for-session flag, or nil for a card offering no accept or no "No", which keeps its numbered options.
     static func codexAllowDeny(_ card: ApprovalCard) -> Bool? {
-        guard card.toolName == CodexCard.mcpToolName else { return nil }
         let ids = Set(CodexCard.options(in: card.toolInput).map(\.id))
-        switch ids {
-        case ["accept", "decline"]: return false
-        case ["accept", "acceptForSession", "decline"]: return true
-        default: return nil
-        }
+        guard ids.contains("accept"), codexRefusal(card) != nil else { return nil }
+        return ids.contains("acceptForSession")
+    }
+
+    /// Codex's "No" on `card`: `decline` where offered (an MCP tool call), else `cancel` (a command, a file change).
+    static func codexRefusal(_ card: ApprovalCard) -> String? {
+        let ids = Set(CodexCard.options(in: card.toolInput).map(\.id))
+        return ["decline", "cancel"].first { ids.contains($0) }
     }
 
     /// The rule(s) "Allow for this session" grants, as Claude writes them, for the

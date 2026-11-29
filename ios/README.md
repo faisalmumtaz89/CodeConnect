@@ -553,15 +553,16 @@ through the same event log, and every screen that names a run names it the same 
 Three surfaces differ, and each is gated rather than assumed.
 [`docs/codex.md`](../docs/codex.md) is the operator page for the Mac side.
 
-**The approval card answers with Codex's own options.** Which answer surface a card
-gets is decided by the *session's agent*, never by the card's contents
-(`Views/DecisionCard.swift`): a Claude card gets Allow/Deny, a Codex card gets the
-option list the request carried, read verbatim from `tool_input.options[]`
-(`CodeConnectKit/Sources/CodeConnectKit/CodexWire.swift`) under the header **Choose one**. An option whose label the
-daemon did not supply falls back to its id rather than to an invented word, and a card
-whose options this build cannot read is rendered **unanswerable** — never as Allow/Deny,
-which would be a decision nobody offered. *Deny with a reason* is withheld on a Codex
-card for the same reason: the card's own list is the only vocabulary it has. A
+**Every Codex card asks what Claude's asks.** Which answer surface a card gets is decided
+by the *session's agent* and the options the request carried, read from
+`tool_input.options[]` (`CodeConnectKit/Sources/CodeConnectKit/CodexWire.swift`): a card offering
+`accept` and Codex's "No" (`decline` on an MCP tool call, else `cancel`) gets Deny, Allow,
+and Allow for this session where it offers `acceptForSession` (a file change, a message card,
+never a command), and each is sent as the option it stands for (`DecisionCard.codexAllowDeny`,
+`AppModel.wire`); the permanent "don't ask again for commands that start with…" is never sent.
+A card offering neither keeps its own numbered options under **Choose one**, an option whose
+label the daemon did not supply falling back to its id, and a card whose options this build
+cannot read is rendered **unanswerable**. A
 `fileChange` card draws its patch **inline**, between the command and the consequence,
 because what would be written is part of the question — bounded by a row budget, folded
 past the fourth file, and always headed with the whole file count so a fold cannot hide

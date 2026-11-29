@@ -1664,13 +1664,10 @@ enum RenderCatalog {
                 "two options — the shape Claude's >2 rule once made UNANSWERABLE",
             reach: { app, driver in
                 try openCard(app, driver)
-                try driver.require(
-                    driver.element(containing: "Yes, proceed", in: app), "the first option row")
-                // The card must offer NO Allow and NO Deny: both are refused by
-                // name at the Mac, so a bar carrying them would be two controls
-                // whose only behaviour is a refusal.
-                XCTAssertFalse(
-                    app.buttons["Allow"].exists, "a Codex card must not offer Allow")
+                // Every Codex card asks Allow or Deny, as Claude's does (02).
+                XCTAssertTrue(
+                    app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow this'")).firstMatch.exists,
+                    "a Codex card asks Allow")
             }),
         codexScenario(
             "card-filechange-wide",

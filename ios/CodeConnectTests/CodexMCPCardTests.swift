@@ -2,9 +2,11 @@
 import CryptoKit
 import XCTest
 
-/// Release 4: a Codex MCP-tool card asks what Claude's cards ask, so it is answered Allow, Deny, and Allow for this
-/// session when Codex offers it, and each answer goes to ccd as the option it stands for (`accept`, `decline`,
-/// `acceptForSession`). Every other Codex card keeps its numbered options.
+/// Every Codex card asks what Claude's cards ask (02, owner 2026-11-29), so it is answered Allow, Deny, and Allow for
+/// this session where Codex offers it, and each answer goes to ccd as Codex's decision that means the same: `accept`,
+/// `acceptForSession`, and Codex's own "No": `decline` on a message card, `cancel` on a command or a file change. "Don't
+/// ask again for commands that start with…" is never sent. A card offering no accept or no "No" keeps its numbered
+/// options.
 @MainActor
 final class CodexMCPCardTests: XCTestCase {
     /// A Codex card as ccd raises it: its options in the input, `display_text` its tool and canonical input.
@@ -39,12 +41,22 @@ final class CodexMCPCardTests: XCTestCase {
             surface(try card("MCP tool", options: ["accept", "decline"], extra: call)), .allowDeny(allowForSession: false))
     }
 
-    func testAnyOtherCodexCardKeepsItsOptions() throws {
-        let fourth = try card("MCP tool", options: ["accept", "acceptForSession", "decline", "cancel"], extra: call)
-        guard case .codexOptions(let options) = surface(fourth) else { return XCTFail("\(surface(fourth))") }
-        XCTAssertEqual(options.map(\.id), ["accept", "acceptForSession", "decline", "cancel"])
-        let command = try card("command", options: ["accept", "decline"], extra: ["command": .string("ls")])
-        guard case .codexOptions = surface(command) else { return XCTFail("\(surface(command))") }
+    /// ccd's command and file-change options (codex_approval.rs `Family::labels`): no session grant on a command, one
+    /// on a file change.
+    func testACommandOrAFileChangeIsAnsweredAllowOrDeny() throws {
+        let command = try card(
+            "command", options: ["accept", "acceptWithExecpolicyAmendment", "cancel"], extra: ["command": .string("ls")])
+        XCTAssertEqual(surface(command), .allowDeny(allowForSession: false))
+        let change = try card("file change", options: ["accept", "acceptForSession", "cancel"], extra: ["changes": .array([])])
+        XCTAssertEqual(surface(change), .allowDeny(allowForSession: true))
+    }
+
+    func testACardWithNoAcceptOrNoNoKeepsItsOptions() throws {
+        let noNo = try card("command", options: ["accept", "acceptWithExecpolicyAmendment"], extra: ["command": .string("ls")])
+        guard case .codexOptions(let options) = surface(noNo) else { return XCTFail("\(surface(noNo))") }
+        XCTAssertEqual(options.map(\.id), ["accept", "acceptWithExecpolicyAmendment"])
+        let noAccept = try card("command", options: ["acceptWithExecpolicyAmendment", "cancel"], extra: ["command": .string("ls")])
+        guard case .codexOptions = surface(noAccept) else { return XCTFail("\(surface(noAccept))") }
     }
 
     func testEachAnswerGoesAsTheOptionItStandsFor() throws {
@@ -83,10 +95,22 @@ final class CodexMCPCardTests: XCTestCase {
         XCTAssertEqual(sent, [.optionId("accept"), .optionId("decline"), .optionId("acceptForSession")])
     }
 
+    func testACommandsAndAFileChangesNoIsCancel() throws {
+        let command = try card(
+            "command", options: ["accept", "acceptWithExecpolicyAmendment", "cancel"], extra: ["command": .string("ls")])
+        XCTAssertEqual(AppModel.wire(.allow, card: command, agent: .codex).decision, .optionId("accept"))
+        XCTAssertEqual(AppModel.wire(.deny, card: command, agent: .codex).decision, .optionId("cancel"))
+        XCTAssertTrue(AppModel.wire(.text("Use make."), card: command, agent: .codex) == (.optionId("cancel"), "Use make."))
+        let change = try card("file change", options: ["accept", "acceptForSession", "cancel"], extra: ["changes": .array([])])
+        XCTAssertEqual(AppModel.wire(.deny, card: change, agent: .codex).decision, .optionId("cancel"))
+        XCTAssertEqual(
+            AppModel.wire(.optionId("acceptForSession"), card: change, agent: .codex).decision, .optionId("acceptForSession"))
+    }
+
     func testOtherCardsAreSentAsAnswered() throws {
-        let command = try card("command", options: ["accept", "decline"], extra: ["command": .string("ls")])
-        XCTAssertEqual(AppModel.wire(.allow, card: command, agent: .codex).decision, .allow)
-        XCTAssertEqual(AppModel.wire(.deny, card: command, agent: .codex).decision, .deny)
+        let numbered = try card("command", options: ["accept", "acceptWithExecpolicyAmendment"], extra: ["command": .string("ls")])
+        XCTAssertEqual(AppModel.wire(.allow, card: numbered, agent: .codex).decision, .allow)
+        XCTAssertEqual(AppModel.wire(.deny, card: numbered, agent: .codex).decision, .deny)
         // The same card's shape on another agent's session is that agent's to answer.
         let mcp = try card("MCP tool", options: ["accept", "decline"], extra: call)
         XCTAssertEqual(AppModel.wire(.allow, card: mcp, agent: .claude).decision, .allow)

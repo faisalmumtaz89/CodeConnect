@@ -136,7 +136,7 @@ final class ApprovalFlowUITests: XCTestCase {
             "the resolution must be daemon-confirmed, not assumed")
     }
 
-    /// A Codex approval answered from the phone: Codex's own first option, chosen by
+    /// A Codex approval answered from the phone: Allow, as every Codex card asks it, chosen by
     /// a real tap, and the card settled only by the daemon's `answer_result`. Needs a
     /// Codex command approval pending on the daemon and nobody answering it at the
     /// Mac, since a keyboard answer settles the card too; no pending decision skips.
@@ -150,7 +150,7 @@ final class ApprovalFlowUITests: XCTestCase {
         review.tap()
         XCTAssertTrue(app.navigationBars["Waiting for you"].waitForExistence(timeout: 15))
 
-        let proceed = app.buttons["Option 1: Yes, proceed"]
+        let proceed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow this'")).firstMatch
         try XCTSkipUnless(
             proceed.waitForExistence(timeout: 5), "the pending decision is not a Codex approval")
         XCTAssertTrue(
@@ -166,7 +166,7 @@ final class ApprovalFlowUITests: XCTestCase {
         }
         let countBefore = pending()
 
-        // The read gate covers Codex's options as it covers Claude's Allow: scroll
+        // The read gate covers a Codex card's Allow as it covers Claude's: scroll
         // the command on screen the way a person would.
         for _ in 0..<10 where !proceed.isEnabled {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))

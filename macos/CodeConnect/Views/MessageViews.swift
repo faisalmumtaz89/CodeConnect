@@ -211,7 +211,7 @@ struct BriefBox: View {
     var body: some View {
         let main = machines.fleet.first { $0.summary.sessionUID == mainUID }
         MessageBox(
-            header: MessageWords.from(main?.title), opens: main?.id,
+            header: MessageWords.from(main.map { StartAskWords.shortTitle($0.title) }), opens: main?.id,
             place: main.map { PlaceLine($0, machines: machines) },
             text: text, id: id, folds: true)
     }

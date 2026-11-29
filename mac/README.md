@@ -1053,10 +1053,11 @@ file change as its call and then its result, the turn's end) is filed once and
 reaches both apps. Codex's own requests come on it too. A command, a file change or an
 MCP tool call that Codex asks to run (CodeConnect's own `msg_send` among them)
 becomes a card on both apps. It offers the answers Codex offers for it among accept,
-accept for this session, decline and cancel, under the words the apps show: a command's
-"Yes, proceed" and "No, and tell Codex what to do differently" (cancel, which ends the
-turn); a file change's also "Yes, and don't ask again for these files"; an MCP tool
-call's "Allow", "Allow for this session" and "Deny". It never offers Codex's permanent
+accept for this session, decline and cancel, and the apps show them as a Claude card's:
+Allow (accept); Allow for this session where Codex offers it (a file change or an MCP tool
+call, never a command); and Deny, Codex's own "No": cancel on a command or a file change,
+which ends the turn, and decline on an MCP tool call. Words typed with a Deny go to the
+session as its next message. It never offers Codex's permanent
 "don't ask again for commands that start with …", which would write Codex's settings. The answer goes to
 Codex, and the card closes once Codex confirms it, or when its item or turn ends. The
 questions Codex asks the person in Plan mode become a question card too (`tool_name`

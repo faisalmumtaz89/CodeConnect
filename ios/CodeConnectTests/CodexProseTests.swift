@@ -183,25 +183,19 @@ final class CodexProseTests: XCTestCase {
             risk: nil)
     }
 
-    /// **A two-option Codex card is answerable.** Claude's `count > 2` rule
-    /// suppresses its redundant yes/no pair; applied to Codex it would leave
-    /// Allow and Deny, which are the exact two decisions a Codex card refuses by
-    /// name — so the card would have been unanswerable on this build.
-    ///
-    /// Two options is a real shape: the daemon **withholds** the amendment
-    /// option entirely when its argv contains a line break, rather than
-    /// shortening a label it cannot shorten honestly.
-    func testATwoOptionCodexCardStillRendersItsOptions() {
+    /// **A two-option Codex card is answerable**, as Allow and Deny. Two options is a real shape: the daemon
+    /// **withholds** the amendment option entirely when its argv contains a line break, rather than shortening a label
+    /// it cannot shorten honestly.
+    func testATwoOptionCodexCardIsAnsweredAllowOrDeny() {
         let two = card(
             toolInput: #"{"command":"touch x","options":[{"id":"accept","label":"Yes, proceed"},"#
                 + #"{"id":"cancel","label":"No, and tell Codex what to do differently"}]}"#)
-        guard case .codexOptions(let options) =
-            DecisionCard.answerSurface(card: two, agent: .codex, hold: nil, hookOnlyApprovals: true)
-        else { return XCTFail("a two-option Codex card must still offer its options") }
-        XCTAssertEqual(options.map(\.id), ["accept", "cancel"])
+        XCTAssertEqual(
+            DecisionCard.answerSurface(card: two, agent: .codex, hold: nil, hookOnlyApprovals: true),
+            .allowDeny(allowForSession: false))
     }
 
-    /// And a Codex card never falls through to Allow/Deny, at any count.
+    /// And a Codex card whose options are none of Codex's decisions keeps them, at any count.
     func testACodexCardNeverOffersAllowOrDeny() {
         for count in 1...4 {
             let rows = (0..<count)

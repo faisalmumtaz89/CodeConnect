@@ -4065,19 +4065,20 @@ public final class AppModel {
         return nil
     }
 
-    /// The decision as the card's agent takes it: a Codex MCP-tool card drawn with Allow and Deny
-    /// (`DecisionCard.codexAllowDeny`) is answered by the options those stand for. Any other decision is sent as given.
-    /// Words typed on a Deny whose agent's denial carries none (a Codex MCP card's `decline`, Antigravity's
-    /// `reject_once`) come back as `followUp`, sent as the next message once the Deny is applied.
+    /// The decision as the card's agent takes it: a Codex card drawn with Allow and Deny (`DecisionCard.codexAllowDeny`)
+    /// is answered by the options those stand for, Deny by Codex's own "No" (`codexRefusal`). Any other decision is sent
+    /// as given. Words typed on a Deny whose agent's denial carries none (a Codex card's, Antigravity's `reject_once`)
+    /// come back as `followUp`, sent as the next message once the Deny is applied.
     static func wire(_ decision: AnswerDecision, card: ApprovalCard, agent: AgentKind)
         -> (decision: AnswerDecision, followUp: String?)
     {
         switch (agent, decision) {
         case (.codex, _) where DecisionCard.codexAllowDeny(card) != nil:
+            let no = DecisionCard.codexRefusal(card) ?? "decline"
             switch decision {
             case .allow: return (.optionId("accept"), nil)
-            case .deny: return (.optionId("decline"), nil)
-            case .text(let words): return (.optionId("decline"), words)
+            case .deny: return (.optionId(no), nil)
+            case .text(let words): return (.optionId(no), words)
             default: return (decision, nil)
             }
         case (.antigravity, .text(let words)) where card.toolName != StartAsk.toolName:

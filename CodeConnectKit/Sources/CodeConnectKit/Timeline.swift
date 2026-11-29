@@ -268,12 +268,21 @@ public enum TimelineBuilder {
     /// `keepingMail`: whether the app draws a message as a box or a row (`sentMail`, `receivedMail`). One that doesn't
     /// draws none of them, and keeps the tool rows that carry its messages.
     /// A conversation draws no `sessions_start` call: its ask stands in for it, then what the ask started (49, 50). Why
-    /// one started nothing is ccd's result, which only the agent reads.
+    /// one started nothing is ccd's result, which only the agent reads. Nor Claude's search that only loads CodeConnect's
+    /// own tools (`select:mcp__codeconnect__…`), whose names the person never sees.
     public static func withoutStartCalls(_ items: [TimelineItem]) -> [TimelineItem] {
         items.filter { item in
             guard case .tool(let tool) = item.content else { return true }
-            return !tool.name.hasSuffix(StartAsk.toolName)
+            return !tool.name.hasSuffix(StartAsk.toolName) && !loadsOnlyOurTools(tool)
         }
+    }
+
+    private static func loadsOnlyOurTools(_ tool: ToolItem) -> Bool {
+        guard tool.name == "ToolSearch", let query = tool.input?["query"]?.stringValue, query.hasPrefix("select:") else {
+            return false
+        }
+        return query.dropFirst("select:".count).split(separator: ",")
+            .allSatisfy { $0.trimmingCharacters(in: .whitespaces).hasPrefix("mcp__codeconnect__") }
     }
 
     public static func drawn(_ items: [TimelineItem], keepingMail: Bool = false) -> [TimelineItem] {

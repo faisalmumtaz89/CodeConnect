@@ -38,7 +38,7 @@ final class CodexBehaviourTests: XCTestCase {
     /// Driven on the **two-option** card, which is the shape Claude's `> 2`
     /// rule would make unanswerable: it suppresses the option list and leaves
     /// exactly the pair Codex will not accept.
-    func testACodexCardOffersItsOwnOptionsAndNoAllowDeny() throws {
+    func testACodexCardAsksAllowOrDeny() throws {
         let app = launch(
             "card-two-options",
             deepLink: "codeconnect://session/\(RenderCatalog.codexSessionKey)")
@@ -48,14 +48,13 @@ final class CodexBehaviourTests: XCTestCase {
         }
         try driver.require(driver.text(containing: "Decision", in: app), "the decision sheet")
 
-        try driver.require(
-            driver.element(containing: "Yes, proceed", in: app), "Codex's first option")
-        try driver.require(
-            driver.element(containing: "tell Codex what to do differently", in: app),
-            "Codex's second option — a two-option card is still answerable")
-
-        XCTAssertFalse(app.buttons["Allow"].exists, "a Codex card must not offer Allow")
-        XCTAssertFalse(app.buttons["Deny"].exists, "a Codex card must not offer Deny")
+        XCTAssertTrue(
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow this'")).firstMatch.exists,
+            "a Codex card asks Allow")
+        XCTAssertTrue(
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Deny this'")).firstMatch.exists,
+            "a Codex card asks Deny")
+        XCTAssertFalse(app.buttons["Option 1: Yes, proceed"].exists, "no numbered option")
         app.terminate()
     }
 

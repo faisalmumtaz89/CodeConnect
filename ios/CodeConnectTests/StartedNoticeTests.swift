@@ -40,8 +40,9 @@ final class StartedNoticeTests: XCTestCase {
             "Started 1 session from dff7bab · you approved at \(at.formatted(.dateTime.hour().minute()))")
     }
 
-    /// What a started session's row in the block says it is doing: waiting on you, the tool it is on, else its own
-    /// sentence, else its status.
+    /// What a started session's row in the block says it is doing (50, 51): running a command, as the command reads
+    /// without Codex's shell around it, or editing a file, by name; waiting on you to let it; any other tool as it is
+    /// named; else its own sentence, else its status.
     func testABlockRowSaysWhatItIsDoing() throws {
         let json = #"{"session_uid":"c","session_id":"c","cwd":"/w","lifecycle":"live","link":"attached","last_seq":1,"created_at":"2026-11-28T12:00:00.000Z","updated_at":"2026-11-28T12:00:00.000Z"}"#
         let summary = try JSONDecoder().decode(SessionSummary.self, from: Data(json.utf8))
@@ -51,8 +52,17 @@ final class StartedNoticeTests: XCTestCase {
                 label: RunLabel(project: "w", qualifier: nil), capability: .control, blockedCount: 1, lastActivityAt: nil,
                 cachedAt: nil, machineID: nil, machineName: nil)
         }
-        XCTAssertEqual(StartAskWords.doing(row(.blocked, "", FleetActivity(tool: "Bash", argument: "xcodebuild"))), "Waiting for you · Bash xcodebuild")
-        XCTAssertEqual(StartAskWords.doing(row(.running, "", FleetActivity(tool: "Edit", argument: "DevicesPane.swift"))), "Edit DevicesPane.swift")
+        XCTAssertEqual(StartAskWords.doing(row(.blocked, "", FleetActivity(tool: "Bash", argument: "xcodebuild"))), "Waiting for you · asks to run xcodebuild")
+        XCTAssertEqual(StartAskWords.doing(row(.running, "", FleetActivity(tool: "Bash", argument: "xcodebuild"))), "Running xcodebuild")
+        XCTAssertEqual(StartAskWords.doing(row(.running, "", FleetActivity(tool: "Edit", argument: "macos/Views/DevicesPane.swift"))), "Editing DevicesPane.swift")
+        XCTAssertEqual(StartAskWords.doing(row(.blocked, "", FleetActivity(tool: "Write", argument: "Pane.swift"))), "Waiting for you · asks to edit Pane.swift")
+        // Codex's command as it ran it, through the computer's shell, and as Codex parsed it.
+        XCTAssertEqual(StartAskWords.doing(row(.running, "", FleetActivity(tool: "command", argument: "/bin/zsh -lc 'cat README.md'"))), "Running cat README.md")
+        XCTAssertEqual(StartAskWords.doing(row(.blocked, "", FleetActivity(tool: "command", argument: "/bin/bash -lc \"git status\""))), "Waiting for you · asks to run git status")
+        // A command whose quoting the shell would have to undo is shown as it ran.
+        XCTAssertEqual(StartAskWords.doing(row(.running, "", FleetActivity(tool: "command", argument: #"/bin/zsh -lc 'echo '"'"'hi'"'"''"#))), #"Running /bin/zsh -lc 'echo '"'"'hi'"'"''"#)
+        XCTAssertEqual(StartAskWords.doing(row(.running, "", FleetActivity(tool: "file change", argument: "3 files"))), "Editing 3 files")
+        XCTAssertEqual(StartAskWords.doing(row(.running, "", FleetActivity(tool: "Read", argument: "Pane.swift"))), "Read Pane.swift")
         XCTAssertEqual(StartAskWords.doing(row(.running, "Reading the panes", nil)), "Reading the panes")
         XCTAssertEqual(StartAskWords.doing(row(.done, "", nil)), "Done")
     }
@@ -72,9 +82,9 @@ final class StartedNoticeTests: XCTestCase {
             branch: "cc/w", uncommitted: false)
         XCTAssertEqual(StartAskWords.blockLine(row(.done), report: report), "Finished · 1 commit on cc/w")
         XCTAssertEqual(StartAskWords.blockLine(row(.idle), report: report), "Finished · 1 commit on cc/w")
-        XCTAssertEqual(StartAskWords.blockLine(row(.running), report: report), "Edit Pane.swift")
-        XCTAssertEqual(StartAskWords.blockLine(row(.blocked), report: report), "Waiting for you · Edit Pane.swift")
-        XCTAssertEqual(StartAskWords.blockLine(row(.running), report: nil), "Edit Pane.swift")
+        XCTAssertEqual(StartAskWords.blockLine(row(.running), report: report), "Editing Pane.swift")
+        XCTAssertEqual(StartAskWords.blockLine(row(.blocked), report: report), "Waiting for you · asks to edit Pane.swift")
+        XCTAssertEqual(StartAskWords.blockLine(row(.running), report: nil), "Editing Pane.swift")
     }
 }
 
