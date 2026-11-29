@@ -442,7 +442,9 @@ struct StartAskBlock: View {
         HStack(spacing: 8) {
             Text(StartAskWords.heading(raised.rows.count)).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text2)
             Spacer(minLength: 8)
-            Text(line).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineLimit(2).multilineTextAlignment(.trailing)
+            // Whole: with no call row beside it, a refusal's reason (git's, a hook's) is read here alone.
+            Text(line).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("\(id).closed")
         }
         .padding(.horizontal, 4)
