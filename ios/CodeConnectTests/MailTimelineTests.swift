@@ -62,6 +62,7 @@ final class MailTimelineTests: XCTestCase {
         XCTAssertEqual(mail.text, "Which checkpoint?")
         XCTAssertEqual(mail.state, .delivered)
         XCTAssertEqual(mail.at, ISO8601.parse("2026-11-29T16:13:00.000Z"))
+        XCTAssertEqual(rows[0].title, "Message to a session in router on lumen5090")
     }
 
     /// A state for a message whose row isn't on these pages draws nothing.
@@ -125,6 +126,63 @@ final class MailTimelineTests: XCTestCase {
         XCTAssertEqual(rows.count, 2)
         XCTAssertEqual(rows[0].report?.messageID, "m4")
         XCTAssertEqual(rows[1].receivedMail?.messageID, "m5")
+    }
+
+    /// A conversation with no message filed (from before minor 74) keeps the rows that carry its messages, and so does the
+    /// part of one from before its first message filed.
+    func testWhatCameBeforeTheFirstMessageFiledKeepsItsRows() throws {
+        let before = [
+            try event("mail_nudge", ["message": .string("You have CodeConnect messages.")]), try codexToolCall("msg_read"),
+        ]
+        XCTAssertEqual(TimelineBuilder.withoutMailRows(TimelineBuilder.build(before)).count, 2)
+        let both = TimelineBuilder.build(before + [try codexToolCall("msg_send"), try sent("m3"), try codexToolCall("msg_read"), try received("m4")])
+        let rows = TimelineBuilder.withoutMailRows(both)
+        XCTAssertEqual(rows.count, 4, "the two earlier rows, then only the sent row and the box")
+    }
+
+    /// Claude's spelling of the mail tools goes too; any other tool, CodeConnect's own included, stays.
+    func testOnlyTheMailToolsGo() throws {
+        func claudeTool(_ name: String, _ id: String) throws -> Event {
+            seq += 1
+            let object: [String: JSONValue] = [
+                "kind": .string("agent_message"),
+                "payload": .object(["message": .object(["content": .array([
+                    .object(["id": .string(id), "input": .object([:]), "name": .string(name), "type": .string("tool_use")]),
+                ])])]),
+                "seq": .int(seq), "session_id": .string(uid), "session_uid": .string(uid), "source": .string("sdk"),
+                "ts": .string("2026-11-29T16:13:00.000Z"), "item_id": .string("i\(seq)"),
+            ]
+            return try JSONDecoder().decode(Event.self, from: Data(JSONValue.object(object).canonicalJSONString.utf8))
+        }
+        let items = TimelineBuilder.build([
+            try sent("m1"), try claudeTool("mcp__codeconnect__msg_send", "t1"), try claudeTool("Bash", "t2"),
+            try claudeTool("mcp__codeconnect__sessions_start", "t3"),
+        ])
+        let tools = TimelineBuilder.withoutMailRows(items).compactMap { if case .tool(let t) = $0.content { t.name } else { nil } }
+        XCTAssertEqual(tools, ["Bash", "mcp__codeconnect__sessions_start"])
+    }
+
+    /// A message to another computer names no project.
+    func testAMessageToAnotherComputerNamesNoProject() throws {
+        let e = try event(
+            "mail_sent",
+            [
+                "message_id": .string("m7"), "to_uid": .string("u9"), "to_computer": .string("studio"),
+                "text": .string("Hi"), "at": .string("2026-11-29T16:12:00.000Z"), "state": .string("not_sent"),
+            ])
+        let row = try XCTUnwrap(notices(TimelineBuilder.build([e])).first)
+        XCTAssertNil(row.sentMail?.toProject)
+        XCTAssertEqual(row.sentMail?.state, .notSent)
+        XCTAssertEqual(row.title, "Message to a session on studio")
+    }
+
+    /// An app that draws no box or row for a message draws none of the notices, and keeps the tool rows.
+    func testAnAppThatDrawsNoBoxesDrawsNoMailNotices() throws {
+        let items = TimelineBuilder.build([try codexToolCall("msg_send"), try sent("m3"), try received("m2")])
+        let rows = TimelineBuilder.drawn(items)
+        XCTAssertEqual(rows.count, 1)
+        guard case .tool = rows.first?.content else { return XCTFail("\(rows)") }
+        XCTAssertEqual(TimelineBuilder.drawn(items, keepingMail: true).count, 3)
     }
 
     // MARK: Words
