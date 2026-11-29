@@ -185,8 +185,10 @@ final class MailTimelineTests: XCTestCase {
         ])
         let rows = notices(TimelineBuilder.withoutMailRows(items))
         XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows[0].receivedMail?.messageID, "m4")
         XCTAssertEqual(rows[0].report?.messageID, "m4")
         XCTAssertEqual(rows[1].receivedMail?.messageID, "m5")
+        XCTAssertNil(rows[1].report)
     }
 
     /// A conversation with no message filed (from before minor 74) keeps the rows that carry its messages, and so does the

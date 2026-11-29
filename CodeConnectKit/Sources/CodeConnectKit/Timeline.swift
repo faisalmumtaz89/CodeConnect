@@ -968,14 +968,27 @@ public enum TimelineBuilder {
     /// or is still going name none. A mail wake goes with the read it leads to. A report never mailed draws no row, and a report's own message no box. A conversation
     /// with no message filed is left as `withoutReportWakes` leaves it.
     public static func withoutMailRows(_ items: [TimelineItem]) -> [TimelineItem] {
+        // A report that names its message (minor 74) is drawn where that message was read, as its box carrying the
+        // report: a report whose read was denied never reached this session and draws nothing. One that names no
+        // message keeps its own row.
+        var reports: [String: NoticeItem.Report] = [:]
+        for item in items {
+            if case .notice(let notice) = item.content, let report = notice.report, let id = report.messageID {
+                reports[id] = report
+            }
+        }
+        let items = items.compactMap { item -> TimelineItem? in
+            guard case .notice(var notice) = item.content else { return item }
+            if notice.report?.messageID != nil { return nil }
+            guard let id = notice.receivedMail?.messageID, let report = reports[id] else { return item }
+            notice.report = report
+            return TimelineItem(id: item.id, seq: item.seq, date: item.date, content: .notice(notice), notSent: item.notSent)
+        }
         let filed = Set(items.compactMap { item -> String? in
             guard case .notice(let notice) = item.content else { return nil }
             return notice.sentMail?.messageID ?? notice.receivedMail?.messageID
         })
         guard !filed.isEmpty else { return withoutReportWakes(items) }
-        let reported = Set(items.compactMap { item -> String? in
-            if case .notice(let notice) = item.content { notice.report?.messageID } else { nil }
-        })
         /// For a CodeConnect mail row: whether it stays, as the one copy of a message never filed.
         func mailRowStays(_ item: TimelineItem) -> Bool? {
             guard case .tool(let tool) = item.content,
@@ -1007,11 +1020,6 @@ public enum TimelineBuilder {
                     if case .tool(let tool) = candidate.content { mailRowStays(candidate) != nil && tool.name.hasSuffix("msg_read") } else { false }
                 }
                 return read.flatMap(mailRowStays) == true ? item : nil
-            }
-            if case .notice(let notice) = item.content, let received = notice.receivedMail,
-                reported.contains(received.messageID)
-            {
-                return nil
             }
             return item
         }
