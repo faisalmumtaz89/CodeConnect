@@ -67,6 +67,10 @@ final class StartedNoticeTests: XCTestCase {
         XCTAssertEqual(
             StartAskWords.doing(row(.running, "Bash sed -n 1,20p hello.txt", FleetActivity(tool: "Bash", argument: "sed -n 1,20p hello.txt", running: false))),
             "Running")
+        // Waiting on a card while the last thing it did has finished (parallel calls; a card not yet arrived): only that.
+        XCTAssertEqual(
+            StartAskWords.doing(row(.blocked, "", FleetActivity(tool: "Bash", argument: "git status", running: false))),
+            "Waiting for you")
         XCTAssertEqual(StartAskWords.doing(row(.running, "Reading the panes", nil)), "Reading the panes")
         XCTAssertEqual(StartAskWords.doing(row(.done, "", nil)), "Done")
     }
