@@ -93,12 +93,12 @@ final class AntigravityKitTests: XCTestCase {
         XCTAssertNotNil(AppModel.decisionMismatch(decision: .allow, agent: .antigravity, answersApprovalsByHook: false))
     }
 
-    /// Only Claude's card offers a Deny with a reason: agy takes a rejection with no words, and Codex is answered with
-    /// its own options, so a reason typed for either would reach no one.
-    func testOnlyAClaudeCardTakesADenysReason() {
+    /// Every known agent's Allow-or-Deny card takes a Deny's words: Claude's in the denial, Codex's and Antigravity's as
+    /// the next message. An agent this build can't drive takes none.
+    func testEveryKnownAgentsCardTakesADenysWords() {
         XCTAssertTrue(AgentKind.claude.takesDenyReason)
-        XCTAssertFalse(AgentKind.antigravity.takesDenyReason)
-        XCTAssertFalse(AgentKind.codex.takesDenyReason)
+        XCTAssertTrue(AgentKind.antigravity.takesDenyReason)
+        XCTAssertTrue(AgentKind.codex.takesDenyReason)
         XCTAssertFalse(AgentKind.unsupported("gemini").takesDenyReason)
     }
 

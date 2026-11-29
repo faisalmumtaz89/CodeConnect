@@ -260,10 +260,13 @@ public enum AgentKind: Sendable, Hashable {
         }
     }
 
-    /// Whether a Deny on this agent's card can carry the person's reason to it: Claude's does. A Codex card is answered
-    /// with its own options, and Antigravity's agent takes a rejection with no words (ACP's `reject_once`), so a reason
-    /// typed for either would reach no one.
-    public var takesDenyReason: Bool { self == .claude }
+    /// Whether a Deny on this agent's card takes the person's words, "What should <Agent> do instead?": Claude's carries
+    /// them in the denial; Codex's and Antigravity's denials carry none, so `AppModel.answer` sends them as the session's
+    /// next message once the Deny is applied. Only on a card answered Allow or Deny.
+    public var takesDenyReason: Bool {
+        if case .unsupported = self { return false }
+        return true
+    }
 
     /// The agent a start of `agent` runs.
     public init(_ agent: StartAgent) {
