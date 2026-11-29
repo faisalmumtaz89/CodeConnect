@@ -56,13 +56,52 @@ final class ReadCardMailTests: XCTestCase {
         let card = try readCard(mail: "[\(Self.message)]")
         XCTAssertEqual(surface(card, showsReadMail: true), .allowDeny(allowForSession: false))
         XCTAssertEqual(surface(try readCard(mail: "[]"), showsReadMail: true), .allowDeny(allowForSession: false))
-        // An app that doesn't draw them, or a card with none to draw.
+        // An app that doesn't draw them.
         XCTAssertEqual(surface(card, showsReadMail: false), .noneAnswerable)
-        XCTAssertEqual(surface(try readCard(mail: nil), showsReadMail: true), .noneAnswerable)
+    }
+
+    /// A read card whose messages can't be shown still ends: its Allow is closed, its Deny is not.
+    func testAReadCardWithoutItsMessagesCanOnlyBeDenied() throws {
+        let card = try readCard(mail: nil)
+        XCTAssertEqual(surface(card, showsReadMail: true), .allowDeny(allowForSession: false))
+        XCTAssertEqual(DecisionCard.assentBlocked(card: card, agent: .claude), MessageWords.cantShowMessages)
+        XCTAssertNil(DecisionCard.assentBlocked(card: try readCard(mail: "[]"), agent: .claude))
+        XCTAssertNil(DecisionCard.assentBlocked(card: try readCard(mail: nil, tool: "mcp__codeconnect__msg_send"), agent: .claude))
     }
 
     func testOtherCardsAreAnsweredAsBefore() throws {
         let send = try readCard(mail: nil, tool: "mcp__codeconnect__msg_send")
         XCTAssertEqual(surface(send, showsReadMail: false), .allowDeny(allowForSession: false))
+    }
+
+    /// Through the path both apps' buttons take: an Allow on a read card whose messages can't be shown never leaves;
+    /// its Deny does.
+    @MainActor
+    func testOnlyADenyLeavesForAReadCardWithoutItsMessages() async throws {
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNPQR"
+        let model = AppModel(
+            cache: EventCache(),
+            codexSpentLedger: CodexSpentLedger(defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
+        model.connection.simulateConnectedForTesting()
+        model.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["hook_only_approvals": .bool(true)]), minor: 74)
+        let summary = try JSONDecoder().decode(
+            SessionSummary.self,
+            from: Data(
+                #"{"session_uid":"\#(uid)","session_id":"cc-1","cwd":"/work","project_label":"work","lifecycle":"live","link":"attached","last_seq":1,"created_at":"2026-09-04T21:31:59.000Z","updated_at":"2026-09-04T21:31:59.000Z","blocked_on":[],"agent":"claude"}"#
+                    .utf8))
+        model.connection.injectForTesting(.sessions([summary]))
+        var sent: [AnswerDecision] = []
+        model.connection.sendStub = { message in
+            if case .answer(_, _, let decision, _) = message { sent.append(decision) }
+            throw ConnectionError.notConnected
+        }
+        let item = ApprovalItem(
+            card: try readCard(mail: nil), requestedAt: Date(), sessionKey: uid, outcome: nil, codexResolution: nil,
+            risk: nil)
+        let allow = await model.answer(item: item, decision: .allow)
+        guard case .rejected = allow else { return XCTFail("\(allow)") }
+        _ = await model.answer(item: item, decision: .deny)
+        XCTAssertEqual(sent, [.deny])
     }
 }
