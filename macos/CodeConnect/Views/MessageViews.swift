@@ -68,16 +68,22 @@ struct MessageBox: View {
         if let openings { openings.message.toggle() } else { ownOpen.toggle() }
     }
 
-    /// The header's words: who, then how a report's turn ended, then when.
-    private var said: String {
+    /// After the header's words: how a report's turn ended, then when.
+    private var after: String? {
         let ended = outcome.map { $0.prefix(1).uppercased() + $0.dropFirst() }
-        return ([header, ended, time.map { $0.formatted(.dateTime.hour().minute()) }] as [String?]).compactMap { $0 }
-            .joined(separator: " · ")
+        let parts = [ended, time.map { $0.formatted(.dateTime.hour().minute()) }].compactMap { $0 }
+        return parts.isEmpty ? nil : " · " + parts.joined(separator: " · ")
     }
+    private var said: String { header + (after ?? "") }
 
     @ViewBuilder private var headerRow: some View {
         let label = HStack(spacing: 6) {
-            Text(verbatim: said).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+            // A long title shortens; how it ended and when stay whole.
+            HStack(spacing: 0) {
+                Text(verbatim: header).lineLimit(1).truncationMode(.tail)
+                if let after { Text(verbatim: after).fixedSize() }
+            }
+            .font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
             Spacer(minLength: 8)
             if opens != nil {
                 Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
@@ -116,14 +122,20 @@ struct SentRow: View {
 
     var body: some View {
         let to = machines.fleet.first { $0.summary.sessionUID == mail.toUID }
-        let line = MessageWords.messageTo(
-            to?.title, project: mail.toProject, computer: addressComputer(mail.toComputer, here: here))
-            + " · " + MessageWords.state(mail.state, at: mail.at)
+        let recipient = MessageWords.messageTo(
+            to?.title, project: mail.toProject?.displaySafe, computer: addressComputer(mail.toComputer, here: here))
+        let state = " · " + MessageWords.state(mail.state, at: mail.at)
+        let line = recipient + state
         let label = VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 7) {
                 Image(systemName: "arrow.up.right").font(.system(size: 11)).foregroundStyle(Theme.text3)
                     .frame(width: 14).accessibilityHidden(true)
-                Text(verbatim: line).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).lineLimit(1)
+                // A long title shortens; the state stays whole.
+                HStack(spacing: 0) {
+                    Text(verbatim: recipient).lineLimit(1).truncationMode(.tail)
+                    Text(verbatim: state).fixedSize()
+                }
+                .font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                 if to != nil {
                     Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(Theme.text3).accessibilityHidden(true)
