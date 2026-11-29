@@ -923,7 +923,7 @@ struct ThemeEditor: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.amber)
                 .accessibilityHidden(true)
-            Text("\(count) \(noun) below WCAG AA contrast (4.5:1).")
+            Text("\(count) \(noun) hard to read.")
                 .font(Theme.ui(12))
                 .foregroundStyle(Theme.amber)
             Spacer()
@@ -1118,8 +1118,8 @@ struct ThemeEditor: View {
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled else { return }
             let message = newCount == 0
-                ? "All color pairs now meet WCAG AA contrast."
-                : "\(newCount) color \(newCount == 1 ? "pair is" : "pairs are") below WCAG AA contrast."
+                ? "Every color pair is now easy to read."
+                : "\(newCount) color \(newCount == 1 ? "pair is" : "pairs are") hard to read."
             let target: Any = NSApp.mainWindow ?? NSApp as Any
             NSAccessibility.post(
                 element: target,
@@ -1338,14 +1338,14 @@ private struct ColorTokenRow: View {
                     .accessibilityIdentifier("\(controlID).fix")
                 }
                 .foregroundStyle(tone)
-                .help("\(contrastRole): \(String(format: "%.1f:1", ratio)) — WCAG AA recommends 4.5:1")
+                .help("\(contrastRole) is hard to read: \(String(format: "%.1f:1", ratio)), and 4.5:1 or more reads well")
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Low contrast: \(contrastRole) is \(String(format: "%.1f", ratio)) to 1")
             } else if hovered {
                 Text(String(format: "%.1f:1", ratio))
                     .font(Theme.mono(10.5).monospacedDigit())
                     .foregroundStyle(Theme.text3)
-                    .help("\(contrastRole): \(String(format: "%.1f:1", ratio)) (WCAG AA pass)")
+                    .help("\(contrastRole) reads well: \(String(format: "%.1f:1", ratio))")
             }
         }
     }
