@@ -237,7 +237,10 @@ pub struct Daemon {
     /// environment has become.
     pub(crate) started_at: String,
     launchd_label: Option<String>,
-    inner: Arc<tokio::sync::RwLock<Inner>>,
+    inner: Arc<TrackedInner>,
+    /// Zero-staleness pre-assembled / pre-serialized fleet listing cache,
+    /// validated against `(Store::write_epoch, TrackedInner::epoch)`.
+    sessions_cache: std::sync::RwLock<Option<Arc<CachedSessions>>>,
     /// One gate per run, held across *both* halves of an ingest.
     ///
     /// Separate from `inner` on purpose: it is held while SQLite commits, and
@@ -448,12 +451,109 @@ struct Inner {
     pairing_failures: std::collections::VecDeque<i64>,
 }
 
+/// Seqlock-tracked `RwLock<Inner>`: advances `epoch` to odd before yielding a
+/// mutable guard and to the next even generation on drop (including unwind),
+/// making it impossible for any in-memory daemon mutation to bypass cache
+/// invalidation.
+#[derive(Default)]
+struct TrackedInner {
+    lock: tokio::sync::RwLock<Inner>,
+    epoch: std::sync::atomic::AtomicU64,
+}
+
+struct TrackedInnerWriteGuard<'a> {
+    guard: tokio::sync::RwLockWriteGuard<'a, Inner>,
+    epoch: &'a std::sync::atomic::AtomicU64,
+}
+
+impl std::ops::Deref for TrackedInnerWriteGuard<'_> {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for TrackedInnerWriteGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Inner {
+        &mut self.guard
+    }
+}
+
+impl Drop for TrackedInnerWriteGuard<'_> {
+    fn drop(&mut self) {
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl TrackedInner {
+    fn epoch(&self) -> u64 {
+        self.epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    async fn read(&self) -> tokio::sync::RwLockReadGuard<'_, Inner> {
+        self.lock.read().await
+    }
+
+    #[cfg(test)]
+    fn try_read(&self) -> Result<tokio::sync::RwLockReadGuard<'_, Inner>, tokio::sync::TryLockError> {
+        self.lock.try_read()
+    }
+
+    async fn write(&self) -> TrackedInnerWriteGuard<'_> {
+        let guard = self.lock.write().await;
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        TrackedInnerWriteGuard {
+            guard,
+            epoch: &self.epoch,
+        }
+    }
+
+    fn try_write(&self) -> Result<TrackedInnerWriteGuard<'_>, tokio::sync::TryLockError> {
+        let guard = self.lock.try_write()?;
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(TrackedInnerWriteGuard {
+            guard,
+            epoch: &self.epoch,
+        })
+    }
+}
+
+/// Pre-assembled and lazily pre-serialized `ServerMessage::Sessions` snapshot,
+/// valid strictly for `(write_epoch, inner_epoch)` when both are even.
+struct CachedSessions {
+    write_epoch: u64,
+    inner_epoch: u64,
+    sessions: Arc<Vec<SessionSummary>>,
+    frame: std::sync::OnceLock<Arc<String>>,
+}
+
+#[derive(serde::Serialize)]
+struct BorrowedSessionsFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    sessions: &'a [SessionSummary],
+}
+
+impl CachedSessions {
+    fn frame(&self) -> Result<Arc<String>> {
+        if let Some(frame) = self.frame.get() {
+            return Ok(Arc::clone(frame));
+        }
+        let encoded = serde_json::to_string(&BorrowedSessionsFrame {
+            kind: "sessions",
+            sessions: &self.sessions,
+        })?;
+        let arc = Arc::new(encoded);
+        Ok(Arc::clone(self.frame.get_or_init(|| arc)))
+    }
+}
+
 /// Takes a Codex raise's card back out of `pending` unless the raise disarms it
 /// — on a refused commit, or when the raise is dropped at any await before it
 /// completes. It removes the entry only while it is still the one this raise
 /// inserted ([`PendingApproval::raise`]), never one put there since.
 struct CardTakeBack {
-    inner: Arc<tokio::sync::RwLock<Inner>>,
+    inner: Arc<TrackedInner>,
     id: ApprovalId,
     raise: u64,
     armed: bool,
@@ -628,7 +728,8 @@ impl Daemon {
             relaunch_from: std::sync::OnceLock::new(),
             started_at: protocol::time::now_rfc3339(),
             launchd_label: launchd_label(),
-            inner: Arc::new(tokio::sync::RwLock::new(Inner::default())),
+            inner: Arc::new(TrackedInner::default()),
+            sessions_cache: std::sync::RwLock::new(None),
             publish_gates: std::sync::Mutex::new(HashMap::new()),
             git_gates: Arc::new(std::sync::Mutex::new(HashMap::new())),
             base_fetches: std::sync::Mutex::new(HashMap::new()),
@@ -4024,17 +4125,144 @@ impl Daemon {
         &self,
         device_id: Option<&str>,
     ) -> Result<crate::store::Authorized<Vec<SessionSummary>>> {
+        match self.sessions_snapshot_for_device(device_id).await? {
+            crate::store::Authorized::Allowed(cached) => {
+                Ok(crate::store::Authorized::Allowed((*cached.sessions).clone()))
+            }
+            crate::store::Authorized::Revoked => Ok(crate::store::Authorized::Revoked),
+        }
+    }
+
+    /// Pre-serialized `ServerMessage::Sessions` JSON frame for a WebSocket client,
+    /// avoiding `Vec<SessionSummary>` cloning and repeated JSON serialization when
+    /// neither SQLite nor [`Daemon::inner`] has mutated since the last listing.
+    pub async fn sessions_frame_for_device(
+        &self,
+        device_id: Option<&str>,
+    ) -> Result<crate::store::Authorized<Arc<String>>> {
+        match self.sessions_snapshot_for_device(device_id).await? {
+            crate::store::Authorized::Allowed(cached) => {
+                Ok(crate::store::Authorized::Allowed(cached.frame()?))
+            }
+            crate::store::Authorized::Revoked => Ok(crate::store::Authorized::Revoked),
+        }
+    }
+
+    fn try_cached_sessions(&self, write_epoch: u64, inner_epoch: u64) -> Option<Arc<CachedSessions>> {
+        if (write_epoch & 1) != 0 || (inner_epoch & 1) != 0 {
+            return None;
+        }
+        let guard = self
+            .sessions_cache
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .as_ref()
+            .filter(|entry| entry.write_epoch == write_epoch && entry.inner_epoch == inner_epoch)
+            .cloned()
+    }
+
+    async fn sessions_snapshot_for_device(
+        &self,
+        device_id: Option<&str>,
+    ) -> Result<crate::store::Authorized<Arc<CachedSessions>>> {
+        let w = self.store.write_epoch();
+        let i = self.inner.epoch();
+        if let Some(cached) = self.try_cached_sessions(w, i) {
+            match device_id {
+                None => return Ok(crate::store::Authorized::Allowed(cached)),
+                Some(dev_id) => match self.store.device_is_active_cached(dev_id) {
+                    Some(false) => return Ok(crate::store::Authorized::Revoked),
+                    Some(true) => {
+                        // Every devices-table mutation invalidates `active_devices`
+                        // before releasing its `WriteGuard` (advancing `write_epoch`).
+                        // Re-checking `write_epoch == w` proves `dev_id` was active
+                        // at the exact quiescent epoch `w` of `cached`.
+                        if self.store.write_epoch() == w {
+                            return Ok(crate::store::Authorized::Allowed(cached));
+                        }
+                    }
+                    None => {
+                        // Warm the fail-closed active-device cache once rather than
+                        // re-scanning the entire fleet when the snapshot is already current.
+                        match self.db.device_is_active_str(dev_id).await {
+                            Ok(true) => {
+                                if self.store.write_epoch() == w && self.inner.epoch() == i {
+                                    return Ok(crate::store::Authorized::Allowed(cached));
+                                }
+                            }
+                            Ok(false) => return Ok(crate::store::Authorized::Revoked),
+                            Err(err) => {
+                                crate::log_error!(
+                                    "could not check revocation for {dev_id} ({err:#}); \
+                                     closing the connection rather than assuming it is still authorised"
+                                );
+                                return Ok(crate::store::Authorized::Revoked);
+                            }
+                        }
+                    }
+                },
+            }
+        } else if let Some(dev_id) = device_id {
+            if self.store.device_is_active_cached(dev_id) == Some(false) {
+                return Ok(crate::store::Authorized::Revoked);
+            }
+        }
+
         // A move can start or end while a listing is read across SQLite and
         // `inner`: a listing whose switch marks changed meanwhile is read
         // again, so none lists a moving run as it stood half moved. Each read
         // again follows a mark a move changed.
         loop {
+            let w0 = self.store.write_epoch();
+            let i0 = self.inner.epoch();
             let (sessions, switching) = match self.listing_for_device(device_id).await? {
                 crate::store::Authorized::Allowed(listed) => listed,
                 crate::store::Authorized::Revoked => return Ok(crate::store::Authorized::Revoked),
             };
-            if self.switch_marks().await? == switching {
-                return Ok(crate::store::Authorized::Allowed(sessions));
+            let w1 = self.store.write_epoch();
+            let i1 = self.inner.epoch();
+            // When no SQLite mutation occurred during `listing_for_device`, switch
+            // marks could not have changed; otherwise verify against SQLite as before.
+            let switch_unchanged = if (w0 & 1) == 0 && w0 == w1 {
+                true
+            } else {
+                self.switch_marks().await? == switching
+            };
+            if switch_unchanged {
+                // Runs in `SWITCH_MOVED` inspect `move_gate.try_lock()`, which can
+                // flip without bumping SQLite or `inner`; bypass caching while active.
+                let has_switch_moved = switching
+                    .values()
+                    .any(|&state| state == crate::store::Store::SWITCH_MOVED);
+                let mut cached = Arc::new(CachedSessions {
+                    write_epoch: w0,
+                    inner_epoch: i0,
+                    sessions: Arc::new(sessions),
+                    frame: std::sync::OnceLock::new(),
+                });
+                if !has_switch_moved
+                    && (w0 & 1) == 0
+                    && w0 == w1
+                    && (i0 & 1) == 0
+                    && i0 == i1
+                {
+                    let mut slot = self
+                        .sessions_cache
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    match slot.as_ref() {
+                        Some(cur) if (cur.write_epoch, cur.inner_epoch) == (w0, i0) => {
+                            // Reuse the existing entry (and any already-serialized frame).
+                            cached = Arc::clone(cur);
+                        }
+                        Some(cur) if (cur.write_epoch, cur.inner_epoch) > (w0, i0) => {}
+                        _ => {
+                            *slot = Some(Arc::clone(&cached));
+                        }
+                    }
+                }
+                return Ok(crate::store::Authorized::Allowed(cached));
             }
         }
     }
@@ -18413,6 +18641,192 @@ mod tests {
         assert!(
             !daemon.store.run_repos().unwrap().contains_key(&uid_race),
             "raced refresh_tree must not insert orphan run_repos row after delete"
+        );
+    }
+
+    #[tokio::test]
+    async fn sessions_frame_cache_is_exact_linearizable_and_fail_closed() {
+        let daemon = test_daemon();
+        let dev_id = "dev-cache-1";
+        daemon
+            .store
+            .insert_device(
+                dev_id,
+                "iPhone",
+                "hash-cache-1",
+                &protocol::time::now_rfc3339(),
+                None,
+            )
+            .unwrap();
+        hosted_run(&daemon, TEST_UID, "/tmp");
+
+        // 1. Frame matches `ServerMessage::Sessions` byte-for-byte and reuses the same Arc on hit.
+        let crate::store::Authorized::Allowed(sessions) =
+            daemon.sessions_for_device(Some(dev_id)).await.unwrap()
+        else {
+            panic!("active device must be allowed");
+        };
+        let expected_wire =
+            serde_json::to_string(&protocol::ws::ServerMessage::Sessions { sessions }).unwrap();
+        let crate::store::Authorized::Allowed(f1) = daemon
+            .sessions_frame_for_device(Some(dev_id))
+            .await
+            .unwrap()
+        else {
+            panic!("active device must be allowed");
+        };
+        assert_eq!(*f1, expected_wire);
+        let crate::store::Authorized::Allowed(f2) = daemon
+            .sessions_frame_for_device(Some(dev_id))
+            .await
+            .unwrap()
+        else {
+            panic!("active device must be allowed");
+        };
+        assert!(
+            Arc::ptr_eq(&f1, &f2),
+            "unchanged epochs must serve the exact cached Arc<String>"
+        );
+
+        // 2. `touch_device` updates `last_seen_at` without busting the sessions frame cache.
+        daemon
+            .store
+            .touch_device(dev_id, &protocol::time::now_rfc3339())
+            .unwrap();
+        let crate::store::Authorized::Allowed(f3) = daemon
+            .sessions_frame_for_device(Some(dev_id))
+            .await
+            .unwrap()
+        else {
+            panic!("active device must remain allowed after touch_device");
+        };
+        assert!(
+            Arc::ptr_eq(&f1, &f3),
+            "touch_device must not invalidate the sessions frame cache"
+        );
+
+        // 3. `Inner` mutations immediately invalidate with zero staleness.
+        daemon.inner.write().await.tree_facts.insert(
+            TEST_UID.to_string(),
+            crate::git::TreeFacts {
+                branch: Some("feat-cache".into()),
+                diff_stat: None,
+                repo: None,
+            },
+        );
+        let crate::store::Authorized::Allowed(f4) = daemon
+            .sessions_frame_for_device(Some(dev_id))
+            .await
+            .unwrap()
+        else {
+            panic!("active device must be allowed");
+        };
+        assert!(!Arc::ptr_eq(&f1, &f4));
+        assert!(
+            f4.contains("feat-cache"),
+            "inner mutation must be visible immediately: {f4}"
+        );
+
+        // 4. SQLite mutations immediately invalidate with zero staleness.
+        daemon
+            .store
+            .set_lifecycle(TEST_UID, Lifecycle::Live)
+            .unwrap();
+        let crate::store::Authorized::Allowed(f5) = daemon
+            .sessions_frame_for_device(Some(dev_id))
+            .await
+            .unwrap()
+        else {
+            panic!("active device must be allowed");
+        };
+        assert!(!Arc::ptr_eq(&f4, &f5));
+        assert!(
+            f5.contains("\"lifecycle\":\"live\""),
+            "SQLite mutation must be visible immediately"
+        );
+
+        // 5. `SWITCH_MOVED` bypasses cache so `move_gate` lock/unlock changes reflect immediately.
+        daemon
+            .store
+            .set_lifecycle(TEST_UID, Lifecycle::Exited)
+            .unwrap();
+        daemon
+            .store
+            .keep_hosted_models(
+                TEST_UID,
+                &serde_json::json!({"models": [{"value": "sonnet", "displayName": "Sonnet"}]}),
+            )
+            .unwrap();
+        daemon
+            .store
+            .set_switch_state(TEST_UID, Some(crate::store::Store::SWITCH_MOVED))
+            .unwrap();
+        let unlocked = daemon.sessions().await.unwrap();
+        assert!(
+            unlocked[0].menus.is_none(),
+            "SWITCH_MOVED with unlocked move_gate must not expose menus"
+        );
+        let gate = daemon.move_gate(TEST_UID).await.lock_owned().await;
+        let locked = daemon.sessions().await.unwrap();
+        assert!(
+            locked[0].menus.is_some(),
+            "SWITCH_MOVED with locked move_gate must immediately expose menus without staleness"
+        );
+        drop(gate);
+        daemon.store.set_switch_state(TEST_UID, None).unwrap();
+
+        // 6. Revocation fails closed immediately even with warm cache.
+        let _ = daemon.sessions_frame_for_device(Some(dev_id)).await.unwrap();
+        daemon
+            .store
+            .revoke_device(dev_id, &protocol::time::now_rfc3339())
+            .unwrap();
+        assert!(matches!(
+            daemon.sessions_frame_for_device(Some(dev_id)).await.unwrap(),
+            crate::store::Authorized::Revoked
+        ));
+
+        // 7. Broken devices table fails closed as Revoked (closing the WS connection)
+        // on both the cold-cache and warm-cache paths, and broken sessions table returns Err.
+        let dev2 = "dev-cache-2";
+        daemon
+            .store
+            .insert_device(
+                dev2,
+                "iPad",
+                "hash-cache-2",
+                &protocol::time::now_rfc3339(),
+                None,
+            )
+            .unwrap();
+        let _ = daemon.sessions_frame_for_device(Some(dev2)).await.unwrap();
+        daemon.store.break_device_lookups_for_tests();
+        // Cold-cache path (write_epoch advanced by break_device_lookups_for_tests).
+        assert!(
+            matches!(
+                daemon.sessions_frame_for_device(Some(dev2)).await.unwrap(),
+                crate::store::Authorized::Revoked
+            ),
+            "broken devices table must fail closed as Revoked on cold cache"
+        );
+        // Warm sessions_cache at the post-break write_epoch via device_id: None so the
+        // paired lookup hits the warm-cache `None =>` device_is_active_str error branch.
+        let _ = daemon.sessions().await.unwrap();
+        assert!(
+            matches!(
+                daemon.sessions_frame_for_device(Some(dev2)).await.unwrap(),
+                crate::store::Authorized::Revoked
+            ),
+            "broken devices table must fail closed as Revoked on warm cache"
+        );
+        daemon
+            .store
+            .hold_writer()
+            .execute_batch("DROP TABLE sessions")
+            .unwrap();
+        assert!(
+            daemon.sessions_frame_for_device(None).await.is_err(),
+            "broken sessions table must invalidate cache and return Err"
         );
     }
 }

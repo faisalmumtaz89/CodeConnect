@@ -140,6 +140,42 @@ struct ActiveDevicesCache {
     ids: Option<std::collections::HashSet<String>>,
 }
 
+/// Write-epoch-stamped cache for [`Store::projects_and_active_accounts`].
+struct CachedProjectsAndAccounts {
+    write_epoch: u64,
+    agents: Vec<String>,
+    projects: Vec<ProjectRow>,
+    accounts: Vec<Option<Account>>,
+}
+
+/// Exclusive writer guard that advances [`Store::write_epoch`] to odd on
+/// acquisition and to the next even generation on drop (including unwind),
+/// giving downstream read caches a linearizable zero-staleness invalidation
+/// signal across every mutation through [`Store::write`].
+pub(crate) struct WriteGuard<'a> {
+    guard: std::sync::MutexGuard<'a, Connection>,
+    epoch: &'a std::sync::atomic::AtomicU64,
+}
+
+impl std::ops::Deref for WriteGuard<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for WriteGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.guard
+    }
+}
+
+impl Drop for WriteGuard<'_> {
+    fn drop(&mut self) {
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
 pub struct Store {
     /// Read-only connections, taken by whichever is free. Declared before
     /// `writer` so every reader closes before the writer drops and can
@@ -148,6 +184,10 @@ pub struct Store {
     /// The only connection that writes. One, so `BEGIN IMMEDIATE` never has to
     /// wait out another in-process writer.
     writer: Mutex<Connection>,
+    /// Seqlock-style write generation: even while no [`Store::write`] guard is
+    /// held, odd while a mutation is in flight. Every SQLite mutation except
+    /// [`Store::touch_device`] (`devices.last_seen_at`) advances this counter.
+    write_epoch: std::sync::atomic::AtomicU64,
     /// Round-robin start point, so `read()` does not always probe reader 0 and
     /// serialise everything behind it under light load.
     next_reader: std::sync::atomic::AtomicUsize,
@@ -155,6 +195,8 @@ pub struct Store {
     /// avoid a `spawn_blocking` + SQLite read hop while remaining fail-closed
     /// on errors and immediately consistent with every `Store` mutation.
     active_devices: std::sync::RwLock<ActiveDevicesCache>,
+    /// Write-epoch-validated cache for [`Store::projects_and_active_accounts`].
+    projects_cache: std::sync::RwLock<Option<CachedProjectsAndAccounts>>,
     /// A test's database, set by [`Store::open_temp`]. Last, so the connections
     /// close before it goes.
     #[cfg(test)]
@@ -1531,11 +1573,19 @@ impl Store {
         Ok(Store {
             readers,
             writer: Mutex::new(writer),
+            write_epoch: std::sync::atomic::AtomicU64::new(0),
             next_reader: std::sync::atomic::AtomicUsize::new(0),
             active_devices: std::sync::RwLock::new(ActiveDevicesCache::default()),
+            projects_cache: std::sync::RwLock::new(None),
             #[cfg(test)]
             temp: None,
         })
+    }
+
+    /// Current seqlock write generation (even while idle, odd while a mutation
+    /// through [`Store::write`] is active).
+    pub(crate) fn write_epoch(&self) -> u64 {
+        self.write_epoch.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Drop any cached active-device snapshot and advance its generation so an
@@ -1568,12 +1618,31 @@ impl Store {
         self.temp.clone().expect("a store from Store::open_temp")
     }
 
-    /// The writer. Every mutation goes through here and nowhere else.
+    /// The writer. Every mutation goes through here and nowhere else (except
+    /// [`Store::touch_device`], which updates only `devices.last_seen_at`).
     ///
     /// A poisoned mutex means a previous holder panicked mid-statement. SQLite
     /// state is still consistent (the transaction rolled back), so recovering is
     /// strictly better than taking the daemon down.
-    fn write(&self) -> std::sync::MutexGuard<'_, Connection> {
+    fn write(&self) -> WriteGuard<'_> {
+        let guard = self
+            .writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.write_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        WriteGuard {
+            guard,
+            epoch: &self.write_epoch,
+        }
+    }
+
+    /// Exclusive writer lock for [`Store::touch_device`] alone: updating
+    /// `devices.last_seen_at` does not modify sessions, events, approvals,
+    /// switches, projects, or accounts, so it does not invalidate downstream
+    /// listing caches (on SQLite error it still advances `write_epoch` by 2
+    /// while holding `writer` to fail closed).
+    fn write_device_touch(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.writer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1581,7 +1650,7 @@ impl Store {
 
     /// The writer, held by a test to stand for a store busy with another write.
     #[cfg(test)]
-    pub(crate) fn hold_writer(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn hold_writer(&self) -> WriteGuard<'_> {
         self.write()
     }
 
@@ -2661,12 +2730,52 @@ impl Store {
         &self,
         agents: &[&str],
     ) -> Result<(Vec<ProjectRow>, Vec<Result<Option<Account>>>)> {
-        let conn = self.read();
-        let projects = projects_in(&conn)?;
-        let accounts = agents
-            .iter()
-            .map(|agent| active_account_in(&conn, agent))
-            .collect();
+        let w0 = self.write_epoch();
+        if (w0 & 1) == 0 {
+            let cache = self
+                .projects_cache
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = cache.as_ref() {
+                if entry.write_epoch == w0
+                    && entry.agents.len() == agents.len()
+                    && entry.agents.iter().zip(agents).all(|(a, b)| a == b)
+                {
+                    return Ok((
+                        entry.projects.clone(),
+                        entry.accounts.iter().cloned().map(Ok).collect(),
+                    ));
+                }
+            }
+        }
+        let (projects, accounts) = {
+            let conn = self.read();
+            let projects = projects_in(&conn)?;
+            let accounts: Vec<Result<Option<Account>>> = agents
+                .iter()
+                .map(|agent| active_account_in(&conn, agent))
+                .collect();
+            (projects, accounts)
+        };
+        let w1 = self.write_epoch();
+        if (w0 & 1) == 0 && w0 == w1 && accounts.iter().all(Result::is_ok) {
+            let ok_accounts: Vec<Option<Account>> = accounts
+                .iter()
+                .map(|r| r.as_ref().ok().cloned().flatten())
+                .collect();
+            let mut cache = self
+                .projects_cache
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if cache.as_ref().is_none_or(|cur| w0 >= cur.write_epoch) {
+                *cache = Some(CachedProjectsAndAccounts {
+                    write_epoch: w0,
+                    agents: agents.iter().map(|a| (*a).to_string()).collect(),
+                    projects: projects.clone(),
+                    accounts: ok_accounts,
+                });
+            }
+        }
         Ok((projects, accounts))
     }
 
@@ -5493,11 +5602,15 @@ impl Store {
             Ok(active) => {
                 if self.device_is_active_cached(device_id) == Some(!active) {
                     self.invalidate_active_devices();
+                    self.write_epoch
+                        .fetch_add(2, std::sync::atomic::Ordering::Release);
                 }
                 Ok(active)
             }
             Err(err) => {
                 self.invalidate_active_devices();
+                self.write_epoch
+                    .fetch_add(2, std::sync::atomic::Ordering::Release);
                 Err(err)
             }
         }
@@ -5701,13 +5814,15 @@ impl Store {
     }
 
     pub fn touch_device(&self, device_id: &str, at: &str) -> Result<()> {
-        let conn = self.write();
+        let conn = self.write_device_touch();
         let res = conn.execute(
             "UPDATE devices SET last_seen_at = ?2 WHERE device_id = ?1",
             params![device_id, at],
         );
         if res.is_err() {
             self.invalidate_active_devices();
+            self.write_epoch
+                .fetch_add(2, std::sync::atomic::Ordering::Release);
         }
         res?;
         Ok(())

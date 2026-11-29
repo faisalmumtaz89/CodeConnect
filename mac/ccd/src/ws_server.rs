@@ -1567,9 +1567,24 @@ where
         // database error into an empty fleet — a phone showing "no sessions"
         // when the truth is "we could not look" is the daemon claiming
         // something it does not know.
-        ClientMessage::Sessions => match daemon.sessions_for_device(device_id).await {
-            Ok(crate::store::Authorized::Allowed(sessions)) => {
-                send(sink, &ServerMessage::Sessions { sessions }).await?
+        ClientMessage::Sessions => match daemon.sessions_frame_for_device(device_id).await {
+            Ok(crate::store::Authorized::Allowed(frame)) => {
+                let text = if frame.len() > MAX_CLIENT_MESSAGE_BYTES {
+                    crate::log_warn!(
+                        "ws: an outbound message of {} bytes exceeds the {MAX_CLIENT_MESSAGE_BYTES}-byte \
+                         frame limit; sending a placeholder instead of failing the connection",
+                        frame.len()
+                    );
+                    oversized_placeholder(
+                        &ServerMessage::Sessions {
+                            sessions: Vec::new(),
+                        },
+                        frame.len(),
+                    )?
+                } else {
+                    (*frame).clone()
+                };
+                write_bounded(sink, Message::Text(text)).await?;
             }
             Ok(crate::store::Authorized::Revoked) => {
                 close_revoked(sink, device_id).await?;
