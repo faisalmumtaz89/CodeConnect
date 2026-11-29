@@ -202,6 +202,9 @@ pub struct Daemon {
     /// The tailnet [`Daemon::read_tailnet`] reads in a test.
     #[cfg(test)]
     pub(crate) test_tailnet: std::sync::Mutex<Option<protocol::tailnet::Tailnet>>,
+    /// Held while a message is kept and its `mail_sent` filed, and while what changed is filed as `mail_state`, so a
+    /// session's log says a message's states in the order they came, after its `mail_sent`.
+    pub(crate) mail_notices: tokio::sync::Mutex<()>,
     /// One gate per session, its read side held across a phone answer's passage
     /// through a Codex run's link. Nothing takes its write side.
     ///
@@ -569,6 +572,7 @@ impl Daemon {
             registration_gates: Mutex::new(HashMap::new()),
             #[cfg(test)]
             test_tailnet: std::sync::Mutex::new(None),
+            mail_notices: tokio::sync::Mutex::new(()),
             actuation_gates: Mutex::new(HashMap::new()),
             starts: crate::start_session::Starts::default(),
             uploads: crate::uploads::Uploads::default(),
@@ -15995,6 +15999,22 @@ mod tests {
             ]
         );
         assert!(mail_notices(&daemon, &b, protocol::event::notice::MAIL_SENT).is_empty());
+    }
+
+    /// **A report comes from its computer, as any message from it does**: on a computer Tailscale names, the session
+    /// that started it reads it from that name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_comes_from_its_computers_name() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        *daemon.test_tailnet.lock().unwrap() = Some(six_nodes());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await;
+        let (_, batch) = daemon.offer_agent_messages(main_uid).await.unwrap();
+        assert_eq!(batch.messages[0].from, format!("{child}@studio"));
+        assert_eq!(batch.facts[0].from_computer, "studio");
+        let _ = std::fs::remove_dir_all(&main);
     }
 
     /// **A started run's report is not a message it sent**: its log has no `mail_sent` and no `mail_state` for it, and

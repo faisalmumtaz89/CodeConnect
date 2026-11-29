@@ -420,6 +420,7 @@
         "state": "not_sent",
         "text": "Which checkpoint should the router use?",
         "to_computer": "this.computer",
+        "to_project": "router",
         "to_uid": "01K1B3XQ8ZC0DE5FGH7JKMR4C0"
       },
       "seq": 14,
