@@ -157,7 +157,9 @@ impl Daemon {
         to: &str,
         text: &str,
     ) -> MailStatus {
-        self.send_on(None, from_uid, to, text, None, false).await
+        let tailnet = self.read_tailnet().await;
+        self.send_on(tailnet.as_ref(), from_uid, to, text, None, false)
+            .await
     }
 
     /// One message, kept in the outbox first when `outbox` (an agent's own send).
@@ -261,6 +263,7 @@ impl Daemon {
                 reason,
             };
         }
+        let notices = self.mail_notices.lock().await;
         if let Err(err) = self
             .db
             .file_sent_mail(sent.clone(), protocol::time::now_unix_ms())
@@ -279,6 +282,7 @@ impl Daemon {
             MailLabel::NotYetSent,
         )
         .await;
+        drop(notices);
 
         let (state, reason) = self.dispatch(tailnet, &sent, &sender).await;
         if let Err(err) = self
@@ -316,6 +320,14 @@ impl Daemon {
             "at": protocol::time::now_rfc3339(),
             "state": state,
         });
+        // A session on this computer is named by its project, whoever writes the line.
+        let to_project = match to_project {
+            Some(project) => Some(project),
+            None => match self.db.get_session(to_uid.to_string()).await {
+                Ok(Some(row)) => Some(crate::project_label::project_label(&row.cwd)),
+                _ => None,
+            },
+        };
         if let Some(project) = to_project {
             payload["to_project"] = project.into();
         }
@@ -328,6 +340,7 @@ impl Daemon {
 
     /// File in each sending run's log where its messages now stand, each change once (`mail_state`).
     pub(crate) async fn note_mail_states(&self) {
+        let _in_order = self.mail_notices.lock().await;
         let changes = match self.db.mail_state_changes().await {
             Ok(changes) => changes,
             Err(err) => {
