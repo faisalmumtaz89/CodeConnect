@@ -81,6 +81,12 @@ impl AgentKind {
     pub fn is_claude(&self) -> bool {
         matches!(self, AgentKind::Claude)
     }
+
+    /// Whether this agent's runs are hosted by CodeConnect's agent host, which holds their permission requests: a
+    /// card such a run asks is its host's, answered and closed through the host's link.
+    pub fn runs_in_agent_host(&self) -> bool {
+        matches!(self, AgentKind::Claude | AgentKind::Antigravity)
+    }
 }
 
 #[cfg(test)]

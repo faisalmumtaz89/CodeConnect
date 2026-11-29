@@ -12826,6 +12826,95 @@ mod tests {
         stop(&dir);
     }
 
+    /// **An Antigravity card open across a restart is answered after it**, as a Claude card is: an Antigravity run
+    /// is hosted the same way, so once its host is back its card is held for the apps, an answer claimed and never
+    /// sent is released by the host's `state`, and the app's answer reaches the host.
+    #[tokio::test]
+    async fn an_antigravity_card_open_across_a_restart_is_answered_after_it() {
+        let rig = rig();
+        let (uid, mut played) = antigravity_run(&rig).await;
+        let dir = played.dir.clone();
+        host_asks(&mut played, 3, "toolu_open", serde_json::json!({})).await;
+        // An answer claimed whose `answer` never reached the host.
+        rig.daemon
+            .db
+            .claim_answer(crate::store::AnswerClaim {
+                session_uid: uid.clone(),
+                session_id: uid.clone(),
+                request_id: "toolu_open".into(),
+                payload_hash: bash_hash(),
+                decision: serde_json::to_string(&AnswerDecision::Allow).unwrap(),
+                started_at: protocol::time::now_rfc3339(),
+            })
+            .await
+            .unwrap();
+        drop(played);
+        let (restarted, mut lines, mut write) = restarted(&rig, &dir).await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Attach { after: 3 }));
+        say(
+            &mut write,
+            serde_json::json!({"type": "state", "seq": 4, "pending": [
+                bash_request("toolu_open", serde_json::json!({}))]}),
+        )
+        .await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 4 }));
+        let held: Vec<_> = summary(&restarted, &uid)
+            .await
+            .pending
+            .into_iter()
+            .map(|card| (card.request_id, card.hold))
+            .collect();
+        assert_eq!(
+            held,
+            [(
+                "toolu_open".to_string(),
+                Some(protocol::ws::QuestionHold::Held)
+            )]
+        );
+        let (result, (_, decision)) = tokio::join!(
+            app_answers(&restarted, &uid, "toolu_open", AnswerDecision::Deny),
+            host_settles(&mut lines, &mut write, 5, "done")
+        );
+        assert!(matches!(result, AnswerResult::Applied { .. }), "{result:?}");
+        assert!(matches!(decision, protocol::host::Decision::Deny { .. }));
+        stop(&dir);
+    }
+
+    /// **An Antigravity card of a run that ended while ccd was down closes as its host's**: recovery finds nobody left
+    /// to answer it and closes it as a Claude card closes, with the run's end, and it no longer waits.
+    #[tokio::test]
+    async fn an_antigravity_card_of_a_run_ended_across_a_restart_closes_as_its_hosts() {
+        let rig = rig();
+        let (uid, mut played) = antigravity_run(&rig).await;
+        let dir = played.dir.clone();
+        host_asks(&mut played, 3, "toolu_open", serde_json::json!({})).await;
+        drop(played);
+        rig.daemon
+            .store
+            .set_lifecycle(&uid, protocol::event::Lifecycle::Exited)
+            .unwrap();
+        let restarted = daemon_on(&rig.root);
+        restarted.recover().await;
+        let mut closed = None;
+        for _ in 0..200 {
+            closed = stored(&rig, &uid).into_iter().find(|event| {
+                event["kind"] == "approval_resolved"
+                    && event["payload"]["request_id"] == "toolu_open"
+            });
+            if closed.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let closed = closed.expect("the card closed");
+        assert_eq!(
+            closed["payload"]["detail"], "the session ended before anyone answered",
+            "{closed}"
+        );
+        assert!(summary(&restarted, &uid).await.blocked_on.is_empty());
+        stop(&dir);
+    }
+
     /// **B6 G5: an answer the host took before a restart.** ccd died after sending it and
     /// before the host's outcome came: the app was told it is not confirmed, and the
     /// restarted ccd, holding nothing of it in memory, records it from the host's replayed

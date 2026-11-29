@@ -776,7 +776,7 @@ impl Daemon {
                     };
                     // A Codex run started on the engine has a hosted row too, for its
                     // app-server; its cards are Codex cards, never an agent host's.
-                    let link = agent.is_claude() && hosted.contains(&row.session_uid);
+                    let link = agent.runs_in_agent_host() && hosted.contains(&row.session_uid);
                     let question = card.tool_name == protocol::host::ASK_USER_QUESTION;
                     if ended.contains(&row.session_uid) {
                         of_ended_runs.push((
@@ -1315,20 +1315,20 @@ impl Daemon {
     /// The run that asked this card has ended, so nobody is left to answer it, and
     /// the card closes. An answer already in flight on it finishes first.
     ///
-    /// Either agent's card: a Claude card is its run's host's, and closes as one; a
-    /// Codex card is retired in its own store, the way the frames that settle it retire
-    /// it, as a turn that went away.
+    /// Any agent's card: a card of a run in the agent host (Claude, Antigravity) is its
+    /// host's, and closes as one; a Codex card is retired in its own store, the way the
+    /// frames that settle it retire it, as a turn that went away.
     async fn close_card_of_ended_run(&self, session: &SessionKey, request_id: &str) {
         let id: ApprovalId = (session.uid.clone(), request_id.to_string());
         let gate = self.answer_gate(&id).await;
         let _serialised = gate.lock().await;
-        let claude = match self.inner.lock().await.pending.get_mut(&id) {
-            Some(entry) => entry.agent.is_claude(),
+        let hosted = match self.inner.lock().await.pending.get_mut(&id) {
+            Some(entry) => entry.agent.runs_in_agent_host(),
             None => return,
         };
-        // A Claude card was its run's host's: nobody answered it, and nothing was
+        // A hosted run's card was its host's: nobody answered it, and nothing was
         // typed.
-        if claude {
+        if hosted {
             self.inner.lock().await.pending.remove(&id);
             self.close_host_card(&session.uid, request_id).await;
             return;
