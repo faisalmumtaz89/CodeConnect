@@ -187,6 +187,9 @@ pub struct Daemon {
     pub(crate) start_asks: Mutex<HashMap<ApprovalId, crate::starts::StartAsk>>,
     /// One report at a time per started run, and a read that owes one after it ([`crate::starts::report`]).
     pub(crate) report_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// One gate per session starting sessions, held until it is told they started, which its started sessions'
+    /// reports wait for ([`crate::starts::report`]).
+    pub(crate) start_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// The runs' GitHub reads, bounded per branch ([`crate::github::Reads`]).
     github: crate::github::Reads,
     /// One gate per run, held by a person's message to a run with a switch of account from reading the run through
@@ -567,6 +570,7 @@ impl Daemon {
             base_fetches: Mutex::new(HashMap::new()),
             start_asks: Mutex::new(HashMap::new()),
             report_gates: Mutex::new(HashMap::new()),
+            start_gates: Mutex::new(HashMap::new()),
             github: crate::github::Reads::default(),
             move_gates: Mutex::new(HashMap::new()),
             registration_gates: Mutex::new(HashMap::new()),
@@ -11676,6 +11680,36 @@ mod tests {
             .await
             .unwrap();
         crate::starts::report_end(daemon, child).await;
+    }
+
+    /// **A started session reports after its main session is told it started** (Release 3, 50): while its start is
+    /// still starting the others, a session whose turn ended files no report; once the start is done, it does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_report_waits_for_its_start_to_be_told() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let (main_uid, child, main) = reporting_runs(&daemon).await;
+        let gate = crate::state::git_gate_in(&daemon.start_gates, main_uid).await;
+        let starting = gate.lock().await;
+        let report = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::report(&daemon, child, crate::starts::Ending::Finished, None).await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            report_notices(&daemon, main_uid).is_empty(),
+            "reported before its main session was told it started"
+        );
+        drop(starting);
+        tokio::time::timeout(Duration::from_secs(10), report)
+            .await
+            .expect("the report is filed once the start is done")
+            .unwrap();
+        assert_eq!(report_notices(&daemon, main_uid).len(), 1);
+        let _ = std::fs::remove_dir_all(&main);
     }
 
     /// **Ending a session whose last message already came back sends nothing again** (Release 3, 53): its finished

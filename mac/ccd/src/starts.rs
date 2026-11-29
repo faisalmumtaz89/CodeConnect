@@ -396,6 +396,9 @@ async fn launch(
     oid: &str,
     sessions: &[StartRow],
 ) -> (String, bool) {
+    // Held until it is told they started, so no started session's report comes before that.
+    let gate = crate::state::git_gate_in(&daemon.start_gates, uid).await;
+    let _starting = gate.lock().await;
     let git_bin = daemon.config.git_bin.as_deref();
     let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
         return ("This session is gone; nothing was started.".into(), true);
@@ -564,6 +567,13 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await else {
         return;
     };
+    // After its main session is told the sessions its start started ([`launch`]).
+    drop(
+        crate::state::git_gate_in(&daemon.start_gates, &started.main_uid)
+            .await
+            .lock()
+            .await,
+    );
     if ending != Ending::Ended && started.finished && !started.owed
         || ending == Ending::Died && started.finished
     {
