@@ -189,7 +189,13 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
     // that cannot take them records nothing, and leaves them where they were.
     let prompt = match daemon
         .uploads
-        .adopt(&crate::uploads::root(), run.attachments, &uid)
+        .adopt_async(
+            crate::uploads::root(),
+            run.attachments.connection,
+            run.attachments.ids.to_vec(),
+            uid.clone(),
+        )
+        .await
     {
         Ok(paths) => crate::uploads::attached(run.prompt.to_string(), &paths),
         Err(why) => return failed(why),
@@ -200,7 +206,7 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
     };
     let start = ToHost::Start {
         uuid: start_uuid.clone(),
-        options: start_options(&uid, &run),
+        options: start_options(&uid, &run).await,
         prompt: run.prompt.to_string(),
     };
     let line = match serde_json::to_string(&start) {
@@ -574,7 +580,7 @@ async fn connect(
 }
 
 /// The run's `query()` options.
-fn start_options(uid: &str, run: &Run<'_>) -> StartOptions {
+async fn start_options(uid: &str, run: &Run<'_>) -> StartOptions {
     StartOptions {
         agent: run.agent.clone(),
         cwd: run.cwd.to_string(),
@@ -592,7 +598,12 @@ fn start_options(uid: &str, run: &Run<'_>) -> StartOptions {
         worktree: run.worktree.map(str::to_string),
         // Its own uploads folder and no other, so a file sent with a message is read without a
         // card ([`crate::uploads`]). Made now, so it is there for the run's whole life.
-        additional_directories: match crate::uploads::session_folder(&crate::uploads::root(), uid) {
+        additional_directories: match crate::uploads::session_folder_async(
+            crate::uploads::root(),
+            uid.to_string(),
+        )
+        .await
+        {
             Ok(folder) => vec![folder.to_string_lossy().into_owned()],
             Err(err) => {
                 crate::log_error!("{uid}: could not make its uploads folder: {err}");
@@ -1644,7 +1655,7 @@ async fn link(
                     };
                     (
                         Lifecycle::Live,
-                        crate::switch::switched_end(&daemon, &agent),
+                        crate::switch::switched_end(&daemon, &agent).await,
                     )
                 } else if stopping {
                     (Lifecycle::Stopping, stopped_end())
@@ -1967,7 +1978,7 @@ pub(crate) async fn end_if_host_gone(daemon: &Arc<Daemon>, uid: &str) {
         _ => None,
     };
     let payload = if let Some(agent) = &switched {
-        crate::switch::switched_end(daemon, agent)
+        crate::switch::switched_end(daemon, agent).await
     } else if watch.lifecycle == Lifecycle::Stopping {
         stopped_end()
     } else {
@@ -2808,7 +2819,7 @@ async fn relaunch(
     };
     // An Antigravity run going on in another home of agy's than its last: its session's files are copied there below.
     let moving = if antigravity {
-        match agy_homes(daemon, uid, root, &environment, account.as_ref()) {
+        match agy_homes(daemon, uid, root, &environment, account.as_ref()).await {
             Ok(moving) => moving,
             Err(why) => {
                 if switching {
@@ -2933,7 +2944,7 @@ async fn relaunch(
         attachments: crate::uploads::Pending::default(),
     };
     let uuid = send_uuid(uid, request_id);
-    let mut options = start_options(uid, &run);
+    let mut options = start_options(uid, &run).await;
     options.resume = Some(ended.claude_session_id.clone());
     options.permission_mode = mode;
     options.effort = effort;
@@ -3025,14 +3036,14 @@ async fn relaunch(
 /// agy's home on the account the Antigravity run `uid` records and its home on `account`, the one it goes on now, when
 /// the two differ: where its session's files are copied from and to ([`crate::accounts::carry_agy_session`]). The
 /// account it records may have been removed since: its folder, kept for the run, is still its home.
-fn agy_homes(
+async fn agy_homes(
     daemon: &Daemon,
     uid: &str,
     root: &Path,
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
 ) -> Result<Option<(PathBuf, PathBuf)>, String> {
-    let was = match daemon.store.run_account_id(uid) {
+    let was = match daemon.db.run_account_id(uid.to_string()).await {
         Ok(Some(id)) => {
             let was = crate::store::Account {
                 id,
@@ -3287,7 +3298,7 @@ pub(crate) async fn answer(
         detail: None,
         indeterminate: false,
     };
-    daemon.hold_host_answer(&uuid, outcome).await;
+    daemon.hold_host_answer(uid, &uuid, outcome).await;
     let taken = daemon.await_host_send(uid, &uuid).await;
     let command = ToHost::Answer {
         uuid: uuid.clone(),
@@ -5555,7 +5566,8 @@ mod tests {
                     trust,
                     ..run(rig, "req-1", cwd, host)
                 },
-            ),
+            )
+            .await,
             prompt: "fix the tests".into(),
         };
         let now = protocol::time::now_rfc3339();

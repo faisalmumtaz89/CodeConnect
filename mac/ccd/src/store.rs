@@ -1785,7 +1785,9 @@ impl Store {
     ) -> Result<()> {
         let conn = self.write();
         conn.execute(
-            "INSERT OR REPLACE INTO run_repos(session_uid, cwd, name, remote, main_path) VALUES(?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO run_repos(session_uid, cwd, name, remote, main_path) \
+             SELECT ?1, ?2, ?3, ?4, ?5 \
+             WHERE EXISTS (SELECT 1 FROM all_sessions WHERE session_uid = ?1)",
             params![session_uid, cwd, repo.name, repo.remote, repo.main_path],
         )?;
         Ok(())

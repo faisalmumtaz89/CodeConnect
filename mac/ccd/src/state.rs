@@ -377,6 +377,13 @@ pub(crate) struct PendingSetting {
     pub tell: tokio::sync::oneshot::Sender<(bool, Option<String>)>,
 }
 
+/// An answer outcome held until the agent host confirms it reached Claude.
+struct HeldHostAnswer {
+    uid: String,
+    inserted_at: std::time::Instant,
+    outcome: AnswerOutcome,
+}
+
 #[derive(Default)]
 struct Inner {
     /// Per-device floor between deliberate test pushes. A stolen credential
@@ -398,7 +405,7 @@ struct Inner {
     /// answer's uuid: the outcome the run's link records once the host says the
     /// answer reached claude. A restarted daemon holds none, and records the
     /// outcome from the answer's claim instead.
-    host_answers: HashMap<String, AnswerOutcome>,
+    host_answers: HashMap<String, HeldHostAnswer>,
     /// App Stops sent to a run's agent host and waiting for its outcome, by the
     /// interrupt's uuid, each with its run's `session_uid`: told what became of the Stop
     /// once the host's outcome is applied ([`crate::claude_host::interrupt`]). Dropped when
@@ -426,6 +433,9 @@ struct Inner {
     /// for the session list. Filled by [`Daemon::refresh_tree`] when a turn
     /// ends and at start; never on a listing.
     tree_facts: HashMap<String, crate::git::TreeFacts>,
+    /// Monotonically incremented whenever sessions are deleted or pruned so
+    /// concurrent `refresh_tree` tasks cannot resurrect deleted `tree_facts`.
+    delete_epoch: u64,
     /// When pairing attempts failed, inside the current window.
     ///
     /// Oldest first, and never longer than `pairing_max_attempts`, so this is a
@@ -952,8 +962,9 @@ impl Daemon {
             return;
         }
         let _ = self
-            .store
-            .delete_pending_approval(&claim.session_uid, &claim.request_id);
+            .db
+            .delete_pending_approval(claim.session_uid.clone(), claim.request_id.clone())
+            .await;
         let pending = PendingEvent::new(
             &session,
             EventKind::ApprovalResolved,
@@ -1396,16 +1407,24 @@ impl Daemon {
             false
         };
         if needs_write {
-            let mut inner = self.inner.write().await;
-            for event in events.clone() {
-                if may_mutate_facts(event) {
-                    inner
-                        .session_facts
-                        .entry(session_uid.to_string())
-                        .or_default()
-                        .observe(event);
+            let mut tool_ran_changed = false;
+            {
+                let mut inner = self.inner.write().await;
+                for event in events.clone() {
+                    if may_mutate_facts(event) {
+                        inner
+                            .session_facts
+                            .entry(session_uid.to_string())
+                            .or_default()
+                            .observe(event);
+                    }
+                    if note_tool_result(&mut inner, event) {
+                        tool_ran_changed = true;
+                    }
                 }
-                note_tool_result(&mut inner, event);
+            }
+            if tool_ran_changed {
+                self.push_gate.notify_change();
             }
         }
         if events
@@ -1527,6 +1546,7 @@ impl Daemon {
         // A Claude card was its run's host's: nobody answered it, and nothing was
         // typed.
         if claude {
+            self.push_gate.notify_change();
             self.close_host_card(&session.uid, request_id).await;
             return;
         }
@@ -1574,22 +1594,14 @@ impl Daemon {
     ///
     /// The phone is for when the owner is away. After the grace, a ring on a Mac
     /// that has had keyboard or mouse input within [`crate::presence::RING_IDLE`]
-    /// waits, reading the idle time again when the Mac could first count as left
-    /// ([`crate::presence::until_away`]), at least [`crate::presence::POLL`] and at most a
-    /// second later, and rings the first time the Mac has been left that long. While it
-    /// waits it asks once a
-    /// second whether it still matters — the ticket, the card, both in memory —
-    /// and ends if not; before it goes it asks everything, the database
-    /// included, so what rings is still true when it rings. The hold lives in this task alone, as the gate lives in
-    /// memory alone: a daemon restart drops a held ring.
-    ///
-    /// The cadence is measured, not guessed: process CPU, release build, someone
-    /// at the Mac, three 5 s windows. Re-checking everything each poll cost 1.1–1.7
-    /// % of a core for 10 held rings and 15.7–18.5 % for 100; reading only the
-    /// idle time each poll costs 0.06 % and 0.15–0.30 %, plus the HID read itself,
-    /// 10.5 µs (20,000 reads): about 0.01 % of a core per held ring. Reading it only when the Mac
-    /// could first count as left takes a held ring's daemon from about 21 context switches a second
-    /// to about 3 (release build, someone at the Mac, four 60 s windows each).
+    /// waits until the Mac could first count as left
+    /// ([`crate::presence::until_away`], at least [`crate::presence::POLL`]) or
+    /// until the gate notifies a ticket, card, or run state change — waking
+    /// immediately to drop if it stopped mattering, and ringing the first time
+    /// the Mac has been left that long. Before it goes it asks everything, the
+    /// database included, so what rings is still true when it rings. The hold
+    /// lives in this task alone, as the gate lives in memory alone: a daemon
+    /// restart drops a held ring.
     ///
     /// # The grace is also a best-effort CANCELLATION window, and it is not
     /// coordinated with anything
@@ -1616,8 +1628,8 @@ impl Daemon {
         heed_progress: bool,
         needs_card: Option<CardKey>,
     ) {
-        const LOOK: Duration = Duration::from_secs(1);
         let grace = self.push_gate.grace();
+        let mut cancel_rx = self.push_gate.subscribe_changes();
         let gate = Arc::clone(&self.push_gate);
         let sender = Arc::clone(&self.push);
         let inner = Arc::clone(&self.inner);
@@ -1625,44 +1637,73 @@ impl Daemon {
         let daemon = Arc::clone(self);
         tokio::spawn(async move {
             grace.await;
-            let mut looked: Option<tokio::time::Instant> = None;
+            #[cfg(test)]
+            let mut idle_rx = crate::presence::subscribe_idle_changes();
+            let mut logged_held = false;
             loop {
+                // Snapshot the change generation before reading presence and
+                // standing so any invalidation racing those checks wakes the
+                // select immediately on the next await (zero lost wakeups).
+                let _ = cancel_rx.borrow_and_update();
+                #[cfg(test)]
+                let _ = idle_rx.borrow_and_update();
+
                 // **The phone is for when the owner is away.** Someone who has
                 // used the Mac within `RING_IDLE` is there to see it, so the ring
-                // waits for them to leave, reading only the HID idle time each
-                // poll. Whether it still matters — the ticket, the card — is
-                // asked once a `LOOK`, so a ring that stopped mattering ends
-                // within one, and everything is asked again before it goes. An
-                // idle time that cannot be read rings, as it did before this
-                // check existed: a read that fails for good must not silence
-                // every notification for good.
+                // waits for them to leave, sleeping for the remaining idle window
+                // (at least `POLL`) and waking immediately if the ticket, card, or
+                // run changes. An idle time that cannot be read rings, as it did
+                // before this check existed: a read that fails for good must not
+                // silence every notification for good.
                 if let Some(left) = crate::presence::until_away(crate::presence::RING_IDLE) {
-                    if looked.is_none_or(|at| at.elapsed() >= LOOK) {
-                        if looked.is_none() {
-                            crate::log_debug!(
-                                "push for {} held: someone is at this computer",
-                                session_uid
-                            );
-                        }
-                        let stands = gate
-                            .exclusions_if_valid(&session_uid, ticket, heed_progress, trigger_seq)
-                            .is_some()
-                            && match &needs_card {
-                                Some(key) => card_is_open(&*inner.read().await, &session_uid, key),
-                                None => true,
-                            };
-                        if !stands {
-                            crate::log_debug!(
-                                "push for {} dropped: it stopped mattering while it was held",
-                                session_uid
-                            );
-                            return;
-                        }
-                        looked = Some(tokio::time::Instant::now());
+                    let stands = gate
+                        .exclusions_if_valid(&session_uid, ticket, heed_progress, trigger_seq)
+                        .is_some()
+                        && {
+                            let held = inner.read().await;
+                            match &needs_card {
+                                Some(key) => card_is_open(&held, &session_uid, key),
+                                None => held.pending.values().any(|entry| {
+                                    !entry.tool_ran
+                                        && (matches!(
+                                            entry.agent,
+                                            protocol::agent::AgentKind::Codex
+                                        ) || entry.link)
+                                }),
+                            }
+                        };
+                    if !stands {
+                        crate::log_debug!(
+                            "push for {} dropped: it stopped mattering while it was held",
+                            session_uid
+                        );
+                        return;
                     }
-                    // Nobody can count as gone before `left`; whether the ring still matters is
-                    // asked once a `LOOK`.
-                    tokio::time::sleep(left.clamp(crate::presence::POLL, LOOK)).await;
+                    if !logged_held {
+                        crate::log_debug!(
+                            "push for {} held: someone is at this computer",
+                            session_uid
+                        );
+                        logged_held = true;
+                    }
+                    // Nobody can count as gone before `left`; wake sooner only on
+                    // an explicit state change.
+                    let wait = left.max(crate::presence::POLL);
+                    #[cfg(test)]
+                    {
+                        tokio::select! {
+                            _ = tokio::time::sleep(wait) => {}
+                            _ = cancel_rx.changed() => {}
+                            _ = idle_rx.changed() => {}
+                        }
+                    }
+                    #[cfg(not(test))]
+                    {
+                        tokio::select! {
+                            _ = tokio::time::sleep(wait) => {}
+                            _ = cancel_rx.changed() => {}
+                        }
+                    }
                     continue;
                 }
                 // **The run still has to exist.** The ticket catches a session
@@ -1748,7 +1789,7 @@ impl Daemon {
                 // the devices whose live socket wrote this event to them during the
                 // grace, and nothing else — a doorbell must not ring a phone that is
                 // already looking at the fact.
-                sender.send(&described, &excluded);
+                sender.send_async(&described, &excluded).await;
                 return;
             }
         });
@@ -2185,6 +2226,7 @@ impl Daemon {
             );
             return Retirement::Failed;
         }
+        self.push_gate.notify_change();
         crate::log_info!(
             "codex approval {request_id} in {} retired: {:?}",
             session.name,
@@ -3934,7 +3976,15 @@ impl Daemon {
             self.terminals
                 .end(session_uid, protocol::ws::terminal_closed::RUN_ENDED);
         }
+        if to == Lifecycle::Exited {
+            self.push_gate.note_progress(session_uid);
+        }
         self.after_the_end(&session, commit).await;
+        self.inner
+            .write()
+            .await
+            .host_answers
+            .retain(|_, held| held.uid != session_uid);
         Ok(true)
     }
 
@@ -5178,11 +5228,16 @@ impl Daemon {
         {
             return Ok(false);
         }
-        self.inner
-            .write()
-            .await
-            .pending
-            .remove(&(uid.to_string(), request_id.to_string()));
+        {
+            let mut inner = self.inner.write().await;
+            inner
+                .pending
+                .remove(&(uid.to_string(), request_id.to_string()));
+            inner
+                .host_answers
+                .remove(&crate::claude_host::answer_uuid(uid, request_id));
+        }
+        self.push_gate.notify_change();
         Ok(true)
     }
 
@@ -5232,9 +5287,20 @@ impl Daemon {
             }
             for request_id in &gone {
                 inner.pending.remove(&(uid.to_string(), request_id.clone()));
+                inner
+                    .host_answers
+                    .remove(&crate::claude_host::answer_uuid(uid, request_id));
+            }
+            for request_id in &released {
+                inner
+                    .host_answers
+                    .remove(&crate::claude_host::answer_uuid(uid, request_id));
             }
             (gone, released)
         };
+        if !gone.is_empty() {
+            self.push_gate.notify_change();
+        }
         for request_id in released {
             if let Err(err) = self
                 .db
@@ -5254,6 +5320,11 @@ impl Daemon {
     /// answer is recorded; an answer claimed on it and never confirmed is settled
     /// unknown, since nothing can confirm it any more.
     async fn close_host_card(&self, uid: &str, request_id: &str) {
+        self.inner
+            .write()
+            .await
+            .host_answers
+            .remove(&crate::claude_host::answer_uuid(uid, request_id));
         if let Ok(Some(claim)) = self
             .db
             .answer_claim(uid.to_string(), request_id.to_string())
@@ -5280,17 +5351,43 @@ impl Daemon {
 
     /// Hold the outcome of the answer `uuid` sent to a run's agent host, for its link
     /// to record once the host says the answer reached claude.
-    pub(crate) async fn hold_host_answer(&self, uuid: &str, outcome: AnswerOutcome) {
-        self.inner
-            .write()
-            .await
+    pub(crate) async fn hold_host_answer(&self, uid: &str, uuid: &str, outcome: AnswerOutcome) {
+        const HOST_ANSWER_TTL: Duration = Duration::from_secs(3600);
+        const MAX_HOST_ANSWERS: usize = 1024;
+        let now = std::time::Instant::now();
+        let mut inner = self.inner.write().await;
+        inner
             .host_answers
-            .insert(uuid.to_string(), outcome);
+            .retain(|_, held| now.duration_since(held.inserted_at) < HOST_ANSWER_TTL);
+        while inner.host_answers.len() >= MAX_HOST_ANSWERS {
+            let Some(oldest) = inner
+                .host_answers
+                .iter()
+                .min_by_key(|(_, held)| held.inserted_at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            inner.host_answers.remove(&oldest);
+        }
+        inner.host_answers.insert(
+            uuid.to_string(),
+            HeldHostAnswer {
+                uid: uid.to_string(),
+                inserted_at: now,
+                outcome,
+            },
+        );
     }
 
     /// The outcome held for the answer `uuid`, if this daemon sent it.
     pub(crate) async fn take_host_answer(&self, uuid: &str) -> Option<AnswerOutcome> {
-        self.inner.write().await.host_answers.remove(uuid)
+        self.inner
+            .write()
+            .await
+            .host_answers
+            .remove(uuid)
+            .map(|held| held.outcome)
     }
 
     /// Mark the hosted run `uid`'s card `request_id` answerable again, its answer
@@ -5339,6 +5436,7 @@ impl Daemon {
             .await
             .pending
             .remove(&(uid.to_string(), request_id.to_string()));
+        self.push_gate.notify_change();
     }
 
     /// Record the host's outcome for an answer with its cursor ([`Db::commit_host_answer`])
@@ -5550,6 +5648,9 @@ impl Daemon {
         const FLOOR: std::time::Duration = std::time::Duration::from_secs(30);
         let mut inner = self.inner.write().await;
         let now = std::time::Instant::now();
+        inner
+            .test_pushes
+            .retain(|_, at| now.duration_since(*at) < FLOOR);
         if let Some(last) = inner.test_pushes.get(device_id) {
             let elapsed = now.duration_since(*last);
             if elapsed < FLOOR {
@@ -5599,11 +5700,19 @@ impl Daemon {
         Ok(match outcome {
             crate::store::DeleteOutcome::Deleted { events } => {
                 crate::log_info!("deleted session {session_uid} and {events} event(s) on request");
-                // Nothing left to ring about, and stale latches must not leak
-                // onto a future run.
+                // Nothing left to ring about, and stale latches or cached facts
+                // must not leak after deletion.
                 self.push_gate.evict_session(session_uid);
+                {
+                    let mut inner = self.inner.write().await;
+                    inner.delete_epoch = inner.delete_epoch.wrapping_add(1);
+                    inner.session_facts.remove(session_uid);
+                    inner.tree_facts.remove(session_uid);
+                    inner.host_answers.retain(|_, held| held.uid != session_uid);
+                }
                 self.uploads
-                    .remove_session(&crate::uploads::root(), session_uid);
+                    .remove_sessions_async(crate::uploads::root(), vec![session_uid.to_string()])
+                    .await;
                 protocol::ws::DeleteSessionResult::Deleted { events }
             }
             // The store's word for it, carried through rather than flattened.
@@ -5652,12 +5761,28 @@ impl Daemon {
                 .collect()
         };
         let removed = self.db.prune_exited_sessions(protect, dry_run).await?;
-        if !dry_run {
+        if !dry_run && !removed.is_empty() {
+            let removed_uids: HashSet<&str> =
+                removed.iter().map(|row| row.session_uid.as_str()).collect();
             for row in &removed {
                 self.push_gate.evict_session(&row.session_uid);
-                self.uploads
-                    .remove_session(&crate::uploads::root(), &row.session_uid);
             }
+            {
+                let mut inner = self.inner.write().await;
+                inner.delete_epoch = inner.delete_epoch.wrapping_add(1);
+                for row in &removed {
+                    inner.session_facts.remove(&row.session_uid);
+                    inner.tree_facts.remove(&row.session_uid);
+                }
+                inner
+                    .host_answers
+                    .retain(|_, held| !removed_uids.contains(held.uid.as_str()));
+            }
+            let upload_uids: Vec<String> =
+                removed.iter().map(|row| row.session_uid.clone()).collect();
+            self.uploads
+                .remove_sessions_async(crate::uploads::root(), upload_uids)
+                .await;
         }
         if !removed.is_empty() && !dry_run {
             crate::log_info!(
@@ -5738,6 +5863,7 @@ impl Daemon {
         cwd: &str,
         ends: &crate::git::ConflictEnds,
     ) -> (Option<String>, Option<String>, Option<String>) {
+        const MAX_BASE_FETCHES: usize = 256;
         let timeout = Duration::from_millis(self.config.diff_timeout_ms);
         let git_bin = self.config.git_bin.as_deref();
         let key = (
@@ -5745,13 +5871,38 @@ impl Daemon {
             ends.base.remote.clone(),
             ends.base.name.clone(),
         );
-        let slot = Arc::clone(
-            self.base_fetches
+        let slot = {
+            let mut fetches = self
+                .base_fetches
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .entry(key)
-                .or_default(),
-        );
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            fetches.retain(|existing, slot| {
+                existing == &key
+                    || Arc::strong_count(slot) > 1
+                    || slot.try_lock().map_or(true, |guard| {
+                        guard
+                            .as_ref()
+                            .is_some_and(|fetch| fetch.at.elapsed() < BASE_FETCH_WINDOW)
+                    })
+            });
+            while fetches.len() >= MAX_BASE_FETCHES && !fetches.contains_key(&key) {
+                let oldest = fetches
+                    .iter()
+                    .filter(|(_, slot)| Arc::strong_count(slot) == 1)
+                    .filter_map(|(k, slot)| {
+                        slot.try_lock()
+                            .ok()
+                            .and_then(|guard| guard.as_ref().map(|fetch| (k.clone(), fetch.at)))
+                    })
+                    .min_by_key(|(_, at)| *at)
+                    .map(|(k, _)| k);
+                let Some(oldest) = oldest else {
+                    break;
+                };
+                fetches.remove(&oldest);
+            }
+            Arc::clone(fetches.entry(key).or_default())
+        };
         let mut last = slot.lock().await;
         if last
             .as_ref()
@@ -6638,12 +6789,42 @@ impl Daemon {
             let gate = git_gate_in(&gates, &row.cwd);
             let _one_at_a_time = gate.lock().await;
             let tree = crate::git::tree_facts(&row.cwd, git_bin.as_deref(), timeout).await;
+            let mut before_epoch = inner.read().await.delete_epoch;
+            if !db
+                .session_exists(session_uid.clone())
+                .await
+                .unwrap_or(false)
+            {
+                inner.write().await.tree_facts.remove(&session_uid);
+                return;
+            }
             if let Some(repo) = tree.repo.clone() {
                 if let Err(err) = db.keep_run_repo(session_uid.clone(), row.cwd, repo).await {
                     crate::log_error!("{session_uid}: could not keep its repository: {err:#}");
                 }
             }
-            inner.write().await.tree_facts.insert(session_uid, tree);
+            if tree.branch.is_none() && tree.diff_stat.is_none() {
+                inner.write().await.tree_facts.remove(&session_uid);
+                return;
+            }
+            for _ in 0..3 {
+                {
+                    let mut guard = inner.write().await;
+                    if guard.delete_epoch == before_epoch {
+                        guard.tree_facts.insert(session_uid, tree);
+                        return;
+                    }
+                    before_epoch = guard.delete_epoch;
+                }
+                if !db
+                    .session_exists(session_uid.clone())
+                    .await
+                    .unwrap_or(false)
+                {
+                    inner.write().await.tree_facts.remove(&session_uid);
+                    return;
+                }
+            }
         });
     }
 
@@ -7049,6 +7230,12 @@ impl Daemon {
             // is never coming back.
             self.push.retire(device_id);
         }
+        if !revoked.is_empty() {
+            let mut inner = self.inner.write().await;
+            for device_id in &revoked {
+                inner.test_pushes.remove(device_id);
+            }
+        }
 
         // And the grant that is not this daemon's to begin with. Unconditional,
         // including on a device that was already revoked: re-running `revoke` is
@@ -7294,17 +7481,22 @@ fn may_mutate_facts(event: &Event) -> bool {
 
 /// Mark the approval a tool result belongs to, if any: the result's item id *is*
 /// the approval's request id, so this is an exact join rather than a heuristic.
-fn note_tool_result(inner: &mut Inner, event: &Event) {
+/// Returns `true` when an open approval transitioned from `!tool_ran` to `tool_ran`.
+fn note_tool_result(inner: &mut Inner, event: &Event) -> bool {
     if inner.pending.is_empty() || event.kind != EventKind::ToolResult {
-        return;
+        return false;
     }
     let Some(item_id) = &event.item_id else {
-        return;
+        return false;
     };
     let id: ApprovalId = (event.session_uid.clone(), item_id.clone());
     if let Some(entry) = inner.pending.get_mut(&id) {
-        entry.tool_ran = true;
+        if !entry.tool_ran {
+            entry.tool_ran = true;
+            return true;
+        }
     }
+    false
 }
 
 // -------------------------------------------------- the codeconnect launcher
@@ -17852,6 +18044,368 @@ mod tests {
         assert_eq!(
             daemon.exe_identity.get(),
             Some(&("/usr/local/bin/ccd".to_string(), "deadbeef".to_string()))
+        );
+    }
+
+    /// **Held rings wait event-driven instead of polling at 1 Hz, and a quiet-state
+    /// push with zero open decisions exits immediately.**
+    #[tokio::test]
+    async fn held_rings_do_not_poll_at_one_hz_and_drop_immediately_on_invalidation() {
+        let (daemon, capture) = capture_daemon();
+        crate::presence::set_idle(Some(Duration::ZERO));
+
+        // 0 open decisions: a Codex TurnComplete exits immediately instead of lingering.
+        let quiet_uid = protocol::uid::new().unwrap();
+        seed_codex_session(&daemon, &quiet_uid, "cc-quiet");
+        let quiet_session = SessionKey::new(&quiet_uid, "cc-quiet");
+        let done = codex_turn_terminal(&daemon, &quiet_session, "th:turn:0").await;
+        let reads_before_quiet = crate::presence::idle_reads();
+        daemon.push_turn_complete(&quiet_session, &done).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let quiet_reads = crate::presence::idle_reads() - reads_before_quiet;
+        assert!(
+            quiet_reads <= 2,
+            "zero-decision TurnComplete polled {quiet_reads} times instead of exiting"
+        );
+        // Opening a decision AFTER that quiet push already exited must not make it ring.
+        open_a_decision(&daemon).await;
+        crate::presence::set_idle(Some(AWAY));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(rung(&capture), vec![], "dropped quiet push must stay dead");
+
+        // 30 simultaneously held rings while owner is at the Mac: each checks presence
+        // once on entry and sleeps until RING_IDLE or invalidation — never 1 Hz polling.
+        let (daemon, capture) = capture_daemon();
+        crate::presence::set_idle(Some(Duration::ZERO));
+        let hold = daemon.push_gate.hold_grace();
+        let mut uids = Vec::new();
+        for i in 0..30usize {
+            let uid = protocol::uid::new().unwrap();
+            seed_codex_session(&daemon, &uid, &format!("cc-h-{i}"));
+            assert!(
+                daemon
+                    .raise_codex_approval(
+                        &SessionKey::new(&uid, format!("cc-h-{i}")),
+                        codex_command_card(&format!("rq-h-{i}")),
+                        "01a06db1-1f8e-7db2-8fd5-10f13af55d1b",
+                        "01a06db1-2223-7ed0-8be5-1d7e3ccdeaee",
+                        &format!("exec-h-{i}"),
+                        "commandExecution",
+                    )
+                    .await
+            );
+            uids.push(uid);
+        }
+        let reads_before = crate::presence::idle_reads();
+        hold.end();
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let reads_during_hold = crate::presence::idle_reads() - reads_before;
+        assert_eq!(rung(&capture), vec![], "all 30 rings stay held at the Mac");
+        assert!(
+            reads_during_hold <= 35,
+            "30 held rings over 1.5s read idle {reads_during_hold} times (expected <= 35, not 1 Hz polling)"
+        );
+
+        // Retiring all 30 cards wakes and terminates them immediately via PushGate::notify_change.
+        for (i, uid) in uids.iter().enumerate() {
+            let session = SessionKey::new(uid, format!("cc-h-{i}"));
+            let _ = daemon
+                .retire_codex_approval(
+                    &session,
+                    &format!("rq-h-{i}"),
+                    protocol::ws::CodexResolution::Cleared {
+                        cause: protocol::ws::ClearCause::TurnAborted,
+                    },
+                )
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let reads_after_retire = crate::presence::idle_reads();
+        crate::presence::set_idle(Some(AWAY));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            crate::presence::idle_reads(),
+            reads_after_retire,
+            "all 30 retired hold tasks must already have exited without reading presence again"
+        );
+        assert_eq!(
+            rung(&capture),
+            vec![],
+            "all invalidated rings dropped before owner left"
+        );
+    }
+
+    /// **Deleting/pruning sessions, revoking devices, ending hosted runs, and
+    /// expiring base fetches keep daemon in-memory maps bounded and block
+    /// `refresh_tree` resurrection across real delete races.**
+    #[tokio::test]
+    async fn in_memory_maps_evict_on_delete_prune_and_revoke_without_tree_resurrection() {
+        let daemon = test_daemon();
+        let uid1 = protocol::uid::new().unwrap();
+        let uid2 = protocol::uid::new().unwrap();
+        let uid_end = protocol::uid::new().unwrap();
+        seed_session(&daemon, &uid1, "cc-del", Lifecycle::Exited);
+        seed_session(&daemon, &uid2, "cc-prune", Lifecycle::Exited);
+        seed_session(&daemon, &uid_end, "cc-end", Lifecycle::Live);
+
+        let dummy_outcome = |req: &str| protocol::ws::AnswerOutcome {
+            request_id: req.into(),
+            session_id: "cc".into(),
+            decision: protocol::ws::AnswerDecision::Allow,
+            resolved_by: protocol::ws::ResolvedBy::Phone,
+            answered_on: None,
+            applied_via: protocol::ws::AnswerPath::HookReturn,
+            resolved_at: protocol::time::now_rfc3339(),
+            detail: None,
+            indeterminate: false,
+        };
+        {
+            let mut inner = daemon.inner.write().await;
+            inner.session_facts.insert(uid1.clone(), Default::default());
+            inner.session_facts.insert(uid2.clone(), Default::default());
+            inner
+                .session_facts
+                .insert(uid_end.clone(), Default::default());
+            inner.tree_facts.insert(
+                uid1.clone(),
+                crate::git::TreeFacts {
+                    branch: Some("main".into()),
+                    diff_stat: None,
+                    repo: None,
+                },
+            );
+            inner.tree_facts.insert(
+                uid2.clone(),
+                crate::git::TreeFacts {
+                    branch: Some("dev".into()),
+                    diff_stat: None,
+                    repo: None,
+                },
+            );
+            inner.tree_facts.insert(
+                uid_end.clone(),
+                crate::git::TreeFacts {
+                    branch: Some("ended-branch".into()),
+                    diff_stat: None,
+                    repo: None,
+                },
+            );
+        }
+        daemon
+            .hold_host_answer(&uid1, "uuid-1", dummy_outcome("req-1"))
+            .await;
+        daemon
+            .hold_host_answer(&uid2, "uuid-2", dummy_outcome("req-2"))
+            .await;
+        daemon
+            .hold_host_answer(&uid_end, "uuid-end", dummy_outcome("req-end"))
+            .await;
+
+        // `end_hosted_run` evicts `host_answers` for the ended run while preserving
+        // `session_facts` and `tree_facts` so the phone still sees the ended run's card.
+        daemon.store.record_host(&uid_end, &HOST, None).unwrap();
+        assert!(daemon
+            .end_hosted_run(
+                &uid_end,
+                HOST,
+                None,
+                Lifecycle::Live,
+                Lifecycle::Exited,
+                serde_json::json!({"reason": "exit"}),
+            )
+            .await
+            .unwrap());
+        {
+            let inner = daemon.inner.read().await;
+            assert!(!inner.host_answers.contains_key("uuid-end"));
+            assert!(inner.session_facts.contains_key(&uid_end));
+            assert!(inner.tree_facts.contains_key(&uid_end));
+        }
+
+        assert!(matches!(
+            daemon.delete_exited_session(&uid1).await.unwrap(),
+            protocol::ws::DeleteSessionResult::Deleted { .. }
+        ));
+        {
+            let inner = daemon.inner.read().await;
+            assert!(!inner.session_facts.contains_key(&uid1));
+            assert!(!inner.tree_facts.contains_key(&uid1));
+            assert!(!inner.host_answers.contains_key("uuid-1"));
+            assert!(inner.session_facts.contains_key(&uid2));
+            assert!(inner.tree_facts.contains_key(&uid2));
+            assert!(inner.host_answers.contains_key("uuid-2"));
+        }
+
+        // Prune removes both remaining exited sessions (`uid2` and `uid_end`).
+        let pruned = daemon.prune_ended_sessions(false).await.unwrap();
+        assert_eq!(pruned.len(), 2);
+        {
+            let inner = daemon.inner.read().await;
+            assert!(inner.session_facts.is_empty());
+            assert!(inner.tree_facts.is_empty());
+            assert!(inner.host_answers.is_empty());
+        }
+
+        // `hold_host_answer` bounds map size to 1024 entries by evicting oldest.
+        for i in 0..1026usize {
+            daemon
+                .hold_host_answer(&uid1, &format!("cap-{i}"), dummy_outcome("req-cap"))
+                .await;
+        }
+        assert_eq!(daemon.inner.read().await.host_answers.len(), 1024);
+
+        // `test_pushes` prunes expired entries on gate checks and drops revoked devices.
+        daemon
+            .store
+            .insert_device(
+                "dev-revoke",
+                "Phone",
+                "hash-r",
+                "2026-01-01T00:00:00Z",
+                None,
+            )
+            .unwrap();
+        assert_eq!(daemon.test_push_gate("dev-revoke").await, None);
+        {
+            let aged = std::time::Instant::now()
+                .checked_sub(Duration::from_secs(60))
+                .unwrap_or_else(std::time::Instant::now);
+            daemon
+                .inner
+                .write()
+                .await
+                .test_pushes
+                .insert("dev-old".into(), aged);
+        }
+        assert_eq!(daemon.test_push_gate("dev-fresh").await, None);
+        assert!(
+            !daemon
+                .inner
+                .read()
+                .await
+                .test_pushes
+                .contains_key("dev-old"),
+            "expired test_pushes entry should be pruned"
+        );
+        daemon.revoke("dev-revoke").await.unwrap();
+        assert!(
+            !daemon
+                .inner
+                .read()
+                .await
+                .test_pushes
+                .contains_key("dev-revoke"),
+            "revoked device must be evicted from test_pushes"
+        );
+
+        // `base_fetches` prunes expired entries and enforces MAX_BASE_FETCHES (256).
+        {
+            let mut fetches = daemon.base_fetches.lock().unwrap();
+            let expired = std::time::Instant::now()
+                .checked_sub(BASE_FETCH_WINDOW + Duration::from_secs(5))
+                .unwrap_or_else(std::time::Instant::now);
+            fetches.insert(
+                ("expired-dir".into(), "origin".into(), "main".into()),
+                Arc::new(tokio::sync::Mutex::new(Some(BaseFetch {
+                    at: expired,
+                    outcome: Err("old".into()),
+                }))),
+            );
+            for i in 0..256usize {
+                fetches.insert(
+                    (format!("repo-{i}"), "origin".into(), "main".into()),
+                    Arc::new(tokio::sync::Mutex::new(Some(BaseFetch {
+                        at: std::time::Instant::now(),
+                        outcome: Err("fresh".into()),
+                    }))),
+                );
+            }
+        }
+        let dummy_ends = crate::git::ConflictEnds {
+            common_dir: "new-repo".into(),
+            head_oid: "0".repeat(40),
+            base: protocol::ws::RunGitBase {
+                name: "main".into(),
+                remote: "origin".into(),
+                reference: "refs/remotes/origin/main".into(),
+            },
+        };
+        let _env = crate::ProcessEnvRead::take();
+        let _ = daemon
+            .fetched_base("/nonexistent-path-for-test", &dummy_ends)
+            .await;
+        {
+            let fetches = daemon.base_fetches.lock().unwrap();
+            assert!(
+                !fetches.contains_key(&("expired-dir".into(), "origin".into(), "main".into())),
+                "expired base_fetches entry must be pruned"
+            );
+            assert!(
+                fetches.len() <= 256,
+                "base_fetches must stay bounded at <= 256, got {}",
+                fetches.len()
+            );
+        }
+
+        // Real `refresh_tree` vs `delete_exited_session` race: hold `git_gate` so
+        // `refresh_tree` passes `get_session` before deletion and computes real
+        // git tree/repo facts after deletion — neither `tree_facts` nor `run_repos`
+        // may be resurrected.
+        let repo_cwd = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("repo root")
+            .to_string_lossy()
+            .into_owned();
+        let probe = crate::git::tree_facts(&repo_cwd, None, Duration::from_secs(5)).await;
+        assert!(
+            probe.branch.is_some(),
+            "test precondition: repo_cwd must have a readable git branch"
+        );
+        let uid_race = protocol::uid::new().unwrap();
+        let now = protocol::time::now_rfc3339();
+        let race_row = SessionRow {
+            session_uid: uid_race.clone(),
+            session_id: "cc-race".into(),
+            cwd: repo_cwd.clone(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Exited,
+            created_at: now.clone(),
+            updated_at: now,
+            agent: protocol::agent::AgentKind::Claude,
+            codex_thread_id: None,
+        };
+        assert_eq!(
+            daemon
+                .store
+                .begin_run(&race_row, "seed-race", None, None)
+                .unwrap(),
+            None
+        );
+
+        let gate = daemon.git_gate(&repo_cwd).await;
+        let held_gate = gate.lock().await;
+        daemon.refresh_tree(&uid_race);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(matches!(
+            daemon.delete_exited_session(&uid_race).await.unwrap(),
+            protocol::ws::DeleteSessionResult::Deleted { .. }
+        ));
+        drop(held_gate);
+        // Acquire and release the gate once `refresh_tree` has run, then let post-git checks finish.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let _drain = gate.lock().await;
+        drop(_drain);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert!(
+            !daemon.inner.read().await.tree_facts.contains_key(&uid_race),
+            "raced refresh_tree must not resurrect tree_facts after delete"
+        );
+        assert!(
+            !daemon.store.run_repos().unwrap().contains_key(&uid_race),
+            "raced refresh_tree must not insert orphan run_repos row after delete"
         );
     }
 }

@@ -158,7 +158,13 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
     // As a Claude run's: the start's uploads become the run's before its row, or nothing.
     let prompt = match daemon
         .uploads
-        .adopt(&crate::uploads::root(), run.attachments, &uid)
+        .adopt_async(
+            crate::uploads::root(),
+            run.attachments.connection,
+            run.attachments.ids.to_vec(),
+            uid.clone(),
+        )
+        .await
     {
         Ok(paths) => crate::uploads::attached(run.prompt.to_string(), &paths),
         Err(why) => return failed(why),
@@ -806,12 +812,21 @@ async fn link(
         .map(|watch| watch.host);
     let launch = host.as_ref().map_or(0, launch_generation);
     let mut tools: Vec<ProcessIdentity> = Vec::new();
-    record_tools(host.as_ref(), &mut tools);
+    let mut tool_scan: Option<tokio::task::JoinHandle<Vec<ProcessIdentity>>> = None;
+    record_tools(host.as_ref(), &mut tools, &mut tool_scan).await;
     let mut scan = tokio::time::interval(TOOL_SCAN);
     scan.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            _ = scan.tick(), if running.is_some() => record_tools(host.as_ref(), &mut tools),
+            _ = scan.tick(), if running.is_some() && tool_scan.is_none() => {
+                tool_scan = spawn_tool_scan(host.as_ref());
+            }
+            scanned = async { tool_scan.as_mut().unwrap().await }, if tool_scan.is_some() => {
+                tool_scan = None;
+                if let Ok(found) = scanned {
+                    merge_tools(found, &mut tools);
+                }
+            }
             frame = client.server_frame() => {
                 let Some(frame) = frame else { break };
                 if frame.get("id").is_some() {
@@ -832,7 +847,7 @@ async fn link(
                     // word that names no window changes nothing.
                     (Some("account/rateLimits/updated"), _, _) => {
                         limits = frame["params"]["rateLimits"].clone();
-                        if let Ok(account) = daemon.store.run_account_id(&uid) {
+                        if let Ok(account) = daemon.db.run_account_id(uid.clone()).await {
                             let key = account
                                 .unwrap_or_else(|| crate::accounts::default_key(&AgentKind::Codex));
                             let windows = crate::accounts::codex_windows(&frame["params"]["rateLimits"]);
@@ -842,7 +857,7 @@ async fn link(
                         }
                     }
                     (Some("turn/completed"), _, Some(turn)) => {
-                        record_tools(host.as_ref(), &mut tools);
+                        record_tools(host.as_ref(), &mut tools, &mut tool_scan).await;
                         if running.as_ref().is_some_and(|(_, on)| on == turn) {
                             running = None;
                         }
@@ -948,7 +963,7 @@ async fn link(
                     let _ = ask.reply.send(told);
                 }
                 LinkCommand::Stop => {
-                    record_tools(host.as_ref(), &mut tools);
+                    record_tools(host.as_ref(), &mut tools, &mut tool_scan).await;
                     stop_gracefully(&daemon, &uid, &client, &mut running).await;
                 }
                 LinkCommand::TurnRunning(reply) => {
@@ -963,6 +978,11 @@ async fn link(
                     let _ = reply.send(told);
                 }
             },
+        }
+    }
+    if let Some(handle) = tool_scan.take() {
+        if let Ok(found) = handle.await {
+            merge_tools(found, &mut tools);
         }
     }
     // A Stop Codex took and whose turn's end never came: its claim stays `applying`, for
@@ -997,7 +1017,12 @@ async fn link(
             gone = liveness(&watch.host) == Liveness::Gone;
         }
         if gone {
-            end_tools(&uid, &tools, watch.boot);
+            let uid_for_end = uid.clone();
+            let boot = watch.boot;
+            let _ = tokio::task::spawn_blocking(move || {
+                end_tools(&uid_for_end, &tools, boot);
+            })
+            .await;
         } else {
             crate::log_info!(
                 "{uid}: its app-server was not seen to exit within {} s, so its commands' groups were left to it",
@@ -1008,14 +1033,46 @@ async fn link(
     crate::claude_host::end_if_host_gone(&daemon, &uid).await;
 }
 
+fn merge_tools(found: Vec<ProcessIdentity>, tools: &mut Vec<ProcessIdentity>) {
+    for group in found {
+        if !tools.contains(&group) {
+            tools.push(group);
+        }
+    }
+}
+
+/// Spawn [`protocol::proc_identity::tool_groups`] on the blocking pool so both
+/// Codex link scans and terminal teardown share one `spawn_blocking` monomorphization.
+pub(crate) fn spawn_tool_groups(pid: i32) -> tokio::task::JoinHandle<Vec<ProcessIdentity>> {
+    tokio::task::spawn_blocking(move || protocol::proc_identity::tool_groups(pid))
+}
+
+fn spawn_tool_scan(
+    host: Option<&ProcessIdentity>,
+) -> Option<tokio::task::JoinHandle<Vec<ProcessIdentity>>> {
+    Some(spawn_tool_groups(host?.pid))
+}
+
 /// The group rule's one record (ruling D5), kept in the link's memory (D6): each group the
 /// run's members started and lead themselves
 /// ([`protocol::proc_identity::tool_groups`]) that the link does not hold yet.
-fn record_tools(host: Option<&ProcessIdentity>, tools: &mut Vec<ProcessIdentity>) {
-    let Some(host) = host else { return };
-    for found in protocol::proc_identity::tool_groups(host.pid) {
-        if !tools.contains(&found) {
-            tools.push(found);
+///
+/// Runs off Tokio workers via `spawn_blocking` while draining any in-flight periodic scan first
+/// so attach, `turn/completed`, and `LinkCommand::Stop` observe a complete snapshot before
+/// proceeding.
+async fn record_tools(
+    host: Option<&ProcessIdentity>,
+    tools: &mut Vec<ProcessIdentity>,
+    in_flight: &mut Option<tokio::task::JoinHandle<Vec<ProcessIdentity>>>,
+) {
+    if let Some(handle) = in_flight.take() {
+        if let Ok(found) = handle.await {
+            merge_tools(found, tools);
+        }
+    }
+    if let Some(handle) = spawn_tool_scan(host) {
+        if let Ok(found) = handle.await {
+            merge_tools(found, tools);
         }
     }
 }
@@ -2579,7 +2636,12 @@ async fn launch_again(
         .map(str::to_string);
     let kept = newest.and_then(|kept| narrower_than_default(kept, switched));
     // Started on another account than the run last ran on, whose plan may not offer the thread's model.
-    let recorded = daemon.store.run_account_id(uid).ok().flatten();
+    let recorded = daemon
+        .db
+        .run_account_id(uid.to_string())
+        .await
+        .ok()
+        .flatten();
     let other_account = recorded != account.map(|account| account.id().to_string());
     let client = bring_up(daemon, uid, &launch, &folders, log, deadline, launched).await?;
     // On another account the run's menu becomes its plan's, and a model the plan lacks gives way to its default.

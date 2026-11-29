@@ -118,13 +118,13 @@ impl Reads {
         }
         let (read, rate_limited) = read_github(gh_bin, head, target, branch, head_oid).await;
         let mut state = self.state.lock().await;
+        let now = Instant::now();
         if rate_limited {
-            state
-                .paused
-                .insert(target.host.clone(), Instant::now() + PAUSE);
+            state.paused.insert(target.host.clone(), now + PAUSE);
         }
+        state.paused.retain(|_, until| now < *until);
         state.cached.retain(|_, (at, _)| at.elapsed() < WINDOW);
-        state.cached.insert(key, (Instant::now(), read.clone()));
+        state.cached.insert(key, (now, read.clone()));
         read
     }
 

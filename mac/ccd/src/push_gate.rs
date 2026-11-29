@@ -39,6 +39,39 @@ pub struct Ticket {
     progress_epoch: u64,
 }
 
+struct EpochsState {
+    /// Monotonic counter so a deleted-and-recreated `session_uid` can never
+    /// collide with a pre-eviction ticket (even when `heed_progress` is false).
+    next_session_epoch: u64,
+    /// Active session_uid -> (session_epoch, progress_epoch).
+    by_session: HashMap<String, (u64, u64)>,
+}
+
+impl Default for EpochsState {
+    fn default() -> Self {
+        Self {
+            next_session_epoch: 1,
+            by_session: HashMap::new(),
+        }
+    }
+}
+
+impl EpochsState {
+    fn entry_or_allocate(&mut self, session_uid: &str) -> &mut (u64, u64) {
+        if !self.by_session.contains_key(session_uid) {
+            let epoch = self.next_session_epoch;
+            self.next_session_epoch = self.next_session_epoch.wrapping_add(1);
+            if self.next_session_epoch == 0 {
+                self.next_session_epoch = 1;
+            }
+            self.by_session.insert(session_uid.to_string(), (epoch, 0));
+        }
+        self.by_session
+            .get_mut(session_uid)
+            .expect("inserted above")
+    }
+}
+
 /// **Lock order: `epochs` → `permission` → `delivered`.** Every compound
 /// operation acquires in that order and holds what it needs simultaneously,
 /// which is what makes the gate's promises *constructive* rather than
@@ -47,20 +80,35 @@ pub struct Ticket {
 /// check and exclusion snapshot share one guard pair with eviction, so a delete
 /// can never be half-visible — either the push sees the old epoch with the
 /// watermarks intact, or the new epoch and drops.
-#[derive(Default)]
 pub struct PushGate {
     /// device_id -> session_uid -> highest seq written to that device's socket.
     delivered: Mutex<HashMap<String, HashMap<String, u64>>>,
     /// session_uid -> the cards that already rang.
     permission: Mutex<HashMap<String, HashSet<String>>>,
-    /// session_uid -> (bumped on evict, bumped on progress). A push dispatched
-    /// after its grace compares its ticket against these — see
-    /// `exclusions_if_valid`.
-    epochs: Mutex<HashMap<String, (u64, u64)>>,
+    /// Active session epochs and monotonic counter; evicted sessions are removed
+    /// rather than retained as tombstones.
+    epochs: Mutex<EpochsState>,
+    /// Generation bumped whenever a ticket, card, or session state changes so
+    /// held push dispatch tasks wake immediately instead of polling at 1 Hz.
+    changes: tokio::sync::watch::Sender<u64>,
     /// A test's hold on every push's grace ([`PushGate::hold_grace`]): each grace taken while
     /// it is held ends when the test ends it, not after [`GRACE`].
     #[cfg(test)]
     held: Mutex<Option<tokio::sync::watch::Receiver<u64>>>,
+}
+
+impl Default for PushGate {
+    fn default() -> Self {
+        let (changes, _) = tokio::sync::watch::channel(0);
+        Self {
+            delivered: Mutex::default(),
+            permission: Mutex::default(),
+            epochs: Mutex::default(),
+            changes,
+            #[cfg(test)]
+            held: Mutex::default(),
+        }
+    }
 }
 
 /// A test's hold on the gate's grace: [`GraceHold::end`] ends every grace taken so far.
@@ -74,23 +122,40 @@ impl GraceHold {
     }
 }
 
-fn ticket_under_lock(epochs: &HashMap<String, (u64, u64)>, session_uid: &str) -> Ticket {
-    let (session_epoch, progress_epoch) = epochs.get(session_uid).copied().unwrap_or((0, 0));
-    Ticket {
-        session_epoch,
-        progress_epoch,
-    }
-}
-
 /// A quiet state's ticket, past the run's older one: see the module notes.
-fn quiet_ticket(epochs: &mut HashMap<String, (u64, u64)>, session_uid: &str) -> Ticket {
-    epochs.entry(session_uid.to_string()).or_default().1 += 1;
-    ticket_under_lock(epochs, session_uid)
+fn quiet_ticket(epochs: &mut EpochsState, session_uid: &str) -> Ticket {
+    let entry = epochs.entry_or_allocate(session_uid);
+    entry.1 = entry.1.wrapping_add(1);
+    Ticket {
+        session_epoch: entry.0,
+        progress_epoch: entry.1,
+    }
 }
 
 impl PushGate {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Subscribe to ticket/card/session invalidation notifications so held push
+    /// tasks wake on state transitions rather than polling periodically.
+    pub fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// Wake held push dispatch tasks to re-check whether their ticket and card
+    /// still stand.
+    pub fn notify_change(&self) {
+        self.changes.send_modify(|gen| *gen = gen.wrapping_add(1));
+    }
+
+    /// Test hook: current map sizes `(epochs, permission, delivered)`.
+    #[cfg(test)]
+    pub fn tracked_counts(&self) -> (usize, usize, usize) {
+        let epochs = self.epochs.lock().unwrap().by_session.len();
+        let permission = self.permission.lock().unwrap().len();
+        let delivered = self.delivered.lock().unwrap().len();
+        (epochs, permission, delivered)
     }
 
     /// The grace a push admitted now waits out before it is dispatched: [`GRACE`] from when its
@@ -144,8 +209,18 @@ impl PushGate {
     /// waiting out its grace is stale and must not ring: the wait it announces is
     /// over.
     pub fn note_progress(&self, session_uid: &str) {
-        let mut epochs = self.epochs.lock().unwrap();
-        epochs.entry(session_uid.to_string()).or_default().1 += 1;
+        let changed = {
+            let mut epochs = self.epochs.lock().unwrap();
+            if let Some(entry) = epochs.by_session.get_mut(session_uid) {
+                entry.1 = entry.1.wrapping_add(1);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.notify_change();
+        }
     }
 
     /// The dispatch step, whole: either the ticket still stands and here are
@@ -163,11 +238,11 @@ impl PushGate {
     ) -> Option<Vec<String>> {
         let epochs = self.epochs.lock().unwrap();
         let delivered = self.delivered.lock().unwrap();
-        let now = ticket_under_lock(&epochs, session_uid);
-        if now.session_epoch != ticket.session_epoch {
+        let &(session_epoch, progress_epoch) = epochs.by_session.get(session_uid)?;
+        if session_epoch != ticket.session_epoch {
             return None;
         }
-        if heed_progress && now.progress_epoch != ticket.progress_epoch {
+        if heed_progress && progress_epoch != ticket.progress_epoch {
             return None;
         }
         Some(
@@ -196,8 +271,12 @@ impl PushGate {
     /// it, which is the same coalescing every quiet-state push on either agent's
     /// path is subject to — see [`crate::state::Daemon::push_turn_complete`].
     pub fn admit_turn_end(&self, session_uid: &str) -> Ticket {
-        let mut epochs = self.epochs.lock().unwrap();
-        quiet_ticket(&mut epochs, session_uid)
+        let ticket = {
+            let mut epochs = self.epochs.lock().unwrap();
+            quiet_ticket(&mut epochs, session_uid)
+        };
+        self.notify_change();
+        ticket
     }
 
     /// **A decision arrived, and the run moved to meet it — one transition.**
@@ -207,14 +286,23 @@ impl PushGate {
     /// quiet-state push cannot land between them. `None` means this card already
     /// rang: one decision deserves one ring.
     pub fn admit_decision(&self, session_uid: &str, card: &str) -> Option<Ticket> {
-        let mut epochs = self.epochs.lock().unwrap();
-        let mut permission = self.permission.lock().unwrap();
-        epochs.entry(session_uid.to_string()).or_default().1 += 1;
-        permission
-            .entry(session_uid.to_string())
-            .or_default()
-            .insert(card.to_string())
-            .then(|| ticket_under_lock(&epochs, session_uid))
+        let ticket = {
+            let mut epochs = self.epochs.lock().unwrap();
+            let mut permission = self.permission.lock().unwrap();
+            let entry = epochs.entry_or_allocate(session_uid);
+            entry.1 = entry.1.wrapping_add(1);
+            let ticket = Ticket {
+                session_epoch: entry.0,
+                progress_epoch: entry.1,
+            };
+            permission
+                .entry(session_uid.to_string())
+                .or_default()
+                .insert(card.to_string())
+                .then_some(ticket)
+        };
+        self.notify_change();
+        ticket
     }
 
     /// A deleted or pruned run has nothing left to ring about — including any
@@ -223,12 +311,17 @@ impl PushGate {
     /// `exclusions_if_valid` holding the same guard therefore sees either the
     /// world before this line or the world after it, never the middle.
     pub fn evict_session(&self, session_uid: &str) {
-        let mut epochs = self.epochs.lock().unwrap();
-        epochs.entry(session_uid.to_string()).or_default().0 += 1;
-        self.permission.lock().unwrap().remove(session_uid);
-        for sessions in self.delivered.lock().unwrap().values_mut() {
-            sessions.remove(session_uid);
+        {
+            let mut epochs = self.epochs.lock().unwrap();
+            epochs.by_session.remove(session_uid);
+            self.permission.lock().unwrap().remove(session_uid);
+            let mut delivered = self.delivered.lock().unwrap();
+            for sessions in delivered.values_mut() {
+                sessions.remove(session_uid);
+            }
+            delivered.retain(|_, sessions| !sessions.is_empty());
         }
+        self.notify_change();
     }
 
     /// A revoked device is nobody's push target and holds no watermarks.
@@ -344,5 +437,47 @@ mod tests {
         gate.note_delivered("phone", "run", 9);
         gate.evict_device("phone");
         assert!(saw(&gate, "run", 1).is_empty());
+    }
+
+    #[test]
+    fn eviction_releases_epoch_entries_and_monotonic_epoch_rejects_readmitted_stale_tickets() {
+        let gate = PushGate::new();
+        let before = gate.admit_decision("run", "c1").unwrap();
+        gate.evict_session("run");
+        assert_eq!(
+            gate.exclusions_if_valid("run", before, false, 1),
+            None,
+            "eviction invalidates pre-eviction approval tickets"
+        );
+        assert_eq!(gate.tracked_counts(), (0, 0, 0));
+
+        // Same session_uid re-admitted after eviction gets a strictly newer session_epoch.
+        let after = gate.admit_decision("run", "c1").unwrap();
+        assert_eq!(
+            gate.exclusions_if_valid("run", before, false, 1),
+            None,
+            "pre-eviction approval ticket must stay invalid even after same-uid re-admission"
+        );
+        assert!(
+            gate.exclusions_if_valid("run", after, false, 1).is_some(),
+            "post-readmission ticket stands"
+        );
+        gate.evict_session("run");
+        assert_eq!(gate.tracked_counts(), (0, 0, 0));
+
+        // 1,000-session lifecycle soak leaves zero retained entries in epochs/permission/delivered.
+        for i in 0..1_000usize {
+            let uid = format!("run-{i}");
+            gate.note_delivered("phone-1", &uid, 5);
+            let _ = gate.admit_turn_end(&uid);
+            let _ = gate.admit_decision(&uid, "card-1");
+            gate.note_progress(&uid);
+            gate.evict_session(&uid);
+        }
+        assert_eq!(
+            gate.tracked_counts(),
+            (0, 0, 0),
+            "eviction must leave zero tombstones across epochs, permission, and delivered"
+        );
     }
 }

@@ -182,7 +182,7 @@ async fn run() -> Result<()> {
     // task started before the listeners.
     daemon.recover_hosted_runs(&protocol::root_dir()).await;
     // Before a phone can send one: the start box's uploads the last process held for its
-    // connections.
+    // connections. Runs before any listener binds, so no client task can contend on it.
     uploads::remove_pending(&uploads::root());
 
     let socket_path = protocol::socket_path();

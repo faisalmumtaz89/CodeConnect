@@ -64,12 +64,18 @@ impl Db {
     /// Run one store operation on the blocking pool.
     ///
     /// The closure takes `&Store` rather than capturing it, so no call site can
-    /// accidentally hold a `MutexGuard` past the end of the operation.
+    /// accidentally hold a `MutexGuard` past the end of the operation. Boxing the
+    /// closure collapses duplicate `spawn_blocking` monomorphizations per call site
+    /// down to one per return type `T`.
     async fn run<T, F>(&self, operation: F) -> Result<T>
     where
         F: FnOnce(&Store) -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
+        self.run_boxed(Box::new(operation)).await
+    }
+
+    async fn run_boxed<T: Send + 'static>(&self, operation: StoreOp<T>) -> Result<T> {
         let store = Arc::clone(&self.store);
         tokio::task::spawn_blocking(move || operation(&store))
             .await
@@ -79,6 +85,8 @@ impl Db {
             .context("a database operation panicked")?
     }
 }
+
+type StoreOp<T> = Box<dyn FnOnce(&Store) -> Result<T> + Send>;
 
 /// Generate the async twins.
 ///
@@ -152,6 +160,14 @@ db_ops! {
     /// transport attempt — which is about one device id and must not pay for
     /// the whole fleet.
     fn push_target_for(device_id: String) -> Option<crate::store::PushRegistration>;
+    /// Every device that can currently receive a push ([`Store::push_targets`]).
+    fn push_targets() -> Vec<crate::store::PushRegistration>;
+    /// The account id a hosted run last ran on ([`Store::run_account_id`]).
+    fn run_account_id(session_uid: String) -> Option<String>;
+    /// An agent's currently active account ([`Store::active_account`]).
+    fn active_account(agent: String) -> Option<crate::store::Account>;
+    /// Every configured account across agents ([`Store::accounts`]).
+    fn accounts() -> Vec<crate::store::Account>;
     fn mail_context(session_uid: String, message_id: String) -> Option<String>;
     fn read_mail(offer: String) -> usize;
     fn release_mail(offer: String) -> ();
@@ -173,6 +189,42 @@ db_ops! {
 // value. Written out rather than bent into the macro, because a macro contorted
 // to fit every case is harder to read than the six functions it saves.
 impl Db {
+    pub async fn clear_push_token(
+        &self,
+        device_id: String,
+        refused_token: String,
+        refused_credential: Option<protocol::secret::Redacted>,
+    ) -> Result<bool> {
+        self.run(move |store| {
+            store.clear_push_token(
+                &device_id,
+                &refused_token,
+                refused_credential
+                    .as_ref()
+                    .map(protocol::secret::Redacted::expose),
+            )
+        })
+        .await
+    }
+
+    pub async fn set_push_environment(
+        &self,
+        device_id: String,
+        token: String,
+        credential: Option<protocol::secret::Redacted>,
+        environment: String,
+    ) -> Result<()> {
+        self.run(move |store| {
+            store.set_push_environment(
+                &device_id,
+                &token,
+                credential.as_ref().map(protocol::secret::Redacted::expose),
+                &environment,
+            )
+        })
+        .await
+    }
+
     pub async fn close_ended_host_cards_batch(
         &self,
         closures: Vec<(String, String, PendingEvent)>,
@@ -241,7 +293,6 @@ impl Db {
         })
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn session_exists(&self, session_uid: String) -> Result<bool> {
         self.run(move |store| store.session_exists(&session_uid))
             .await

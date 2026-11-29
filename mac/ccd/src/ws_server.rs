@@ -408,7 +408,7 @@ where
     let mut device_id: Option<String> = None;
     // The owner of the uploads sent on this connection: what no message attached goes when it
     // closes, however it closes.
-    let connection = UploadOwner::new(&daemon);
+    let connection = Arc::new(UploadOwner::new(&daemon));
     // The Tailscale device this connection's peer is, when it is known: Tailscale's word for the address it came
     // from, else the node its device was last seen from. It is left out of the `peers` frame this connection gets.
     let mut viewer_node: Option<String> = None;
@@ -1351,7 +1351,7 @@ where
                 &mut history,
                 device_id.as_deref(),
                 answered_on,
-                connection.id,
+                &connection,
                 parsed,
             )
             .await?,
@@ -1413,8 +1413,9 @@ async fn handle_message<S>(
     device_id: Option<&str>,
     // What its answers are recorded as coming from.
     answered_on: AnsweredOn,
-    // Whose uploads (`crate::uploads`) a message here may attach.
-    connection: u64,
+    // Whose uploads (`crate::uploads`) a message here may attach, held by Arc so
+    // an in-flight `put_file` blocking task outlives a cancelled connection task.
+    connection: &Arc<UploadOwner>,
     message: ClientMessage,
 ) -> Result<MessageFlow>
 where
@@ -1748,35 +1749,35 @@ where
                     Some(retry_after_secs) => {
                         protocol::ws::TestPushResult::RateLimited { retry_after_secs }
                     }
-                    None => match daemon.push.send_test(device).await {
-                        Ok(crate::apns::TestDelivery::Accepted { apns_id }) => {
+                    None => match daemon.push.send_test_async(device).await {
+                        Some(crate::apns::TestDelivery::Accepted { apns_id }) => {
                             protocol::ws::TestPushResult::Accepted { apns_id }
                         }
-                        Ok(crate::apns::TestDelivery::Unconfigured) => {
+                        Some(crate::apns::TestDelivery::Unconfigured) => {
                             protocol::ws::TestPushResult::PushUnconfigured
                         }
-                        Ok(crate::apns::TestDelivery::NoToken) => {
+                        Some(crate::apns::TestDelivery::NoToken) => {
                             protocol::ws::TestPushResult::NoRegisteredToken
                         }
                         // **Not a dead token.** The registration is intact and
                         // the repair is a fresh bearer, so the phone must not
                         // be told to go and ask Apple for another token.
-                        Ok(crate::apns::TestDelivery::CredentialInvalid) => {
+                        Some(crate::apns::TestDelivery::CredentialInvalid) => {
                             protocol::ws::TestPushResult::CredentialInvalid
                         }
                         // The relay's own budget, reported with the wait it
                         // named — distinct from the daemon's 30-second floor
                         // above, which is this Mac refusing its own user.
-                        Ok(crate::apns::TestDelivery::RateLimited { retry_after_secs }) => {
+                        Some(crate::apns::TestDelivery::RateLimited { retry_after_secs }) => {
                             protocol::ws::TestPushResult::RateLimited { retry_after_secs }
                         }
-                        Ok(crate::apns::TestDelivery::Failed(reason)) => {
+                        Some(crate::apns::TestDelivery::Failed(reason)) => {
                             protocol::ws::TestPushResult::Failed { reason }
                         }
                         // The sender dropped its half without answering — a bug
                         // worth a log line, reported as a failure rather than a
                         // hang.
-                        Err(_) => protocol::ws::TestPushResult::Failed {
+                        None => protocol::ws::TestPushResult::Failed {
                             reason: "the push sender did not report an outcome".into(),
                         },
                     },
@@ -1831,7 +1832,7 @@ where
                     request_id.as_deref(),
                     payload_hash.as_deref(),
                     submit,
-                    connection,
+                    connection.id,
                     &attachments,
                 )
                 .await;
@@ -1887,16 +1888,18 @@ where
                     .map_err(|err| format!("{err}")),
             };
             let result = match session_uid {
-                Ok(session_uid) => put_file(
-                    daemon,
-                    connection,
-                    &session_uid,
-                    &upload_id,
-                    &name,
-                    size,
-                    offset,
-                    &data,
-                ),
+                Ok(session_uid) => {
+                    put_file(
+                        Arc::clone(connection),
+                        session_uid,
+                        upload_id.clone(),
+                        name,
+                        size,
+                        offset,
+                        data,
+                    )
+                    .await
+                }
                 Err(reason) => protocol::ws::PutFileResult::Refused { reason },
             };
             send(sink, &ServerMessage::PutFileResult { upload_id, result }).await?;
@@ -1919,7 +1922,7 @@ where
                     &request_id,
                     text,
                     &payload_hash,
-                    connection,
+                    connection.id,
                     &attachments,
                 )
                 .await;
@@ -1938,38 +1941,43 @@ where
 }
 
 /// One `put_file` chunk, from a paired device only, as every frame that changes this computer's
-/// files is: written, or refused with its reason.
-#[allow(clippy::too_many_arguments)]
-fn put_file(
-    daemon: &Daemon,
-    connection: u64,
-    session_uid: &str,
-    upload_id: &str,
-    name: &str,
+/// files is: decoded and written off Tokio workers, holding `connection` so a cancelled
+/// WebSocket task cannot run [`UploadOwner::drop`] before this write finishes.
+async fn put_file(
+    connection: Arc<UploadOwner>,
+    session_uid: String,
+    upload_id: String,
+    name: String,
     size: u64,
     offset: u64,
-    data: &str,
+    data: String,
 ) -> protocol::ws::PutFileResult {
     use base64::Engine as _;
     use protocol::ws::PutFileResult;
-    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
-        return PutFileResult::Refused {
-            reason: "a chunk's data is base64".into(),
+    tokio::task::spawn_blocking(move || {
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&data) else {
+            return PutFileResult::Refused {
+                reason: "a chunk's data is base64".into(),
+            };
         };
-    };
-    match daemon.uploads.put(
-        &crate::uploads::root(),
-        connection,
-        session_uid,
-        upload_id,
-        name,
-        size,
-        offset,
-        &bytes,
-    ) {
-        Ok(received) => PutFileResult::Received { received },
-        Err(reason) => PutFileResult::Refused { reason },
-    }
+        match connection.daemon.uploads.put(
+            &crate::uploads::root(),
+            connection.id,
+            &session_uid,
+            &upload_id,
+            &name,
+            size,
+            offset,
+            &bytes,
+        ) {
+            Ok(received) => PutFileResult::Received { received },
+            Err(reason) => PutFileResult::Refused { reason },
+        }
+    })
+    .await
+    .unwrap_or_else(|err| PutFileResult::Refused {
+        reason: format!("could not keep the file: {err}"),
+    })
 }
 
 /// A connection's hold on the uploads sent on it ([`crate::uploads`]): those no message
@@ -1994,7 +2002,7 @@ impl Drop for UploadOwner {
     fn drop(&mut self) {
         self.daemon
             .uploads
-            .close_connection(&crate::uploads::root(), self.id);
+            .close_connection_in_background(crate::uploads::root(), self.id);
     }
 }
 
@@ -6462,6 +6470,7 @@ mod tests {
         let mut watermarks: HashMap<String, u64> = HashMap::new();
         let mut backlog = Backlog::default();
         let mut history = History::default();
+        let owner = Arc::new(UploadOwner::new(&daemon));
         let ask = |request_id: &str| ClientMessage::History {
             session_id: uid.clone(),
             before_seq: 11,
@@ -6477,7 +6486,7 @@ mod tests {
                 &mut history,
                 None,
                 AnsweredOn::Iphone,
-                1,
+                &owner,
                 ask(request_id),
             )
             .await
@@ -6495,7 +6504,7 @@ mod tests {
             &mut history,
             None,
             AnsweredOn::Iphone,
-            1,
+            &owner,
             ClientMessage::DeleteSession {
                 session_uid: uid.clone(),
             },
@@ -6538,6 +6547,7 @@ mod tests {
     #[tokio::test]
     async fn a_page_of_a_session_removed_elsewhere_ends_with_an_error() {
         let (daemon, _device) = daemon_with_a_device();
+        let owner = Arc::new(UploadOwner::new(&daemon));
         let mut sink = CollectSink::default();
         let mut watermarks: HashMap<String, u64> = HashMap::new();
         let mut backlog = Backlog::default();
@@ -6562,7 +6572,7 @@ mod tests {
                 &mut history,
                 None,
                 AnsweredOn::Iphone,
-                1,
+                &owner,
                 ClientMessage::History {
                     session_id: uid.clone(),
                     before_seq: 11,
@@ -6583,7 +6593,7 @@ mod tests {
                 &mut other_history,
                 None,
                 AnsweredOn::Iphone,
-                1,
+                &owner,
                 ClientMessage::DeleteSession {
                     session_uid: uid.clone(),
                 },
@@ -9292,6 +9302,7 @@ mod tests {
             },
         ];
 
+        let owner = Arc::new(UploadOwner::new(&daemon));
         for msg in requests {
             let mut sink = CollectSink::default();
             let mut watermarks = HashMap::new();
@@ -9305,7 +9316,7 @@ mod tests {
                 &mut history,
                 Some(&device),
                 AnsweredOn::Iphone,
-                1,
+                &owner,
                 msg,
             )
             .await

@@ -57,12 +57,18 @@ pub(crate) async fn moves(
         return false;
     };
     let active = daemon
-        .store
-        .active_account(row.agent.as_str())
+        .db
+        .active_account(row.agent.as_str().to_string())
+        .await
         .ok()
         .flatten()
         .map(|account| account.id);
-    let current = daemon.store.run_account_id(uid).ok().flatten();
+    let current = daemon
+        .db
+        .run_account_id(uid.to_string())
+        .await
+        .ok()
+        .flatten();
     if active == current {
         set(daemon, uid, None).await;
         return false;
@@ -95,12 +101,18 @@ pub(crate) async fn settle(daemon: &Daemon, uid: &str, doubt: bool) {
         return;
     };
     let active = daemon
-        .store
-        .active_account(row.agent.as_str())
+        .db
+        .active_account(row.agent.as_str().to_string())
+        .await
         .ok()
         .flatten()
         .map(|account| account.id);
-    let current = daemon.store.run_account_id(uid).ok().flatten();
+    let current = daemon
+        .db
+        .run_account_id(uid.to_string())
+        .await
+        .ok()
+        .flatten();
     let due = (doubt || active != current).then_some(Store::SWITCH_WAITING);
     set(daemon, uid, due).await;
 }
@@ -219,7 +231,12 @@ pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String
         Ok(Some(row)) => row.agent,
         _ => return,
     };
-    let active = daemon.store.active_account(agent.as_str()).ok().flatten();
+    let active = daemon
+        .db
+        .active_account(agent.as_str().to_string())
+        .await
+        .ok()
+        .flatten();
     let label = active
         .as_ref()
         .map_or("Default", |account| account.label.as_str());
@@ -250,8 +267,13 @@ pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String
 
 /// A switched run's end: the account it goes on, its agent's active one (Default for none), typed
 /// ([`protocol::event::SWITCHED_TO`]) and in words.
-pub(crate) fn switched_end(daemon: &Daemon, agent: &AgentKind) -> serde_json::Value {
-    let active = daemon.store.active_account(agent.as_str()).ok().flatten();
+pub(crate) async fn switched_end(daemon: &Daemon, agent: &AgentKind) -> serde_json::Value {
+    let active = daemon
+        .db
+        .active_account(agent.as_str().to_string())
+        .await
+        .ok()
+        .flatten();
     let label = active
         .as_ref()
         .map_or("Default", |account| account.label.as_str());

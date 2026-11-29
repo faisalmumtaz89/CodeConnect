@@ -122,6 +122,25 @@ pub(crate) fn recipients(targets: Vec<PushTarget>, excluded: &[String]) -> Vec<P
 /// database and the tests do not need one.
 pub(crate) trait PushRegistry: Send + Sync {
     fn targets(&self) -> Vec<PushTarget>;
+    /// Async fleet target lookup used on runtime paths so SQLite reads run on
+    /// the blocking pool rather than a Tokio worker.
+    fn targets_async<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<PushTarget>> + Send + 'a>> {
+        Box::pin(std::future::ready(self.targets()))
+    }
+    /// Async single-device target lookup for `send_test`, avoiding a fleet scan
+    /// and keeping SQLite off Tokio workers.
+    fn target_for<'a>(
+        &'a self,
+        device_id: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<PushTarget>> + Send + 'a>> {
+        let found = self
+            .targets()
+            .into_iter()
+            .find(|target| target.device_id == device_id);
+        Box::pin(std::future::ready(found))
+    }
     /// Is this ONE device still registered to be pushed to?
     ///
     /// **Not `targets()` filtered down.** The same answer is in the fleet list,
@@ -133,9 +152,7 @@ pub(crate) trait PushRegistry: Send + Sync {
     ///
     /// **Async, and that is the point.** The store-backed implementation goes
     /// through the daemon's blocking-pool boundary (see [`crate::db`]) rather
-    /// than doing SQL on the runtime worker that is about to post — which is what
-    /// `targets()` does, deliberately, because [`crate::apns::PushSender::send`]
-    /// is synchronous and has nowhere to await. A worker loop has somewhere.
+    /// than doing SQL on the runtime worker that is about to post.
     ///
     /// Boxed rather than an `async fn` in the trait because the senders hold this
     /// as `dyn PushRegistry`.
@@ -166,25 +183,25 @@ pub(crate) trait PushRegistry: Send + Sync {
     /// inert once the row reads `(T, C2)`, exactly as it is inert once the row
     /// reads `(T2, …)`. Comparing the token alone would let `C1`'s late
     /// departure clear a live `C2`.
-    fn forget(
-        &self,
-        device_id: &str,
-        refused_token: &str,
-        refused_credential: Option<&Redacted>,
-        reason: &str,
-    ) -> bool;
+    fn forget<'a>(
+        &'a self,
+        device_id: String,
+        refused_token: String,
+        refused_credential: Option<Redacted>,
+        reason: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>;
     /// Apple refused the token on the host we chose but the *other* host is
     /// plausible. Records the correction so the next push goes straight there.
     /// Scoped to the whole `(token, credential)` tuple, for the same reason as
     /// `forget`: a correction snapshotted under `(T, C1)` must not move the
     /// environment of a row the phone has since rotated to `(T, C2)`.
-    fn correct_environment(
-        &self,
-        device_id: &str,
-        token: &str,
-        credential: Option<&Redacted>,
+    fn correct_environment<'a>(
+        &'a self,
+        device_id: String,
+        token: String,
+        credential: Option<Redacted>,
         environment: ApnsEnvironment,
-    );
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
 }
 
 /// One delivery, waiting its turn.
@@ -377,6 +394,38 @@ impl DeviceQueue {
     fn is_closed(&self) -> bool {
         self.closed.load(std::sync::atomic::Ordering::Acquire)
     }
+
+    /// Close this queue if nothing else is waiting in it (atomic under
+    /// `waiting.lock()`), so a worker whose delivery was dropped as unauthorized
+    /// does not linger forever if the queue was resurrected across a `retire()`.
+    fn close_if_empty(&self, device_id: &str) -> bool {
+        let waiting = self.waiting.lock().unwrap();
+        if waiting.is_empty() {
+            self.closed
+                .store(true, std::sync::atomic::Ordering::Release);
+            crate::log_info!(
+                "push: {device_id} is no longer registered and has no queued work; closing worker"
+            );
+            return true;
+        }
+        false
+    }
+}
+
+/// Per-sender table of active device queues paired with a monotonic retirement
+/// counter so async target lookups can detect a concurrent [`Self::retire`]
+/// without leaking resurrected workers or delivering post-revocation test pushes.
+#[derive(Default)]
+pub(crate) struct DeviceQueues {
+    pub(crate) map: HashMap<String, Arc<DeviceQueue>>,
+    pub(crate) retire_epoch: u64,
+}
+
+impl DeviceQueues {
+    pub(crate) fn retire(&mut self, device_id: &str) {
+        self.retire_epoch = self.retire_epoch.wrapping_add(1);
+        retire(&mut self.map, device_id);
+    }
 }
 
 /// This device's queue, or a fresh one.
@@ -394,6 +443,7 @@ pub(crate) fn queue_for(
             return (Arc::clone(queue), false);
         }
     }
+    queues.retain(|_, queue| !queue.is_closed());
     let queue = Arc::new(DeviceQueue {
         waiting: std::sync::Mutex::new(std::collections::VecDeque::new()),
         wake: tokio::sync::Notify::new(),
@@ -454,6 +504,9 @@ where
             // leave somebody waiting on a channel for ever.
             if let Some(respond) = delivery.respond {
                 let _ = respond.send(TestDelivery::NoToken);
+            }
+            if queue.close_if_empty(&device) {
+                return;
             }
             continue;
         }
@@ -978,6 +1031,56 @@ mod tests {
             left.last().unwrap(),
             &format!("test-{}", MAX_WAITING + 1),
             "the newest is always kept"
+        );
+    }
+
+    /// **An unauthorized delivery on an empty queue closes its worker so it does
+    /// not linger after a retirement race, and `queue_for` sweeps closed queues.**
+    #[tokio::test]
+    async fn unauthorized_delivery_closes_empty_worker_and_queue_for_sweeps_closed() {
+        let mut queues = DeviceQueues::default();
+        let (q_dead, is_new) = queue_for(&mut queues.map, "revoked-phone");
+        assert!(is_new);
+        q_dead.push(
+            Delivery {
+                target: target("revoked-phone"),
+                payload: "stale-doorbell".into(),
+                collapse: COLLAPSE_ID,
+                respond: None,
+                recheck: true,
+            },
+            "revoked-phone",
+        );
+
+        let attempted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let attempted_flag = Arc::clone(&attempted);
+        let worker = tokio::spawn(serve_with(
+            Arc::clone(&q_dead),
+            move |_target, _payload, _collapse, _recheck| {
+                attempted_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                async { Ok(None) }
+            },
+            |_device| async { false },
+        ));
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+            .await
+            .expect("worker exits when delivery is unauthorized and queue is empty")
+            .expect("worker does not panic");
+        assert!(
+            !attempted.load(std::sync::atomic::Ordering::SeqCst),
+            "unauthorized delivery must never be attempted"
+        );
+        assert!(
+            q_dead.is_closed(),
+            "empty queue must be closed when worker exits on !authorized"
+        );
+
+        let (_q_other, is_new_other) = queue_for(&mut queues.map, "other-phone");
+        assert!(is_new_other);
+        assert!(
+            !queues.map.contains_key("revoked-phone"),
+            "queue_for must sweep closed queues when inserting another device"
         );
     }
 }

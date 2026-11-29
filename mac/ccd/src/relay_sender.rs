@@ -20,7 +20,6 @@
 //! project-labelled payload: that notification goes from the user's own machine
 //! to Apple and passes through nothing in between.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
@@ -33,8 +32,8 @@ use crate::apns::{
     TestDelivery,
 };
 use crate::push_queue::{
-    keep_running, queue_for, recipients, retire, serve_with, Delivery, DeviceQueue, PushRegistry,
-    PushTarget, CONNECT_TIMEOUT, DELIVERY_DEADLINE,
+    keep_running, queue_for, recipients, serve_with, Delivery, DeviceQueue, DeviceQueues,
+    PushRegistry, PushTarget, CONNECT_TIMEOUT, DELIVERY_DEADLINE,
 };
 
 /// The relay every customer install sends through.
@@ -428,7 +427,7 @@ fn test_document(target: &PushTarget) -> String {
 pub struct RelayPushSender {
     transport: Arc<dyn RelayTransport>,
     registry: Arc<dyn PushRegistry>,
-    queues: std::sync::Mutex<HashMap<String, Arc<DeviceQueue>>>,
+    queues: std::sync::Mutex<DeviceQueues>,
 }
 
 impl RelayPushSender {
@@ -436,7 +435,7 @@ impl RelayPushSender {
         Self {
             transport,
             registry,
-            queues: std::sync::Mutex::new(HashMap::new()),
+            queues: std::sync::Mutex::new(DeviceQueues::default()),
         }
     }
 
@@ -499,12 +498,14 @@ impl RelayPushSender {
                         // Scoped to the tuple this attempt carried, so a
                         // correction snapshotted under `(T, C1)` cannot move the
                         // environment of a row the phone has since rotated.
-                        registry.correct_environment(
-                            &target.device_id,
-                            &target.token,
-                            Some(&credential),
-                            environment,
-                        );
+                        registry
+                            .correct_environment(
+                                target.device_id.clone(),
+                                target.token.clone(),
+                                Some(credential),
+                                environment,
+                            )
+                            .await;
                     }
                 }
                 Ok(apns_id)
@@ -513,12 +514,14 @@ impl RelayPushSender {
                 // Apple's `410`, relayed. Terminal for this token and only for
                 // this token: a late refusal about one the phone has already
                 // replaced clears nothing and retires nobody.
-                let was_current = registry.forget(
-                    &target.device_id,
-                    &target.token,
-                    Some(&credential),
-                    "410: the relay reports this device unregistered",
-                );
+                let was_current = registry
+                    .forget(
+                        target.device_id.clone(),
+                        target.token.clone(),
+                        Some(credential),
+                        "410: the relay reports this device unregistered".to_string(),
+                    )
+                    .await;
                 Err(terminal_refusal(
                     410,
                     "the relay reports this device unregistered",
@@ -535,35 +538,100 @@ impl RelayPushSender {
         }
     }
 
+    fn queue_in(&self, queues: &mut DeviceQueues, device_id: &str) -> Arc<DeviceQueue> {
+        let (queue, is_new) = queue_for(&mut queues.map, device_id);
+        if is_new {
+            let (started, transport, registry) = (
+                Arc::clone(&queue),
+                Arc::clone(&self.transport),
+                Arc::clone(&self.registry),
+            );
+            let named = device_id.to_string();
+            tokio::spawn(async move {
+                keep_running(
+                    || {
+                        tokio::spawn(Self::serve(
+                            Arc::clone(&started),
+                            Arc::clone(&transport),
+                            Arc::clone(&registry),
+                        ))
+                    },
+                    &named,
+                )
+                .await
+            });
+        }
+        queue
+    }
+
     fn enqueue(&self, delivery: Delivery) {
         let device_id = delivery.target.device_id.clone();
         let queue = {
             let mut queues = self.queues.lock().unwrap();
-            let (queue, is_new) = queue_for(&mut queues, &device_id);
-            if is_new {
-                let (started, transport, registry) = (
-                    Arc::clone(&queue),
-                    Arc::clone(&self.transport),
-                    Arc::clone(&self.registry),
-                );
-                let named = device_id.clone();
-                tokio::spawn(async move {
-                    keep_running(
-                        || {
-                            tokio::spawn(Self::serve(
-                                Arc::clone(&started),
-                                Arc::clone(&transport),
-                                Arc::clone(&registry),
-                            ))
-                        },
-                        &named,
-                    )
-                    .await
-                });
-            }
-            queue
+            self.queue_in(&mut queues, &device_id)
         };
         queue.push(delivery, &device_id);
+    }
+
+    fn queue_if_epoch(&self, device_id: &str, expected_epoch: u64) -> Option<Arc<DeviceQueue>> {
+        let mut queues = self.queues.lock().unwrap();
+        if queues.retire_epoch != expected_epoch {
+            return None;
+        }
+        Some(self.queue_in(&mut queues, device_id))
+    }
+
+    fn enqueue_doorbells(
+        &self,
+        hint: &PushHint,
+        targets: Vec<PushTarget>,
+        excluded: &[String],
+        expected_epoch: Option<u64>,
+    ) -> bool {
+        if targets.is_empty() {
+            crate::log_info!(
+                "push: nothing to notify — no device has registered for push yet \
+                 (session={})",
+                hint.session_uid
+            );
+            return true;
+        }
+        let surviving = recipients(targets, excluded);
+        if surviving.is_empty() {
+            return true;
+        }
+        let assigned: Vec<(PushTarget, Arc<DeviceQueue>)> = {
+            let mut queues = self.queues.lock().unwrap();
+            if expected_epoch.is_some_and(|epoch| queues.retire_epoch != epoch) {
+                return false;
+            }
+            surviving
+                .into_iter()
+                .map(|target| {
+                    let queue = self.queue_in(&mut queues, &target.device_id);
+                    (target, queue)
+                })
+                .collect()
+        };
+        for (target, queue) in assigned {
+            let document = doorbell_document(&target, hint);
+            let device_id = target.device_id.clone();
+            // The collapse id is passed for the queue's vocabulary and applied
+            // by the relay, which is the party that talks to Apple.
+            queue.push(
+                Delivery {
+                    target,
+                    payload: document,
+                    collapse: COLLAPSE_ID,
+                    respond: None,
+                    // The registration the fan-out above just read, asked again by
+                    // the worker immediately before it posts.
+                    recheck: true,
+                },
+                &device_id,
+            );
+        }
+        true
     }
 
     async fn serve(
@@ -608,28 +676,25 @@ impl RelayPushSender {
 impl PushSender for RelayPushSender {
     fn send(&self, hint: &PushHint, excluded: &[String]) {
         let targets = self.registry.targets();
-        if targets.is_empty() {
-            crate::log_info!(
-                "push: nothing to notify — no device has registered for push yet \
-                 (session={})",
-                hint.session_uid
-            );
-            return;
-        }
-        for target in recipients(targets, excluded) {
-            let document = doorbell_document(&target, hint);
-            // The collapse id is passed for the queue's vocabulary and applied
-            // by the relay, which is the party that talks to Apple.
-            self.enqueue(Delivery {
-                target,
-                payload: document,
-                collapse: COLLAPSE_ID,
-                respond: None,
-                // The registration the fan-out above just read, asked again by
-                // the worker immediately before it posts.
-                recheck: true,
-            });
-        }
+        self.enqueue_doorbells(hint, targets, excluded, None);
+    }
+
+    fn send_async<'a>(
+        &'a self,
+        hint: &'a PushHint,
+        excluded: &'a [String],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            for _ in 0..2 {
+                let epoch = self.queues.lock().unwrap().retire_epoch;
+                let targets = self.registry.targets_async().await;
+                if self.enqueue_doorbells(hint, targets, excluded, Some(epoch)) {
+                    return;
+                }
+            }
+            let targets = self.registry.targets_async().await;
+            self.enqueue_doorbells(hint, targets, excluded, None);
+        })
     }
 
     fn send_test(&self, device_id: &str) -> tokio::sync::oneshot::Receiver<TestDelivery> {
@@ -655,8 +720,39 @@ impl PushSender for RelayPushSender {
         rx
     }
 
+    fn send_test_async<'a>(
+        &'a self,
+        device_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<TestDelivery>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            for _ in 0..2 {
+                let epoch = self.queues.lock().unwrap().retire_epoch;
+                let Some(target) = self.registry.target_for(device_id.to_string()).await else {
+                    return Some(TestDelivery::NoToken);
+                };
+                if let Some(queue) = self.queue_if_epoch(&target.device_id, epoch) {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let document = test_document(&target);
+                    queue.push(
+                        Delivery {
+                            target,
+                            payload: document,
+                            collapse: TEST_COLLAPSE_ID,
+                            respond: Some(tx),
+                            recheck: false,
+                        },
+                        device_id,
+                    );
+                    return rx.await.ok();
+                }
+            }
+            Some(TestDelivery::NoToken)
+        })
+    }
+
     fn retire(&self, device_id: &str) {
-        retire(&mut self.queues.lock().unwrap(), device_id);
+        self.queues.lock().unwrap().retire(device_id);
     }
 
     fn mode(&self) -> PushMode {
@@ -961,13 +1057,13 @@ mod tests {
                 .any(|target| target.device_id == device_id);
             Box::pin(std::future::ready(answer))
         }
-        fn forget(
-            &self,
-            device_id: &str,
-            refused_token: &str,
-            refused_credential: Option<&Redacted>,
-            _reason: &str,
-        ) -> bool {
+        fn forget<'a>(
+            &'a self,
+            device_id: String,
+            refused_token: String,
+            refused_credential: Option<Redacted>,
+            _reason: String,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
             let credential = refused_credential
                 .map(|c| c.expose().to_string())
                 .unwrap_or_else(|| "<none>".into());
@@ -975,21 +1071,22 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("{device_id}:{refused_token}:{credential}"));
-            self.was_current
+            Box::pin(std::future::ready(self.was_current))
         }
-        fn correct_environment(
-            &self,
-            device_id: &str,
-            token: &str,
-            credential: Option<&Redacted>,
+        fn correct_environment<'a>(
+            &'a self,
+            device_id: String,
+            token: String,
+            credential: Option<Redacted>,
             environment: ApnsEnvironment,
-        ) {
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
             self.corrected.lock().unwrap().push((
-                device_id.to_string(),
-                token.to_string(),
+                device_id,
+                token,
                 credential.map(|c| c.expose().to_string()),
                 environment,
             ));
+            Box::pin(std::future::ready(()))
         }
     }
 
@@ -1558,22 +1655,23 @@ mod tests {
                 let answer = device_id == "waiting-phone" && self.registered();
                 Box::pin(std::future::ready(answer))
             }
-            fn forget(
-                &self,
-                _device_id: &str,
-                _refused_token: &str,
-                _refused_credential: Option<&Redacted>,
-                _reason: &str,
-            ) -> bool {
+            fn forget<'a>(
+                &'a self,
+                _device_id: String,
+                _refused_token: String,
+                _refused_credential: Option<Redacted>,
+                _reason: String,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>
+            {
                 unreachable!("the relay below accepts; nothing is refused")
             }
-            fn correct_environment(
-                &self,
-                _device_id: &str,
-                _token: &str,
-                _credential: Option<&Redacted>,
+            fn correct_environment<'a>(
+                &'a self,
+                _device_id: String,
+                _token: String,
+                _credential: Option<Redacted>,
                 _environment: ApnsEnvironment,
-            ) {
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
                 unreachable!("the relay below accepts; no environment is corrected")
             }
         }

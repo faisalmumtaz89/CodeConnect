@@ -256,7 +256,7 @@ pub(crate) async fn refresh_facts(daemon: &Arc<Daemon>) {
 /// account, all at once); then the listing pushed. Nothing old, nothing is started and nothing pushed. Every read is
 /// bounded, so one agent that does not answer holds no other account's.
 async fn refresh_once(daemon: &Arc<Daemon>) {
-    let Ok(accounts) = daemon.store.accounts() else {
+    let Ok(accounts) = daemon.db.accounts().await else {
         return;
     };
     let mut wanted: Vec<(String, AgentKind, Option<crate::store::Account>)> = Vec::new();

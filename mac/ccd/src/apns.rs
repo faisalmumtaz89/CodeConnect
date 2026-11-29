@@ -301,6 +301,18 @@ pub trait PushSender: Send + Sync {
     /// phone — computed by the caller at dispatch time; the sender's only job is
     /// to honour it in the fan-out.
     fn send(&self, hint: &PushHint, excluded: &[String]);
+    /// Async dispatch path used by [`crate::state::Daemon::dispatch_push`] so
+    /// database-backed senders load targets on the blocking pool instead of
+    /// stalling a Tokio worker, while finishing enqueue before returning so
+    /// [`crate::state::Daemon::ring_order`] stays intact.
+    fn send_async<'a>(
+        &'a self,
+        hint: &'a PushHint,
+        excluded: &'a [String],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        self.send(hint, excluded);
+        Box::pin(std::future::ready(()))
+    }
     /// One real notification to **one named device**, with the outcome
     /// reported. `send` is deliberately fire-and-forget spray; a test whose
     /// result nobody can see would prove nothing, so this one answers on the
@@ -309,6 +321,18 @@ pub trait PushSender: Send + Sync {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let _ = tx.send(TestDelivery::Unconfigured);
         rx
+    }
+    /// Async twin of [`PushSender::send_test`] used by the WebSocket handler so
+    /// database-backed senders look up the target on the blocking pool before
+    /// awaiting the delivery outcome, avoiding both worker stalls and detached
+    /// spawn races against [`PushSender::retire`].
+    fn send_test_async<'a>(
+        &'a self,
+        device_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<TestDelivery>> + Send + 'a>>
+    {
+        let rx = self.send_test(device_id);
+        Box::pin(async move { rx.await.ok() })
     }
     /// **This device is gone**, revoked or refused by Apple as unregistered.
     ///

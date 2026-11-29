@@ -21,6 +21,7 @@
 //! delay and never a fact — the log remains authoritative — so a failure is
 //! logged and never retried into a queue that could outlive its own relevance.
 
+#[cfg(test)]
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -30,7 +31,7 @@ use tokio_rustls::rustls::pki_types::ServerName;
 
 use crate::apns::{alert, PushHint, PushMode, PushSender, TestDelivery};
 use crate::push_queue::{
-    keep_running, queue_for, recipients, retire, serve_with, Delivery, DeviceQueue,
+    keep_running, queue_for, recipients, serve_with, Delivery, DeviceQueue, DeviceQueues,
     CONNECT_TIMEOUT, DELIVERY_DEADLINE,
 };
 
@@ -51,7 +52,7 @@ pub struct ApnsPushSender {
     token: Arc<ProviderToken>,
     registry: Arc<dyn PushRegistry>,
     tls: crate::tls::LazyOutboundH2,
-    queues: std::sync::Mutex<HashMap<String, Arc<DeviceQueue>>>,
+    queues: std::sync::Mutex<DeviceQueues>,
 }
 
 impl ApnsPushSender {
@@ -60,7 +61,7 @@ impl ApnsPushSender {
             token: Arc::new(token),
             registry,
             tls: crate::tls::LazyOutboundH2::new("APNs"),
-            queues: std::sync::Mutex::new(HashMap::new()),
+            queues: std::sync::Mutex::new(DeviceQueues::default()),
         }
     }
 
@@ -100,7 +101,7 @@ impl ApnsPushSender {
                     .with_root_certificates(tokio_rustls::rustls::RootCertStore::empty())
                     .with_no_client_auth(),
             ))),
-            queues: std::sync::Mutex::new(HashMap::new()),
+            queues: std::sync::Mutex::new(DeviceQueues::default()),
         }
     }
 
@@ -128,12 +129,63 @@ impl ApnsPushSender {
         .to_string()
     }
 
+    fn test_payload() -> String {
+        // Says what it is, carries nothing else. The `test` marker is what the
+        // phone's foreground handler keys on: an ordinary doorbell is redundant
+        // while the app is open, but a test the user just requested must show.
+        serde_json::json!({
+            "aps": {
+                "alert": {
+                    "title": "CodeConnect",
+                    "body": "Push works. This is the test you asked for.",
+                },
+                "sound": "default",
+            },
+            "codeconnect_test": 1,
+        })
+        .to_string()
+    }
+
     /// **A device that is gone takes its worker with it.** A queue and the two
     /// tasks behind it are per device and would otherwise outlive every phone
     /// that ever paired — and re-pairing mints a new device id, so the set only
     /// grows.
     fn retire_device(&self, device_id: &str) {
-        retire(&mut self.queues.lock().unwrap(), device_id);
+        self.queues.lock().unwrap().retire(device_id);
+    }
+
+    fn queue_in(&self, queues: &mut DeviceQueues, device_id: &str) -> Arc<DeviceQueue> {
+        let (queue, is_new) = queue_for(&mut queues.map, device_id);
+        if is_new {
+            // **Supervised from here, not on the next push.** Checking
+            // the worker's health when work arrives would leave the
+            // delivery that raced its death sitting in a queue nothing
+            // drains — and the next push might be hours away. The
+            // watcher outlives the worker and starts another the
+            // instant one ends.
+            let (started, tls, token, registry) = (
+                Arc::clone(&queue),
+                self.tls.clone(),
+                Arc::clone(&self.token),
+                Arc::clone(&self.registry),
+            );
+            let named = device_id.to_string();
+            tokio::spawn(async move {
+                keep_running(
+                    || {
+                        tokio::spawn(Self::serve(
+                            Arc::clone(&started),
+                            tls.clone(),
+                            Arc::clone(&token),
+                            Arc::clone(&registry),
+                        ))
+                    },
+                    &named,
+                )
+                .await
+            });
+        }
+        queue
     }
 
     /// Hand a delivery to this device's worker, starting one if it is the
@@ -142,39 +194,68 @@ impl ApnsPushSender {
         let device_id = delivery.target.device_id.clone();
         let queue = {
             let mut queues = self.queues.lock().unwrap();
-            let (queue, is_new) = queue_for(&mut queues, &device_id);
-            if is_new {
-                // **Supervised from here, not on the next push.** Checking
-                // the worker's health when work arrives would leave the
-                // delivery that raced its death sitting in a queue nothing
-                // drains — and the next push might be hours away. The
-                // watcher outlives the worker and starts another the
-                // instant one ends.
-                let (started, tls, token, registry) = (
-                    Arc::clone(&queue),
-                    self.tls.clone(),
-                    Arc::clone(&self.token),
-                    Arc::clone(&self.registry),
-                );
-                let named = device_id.clone();
-                tokio::spawn(async move {
-                    keep_running(
-                        || {
-                            tokio::spawn(Self::serve(
-                                Arc::clone(&started),
-                                tls.clone(),
-                                Arc::clone(&token),
-                                Arc::clone(&registry),
-                            ))
-                        },
-                        &named,
-                    )
-                    .await
-                });
-            }
-            queue
+            self.queue_in(&mut queues, &device_id)
         };
         queue.push(delivery, &device_id);
+    }
+
+    fn queue_if_epoch(&self, device_id: &str, expected_epoch: u64) -> Option<Arc<DeviceQueue>> {
+        let mut queues = self.queues.lock().unwrap();
+        if queues.retire_epoch != expected_epoch {
+            return None;
+        }
+        Some(self.queue_in(&mut queues, device_id))
+    }
+
+    fn enqueue_doorbells(
+        &self,
+        hint: &PushHint,
+        targets: Vec<PushTarget>,
+        excluded: &[String],
+        expected_epoch: Option<u64>,
+    ) -> bool {
+        if targets.is_empty() {
+            crate::log_info!(
+                "push: nothing to notify — no device has registered for push yet \
+                 (session={})",
+                hint.session_uid
+            );
+            return true;
+        }
+        let surviving = recipients(targets, excluded);
+        if surviving.is_empty() {
+            return true;
+        }
+        let payload = Self::payload(hint);
+        let assigned: Vec<(PushTarget, Arc<DeviceQueue>)> = {
+            let mut queues = self.queues.lock().unwrap();
+            if expected_epoch.is_some_and(|epoch| queues.retire_epoch != epoch) {
+                return false;
+            }
+            surviving
+                .into_iter()
+                .map(|target| {
+                    let queue = self.queue_in(&mut queues, &target.device_id);
+                    (target, queue)
+                })
+                .collect()
+        };
+        for (target, queue) in assigned {
+            let device_id = target.device_id.clone();
+            queue.push(
+                Delivery {
+                    target,
+                    payload: payload.clone(),
+                    collapse: COLLAPSE_ID,
+                    respond: None,
+                    // The registration the fan-out above just read, asked again by
+                    // the worker immediately before it posts.
+                    recheck: true,
+                },
+                &device_id,
+            );
+        }
+        true
     }
 
     /// One device's deliveries, one at a time, forever.
@@ -374,15 +455,22 @@ impl ApnsPushSender {
         // `410` for a token the phone has already replaced says nothing about the
         // one it is using now, and treating it as a departure would close a queue
         // holding that token's work.
-        let retire = |status: http::StatusCode, reason: &str| {
-            let was_current = registry.forget(
-                &target.device_id,
-                &target.token,
-                target.credential.as_ref(),
-                &format!("{status}: {reason}"),
-            );
+        async fn retire_refused(
+            registry: &Arc<dyn PushRegistry>,
+            target: &PushTarget,
+            status: http::StatusCode,
+            reason: &str,
+        ) -> anyhow::Error {
+            let was_current = registry
+                .forget(
+                    target.device_id.clone(),
+                    target.token.clone(),
+                    target.credential.clone(),
+                    format!("{status}: {reason}"),
+                )
+                .await;
             terminal_refusal(status.as_u16(), reason, was_current)
-        };
+        }
 
         let refusal = match post(target.clone(), payload.clone(), collapse).await? {
             Posted::Accepted(apns_id) => return Ok(apns_id),
@@ -400,7 +488,7 @@ impl ApnsPushSender {
         // silently dead until the app was relaunched.
         let (status, reason) = refusal;
         if is_terminal(status.as_u16(), &reason) {
-            return Err(retire(status, &reason));
+            return Err(retire_refused(&registry, &target, status, &reason).await);
         }
         if !reason.contains("BadDeviceToken") {
             bail!("APNs refused the push: {status} {reason}");
@@ -440,18 +528,20 @@ impl ApnsPushSender {
             // anything else — a second `BadDeviceToken` included — is the honest
             // end of the road, because there is no third host to try.
             Posted::Refused { status, reason } if is_terminal(status.as_u16(), &reason) => {
-                return Err(retire(status, &reason))
+                return Err(retire_refused(&registry, &target, status, &reason).await);
             }
             Posted::Refused { status, reason } => {
                 bail!("APNs refused the push: {status} {reason}")
             }
         };
-        registry.correct_environment(
-            &target.device_id,
-            &target.token,
-            target.credential.as_ref(),
-            other,
-        );
+        registry
+            .correct_environment(
+                target.device_id.clone(),
+                target.token.clone(),
+                target.credential.clone(),
+                other,
+            )
+            .await;
         Ok(apns_id)
     }
 }
@@ -476,26 +566,25 @@ enum Posted {
 impl PushSender for ApnsPushSender {
     fn send(&self, hint: &PushHint, excluded: &[String]) {
         let targets = self.registry.targets();
-        if targets.is_empty() {
-            crate::log_info!(
-                "push: nothing to notify — no device has registered for push yet \
-                 (session={})",
-                hint.session_uid
-            );
-            return;
-        }
-        let payload = Self::payload(hint);
-        for target in recipients(targets, excluded) {
-            self.enqueue(Delivery {
-                target,
-                payload: payload.clone(),
-                collapse: COLLAPSE_ID,
-                respond: None,
-                // The registration the fan-out above just read, asked again by
-                // the worker immediately before it posts.
-                recheck: true,
-            });
-        }
+        self.enqueue_doorbells(hint, targets, excluded, None);
+    }
+
+    fn send_async<'a>(
+        &'a self,
+        hint: &'a PushHint,
+        excluded: &'a [String],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            for _ in 0..2 {
+                let epoch = self.queues.lock().unwrap().retire_epoch;
+                let targets = self.registry.targets_async().await;
+                if self.enqueue_doorbells(hint, targets, excluded, Some(epoch)) {
+                    return;
+                }
+            }
+            let targets = self.registry.targets_async().await;
+            self.enqueue_doorbells(hint, targets, excluded, None);
+        })
     }
 
     fn retire(&self, device_id: &str) {
@@ -521,20 +610,7 @@ impl PushSender for ApnsPushSender {
             let _ = respond.send(TestDelivery::NoToken);
             return rx;
         };
-        // Says what it is, carries nothing else. The `test` marker is what the
-        // phone's foreground handler keys on: an ordinary doorbell is redundant
-        // while the app is open, but a test the user just requested must show.
-        let payload = serde_json::json!({
-            "aps": {
-                "alert": {
-                    "title": "CodeConnect",
-                    "body": "Push works. This is the test you asked for.",
-                },
-                "sound": "default",
-            },
-            "codeconnect_test": 1,
-        })
-        .to_string();
+        let payload = Self::test_payload();
         // Through the same per-device queue as every other push: a test the
         // user asked for is still a notification competing for the one slot
         // Apple keeps.
@@ -549,22 +625,49 @@ impl PushSender for ApnsPushSender {
         });
         rx
     }
+
+    fn send_test_async<'a>(
+        &'a self,
+        device_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<TestDelivery>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            for _ in 0..2 {
+                let epoch = self.queues.lock().unwrap().retire_epoch;
+                let Some(target) = self.registry.target_for(device_id.to_string()).await else {
+                    return Some(TestDelivery::NoToken);
+                };
+                if let Some(queue) = self.queue_if_epoch(&target.device_id, epoch) {
+                    let (respond, rx) = tokio::sync::oneshot::channel();
+                    let payload = Self::test_payload();
+                    queue.push(
+                        Delivery {
+                            target,
+                            payload,
+                            collapse: TEST_COLLAPSE_ID,
+                            respond: Some(respond),
+                            recheck: false,
+                        },
+                        device_id,
+                    );
+                    return rx.await.ok();
+                }
+            }
+            Some(TestDelivery::NoToken)
+        })
+    }
 }
 
 /// The database as a push registry.
 ///
-/// **Two answers, two boundaries, and the difference is which caller has a
-/// runtime.** The fleet list is synchronous on purpose: `PushSender::send` is
-/// sync, and the alternative — blocking on the async pool from inside it —
-/// would put database latency on the path that publishes an event. The
-/// per-device re-check has an `async` caller (a worker loop, immediately before
-/// a network round trip), so it goes through [`crate::db`] and off the runtime,
-/// where a read that misses the page cache costs a blocking thread rather than a
-/// Tokio worker.
+/// Async methods go through [`crate::db`] onto the blocking pool so neither
+/// fan-out, test push lookup, nor refusal/environment updates block a Tokio
+/// worker. Synchronous [`PushRegistry::targets`] remains only for synchronous
+/// trait callers and unit tests.
 pub struct StoreRegistry {
     store: Arc<crate::store::Store>,
-    /// The same store across the blocking-pool boundary, for the one question a
-    /// worker asks while it is on the runtime.
+    /// The same store across the blocking-pool boundary for all async runtime
+    /// reads and writes.
     db: crate::db::Db,
 }
 
@@ -575,20 +678,21 @@ impl StoreRegistry {
             store,
         }
     }
+
+    fn registration_to_target(row: crate::store::PushRegistration) -> PushTarget {
+        PushTarget {
+            environment: ApnsEnvironment::parse(&row.environment),
+            token: row.token,
+            device_id: row.device_id,
+            credential: row.credential,
+        }
+    }
 }
 
 impl PushRegistry for StoreRegistry {
     fn targets(&self) -> Vec<PushTarget> {
         match self.store.push_targets() {
-            Ok(rows) => rows
-                .into_iter()
-                .map(|row| PushTarget {
-                    environment: ApnsEnvironment::parse(&row.environment),
-                    token: row.token,
-                    device_id: row.device_id,
-                    credential: row.credential,
-                })
-                .collect(),
+            Ok(rows) => rows.into_iter().map(Self::registration_to_target).collect(),
             Err(err) => {
                 // Reported, never silently "nobody to notify": a database error
                 // and an empty device list are different facts.
@@ -596,6 +700,37 @@ impl PushRegistry for StoreRegistry {
                 Vec::new()
             }
         }
+    }
+
+    fn targets_async<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<PushTarget>> + Send + 'a>> {
+        Box::pin(async move {
+            match self.db.push_targets().await {
+                Ok(rows) => rows.into_iter().map(Self::registration_to_target).collect(),
+                Err(err) => {
+                    crate::log_error!("push: could not read the device list: {err:#}");
+                    Vec::new()
+                }
+            }
+        })
+    }
+
+    fn target_for<'a>(
+        &'a self,
+        device_id: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<PushTarget>> + Send + 'a>> {
+        Box::pin(async move {
+            match self.db.push_target_for(device_id.clone()).await {
+                Ok(row) => row.map(Self::registration_to_target),
+                Err(err) => {
+                    crate::log_error!(
+                        "push: could not read the registration for {device_id}: {err:#}"
+                    );
+                    None
+                }
+            }
+        })
     }
 
     fn eligible<'a>(
@@ -622,57 +757,69 @@ impl PushRegistry for StoreRegistry {
         })
     }
 
-    fn forget(
-        &self,
-        device_id: &str,
-        refused_token: &str,
-        refused_credential: Option<&protocol::secret::Redacted>,
-        reason: &str,
-    ) -> bool {
-        match self.store.clear_push_token(
-            device_id,
-            refused_token,
-            refused_credential.map(protocol::secret::Redacted::expose),
-        ) {
-            Ok(true) => {
-                crate::log_info!("push: cleared the token for {device_id} — Apple said {reason}");
-                true
+    fn forget<'a>(
+        &'a self,
+        device_id: String,
+        refused_token: String,
+        refused_credential: Option<protocol::secret::Redacted>,
+        reason: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            match self
+                .db
+                .clear_push_token(device_id.clone(), refused_token, refused_credential)
+                .await
+            {
+                Ok(true) => {
+                    crate::log_info!(
+                        "push: cleared the token for {device_id} — Apple said {reason}"
+                    );
+                    true
+                }
+                Ok(false) => {
+                    // The phone re-registered while this push was in flight. The
+                    // refusal is about a token nothing uses any more, and acting on
+                    // it would retire a device that is present and working.
+                    crate::log_info!(
+                        "push: {device_id} answered {reason} for a token it has already replaced"
+                    );
+                    false
+                }
+                Err(err) => {
+                    crate::log_error!("push: could not clear the token for {device_id}: {err:#}");
+                    false
+                }
             }
-            Ok(false) => {
-                // The phone re-registered while this push was in flight. The
-                // refusal is about a token nothing uses any more, and acting on
-                // it would retire a device that is present and working.
-                crate::log_info!(
-                    "push: {device_id} answered {reason} for a token it has already replaced"
-                );
-                false
-            }
-            Err(err) => {
-                crate::log_error!("push: could not clear the token for {device_id}: {err:#}");
-                false
-            }
-        }
+        })
     }
 
-    fn correct_environment(
-        &self,
-        device_id: &str,
-        token: &str,
-        credential: Option<&protocol::secret::Redacted>,
+    fn correct_environment<'a>(
+        &'a self,
+        device_id: String,
+        token: String,
+        credential: Option<protocol::secret::Redacted>,
         environment: ApnsEnvironment,
-    ) {
-        crate::log_info!(
-            "push: {device_id} is actually a {} build; remembering that",
-            environment.as_str()
-        );
-        if let Err(err) = self.store.set_push_environment(
-            device_id,
-            token,
-            credential.map(protocol::secret::Redacted::expose),
-            environment.as_str(),
-        ) {
-            crate::log_error!("push: could not record the environment for {device_id}: {err:#}");
-        }
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            crate::log_info!(
+                "push: {device_id} is actually a {} build; remembering that",
+                environment.as_str()
+            );
+            if let Err(err) = self
+                .db
+                .set_push_environment(
+                    device_id.clone(),
+                    token,
+                    credential,
+                    environment.as_str().to_string(),
+                )
+                .await
+            {
+                crate::log_error!(
+                    "push: could not record the environment for {device_id}: {err:#}"
+                );
+            }
+        })
     }
 }
 
@@ -785,23 +932,23 @@ mod tests {
             Box::pin(std::future::ready(answer))
         }
 
-        fn forget(
-            &self,
-            _device_id: &str,
-            _refused_token: &str,
-            _refused_credential: Option<&protocol::secret::Redacted>,
-            _reason: &str,
-        ) -> bool {
+        fn forget<'a>(
+            &'a self,
+            _device_id: String,
+            _refused_token: String,
+            _refused_credential: Option<protocol::secret::Redacted>,
+            _reason: String,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
             unreachable!("nothing here delivers, so nothing here can be refused")
         }
 
-        fn correct_environment(
-            &self,
-            _device_id: &str,
-            _token: &str,
-            _credential: Option<&protocol::secret::Redacted>,
+        fn correct_environment<'a>(
+            &'a self,
+            _device_id: String,
+            _token: String,
+            _credential: Option<protocol::secret::Redacted>,
             _environment: ApnsEnvironment,
-        ) {
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
             unreachable!("nothing here delivers, so no environment is corrected")
         }
     }
@@ -849,7 +996,7 @@ mod tests {
     /// `queues` *is* the list `send` iterated. Sorted, because a `HashMap`'s keys
     /// have no order and the set of devices is the claim.
     fn filed(sender: &ApnsPushSender) -> Vec<String> {
-        let mut ids: Vec<String> = sender.queues.lock().unwrap().keys().cloned().collect();
+        let mut ids: Vec<String> = sender.queues.lock().unwrap().map.keys().cloned().collect();
         ids.sort();
         ids
     }
@@ -866,6 +1013,7 @@ mod tests {
             .queues
             .lock()
             .unwrap()
+            .map
             .get(device)
             .map_or(0, |queue| queue.depth())
     }
@@ -943,22 +1091,23 @@ mod tests {
                     Vec::new()
                 }
             }
-            fn forget(
-                &self,
-                _device_id: &str,
-                _refused_token: &str,
-                _refused_credential: Option<&protocol::secret::Redacted>,
-                _reason: &str,
-            ) -> bool {
+            fn forget<'a>(
+                &'a self,
+                _device_id: String,
+                _refused_token: String,
+                _refused_credential: Option<protocol::secret::Redacted>,
+                _reason: String,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>
+            {
                 unreachable!("nothing here delivers, so nothing here can be refused")
             }
-            fn correct_environment(
-                &self,
-                _device_id: &str,
-                _token: &str,
-                _credential: Option<&protocol::secret::Redacted>,
+            fn correct_environment<'a>(
+                &'a self,
+                _device_id: String,
+                _token: String,
+                _credential: Option<protocol::secret::Redacted>,
                 _environment: ApnsEnvironment,
-            ) {
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
                 unreachable!("nothing here delivers, so no environment is corrected")
             }
         }
@@ -1051,22 +1200,23 @@ mod tests {
                 let answer = device_id == "waiting-phone" && self.registered();
                 Box::pin(std::future::ready(answer))
             }
-            fn forget(
-                &self,
-                _device_id: &str,
-                _refused_token: &str,
-                _refused_credential: Option<&protocol::secret::Redacted>,
-                _reason: &str,
-            ) -> bool {
+            fn forget<'a>(
+                &'a self,
+                _device_id: String,
+                _refused_token: String,
+                _refused_credential: Option<protocol::secret::Redacted>,
+                _reason: String,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>
+            {
                 unreachable!("the attempt below is a fake; nothing is refused")
             }
-            fn correct_environment(
-                &self,
-                _device_id: &str,
-                _token: &str,
-                _credential: Option<&protocol::secret::Redacted>,
+            fn correct_environment<'a>(
+                &'a self,
+                _device_id: String,
+                _token: String,
+                _credential: Option<protocol::secret::Redacted>,
                 _environment: ApnsEnvironment,
-            ) {
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
                 unreachable!("the attempt below is a fake; no environment is corrected")
             }
         }
@@ -1079,7 +1229,10 @@ mod tests {
                 ApnsPushSender::without_a_network(Arc::clone(&registry) as Arc<dyn PushRegistry>);
             sender.send(&hint(1), &[]);
             let queues = sender.queues.lock().unwrap();
-            let queue = queues.get("waiting-phone").expect("the queue was created");
+            let queue = queues
+                .map
+                .get("waiting-phone")
+                .expect("the queue was created");
             assert_eq!(
                 queue.waiting_rechecks(),
                 vec![true],
@@ -1206,23 +1359,25 @@ mod tests {
                 let answer = self.registered.load(std::sync::atomic::Ordering::SeqCst);
                 Box::pin(std::future::ready(answer))
             }
-            fn forget(
-                &self,
-                _device_id: &str,
-                _refused_token: &str,
-                _refused_credential: Option<&protocol::secret::Redacted>,
-                _reason: &str,
-            ) -> bool {
+            fn forget<'a>(
+                &'a self,
+                _device_id: String,
+                _refused_token: String,
+                _refused_credential: Option<protocol::secret::Redacted>,
+                _reason: String,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>
+            {
                 unreachable!("a 400 is not a departure; nothing here is retired")
             }
-            fn correct_environment(
-                &self,
-                _device_id: &str,
-                _token: &str,
-                _credential: Option<&protocol::secret::Redacted>,
+            fn correct_environment<'a>(
+                &'a self,
+                _device_id: String,
+                _token: String,
+                _credential: Option<protocol::secret::Redacted>,
                 environment: ApnsEnvironment,
-            ) {
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
                 self.corrected.lock().unwrap().push(environment);
+                Box::pin(std::future::ready(()))
             }
         }
 
@@ -1356,22 +1511,23 @@ mod tests {
                 self.device_reads.lock().unwrap().push(device_id);
                 Box::pin(std::future::ready(true))
             }
-            fn forget(
-                &self,
-                _device_id: &str,
-                _refused_token: &str,
-                _refused_credential: Option<&protocol::secret::Redacted>,
-                _reason: &str,
-            ) -> bool {
+            fn forget<'a>(
+                &'a self,
+                _device_id: String,
+                _refused_token: String,
+                _refused_credential: Option<protocol::secret::Redacted>,
+                _reason: String,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>
+            {
                 unreachable!("the attempt below is a fake; nothing is refused")
             }
-            fn correct_environment(
-                &self,
-                _device_id: &str,
-                _token: &str,
-                _credential: Option<&protocol::secret::Redacted>,
+            fn correct_environment<'a>(
+                &'a self,
+                _device_id: String,
+                _token: String,
+                _credential: Option<protocol::secret::Redacted>,
                 _environment: ApnsEnvironment,
-            ) {
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
                 unreachable!("the attempt below is a fake; no environment is corrected")
             }
         }
@@ -1613,5 +1769,197 @@ mod tests {
         assert_eq!(parsed["aps"]["badge"], 4);
         let body = parsed["aps"]["alert"]["body"].as_str().unwrap_or_default();
         assert!(body.contains('4'), "the count is the useful fact: {body}");
+    }
+
+    /// **StoreRegistry async methods never stall a Tokio worker thread.**
+    ///
+    /// With a single-threaded Tokio runtime and the SQLite writer connection held
+    /// across separate OS-thread windows for `correct_environment` and `forget`,
+    /// calling `targets_async`, `target_for`, `correct_environment`, and `forget`
+    /// must keep a 10 ms heartbeat task ticking smoothly without blocking the worker.
+    #[tokio::test]
+    async fn store_registry_async_ops_never_stall_tokio_worker_under_writer_lock() {
+        let dir =
+            std::env::temp_dir().join(format!("ccd-apns-stall-{}", protocol::uid::new().unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(crate::store::Store::open(&dir.join("events.db")).unwrap());
+        store
+            .insert_device("dev-1", "Phone", "hash-1", "2026-01-01T00:00:00Z", None)
+            .unwrap();
+        store
+            .set_push_token("dev-1", "tok-1", "sandbox", None)
+            .unwrap();
+
+        let registry = Arc::new(StoreRegistry::new(Arc::clone(&store)));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let max_gap = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let beat = {
+            let stop = Arc::clone(&stop);
+            let max_gap = Arc::clone(&max_gap);
+            let ticks = Arc::clone(&ticks);
+            tokio::spawn(async move {
+                let mut last = std::time::Instant::now();
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    let gap_ms = last.elapsed().as_millis() as u64;
+                    max_gap.fetch_max(gap_ms, std::sync::atomic::Ordering::Relaxed);
+                    ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    last = std::time::Instant::now();
+                }
+            })
+        };
+
+        let hold_writer_for = |store: &Arc<crate::store::Store>, ms: u64| {
+            let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+            let hold_store = Arc::clone(store);
+            let handle = std::thread::spawn(move || {
+                let _guard = hold_store.hold_writer();
+                let _ = locked_tx.send(());
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            });
+            locked_rx.recv().unwrap();
+            handle
+        };
+
+        // First contention window covers reads and `correct_environment`.
+        let holder1 = hold_writer_for(&store, 140);
+        let targets = registry.targets_async().await;
+        assert_eq!(targets.len(), 1);
+        assert!(registry.target_for("dev-1".into()).await.is_some());
+        registry
+            .correct_environment(
+                "dev-1".into(),
+                "tok-1".into(),
+                None,
+                ApnsEnvironment::Production,
+            )
+            .await;
+        holder1.join().unwrap();
+
+        // Second contention window ensures `forget` also genuinely blocks on the writer lock.
+        let holder2 = hold_writer_for(&store, 140);
+        assert!(
+            registry
+                .forget("dev-1".into(), "tok-1".into(), None, "410".into())
+                .await
+        );
+        holder2.join().unwrap();
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        beat.await.unwrap();
+
+        let observed_ticks = ticks.load(std::sync::atomic::Ordering::Relaxed);
+        let observed_gap = max_gap.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            observed_ticks >= 10,
+            "heartbeat only ticked {observed_ticks} times across two 140 ms writer locks"
+        );
+        assert!(
+            observed_gap < 80,
+            "Tokio worker stalled for {observed_gap} ms while SQLite writer lock was held"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **`send_test_async` racing `retire()` never sends a post-revocation test
+    /// push and never resurrects a queue.**
+    #[tokio::test]
+    async fn send_test_async_racing_retire_returns_no_token_without_leaking_queue() {
+        struct RacingRegistry {
+            calls: std::sync::atomic::AtomicUsize,
+            entered: tokio::sync::Notify,
+            release: tokio::sync::Notify,
+            target: PushTarget,
+        }
+        impl PushRegistry for RacingRegistry {
+            fn targets(&self) -> Vec<PushTarget> {
+                vec![self.target.clone()]
+            }
+            fn target_for<'a>(
+                &'a self,
+                device_id: String,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<PushTarget>> + Send + 'a>>
+            {
+                Box::pin(async move {
+                    if device_id != self.target.device_id {
+                        return None;
+                    }
+                    let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if call == 0 {
+                        self.entered.notify_one();
+                        self.release.notified().await;
+                        // Return stale snapshot as if DB lookup finished right before revoke.
+                        Some(self.target.clone())
+                    } else {
+                        // Retry after `retire()` sees the device is gone.
+                        None
+                    }
+                })
+            }
+            fn eligible<'a>(
+                &'a self,
+                _device_id: String,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>
+            {
+                Box::pin(std::future::ready(false))
+            }
+            fn forget<'a>(
+                &'a self,
+                _device_id: String,
+                _refused_token: String,
+                _refused_credential: Option<protocol::secret::Redacted>,
+                _reason: String,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>
+            {
+                Box::pin(std::future::ready(false))
+            }
+            fn correct_environment<'a>(
+                &'a self,
+                _device_id: String,
+                _token: String,
+                _credential: Option<protocol::secret::Redacted>,
+                _environment: ApnsEnvironment,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let registry = Arc::new(RacingRegistry {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+            target: PushTarget {
+                token: "aa".repeat(32),
+                environment: ApnsEnvironment::Sandbox,
+                device_id: "dev-race".into(),
+                credential: None,
+            },
+        });
+        let sender = Arc::new(ApnsPushSender::without_a_network(Arc::clone(&registry) as _));
+
+        let test_task = {
+            let sender = Arc::clone(&sender);
+            tokio::spawn(async move { sender.send_test_async("dev-race").await })
+        };
+
+        registry.entered.notified().await;
+        sender.retire("dev-race");
+        registry.release.notify_one();
+
+        let outcome = test_task.await.unwrap().unwrap();
+        assert!(
+            matches!(outcome, TestDelivery::NoToken),
+            "raced test push must report NoToken, got {outcome:?}"
+        );
+        assert!(
+            sender.queues.lock().unwrap().map.is_empty(),
+            "raced send_test_async must not create or leak a device queue"
+        );
+        assert_eq!(
+            registry.calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "retire_epoch change should force a fresh target_for re-read"
+        );
     }
 }

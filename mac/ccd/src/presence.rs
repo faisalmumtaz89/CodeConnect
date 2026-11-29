@@ -121,6 +121,7 @@ fn idle() -> Option<Duration> {
 thread_local! {
     static IDLE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static IDLE_CHANGES: tokio::sync::watch::Sender<u64> = tokio::sync::watch::channel(0).0;
 }
 
 /// How many times this thread has read the Mac's idle time.
@@ -129,9 +130,17 @@ pub fn idle_reads() -> usize {
     READS.with(|reads| reads.get())
 }
 
+/// Subscribe to synthetic idle changes on this test thread so held push tasks
+/// wake immediately when [`set_idle`] updates the thread-local clock.
+#[cfg(test)]
+pub fn subscribe_idle_changes() -> tokio::sync::watch::Receiver<u64> {
+    IDLE_CHANGES.with(|tx| tx.subscribe())
+}
+
 #[cfg(test)]
 pub fn set_idle(idle: Option<Duration>) {
     IDLE.with(|cell| cell.set(idle));
+    IDLE_CHANGES.with(|tx| tx.send_modify(|n| *n = n.wrapping_add(1)));
 }
 
 #[cfg(test)]

@@ -817,11 +817,14 @@ async fn read_last_output(shell: &Shell, master: &AsyncFd<OwnedFd>, buffer: &mut
 async fn hang_up(child: &mut tokio::process::Child, master: AsyncFd<OwnedFd>) {
     // While unreaped, the shell's pid, which `setsid` made its session's and its group's id, cannot be reused.
     let shell_group = child.id().map(|pid| pid as i32);
-    let jobs = shell_group
-        .map(protocol::proc_identity::tool_groups)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|leader| Some(leader.pid));
+    let jobs = match shell_group {
+        Some(pid) => crate::codex_host::spawn_tool_groups(pid)
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    }
+    .into_iter()
+    .map(|leader| Some(leader.pid));
     let groups: Vec<i32> = [shell_group, foreground(master.as_raw_fd())]
         .into_iter()
         .chain(jobs)
