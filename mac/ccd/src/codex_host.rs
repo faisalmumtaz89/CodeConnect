@@ -5033,6 +5033,198 @@ mod tests {
         end_run(&rig, &uid).await;
     }
 
+    /// A message `text` to the run `uid` from another run on this computer, taken into its mailbox: the sender's uid.
+    async fn mail_to(daemon: &Arc<Daemon>, uid: &str, text: &str) -> String {
+        let sender = protocol::uid::new().unwrap();
+        let row = SessionRow {
+            session_uid: sender.clone(),
+            session_id: sender.clone(),
+            claude_session_id: None,
+            codex_thread_id: None,
+            ..daemon
+                .db
+                .get_session(uid.to_string())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            daemon.store.begin_run(&row, &sender, None, None).unwrap(),
+            None
+        );
+        let status = daemon
+            .send_agent_message_on(None, &sender, &format!("{uid}@this.computer"), text, None)
+            .await;
+        assert_eq!(
+            status.state,
+            protocol::ipc::MailState::Waiting,
+            "{status:?}"
+        );
+        sender
+    }
+
+    /// What the run `sender` reads of its messages: each one's state.
+    async fn told(daemon: &Arc<Daemon>, sender: &str) -> Vec<protocol::ipc::MailState> {
+        let (_, batch) = daemon.offer_agent_messages(sender).await.unwrap();
+        batch.updates.iter().map(|update| update.state).collect()
+    }
+
+    /// Codex's approval to run codeconnect's `msg_read`, as codex asks for an MCP tool (`MAIL_APPROVAL`'s shape).
+    fn read_approval(id: u64) -> serde_json::Value {
+        let mut request: serde_json::Value = serde_json::from_str(MAIL_APPROVAL).unwrap();
+        request["id"] = json!(id);
+        request["params"]["_meta"]["tool_name"] = json!("msg_read");
+        request["params"]["_meta"]["tool_params"] = json!({});
+        request["params"]["_meta"]["tool_params_display"] = json!([]);
+        request
+    }
+
+    /// The texts the run `uid`'s next read hands over, confirmed as read.
+    async fn reads(daemon: &Arc<Daemon>, uid: &str) -> Vec<String> {
+        let (offer, batch) = daemon.offer_agent_messages(uid).await.unwrap();
+        daemon.read_offered_mail(&offer).await;
+        batch
+            .messages
+            .into_iter()
+            .map(|message| message.text)
+            .collect()
+    }
+
+    /// **A Codex read card shows and delivers the same messages, and any close but an allow leaves them not
+    /// delivered**: Allow hands over what the card showed and no later message; a decline, or the request
+    /// resolved with no answer (its turn stopped), leaves what its card showed unread for good.
+    #[tokio::test]
+    async fn a_codex_read_card_delivers_what_it_showed_and_its_other_closes_deliver_nothing() {
+        let rig = rig();
+        let first = read_approval(10);
+        let thread = first["params"]["threadId"].as_str().unwrap().to_string();
+        let turn = first["params"]["turnId"].as_str().unwrap().to_string();
+        let (uid, mut ws) = engine_run(&rig, "req-read", &thread, &turn).await;
+        mail_to(&rig.daemon, &uid, "Shown.").await;
+        tell(&mut ws, &first).await;
+        let card = cards_of(&rig.daemon, &uid, 1).await.remove(0);
+        assert_eq!(
+            card.mail
+                .as_ref()
+                .map(|mail| mail.iter().map(|m| m.text.clone()).collect::<Vec<_>>()),
+            Some(vec!["Shown.".to_string()])
+        );
+        let later = mail_to(&rig.daemon, &uid, "Later.").await;
+        let (result, _) = tokio::join!(answered(&rig.daemon, &uid, &card, "accept"), async {
+            response_to(&mut ws, &first["id"], Duration::from_secs(20)).await;
+            tell(
+                &mut ws,
+                &resolved(&first["params"]["threadId"], &first["id"]),
+            )
+            .await;
+        });
+        assert!(
+            matches!(result, protocol::ws::AnswerResult::Applied { .. }),
+            "{result:?}"
+        );
+        assert_eq!(reads(&rig.daemon, &uid).await, ["Shown."]);
+
+        // "Later." is on the next card; declined, it is never read.
+        let second = read_approval(11);
+        tell(&mut ws, &second).await;
+        let card = cards_of(&rig.daemon, &uid, 1).await.remove(0);
+        let (result, _) = tokio::join!(answered(&rig.daemon, &uid, &card, "decline"), async {
+            response_to(&mut ws, &second["id"], Duration::from_secs(20)).await;
+            tell(
+                &mut ws,
+                &resolved(&second["params"]["threadId"], &second["id"]),
+            )
+            .await;
+        });
+        assert!(
+            matches!(result, protocol::ws::AnswerResult::Applied { .. }),
+            "{result:?}"
+        );
+
+        // Resolved with nobody answering, as a stopped turn's request is.
+        let stopped = mail_to(&rig.daemon, &uid, "Stopped.").await;
+        let third = read_approval(12);
+        tell(&mut ws, &third).await;
+        assert_eq!(cards_of(&rig.daemon, &uid, 1).await.len(), 1);
+        tell(
+            &mut ws,
+            &resolved(&third["params"]["threadId"], &third["id"]),
+        )
+        .await;
+        assert!(cards_of(&rig.daemon, &uid, 0).await.is_empty());
+
+        assert_eq!(reads(&rig.daemon, &uid).await, Vec::<String>::new());
+        assert!(rig
+            .daemon
+            .db
+            .runs_with_unread_mail(protocol::time::now_unix_ms())
+            .await
+            .unwrap()
+            .is_empty());
+        for sender in [later, stopped] {
+            assert_eq!(
+                told(&rig.daemon, &sender).await,
+                [protocol::ipc::MailState::Expired],
+                "its sender reads that it expired unread"
+            );
+        }
+        drop(ws);
+        end_run(&rig, &uid).await;
+    }
+
+    /// **A Codex send card declined says its message was not sent**, read from the call's arguments.
+    #[tokio::test]
+    async fn a_codex_send_card_declined_says_its_message_was_not_sent() {
+        let rig = rig();
+        let mut request: serde_json::Value = serde_json::from_str(MAIL_APPROVAL).unwrap();
+        request["params"]["_meta"]["tool_name"] = json!("msg_send");
+        let thread = request["params"]["threadId"].as_str().unwrap().to_string();
+        let turn = request["params"]["turnId"].as_str().unwrap().to_string();
+        let (uid, mut ws) = engine_run(&rig, "req-send", &thread, &turn).await;
+        tell(&mut ws, &request).await;
+        let card = cards_of(&rig.daemon, &uid, 1).await.remove(0);
+        let (result, _) = tokio::join!(answered(&rig.daemon, &uid, &card, "decline"), async {
+            response_to(&mut ws, &request["id"], Duration::from_secs(20)).await;
+            tell(
+                &mut ws,
+                &resolved(&request["params"]["threadId"], &request["id"]),
+            )
+            .await;
+        });
+        assert!(
+            matches!(result, protocol::ws::AnswerResult::Applied { .. }),
+            "{result:?}"
+        );
+        let sent: Vec<_> = rig
+            .daemon
+            .store
+            .events_after(&uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                event.payload["notification_type"] == protocol::event::notice::MAIL_SENT
+            })
+            .map(|event| event.payload)
+            .collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(
+            (
+                &sent[0]["message_id"],
+                &sent[0]["to_uid"],
+                &sent[0]["text"],
+                &sent[0]["state"]
+            ),
+            (
+                &json!(format!("card:{}", card.request_id)),
+                &json!("nobody"),
+                &json!("x7 probe"),
+                &json!("not_sent")
+            )
+        );
+        drop(ws);
+        end_run(&rig, &uid).await;
+    }
+
     /// **G1b (X7a): a request with no card is answered at once with an error**, so no turn
     /// waits on it: a question that does not hold its turn (X7b's written limit: [`PLAN_QUESTION`]
     /// with `isBlocking: false`), an MCP form, a request ccd has no use for, and an unknown one.

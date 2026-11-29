@@ -2665,6 +2665,28 @@ pub struct ApprovalCard {
     /// over-engineering.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_for_session: bool,
+    /// On a `msg_read` card (minor 74), the messages that reading hands over, oldest first, as many as one read
+    /// takes: exactly what Allow delivers, and what any other answer leaves not delivered. `[]` when none is waiting.
+    /// Outside `payload_hash`, as `risk` is. Absent on every other card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<Vec<MailFact>>,
+}
+
+/// One message as a session reads it (minor 74): on a read card ([`ApprovalCard::mail`]) and in the receiving
+/// session's `mail_received` notice ([`crate::event::notice::MAIL_RECEIVED`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailFact {
+    pub message_id: String,
+    /// The session that sent it.
+    pub from_uid: String,
+    /// The computer it was sent from, as its address names it: its Tailscale name, or `this.computer` on a computer
+    /// with no Tailscale reading.
+    pub from_computer: String,
+    /// The sending session's project.
+    pub from_project: String,
+    pub text: String,
+    /// When this computer took it (RFC 3339).
+    pub at: String,
 }
 
 #[cfg(test)]
@@ -3124,9 +3146,17 @@ mod tests {
             crate::PROTOCOL_MINOR >= 72,
             "a run's changes from its base (`from_base` on `run_git` and `get_diff`) are minor 72"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 73,
+            "sessions that start sessions (`started_by`, `sessions_start`, `report`) are minor 73"
+        );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 74,
+            "messages as each side's mode asks (`mail` on a read card, the mail notices) are minor 74"
+        );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 73);
+        assert_eq!(crate::PROTOCOL_MINOR, 74);
     }
 
     /// **The tags, pinned on this side too.**
@@ -5195,6 +5225,76 @@ mod tests {
         assert!(encoded.contains("not a git repository"), "{encoded}");
     }
 
+    /// **A read card carries the messages it would hand over** (minor 74), outside the hash as `risk` is: absent on
+    /// every other card, `[]` on a read card with none. The five states are spelled as the apps match them.
+    #[test]
+    fn a_read_card_carries_its_mail_and_every_other_card_none() {
+        let mut card = ApprovalCard {
+            request_id: "toolu_1".into(),
+            payload_hash: "h".into(),
+            tool_name: "mcp__codeconnect__msg_read".into(),
+            tool_input: serde_json::json!({}),
+            display_text: "mcp__codeconnect__msg_read\n{}".into(),
+            permission_suggestions: None,
+            prompt_id: None,
+            permission_mode: None,
+            risk: None,
+            generation: 0,
+            identity_bound: true,
+            question_hold: None,
+            allow_for_session: false,
+            mail: None,
+        };
+        assert!(!serde_json::to_string(&card).unwrap().contains("mail"));
+        card.mail = Some(Vec::new());
+        assert_eq!(
+            serde_json::to_value(&card).unwrap()["mail"],
+            serde_json::json!([])
+        );
+        card.mail = Some(vec![MailFact {
+            message_id: "m1".into(),
+            from_uid: "u1".into(),
+            from_computer: "lumen5090".into(),
+            from_project: "router".into(),
+            text: "Which checkpoint?".into(),
+            at: "2026-11-29T16:13:00.000Z".into(),
+        }]);
+        let wire = serde_json::to_value(&card).unwrap();
+        assert_eq!(
+            wire["mail"],
+            serde_json::json!([{"message_id": "m1", "from_uid": "u1", "from_computer": "lumen5090",
+                "from_project": "router", "text": "Which checkpoint?", "at": "2026-11-29T16:13:00.000Z"}])
+        );
+        assert_eq!(serde_json::from_value::<ApprovalCard>(wire).unwrap(), card);
+        use crate::event::MailLabel;
+        assert_eq!(
+            [
+                MailLabel::NotYetSent,
+                MailLabel::Sent,
+                MailLabel::Delivered,
+                MailLabel::NotSent,
+                MailLabel::NotDelivered,
+            ]
+            .map(|label| serde_json::to_value(label).unwrap()),
+            [
+                "not_yet_sent",
+                "sent",
+                "delivered",
+                "not_sent",
+                "not_delivered"
+            ]
+            .map(serde_json::Value::from)
+        );
+        assert_eq!(
+            [
+                crate::event::notice::MAIL_SENT,
+                crate::event::notice::MAIL_STATE,
+                crate::event::notice::MAIL_RECEIVED,
+            ],
+            ["mail_sent", "mail_state", "mail_received"]
+        );
+    }
+
     #[test]
     fn approval_card_carries_risk_and_omits_it_when_unset() {
         let mut card = ApprovalCard {
@@ -5211,6 +5311,7 @@ mod tests {
             identity_bound: true,
             question_hold: None,
             allow_for_session: false,
+            mail: None,
         };
         assert!(!serde_json::to_string(&card).unwrap().contains("risk"));
 

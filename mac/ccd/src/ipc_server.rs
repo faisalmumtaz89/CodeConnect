@@ -415,6 +415,7 @@ async fn read_loop(
                     .messages
                     .iter()
                     .any(|message| message.answer_to.is_some());
+                let facts = batch.facts.clone();
                 let _ = tx
                     .send(DaemonFrame::AgentMessages {
                         offer: offer.clone(),
@@ -434,6 +435,7 @@ async fn read_loop(
                 );
                 if confirmed {
                     daemon.read_offered_mail(&offer).await;
+                    daemon.note_mail_received(&from_uid, &facts).await;
                     if answers_its_starter {
                         crate::starts::owe_report(daemon, &from_uid).await;
                     }
@@ -728,6 +730,34 @@ mod tests {
             offered(exchange(&socket, &read).await).1,
             0,
             "a confirmed read leaves nothing unread"
+        );
+        // Its session's log says what it read, once, when the read reached it.
+        let received: Vec<_> = daemon
+            .store
+            .events_after(&uid, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                event.payload["notification_type"] == protocol::event::notice::MAIL_RECEIVED
+            })
+            .map(|event| event.payload)
+            .collect();
+        assert_eq!(received.len(), 1, "{received:?}");
+        assert_eq!(
+            (
+                &received[0]["message_id"],
+                &received[0]["from_uid"],
+                &received[0]["from_computer"],
+                &received[0]["from_project"],
+                &received[0]["text"]
+            ),
+            (
+                &serde_json::json!("m1"),
+                &serde_json::json!("sender"),
+                &serde_json::json!("studio"),
+                &serde_json::json!("api"),
+                &serde_json::json!("hi")
+            )
         );
     }
 

@@ -1832,9 +1832,23 @@ shared `/tmp` is not yours to change.
   checks hold, archives each session it started whose branch its branch has merged, by that
   session's own Archive, so one that is working or has changes stays; one with commits its
   branch lacks stays too. A refusal of its own archives none.
-* **On a Codex run started from an app, Codex asks before each `msg_send`** until its
-  card is answered "Allow for this session"; `msg_sessions` and `msg_read`, marked as
-  only reading, run without a card (codex 0.170.0).
+* **Each session's log says what it sent and read** (`>= 74`): `mail_sent` when a message is
+  kept (or refused before, or its send card not allowed: `card:<request_id>`), then `mail_state`
+  at each change, in five states (not yet sent, sent, delivered, not sent, not delivered); and
+  `mail_received` for each message a read reached it with. A started run's report is no message
+  it sent: no `mail_sent` for it, and its `report` notice names the mail the main session reads
+  (`message_id`). fixtures/wire/r4-mail.json is what ccd emits.
+* **A read card holds the messages its read hands over** (`>= 74`): when a run's `msg_read`
+  asks (its mode asks), ccd reserves the messages that read would take (oldest first, 16 at
+  most, 32 KiB of text) and puts them on the card as `mail`, outside its hash. Allow hands over
+  exactly those, even when the read comes before the host says the answer arrived; a message
+  that came after the card is the next read's. Any other close (Deny, words, a Stop that ends
+  the turn, the call withdrawn) leaves them not delivered: expired, their senders told, never
+  waking the run again. The card's messages outlive a restart of ccd with the card; a card too
+  large to show gives them back.
+* **On a Codex run started from an app, Codex asks before each `msg_send` and each
+  `msg_read`** until its card is answered "Allow for this session"; `msg_sessions`, marked
+  as only reading, runs without a card (codex 0.170.0).
 * **On a Codex run started from an app, a command that finished while ccd restarted during a
   turn is filed after that turn's reply.** ccd attaches again while the turn runs, files the
   reply and the turn's end as they arrive, and reads the command back once the turn has
