@@ -182,7 +182,8 @@ struct DecisionBlock: View {
                         header: MessageWords.from(from?.title), opens: from?.id,
                         place: from.map { PlaceLine($0, machines: machines) }
                             ?? PlaceLine(
-                                project: fact.fromProject, branch: nil, computer: computer(fact.fromComputer), os: nil),
+                                project: fact.fromProject.displaySafe, branch: nil,
+                                computer: computer(fact.fromComputer), os: nil),
                         text: fact.text, id: "\(id).mail.\(index)")
                 }
             }
@@ -192,7 +193,7 @@ struct DecisionBlock: View {
     /// A computer as an address names it: its Tailscale name, or ccd's "this.computer" (no Tailscale reading, mail.rs),
     /// which is the asking session's own computer.
     private func computer(_ address: String) -> String {
-        guard address == "this.computer" else { return address }
+        guard address == "this.computer" else { return address.displaySafe }
         return machines.fleet.first { $0.id == approval.sessionKey }?.machineName ?? address
     }
 
@@ -305,7 +306,7 @@ struct DecisionBlock: View {
     /// MCP-tool call's arguments; nil for any other card.
     private var inputShown: String? {
         summary?.agent == .claude || summary?.agent == .antigravity
-            ? approval.card.shownToolInput : CodexCard.callArguments(approval.card)
+            ? approval.card.shownToolInput : CodexCard.callArguments(approval.card)?.displaySafe
     }
 
     /// What the call is given (`inputShown`), as the iPhone offers it under "Full tool input", and the ids the answer

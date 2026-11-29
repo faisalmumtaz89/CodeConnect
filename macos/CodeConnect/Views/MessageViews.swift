@@ -31,7 +31,8 @@ struct MessageBox: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             headerRow
-            if let place { place }
+            // Read as one line, as the session header's is.
+            if let place { place.accessibilityElement(children: .combine) }
             if !text.isEmpty {
                 Text(verbatim: folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe)
                     .font(Theme.ui(13))
@@ -155,7 +156,9 @@ struct ReceivedBox: View {
         MessageBox(
             header: MessageWords.from(from?.title), opens: from?.id,
             place: from.map { PlaceLine($0, machines: machines) }
-                ?? PlaceLine(project: mail.fromProject, branch: nil, computer: mail.fromComputer, os: nil),
+                ?? PlaceLine(
+                    project: mail.fromProject.displaySafe, branch: nil, computer: mail.fromComputer.displaySafe,
+                    os: nil),
             text: mail.text, id: id, time: mail.at, outcome: outcome, folds: true)
     }
 }
