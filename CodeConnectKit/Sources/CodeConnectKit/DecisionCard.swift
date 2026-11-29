@@ -56,11 +56,17 @@ public enum DecisionCard {
     /// daemon has not sent one yet, or the card outlived its session. That used
     /// to default to `.claude`, which is the one answer that can transmit: an
     /// `allow` for a run whose agent nobody knows. Unknown fails closed.
+    /// `showsReadMail`: whether this app draws a read card's messages (`ApprovalCard.mail`). A read card is answered
+    /// only where its messages are shown, so a read card with none to show, or in an app that doesn't draw them, has no
+    /// answer here.
     public static func answerSurface(
         card: ApprovalCard, agent: AgentKind?, hold: QuestionHold?,
-        hookOnlyApprovals: Bool, resolvesCodexCards: Bool = true
+        hookOnlyApprovals: Bool, resolvesCodexCards: Bool = true, showsReadMail: Bool = false
     ) -> AnswerSurface {
         guard let agent else { return .noneAnswerable }
+        if MessageCard.step(card: card, agent: agent) == .read, !showsReadMail || card.mail == nil {
+            return .noneAnswerable
+        }
         switch agent {
         case .codex:
             // **Nothing known of the daemon.** A card is retired by the `request_id`
