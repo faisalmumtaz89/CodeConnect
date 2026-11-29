@@ -3,6 +3,30 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.37
+
+- On the Mac, a message from one session to another follows each session's own permission mode, as any other tool
+  does: sending asks you when the sender's mode asks, and reading asks you when the receiver's mode asks. Claude asks in
+  Ask before edits, Accept edits and Plan; Codex in Default, Read Only and a Plan entered from them; Antigravity in Default,
+  Accept edits and Auto (in Plan it runs no tool until you approve its plan). Bypass permissions and Full Access never ask.
+- A message card is headed "‹Agent› asks to send a message" or "… to read a message" and shows the message: who it is
+  to or from, where that session is, and the whole text. A read card with nothing waiting says "No new messages", and
+  one whose messages can't be shown can only be denied or stopped. Deny or Stop on a send card keeps the message unsent;
+  on a read card the messages it showed aren't delivered.
+- Codex's cards for an MCP tool are answered Deny, Allow for this session or Allow, as Claude's are, and show the
+  arguments the call would use. Words typed on a Codex or Antigravity Deny go to the session as its next message, and
+  stay in the reply box when the Deny's answer is lost.
+- In the conversation, a received message is an outlined box: who it is from and when, where that session is, then the
+  text, folded at 40 lines with Show all. A sent message is a row with its latest state: Sent, Delivered, Not yet sent,
+  Not sent or Not delivered. A session the app doesn't list reads "From a session". The tool rows and wakes that carried
+  a message are no longer drawn.
+- A started session's report is filed by CodeConnect, not sent by the session, so no card asks to send it. The session
+  that started it reads it as its own mode says, and the report is drawn in the box of the message it came in.
+- A message to a computer that is offline is kept for a day and offered again when that computer answers, instead of
+  refused.
+- Known limits: sessions already running when you update keep reading messages without a card until they restart;
+  Antigravity's tool rows keep agy's own title; a long sent message isn't folded.
+
 ## CodeConnect 0.19.36
 
 - On the Mac, a Claude Code or Codex session can ask to start sessions for parts of its work. The ask is read whole
