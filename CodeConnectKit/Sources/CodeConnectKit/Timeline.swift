@@ -966,28 +966,50 @@ public enum TimelineBuilder {
     /// `mail_received` notice; no row for a report never mailed; and no received box for a report's message, which its
     /// report row stands for. Below 74 no message is filed, and `withoutReportWakes` keeps the rows that carry them.
     /// What came before the first message filed (all of a conversation from before minor 74, or the part of one from
-    /// before its computer moved to 74) keeps the rows that carry its messages, as `withoutReportWakes` does.
+    /// before its computer moved to 74) keeps the rows that carry its messages, as `withoutReportWakes` does, but for the
+    /// call that filed a message: a tool row whose result names a filed message (ccd's "Message <id> …") goes, as does
+    /// the wake just before a read that goes.
     public static func withoutMailRows(_ items: [TimelineItem]) -> [TimelineItem] {
-        let first = items.firstIndex { item in
+        let filed = Set(items.compactMap { item -> String? in
+            guard case .notice(let notice) = item.content else { return nil }
+            return notice.sentMail?.messageID ?? notice.receivedMail?.messageID
+        })
+        guard let first = items.firstIndex(where: { item in
             if case .notice(let notice) = item.content { notice.sentMail != nil || notice.receivedMail != nil } else { false }
-        }
-        guard let first else { return withoutReportWakes(items) }
-        let earlier = withoutReportWakes(Array(items[..<first]))
+        }) else { return withoutReportWakes(items) }
         let reported = Set(items.compactMap { item -> String? in
             if case .notice(let notice) = item.content { notice.report?.messageID } else { nil }
         })
-        return earlier + items[first...].filter { item in
-            switch item.content {
-            case .tool(let tool):
-                return !(tool.name.hasPrefix("mcp__codeconnect__msg_") || tool.name.hasPrefix("mcp_codeconnect_msg_"))
-            case .notice(let notice):
-                if notice.kind == .taskReport, notice.title == NoticeItem.mailWake.title { return false }
-                if let report = notice.report { return report.mailed }
-                if let received = notice.receivedMail { return !reported.contains(received.messageID) }
-                return true
-            default:
-                return true
+        func isMailTool(_ item: TimelineItem) -> Bool {
+            guard case .tool(let tool) = item.content else { return false }
+            return tool.name.hasPrefix("mcp__codeconnect__msg_") || tool.name.hasPrefix("mcp_codeconnect_msg_")
+        }
+        func isWake(_ item: TimelineItem) -> Bool {
+            guard case .notice(let notice) = item.content else { return false }
+            return notice.kind == .taskReport && notice.title == NoticeItem.mailWake.title
+        }
+        // Before the first message filed, a call goes only when its result names a filed message.
+        func names(_ item: TimelineItem) -> Bool {
+            guard case .tool(let tool) = item.content, let output = tool.output else { return false }
+            return output.matches(of: #/Message (\S+) /#).contains { filed.contains(String($0.1)) }
+        }
+        var gone = Set<Int>()
+        for index in items.indices {
+            let item = items[index]
+            if index >= first {
+                if isMailTool(item) || isWake(item) { gone.insert(index) }
+            } else if isMailTool(item), names(item) {
+                gone.insert(index)
+                if index > 0, isWake(items[index - 1]) { gone.insert(index - 1) }
             }
+        }
+        let earlier = withoutReportWakes(items[..<first].enumerated().filter { !gone.contains($0.offset) }.map(\.element))
+        return earlier + items[first...].enumerated().compactMap { offset, item -> TimelineItem? in
+            if gone.contains(first + offset) { return nil }
+            guard case .notice(let notice) = item.content else { return item }
+            if let report = notice.report { return report.mailed ? item : nil }
+            if let received = notice.receivedMail, reported.contains(received.messageID) { return nil }
+            return item
         }
     }
 
