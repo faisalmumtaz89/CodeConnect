@@ -2,17 +2,18 @@
 import CryptoKit
 import XCTest
 
-/// Release 4: a message card names its step, in each agent's shape, and a send card's message is read only from input
-/// the card's hashed text shows.
+/// Release 4: a message card names its step, in its session's agent's one spelling, and a send card's message is read
+/// only from input the card's hashed text shows.
 final class MessageCardTests: XCTestCase {
-    /// A card as ccd raises it: `display_text` is the tool and its canonical input, and the hash covers that text.
-    private func card(_ tool: String, _ input: JSONValue, suggestions: String? = nil, display: String? = nil) throws
-        -> ApprovalCard
-    {
+    /// A card as ccd raises it: `display_text` is the tool and its canonical input, and the hash covers that text unless
+    /// a test says otherwise.
+    private func card(
+        _ tool: String, _ input: JSONValue, suggestions: String? = nil, display: String? = nil, hash: String? = nil
+    ) throws -> ApprovalCard {
         let text = display ?? "\(tool)\n\(input.canonicalJSONString)"
-        let hash = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        let digest = hash ?? SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
         var object: [String: JSONValue] = [
-            "request_id": .string("r1"), "payload_hash": .string(hash), "tool_name": .string(tool),
+            "request_id": .string("r1"), "payload_hash": .string(digest), "tool_name": .string(tool),
             "tool_input": input, "display_text": .string(text),
         ]
         if let suggestions {
@@ -34,12 +35,12 @@ final class MessageCardTests: XCTestCase {
 
     func testEachAgentsMessageCardsAreHeadedByTheirStep() throws {
         let headings = try [
-            CardWords.asks("Claude", card: card("mcp__codeconnect__msg_send", message)),
-            CardWords.asks("Claude", card: card("mcp__codeconnect__msg_read", .object([:]))),
-            CardWords.asks("Codex", card: codex("msg_send", arguments: message)),
-            CardWords.asks("Codex", card: codex("msg_read")),
-            CardWords.asks("Antigravity", card: card("mcp_codeconnect_msg_send", message)),
-            CardWords.asks("Antigravity", card: card("mcp_codeconnect_msg_read", .object([:]))),
+            CardWords.asks("Claude", card: card("mcp__codeconnect__msg_send", message), kind: .claude),
+            CardWords.asks("Claude", card: card("mcp__codeconnect__msg_read", .object([:])), kind: .claude),
+            CardWords.asks("Codex", card: codex("msg_send", arguments: message), kind: .codex),
+            CardWords.asks("Codex", card: codex("msg_read"), kind: .codex),
+            CardWords.asks("Antigravity", card: card("mcp_codeconnect_msg_send", message), kind: .antigravity),
+            CardWords.asks("Antigravity", card: card("mcp_codeconnect_msg_read", .object([:])), kind: .antigravity),
         ]
         XCTAssertEqual(
             headings,
@@ -51,14 +52,35 @@ final class MessageCardTests: XCTestCase {
     }
 
     func testOtherCardsKeepTheirHeading() throws {
-        XCTAssertEqual(
-            try CardWords.asks("Claude", card: card("mcp__codeconnect__msg_sessions", .object([:]))),
-            "Claude asks to use mcp__codeconnect__msg_sessions")
-        XCTAssertEqual(
-            try CardWords.asks("Codex", card: codex("msg_read", server: "other")), "Codex asks to use MCP tool")
-        XCTAssertEqual(
-            try CardWords.asks("Claude", card: card("Bash", .object(["command": .string("ls")]))),
-            "Claude asks to use Bash")
+        let read = try card("mcp__codeconnect__msg_read", .object([:]))
+        let cases: [(String, ApprovalCard, AgentKind?, String)] = try [
+            ("Claude", card("mcp__codeconnect__msg_sessions", .object([:])), .claude,
+             "Claude asks to use mcp__codeconnect__msg_sessions"),
+            // Another server's tools of the same name, in each agent's spelling.
+            ("Claude", card("mcp__other__msg_read", .object([:])), .claude, "Claude asks to use mcp__other__msg_read"),
+            ("Antigravity", card("mcp_other_msg_send", message), .antigravity,
+             "Antigravity asks to use mcp_other_msg_send"),
+            ("Codex", codex("msg_read", server: "other"), .codex, "Codex asks to use MCP tool"),
+            // One agent's spelling on another agent's session, and a session whose agent isn't known.
+            ("Codex", read, .codex, "Codex asks to use mcp__codeconnect__msg_read"),
+            ("Antigravity", read, .antigravity, "Antigravity asks to use mcp__codeconnect__msg_read"),
+            ("The agent", read, nil, "The agent asks to use mcp__codeconnect__msg_read"),
+            ("Claude", card("Bash", .object(["command": .string("ls")])), .claude, "Claude asks to use Bash"),
+        ]
+        for (name, card, kind, heading) in cases {
+            XCTAssertEqual(CardWords.asks(name, card: card, kind: kind), heading)
+        }
+    }
+
+    func testACardWhoseFieldsTheHashDoesntCoverIsNotAMessageCard() throws {
+        // A Bash card's hashed text, under a message tool's name: the heading and the caption keep to what is hashed.
+        let bash = #"[{"type":"addRules","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"rm -rf"}]}]"#
+        let renamed = try card(
+            "mcp__codeconnect__msg_read", .object([:]), suggestions: bash, display: "Bash\n{\"command\":\"rm -rf\"}")
+        XCTAssertNil(MessageCard.step(card: renamed, agent: .claude))
+        XCTAssertEqual(DecisionCard.sessionRuleCaption(card: renamed), "Bash(rm -rf)")
+        XCTAssertNil(
+            MessageCard.step(card: try card("mcp__codeconnect__msg_read", .object([:]), hash: String(repeating: "0", count: 64)), agent: .claude))
     }
 
     func testAMessageCardShowsNoGrantCaption() throws {
@@ -75,21 +97,36 @@ final class MessageCardTests: XCTestCase {
 
     func testASendCardsMessageIsReadFromEachAgentsInput() throws {
         let expected = MessageCard.Outgoing(toUID: "01ABC", computer: "studio", text: "Which checkpoint?")
-        XCTAssertEqual(MessageCard.outgoing(card: try card("mcp__codeconnect__msg_send", message)), expected)
-        XCTAssertEqual(MessageCard.outgoing(card: try codex("msg_send", arguments: message)), expected)
-        XCTAssertEqual(MessageCard.outgoing(card: try card("mcp_codeconnect_msg_send", message)), expected)
+        XCTAssertEqual(
+            MessageCard.outgoing(card: try card("mcp__codeconnect__msg_send", message), agent: .claude), expected)
+        XCTAssertEqual(MessageCard.outgoing(card: try codex("msg_send", arguments: message), agent: .codex), expected)
+        XCTAssertEqual(
+            MessageCard.outgoing(card: try card("mcp_codeconnect_msg_send", message), agent: .antigravity), expected)
     }
 
     func testASendCardsMessageIsNotReadFromUnverifiedOrMalformedInput() throws {
-        // The card's text doesn't render from its input: what would be drawn isn't provably what was asked.
-        XCTAssertNil(
-            MessageCard.outgoing(card: try card("mcp__codeconnect__msg_send", message, display: "mcp__codeconnect__msg_send\n{}")))
-        XCTAssertNil(
-            MessageCard.outgoing(
-                card: try card("mcp__codeconnect__msg_send", .object(["to": .string("01ABC"), "text": .string("hi")]))))
-        XCTAssertNil(
-            MessageCard.outgoing(
-                card: try card("mcp__codeconnect__msg_send", .object(["to": .string("01ABC@studio"), "text": .int(1)]))))
-        XCTAssertNil(MessageCard.outgoing(card: try card("mcp__codeconnect__msg_read", message)))
+        let send = "mcp__codeconnect__msg_send"
+        let cases: [ApprovalCard] = try [
+            // The card's text isn't what its input renders to.
+            card(send, message, display: "\(send)\n{}"),
+            // The input renders to the card's text, but the hash doesn't cover that text.
+            card(send, message, hash: String(repeating: "0", count: 64)),
+            card(send, .object(["to": .string("01ABC"), "text": .string("hi")])),
+            card(send, .object(["to": .string("01ABC@"), "text": .string("hi")])),
+            card(send, .object(["to": .string("@studio"), "text": .string("hi")])),
+            card(send, .object(["to": .string("01ABC@studio"), "text": .int(1)])),
+            card("mcp__codeconnect__msg_read", message),
+        ]
+        for card in cases { XCTAssertNil(MessageCard.outgoing(card: card, agent: .claude)) }
+        // A well-formed send card on a session of another agent.
+        XCTAssertNil(MessageCard.outgoing(card: try card(send, message), agent: .codex))
+    }
+
+    func testTheBoxNamesTheOtherSession() {
+        XCTAssertEqual(MessageWords.to("Retry the router on 5xx"), "To “Retry the router on 5xx”")
+        XCTAssertEqual(MessageWords.to(nil), "To a session")
+        XCTAssertEqual(MessageWords.from("Audit setup"), "From “Audit setup”")
+        XCTAssertEqual(MessageWords.from(nil), "From a session")
+        XCTAssertEqual(MessageWords.noNewMessages, "No new messages")
     }
 }

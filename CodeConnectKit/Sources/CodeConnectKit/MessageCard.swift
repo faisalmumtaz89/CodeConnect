@@ -2,7 +2,10 @@ import Foundation
 
 /// **A card for CodeConnect's own message tools**: a session sending another session a message (`msg_send`), or
 /// reading the messages sent to it (`msg_read`). Each agent names the tools its own way, so the card is recognised by
-/// all three shapes; any other card, `msg_sessions` included, is not a message card.
+/// its session's agent, as the daemon reports it, and that agent's one spelling; any other card, `msg_sessions`
+/// included, is not a message card. Only a card whose text is the hashed text, and is what its name and input render
+/// to, is read as a message card: the heading, and the grant caption it drops, are never decided by fields the hash
+/// doesn't cover.
 public enum MessageCard {
     public enum Step: Sendable, Hashable {
         case send
@@ -12,25 +15,32 @@ public enum MessageCard {
     /// The MCP server every agent is given for the message tools.
     static let server = "codeconnect"
 
-    public static func step(card: ApprovalCard) -> Step? {
+    public static func step(card: ApprovalCard, agent: AgentKind?) -> Step? {
         let tool: String?
-        if card.toolName == CodexCard.mcpToolName {
+        switch agent {
+        case .codex:
             // Codex names the server and the tool apart, in the card's input.
-            tool = card.toolInput["server"]?.stringValue == server ? card.toolInput["tool"]?.stringValue : nil
-        } else if card.toolName.hasPrefix("mcp__\(server)__") {
-            // Claude: `mcp__<server>__<tool>`.
-            tool = String(card.toolName.dropFirst("mcp__\(server)__".count))
-        } else if card.toolName.hasPrefix("mcp_\(server)_") {
-            // Antigravity: `mcp_<server>_<tool>`.
-            tool = String(card.toolName.dropFirst("mcp_\(server)_".count))
-        } else {
+            tool = card.toolName == CodexCard.mcpToolName && card.toolInput["server"]?.stringValue == server
+                ? card.toolInput["tool"]?.stringValue : nil
+        case .claude:
+            tool = named(card.toolName, prefix: "mcp__\(server)__")
+        case .antigravity:
+            tool = named(card.toolName, prefix: "mcp_\(server)_")
+        case .unsupported, nil:
             tool = nil
         }
+        let step: Step
         switch tool {
-        case "msg_send": return .send
-        case "msg_read": return .read
+        case "msg_send": step = .send
+        case "msg_read": step = .read
         default: return nil
         }
+        let verification = card.verification
+        return verification.hashMatchesDisplayText && verification.renderMatchesDisplayText ? step : nil
+    }
+
+    private static func named(_ toolName: String, prefix: String) -> String? {
+        toolName.hasPrefix(prefix) ? String(toolName.dropFirst(prefix.count)) : nil
     }
 
     /// A send card's message: who it goes to, on which computer, and its words.
@@ -40,14 +50,11 @@ public enum MessageCard {
         public let text: String
     }
 
-    /// Read from the card's input only when the card's text is the hashed text and that text is what the input renders
-    /// to, so what is drawn is what was asked. Codex puts the tool's arguments under `arguments`. Nil for any other card,
-    /// or for an address that isn't `<uid>@<computer>`.
-    public static func outgoing(card: ApprovalCard) -> Outgoing? {
-        let verification = card.verification
-        guard step(card: card) == .send, verification.hashMatchesDisplayText, verification.renderMatchesDisplayText
-        else { return nil }
-        let input = card.toolName == CodexCard.mcpToolName ? card.toolInput["arguments"] : card.toolInput
+    /// Read from a send card's input, which `step` has verified, so what is drawn is what was asked. Codex puts the
+    /// tool's arguments under `arguments`. Nil for any other card, or for an address that isn't `<uid>@<computer>`.
+    public static func outgoing(card: ApprovalCard, agent: AgentKind?) -> Outgoing? {
+        guard step(card: card, agent: agent) == .send else { return nil }
+        let input = agent == .codex ? card.toolInput["arguments"] : card.toolInput
         guard let to = input?["to"]?.stringValue, let text = input?["text"]?.stringValue else { return nil }
         let address = to.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
         guard address.count == 2, !address[0].isEmpty, !address[1].isEmpty else { return nil }
