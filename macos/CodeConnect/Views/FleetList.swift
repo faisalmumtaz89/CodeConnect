@@ -798,7 +798,8 @@ struct FleetList: View {
         if let by = (fleet.first { $0.id == row.id } ?? row).summary.startedBy,
             let main = fleet.first(where: { $0.summary.sessionUID == by.sessionUID })
         {
-            return StartedSessionWords.endAsk(row.title, agent: agent, main: main.title, reports: by.reportPending)
+            return StartedSessionWords.endAsk(
+                row.title, agent: agent, main: StartAskWords.shortTitle(main.title), reports: by.reportPending)
         }
         let open = fleet.filter {
             $0.summary.startedBy?.sessionUID == row.summary.sessionUID && $0.summary.lifecycle != .exited

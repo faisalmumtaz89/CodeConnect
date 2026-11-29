@@ -59,8 +59,8 @@ struct HoldsReplyBox: PreferenceKey {
 }
 
 /// The reply box itself (`InputBox`, lit as it is), holding a request's answers in its place: in its field, what the
-/// card writes or reads before answering (nothing: the bar alone); on its bar, the Stop the reply box has while the
-/// run's turn runs (`StopTurnButton`), then the card's note, and at the bar's trailing end its answers.
+/// card writes or reads before answering (nothing: the bar alone); on its bar, the card's note, then at the bar's
+/// trailing end its answers and, last, the Stop the reply box has while the run's turn runs (`StopTurnButton`).
 struct ReplyBoxFrame<Field: View, Note: View, Answers: View>: View {
     let model: AppModel
     let key: String
@@ -72,10 +72,11 @@ struct ReplyBoxFrame<Field: View, Note: View, Answers: View>: View {
         InputBox(barHeight: 46) {
             field
         } leading: {
-            StopTurnButton(model: model, key: key)
             note.yields(0)
         } trailing: {
             answers
+            // Stop, last: it ends the turn without answering.
+            StopTurnButton(model: model, key: key)
         }
         // Where the reply box it stands in for stands: on the pane's content column, 20 pt above the pane's foot, and
         // 30 pt from the card's last line to its rim (what the card asks ends 14 pt above this).
@@ -132,8 +133,8 @@ struct RequestBlock: View {
 
 /// Stops the turn the run is running, a Codex run's over Codex's own link and a Claude run's through the host it was
 /// started on: one white button with the stop square, where the send button would be. It shows whenever Kit says the
-/// turn can be stopped, in the reply box in Send's place and at the leading end of a card that has taken the box's
-/// place, before the card's answers. Greyed while the stop is on its way, and for a moment after a turn changes, as Kit
+/// turn can be stopped, in the reply box in Send's place and at the trailing end of a card that has taken the box's
+/// place, after the card's answers. Greyed while the stop is on its way, and for a moment after a turn changes, as Kit
 /// rules; the note above the box says what became of it.
 struct StopTurnButton: View {
     let model: AppModel
