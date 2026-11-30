@@ -5,20 +5,20 @@ User-facing changes, newest first. Mac releases are cut per
 
 ## CodeConnect 0.19.39
 
-- A session's start reads on one line on the Mac and the iPhone alike, naming its agent and model as the composer names
-  them: "Session started · Claude Code · Opus 5.5".
+- On the Mac, a session's start reads on one line, naming its agent and model as the composer names them: "Session
+  started · Claude Code · Opus 5.5"; the iPhone's next build follows.
 - An Antigravity card left open when CodeConnect's background service restarts can be answered once it is back, and one
   whose run ended meanwhile closes, as a Claude card does.
 - Claude Code and Antigravity now run through a native agent host instead of a bundled JavaScript runtime: it takes
   0.61 MB on disk instead of 190 MB, and on the Mac it is signed with no entitlements. On Linux a source install builds it
   with cargo instead of downloading Bun.
 - A session started from the app starts about 18% sooner, and a change with 200 files opens its diff about 29% sooner.
-- On the Mac and the iPhone, a run of calls that only read, search or list folds into one row, such as "Read 16 files,
-  searched 2 times", closed until it is opened.
-- On the Mac and the iPhone, while a turn works, the foot of its conversation reads "Working… 0:45", so a long think
-  that draws nothing still shows the run is busy.
-- On the Mac and the iPhone, when a Stop cancels messages you queued, they come back to the empty reply box in the order
-  you sent them.
+- On the Mac, a run of calls that only read, search or list folds into one row, such as "Read 16 files, searched 2
+  times", closed until it is opened; the iPhone's next build follows.
+- On the Mac, while a turn works, the foot of its conversation reads "Working… 0:45", so a long think that draws
+  nothing still shows the run is busy; the iPhone's next build follows.
+- On the Mac, when a Stop cancels messages you queued, they come back to the empty reply box in the order you sent
+  them; the iPhone's next build follows.
 - An Antigravity read names its file, and a tool result too large to keep still shows its call and whether it failed,
   for every agent.
 
