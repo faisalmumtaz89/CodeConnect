@@ -821,6 +821,32 @@ final class CatchUpTests: XCTestCase {
         XCTAssertEqual(wire.settles, cards.map { "\($0.requestID) sent" })
     }
 
+    /// **A device coming back shows no card until its catch-up has landed** (attack-codex-r1, 2): another device
+    /// deleted the card while this one was away. Back, the stopped send and its notice replay before the delete does;
+    /// until the delete lands no card stands, and none can be sent.
+    func testACardDeletedElsewhereNeverShowsWhileCatchingUp() async throws {
+        let (model, wire) = await caughtUp([Row(uid: a, lastSeq: 2)])
+        model.scenePhaseChanged(to: .background)
+        inject(model, userMessageFrame(a, seq: 3, requestID: "r-away", text: "draft the summary"))
+        inject(model, sendNotSentFrame(a, seq: 4, requestID: "r-away"))
+        await settle(model)
+        model.scenePhaseChanged(to: .active)
+        answer(model, [Row(uid: a, lastSeq: 5)])
+        await settle(model)
+        XCTAssertTrue(model.isCatchingUp, "the delete (seq 5) is still owed")
+        XCTAssertEqual(model.stoppedCards(for: a), [], "no card before the catch-up lands")
+        let card = StoppedCards.Card(requestID: "r-away", text: "draft the summary")
+        model.connection.sendTextStub = { _, _ in .sent(matched: "cc-1") }
+        let sends = model.connection.sendTextIdentities.count
+        _ = await model.sendStopped(card, to: a)
+        XCTAssertEqual(model.connection.sendTextIdentities.count, sends, "nothing is sent while catching up")
+        XCTAssertEqual(wire.settles, [])
+        inject(model, settledFrame(a, seq: 5, requestID: "r-away", how: "deleted"))
+        await settle(model)
+        XCTAssertFalse(model.isCatchingUp)
+        XCTAssertEqual(model.stoppedCards(for: a), [], "deleted elsewhere")
+    }
+
     /// **A settled card goes** when the daemon's event comes back, on this device or another.
     func testASettledEventTakesItsCardAway() async throws {
         let (model, _, cards) = try await twoStopped()

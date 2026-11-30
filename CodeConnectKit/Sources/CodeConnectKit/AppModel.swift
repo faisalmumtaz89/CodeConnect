@@ -4258,15 +4258,15 @@ public final class AppModel {
             // A fixture's computer settles them (`settle`).
             settles = settles || fixturesActive
         #endif
-        guard settles, let state = states[key] else { return [] }
-        return StoppedCards.of(state.events)
+        guard settles else { return [] }
+        return shown(for: key)?.stoppedCards ?? []
     }
 
     /// A card's words, or `text` edited from them, sent as a new message the way the reply box sends one; once they
     /// reached the run, the card is settled `sent` for every device. A send that did not land settles nothing, so
     /// the card stays.
     public func sendStopped(_ card: StoppedCards.Card, text: String? = nil, to key: String) async -> ComposeAttempt {
-        let attempt = await send(text: text ?? card.text, to: key)
+        let attempt = await sendCards([card], text: text ?? card.text, to: key)
         if attempt.landed { await settle([card], .sent, key) }
         return attempt
     }
@@ -4276,13 +4276,23 @@ public final class AppModel {
     public func sendAllStopped(to key: String) async -> ComposeAttempt? {
         let cards = stoppedCards(for: key)
         guard !cards.isEmpty else { return nil }
-        let attempt = await send(text: cards.map(\.text).joined(separator: "\n\n"), to: key)
+        let attempt = await sendCards(cards, text: cards.map(\.text).joined(separator: "\n\n"), to: key)
         if attempt.landed { await settle(cards, .sent, key) }
         return attempt
     }
 
+    /// Cards' words sent as the reply box sends, never while catching up (what is on screen may not yet show another
+    /// device's settle).
+    private func sendCards(_ cards: [StoppedCards.Card], text: String, to key: String) async -> ComposeAttempt {
+        guard !isCatchingUp else { return .refused(Self.catchingUpSentence) }
+        return await send(text: text, to: key)
+    }
+
+    private static let catchingUpSentence = "Still catching up with the computer; nothing was sent."
+
     /// The card goes for every device, its words not sent.
     public func deleteStopped(_ card: StoppedCards.Card, from key: String) async {
+        guard !isCatchingUp else { return }
         await settle([card], .deleted, key)
     }
 

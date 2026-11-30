@@ -43,6 +43,8 @@ struct StoppedCardsStrip: View {
                     ScrollView { rows(cards) }.frame(height: CGFloat(Self.shownRows) * (Self.rowHeight + 1))
                 }
             }
+            // While catching up, a card may be one another device already settled: nothing on it acts until then.
+            .disabled(model.isCatchingUp)
             .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.cardBorder, lineWidth: 1))
             .padding(.horizontal, 28)
