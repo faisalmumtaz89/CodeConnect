@@ -753,6 +753,23 @@ final class CatchUpTests: XCTestCase {
             "a live stopped send hands its text back — on liveness, not a held identity")
     }
 
+    /// **Two sends one Stop cancelled both come back, in the order they were sent**, one under the other: the
+    /// composer is offered both before it takes either.
+    func testTwoLiveStoppedSendsBothComeBackInOrder() async throws {
+        let (model, _) = await caughtUp([Row(uid: a, lastSeq: 2)])
+        model.connection.sendTextStub = { _, _ in .sent(matched: "cc-1") }
+        _ = await model.send(text: "and the docs", to: a)
+        let first = try XCTUnwrap(model.connection.sendTextIdentities.last?.requestID)
+        _ = await model.send(text: "and the tests", to: a)
+        let second = try XCTUnwrap(model.connection.sendTextIdentities.last?.requestID)
+        inject(model, userMessageFrame(a, seq: 3, requestID: first, text: "and the docs"))
+        inject(model, userMessageFrame(a, seq: 4, requestID: second, text: "and the tests"))
+        inject(model, sendNotSentFrame(a, seq: 5, requestID: first))
+        inject(model, sendNotSentFrame(a, seq: 6, requestID: second))
+        await settle(model)
+        XCTAssertEqual(model.composerRestore[a], "and the docs\nand the tests")
+    }
+
     /// **The replay gate.** A reopened session replays its history — the person's send and the
     /// Stop's notice among it — and must NOT refill the composer from that old stopped row.
     /// Must-fail: without the gate, the replayed notice refills the composer.

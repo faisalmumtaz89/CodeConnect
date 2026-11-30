@@ -2696,7 +2696,8 @@ public final class AppModel {
                     let text = sessionState.events
                         .first(where: { $0.sendRequestID == stoppedRequestID })?.userText
                 {
-                    composerRestore[event.sessionKey] = text
+                    // Another stopped send not yet taken goes under it, so each comes back in the order its notice came.
+                    composerRestore[event.sessionKey] = composerRestore[event.sessionKey].map { $0 + "\n" + text } ?? text
                 }
             }
             if catchUp != nil {
@@ -4400,7 +4401,7 @@ public final class AppModel {
     }
     private var pendingSendIdentities: [SendMutationKey: String] = [:]
 
-    /// The text of a send a **live** Stop cancelled, by session key, for the composer to take back. Set
+    /// The text of the sends a **live** Stop cancelled, one under the other, by session key, for the composer to take back. Set
     /// only when a `send_not_sent {stopped}` arrives on a LIVE event (`wasLiveArrival`): the real stopped
     /// send answered `.sent` before the Stop, so its identity is already gone by notice time — liveness,
     /// not a held identity, is the signal. Consumed by the view, which fills its composer only when it is
