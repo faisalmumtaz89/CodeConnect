@@ -209,10 +209,11 @@ extension Event {
         return requestID
     }
 
-    /// A `send_not_sent_settled` notice (minor 75): the stopped send `request_id` names was sent again or deleted, so
-    /// its card goes (`StoppedCards`).
+    /// A `send_not_sent_settled` event (minor 75, its own kind, so an app that does not know it draws nothing for it):
+    /// the stopped send `request_id` names was sent again or deleted, so its card goes (`StoppedCards`). The timeline
+    /// draws no row for it, as for any kind it does not know.
     public var sendNotSentSettledRequestID: String? {
-        guard notificationType == "send_not_sent_settled",
+        guard kind == .other("send_not_sent_settled"),
             let requestID = payload["request_id"]?.stringValue, !requestID.isEmpty
         else { return nil }
         return requestID

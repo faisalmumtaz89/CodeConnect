@@ -764,6 +764,7 @@ final class CatchUpTests: XCTestCase {
     /// identity was dropped), and one `settle_not_sent {sent}` naming the card, only after the send landed.
     func testSendingACardSendsItsWordsAsANewMessageThenSettlesIt() async throws {
         let (model, wire, cards) = try await twoStopped()
+        model.drafts(for: a)?.reply = "my own draft"
         let texts = Texts()
         model.connection.sendTextStub = { _, text in
             await MainActor.run { texts.all.append(text) }
@@ -774,6 +775,7 @@ final class CatchUpTests: XCTestCase {
         XCTAssertEqual(texts.all, ["and the docs"])
         XCTAssertNotEqual(model.connection.sendTextIdentities.last?.requestID, cards[0].requestID, "a new message")
         XCTAssertEqual(wire.settles, ["\(cards[0].requestID) sent"])
+        XCTAssertEqual(model.drafts(for: a)?.reply, "my own draft", "a card's send leaves the reply box's draft alone")
     }
 
     /// **Edit's Save sends the edited words**, and settles the card it came from.
@@ -843,8 +845,8 @@ final class CatchUpTests: XCTestCase {
         frame(
             """
             {"type":"event","event":{"seq":\(seq),"session_uid":"\(uid)","session_id":"cc-1",
-            "ts":"2026-10-16T10:00:02Z","kind":"notification","source":"daemon",
-            "payload":{"notification_type":"send_not_sent_settled","request_id":"\(requestID)","how":"\(how)"}}}
+            "ts":"2026-10-16T10:00:02Z","kind":"send_not_sent_settled","source":"daemon",
+            "payload":{"request_id":"\(requestID)","how":"\(how)"}}}
             """)
     }
 

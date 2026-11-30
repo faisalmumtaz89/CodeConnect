@@ -4,7 +4,7 @@ import XCTest
 
 /// **The messages a Stop kept from their agent, as cards** (`StoppedCards`): each `send_not_sent {stopped}` notice the
 /// daemon filed, joined by `request_id` to the person's own row for its words, in the order the notices came, until a
-/// `send_not_sent_settled` for it says it was sent again or deleted.
+/// `send_not_sent_settled` event for it says it was sent again or deleted.
 final class StoppedCardsTests: XCTestCase {
 
     private func event(_ seq: UInt64, _ kind: String, _ payload: [String: JSONValue]) throws -> Event {
@@ -29,10 +29,9 @@ final class StoppedCardsTests: XCTestCase {
         ])
     }
 
+    /// Its own kind, so an app that knows nothing of it draws nothing for it.
     private func settled(_ seq: UInt64, _ requestID: String, _ how: String) throws -> Event {
-        try event(seq, "notification", [
-            "notification_type": .string("send_not_sent_settled"), "request_id": .string(requestID), "how": .string(how),
-        ])
+        try event(seq, "send_not_sent_settled", ["request_id": .string(requestID), "how": .string(how)])
     }
 
     func testEachStoppedSendIsACardWithItsWordsInTheOrderItsNoticeCame() throws {
@@ -64,5 +63,14 @@ final class StoppedCardsTests: XCTestCase {
 
     func testANoticeWhoseWordsAreNotLoadedIsNoCard() throws {
         XCTAssertEqual(StoppedCards.of([try stopped(1, "r-gone")]), [])
+    }
+
+    /// The settle notice is the cards' business, as the stopped notice is: neither draws a row of its own.
+    func testASettledNoticeDrawsNoRow() throws {
+        let events = [try said(1, "r-a", "continue"), try stopped(2, "r-a"), try settled(3, "r-a", "deleted")]
+        let notices = TimelineBuilder.build(events).filter {
+            if case .notice = $0.content { return true } else { return false }
+        }
+        XCTAssertEqual(notices, [])
     }
 }
