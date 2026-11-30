@@ -3,6 +3,17 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.39
+
+- A session's start reads on one line on the Mac and the iPhone alike, naming its agent and model as the composer names
+  them: "Session started · Claude Code · Opus 5.5".
+- An Antigravity card left open when CodeConnect's background service restarts can be answered once it is back, and one
+  whose run ended meanwhile closes, as a Claude card does.
+- Claude Code and Antigravity now run through a native agent host instead of a bundled JavaScript runtime: it takes
+  0.61 MB on disk instead of 190 MB, and on the Mac it is signed with no entitlements. On Linux a source install builds it
+  with cargo instead of downloading Bun.
+- A session started from the app starts about 18% sooner, and a change with 200 files opens its diff about 29% sooner.
+
 ## CodeConnect 0.19.38
 
 - On the Mac, Settings has an Appearance page. Color mode follows macOS or stays Light or Dark, and six themes (Default,
