@@ -59,6 +59,10 @@ final class PhoneFoldTests: XCTestCase {
         XCTAssertEqual(closed.map(\.id), [run])
         let open = PhoneRows.listed(items, gap: nil, openCalls: [TimelineItem.places(items)[0]])
         XCTAssertEqual(open.map(\.id), [run] + items.map(\.id), "the run's row and its first call's are two rows")
+        guard case .tool(let call) = open[0].content else { return XCTFail("a run stands in as a call") }
+        XCTAssertNil(call.toolUseID, "an open run's row is no call's, so its first call's row is never taken for it")
+        guard case .tool(let folded) = closed[0].content else { return XCTFail("a run stands in as a call") }
+        XCTAssertEqual(folded.toolUseID, "r0", "a closed run's row stands for the first call it folds")
     }
 
     func testTheNoticeGoesUnderAClosedRunAndUnderItsLastCallWhenOpen() throws {

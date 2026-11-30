@@ -389,8 +389,8 @@ enum PhoneRows {
     }
 
     /// The list's timeline rows as items, one per row, for what reads the list by position (`PageAnchor`): an item
-    /// as itself, a run as its first call under the run's own place, so an open run's row and its first call's are
-    /// two rows.
+    /// as itself, a run as its first call under the run's own place. An open run's row has no call of its own, since
+    /// its first call has its own row; a closed run's stands for its first call, which it folds.
     static func listed(_ items: [TimelineItem], gap: GapNotice?, openCalls: Set<String>) -> [TimelineItem] {
         let places = TimelineItem.places(items)
         return folded(items, places: places, gap: gapIndex(gap, in: items), openCalls: openCalls).compactMap { row in
@@ -399,7 +399,9 @@ enum PhoneRows {
             case .looked(let run):
                 return places.firstIndex(of: run.memberPlaces[0]).map { index in
                     let first = items[index]
-                    return TimelineItem(id: run.place, seq: first.seq, date: first.date, content: first.content)
+                    var call = run.tools[0]
+                    if run.isOpen { call.toolUseID = nil }
+                    return TimelineItem(id: run.place, seq: first.seq, date: first.date, content: .tool(call))
                 }
             }
         }
