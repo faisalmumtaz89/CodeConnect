@@ -592,6 +592,49 @@ struct ToolRow: View {
     }
 }
 
+/// A folded run of calls that only looked (`ConversationRows`), drawn as a tool row is: its first call's mark, "Read" in
+/// a tool name's words and "16 files, searched 2 times" in a command's, and a caret that turns down while it is open.
+/// The whole row opens and closes it; open, its calls follow as their own rows, set in under its words.
+struct LookedRunRow: View {
+    let run: ConversationRows.LookedRun
+    let toggle: () -> Void
+
+    var body: some View {
+        let words = run.words
+        let verb = String(words.prefix { $0 != " " })
+        Button(action: toggle) {
+            HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
+                CCIcon(
+                    ToolSummary.symbol(tool: run.tools[0].name), size: TimelineSpine.mark, weight: .medium,
+                    maxSize: CCColumn.markMaxSize)
+                    .foregroundStyle(CC.text.tertiary)
+                    .ccGutterMark()
+                    .ccMark(beside: CC.type.reading)
+                HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
+                    Text(verb)
+                        .ccType(CC.type.reading.weight(.medium))
+                        .foregroundStyle(CC.text.primary)
+                    Text(words.dropFirst(verb.count + 1))
+                        .ccType(CC.type.readingMono)
+                        .foregroundStyle(CC.text.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    CCIcon(run.isOpen ? "caret-down" : "caret-right", size: 12, weight: .semibold)
+                        .foregroundStyle(CC.text.tertiary)
+                }
+                Spacer(minLength: CC.space.xxs)
+            }
+            .frame(minHeight: CC.size.hitTarget)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(CCToolRowStyle())
+        .accessibilityLabel(words)
+        .accessibilityValue(run.isOpen ? "open" : "closed")
+        .accessibilityHint("Double tap to \(run.isOpen ? "hide" : "show") the \(run.tools.count) calls")
+        .accessibilityIdentifier("session.looked.\(run.place)")
+    }
+}
+
 private struct CCToolRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

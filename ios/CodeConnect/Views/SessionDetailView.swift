@@ -1693,6 +1693,8 @@ private struct SessionTimeline: View {
     /// starts on the same edge. See `CCToolColumn`.
     @State private var toolLabelWidths: Set<CGFloat> = []
     @State private var pageAnchor = PageAnchor()
+    /// The calls of the runs the reader opened, by place (`PhoneRows.folded`).
+    @State private var openCalls: Set<String> = []
 
     /// What is on screen for this run, read here so a publication re-runs this
     /// body and not the screen around it.
@@ -1750,48 +1752,65 @@ private struct SessionTimeline: View {
                     // of its own and 0.57–0.61s with it folded in.
                     // Drawn rows, not items: a reply already ends its turn, so
                     // its "Turn complete" row is left out (`TimelineBuilder.drawn`).
-                    let rows = PhoneRows.drawn(state.timeline, agent: model.shownSummary(for: key)?.agent)
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
+                    // Each run of calls that only looked is one row, its calls under it while open; every row is
+                    // kept by its place, which a page bringing a call doesn't change.
+                    let drawn = PhoneRows.drawn(state.timeline, agent: model.shownSummary(for: key)?.agent)
+                    let places = TimelineItem.places(drawn)
+                    let gap = drawn.isEmpty ? nil : state.gap.map { $0.index(in: drawn) }
+                    let rows = PhoneRows.folded(drawn, places: places, gap: gap, openCalls: openCalls)
+                    let inOpenRun = Set(rows.flatMap { row -> [String] in
+                        if case .looked(let run) = row, run.isOpen { return run.memberPlaces }
+                        return []
+                    })
+                    ForEach(Array(rows.enumerated()), id: \.element.place) { index, row in
                         VStack(alignment: .leading, spacing: 0) {
-                            TimelineRow(
-                                item: item, profile: model.daemonProfile,
-                                summary: model.shownSummary(for: key),
-                                linkReason: model.actionsBlockedReason,
-                                // Fired *before* the collapse — see
-                                // `AgentMessageRow` — so the target is the row in
-                                // its expanded geometry, which is always reachable.
-                                // Anchored `.top`: the message the reader was
-                                // inside comes back under their eyes, and the
-                                // height that vanishes goes from below it.
-                                //
-                                // Collapsing is choosing where to read, too: the
-                                // guard goes up first, or the re-pin that brings a
-                                // following reader back to the tail would undo the
-                                // anchor.
-                                onCollapse: { id in
-                                    tailWatch.leave()
-                                    proxy.scrollTo(id, anchor: .top)
-                                },
-                                // Expanding is choosing to read history: raise
-                                // the away guard this instant, or an event
-                                // landing in the next 400ms scrolls the reader
-                                // through the whole message they just opened.
-                                onExpand: { tailWatch.open() }
-                            ) { approval in
-                                openApproval = approval
+                            switch row {
+                            case .looked(let run):
+                                LookedRunRow(run: run) { toggle(run) }
+                                    .padding(.top, topSpacing(at: index, in: rows))
+                            case .item(let item, let place):
+                                TimelineRow(
+                                    item: item, profile: model.daemonProfile,
+                                    summary: model.shownSummary(for: key),
+                                    linkReason: model.actionsBlockedReason,
+                                    // Fired *before* the collapse — see
+                                    // `AgentMessageRow` — so the target is the row in
+                                    // its expanded geometry, which is always reachable.
+                                    // Anchored `.top`: the message the reader was
+                                    // inside comes back under their eyes, and the
+                                    // height that vanishes goes from below it.
+                                    //
+                                    // Collapsing is choosing where to read, too: the
+                                    // guard goes up first, or the re-pin that brings a
+                                    // following reader back to the tail would undo the
+                                    // anchor.
+                                    onCollapse: { id in
+                                        tailWatch.leave()
+                                        proxy.scrollTo(id, anchor: .top)
+                                    },
+                                    // Expanding is choosing to read history: raise
+                                    // the away guard this instant, or an event
+                                    // landing in the next 400ms scrolls the reader
+                                    // through the whole message they just opened.
+                                    onExpand: { tailWatch.open() }
+                                ) { approval in
+                                    openApproval = approval
+                                }
+                                // 8pt inside a turn, 20pt between turns. One rule, and it
+                                // does more for readability than any amount of styling.
+                                .padding(.top, topSpacing(at: index, in: rows))
+                                // A call of an open run is set in under the run's words.
+                                .padding(.leading, inOpenRun.contains(place) ? TimelineSpine.content : 0)
                             }
-                            // 8pt inside a turn, 20pt between turns. One rule, and it
-                            // does more for readability than any amount of styling.
-                            .padding(.top, topSpacing(at: index, in: rows))
 
-                            if let gap = state.gap, index == gap.index(in: rows) {
+                            if let notice = state.gap, let gap, PhoneRows.gapFollows(row, place: places[gap]) {
                                 CCGapMarker(
-                                    label: gap.message,
+                                    label: notice.message,
                                     actionLabel: "Dismiss this notice",
                                     action: { model.dismissGap(key) })
                             }
                         }
-                        .id(item.id)
+                        .id(row.place)
                     }
 
                     // The scroll target for "go to the latest" — nothing but
@@ -1928,10 +1947,18 @@ private struct SessionTimeline: View {
 
     /// A turn boundary is a user message, a `turnComplete`, an interrupt or a
     /// `sessionEnded`.
-    private func topSpacing(at index: Int, in items: [TimelineItem]) -> CGFloat {
+    private func topSpacing(at index: Int, in rows: [ConversationRows.Row]) -> CGFloat {
         guard index > 0 else { return CC.space.xs }
-        if case .userMessage = items[index].content { return CC.space.lg }
-        if case .notice(let notice) = items[index - 1].content {
+        // A folded run spaces as the calls it stands for.
+        func content(_ row: ConversationRows.Row) -> TimelineItem.Content {
+            switch row {
+            case .item(let item, _): return item.content
+            case .looked(let run): return .tool(run.tools[0])
+            }
+        }
+        let this = content(rows[index]), before = content(rows[index - 1])
+        if case .userMessage = this { return CC.space.lg }
+        if case .notice(let notice) = before {
             switch notice.kind {
             case .turnComplete, .turnInterrupted, .sessionEnded: return CC.space.lg
             default: break
@@ -1939,8 +1966,18 @@ private struct SessionTimeline: View {
         }
         // Consecutive tool calls sit flush, so a run of them reads as one block
         // of lines; each row keeps its own tap height.
-        if case .tool = items[index].content, case .tool = items[index - 1].content { return 0 }
+        if case .tool = this, case .tool = before { return 0 }
         return CC.space.xs
+    }
+
+    /// Opening a run is choosing to read history, so the follow lets go first, as a tool row's own does.
+    private func toggle(_ run: ConversationRows.LookedRun) {
+        if run.isOpen {
+            openCalls.subtract(run.memberPlaces)
+        } else {
+            tailWatch.open()
+            openCalls.formUnion(run.memberPlaces)
+        }
     }
 
     private var emptyTimeline: some View {

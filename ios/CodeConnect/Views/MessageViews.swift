@@ -360,4 +360,25 @@ enum PhoneRows {
                 TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(items, keepingMail: true))),
             agent: agent)
     }
+
+    /// The drawn rows with each run of calls that only looked folded under one row (`ConversationRows`). A run is open
+    /// while any of its calls is in `openCalls` (calls' places), so it stays open as it grows and when a page brings
+    /// earlier calls in front of it. `places`: the items' (`TimelineItem.places`); `gap`: the index of the drawn item
+    /// the missed-events notice follows, which ends a run.
+    static func folded(
+        _ items: [TimelineItem], places: [String], gap: Int?, openCalls: Set<String>
+    ) -> [ConversationRows.Row] {
+        let breaks: Set<Int> = gap.map { [$0] } ?? []
+        let open = ConversationRows.runs(items, breaks: breaks)
+            .filter { places[$0].contains(where: openCalls.contains) }
+            .map { ConversationRows.place(ofRunFrom: places[$0.lowerBound]) }
+        return ConversationRows.folded(items, places: places, breaks: breaks, open: Set(open))
+    }
+
+    /// Whether the missed-events notice, following the drawn item at `place`, goes under `row`: that item's own row,
+    /// or its run's while the run is closed.
+    static func gapFollows(_ row: ConversationRows.Row, place: String) -> Bool {
+        if case .looked(let run) = row { return !run.isOpen && run.memberPlaces.last == place }
+        return row.place == place
+    }
 }
