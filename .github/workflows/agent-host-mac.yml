@@ -32,6 +32,8 @@ jobs:
           - arch: x86_64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,14 +44,15 @@ jobs:
         run: mac/agent-host/build.sh "$RUNNER_TEMP/agent-host"
 
       # Signed with the hardened runtime and allow-jit alone (entitled.sh), it
-      # must start here and start a child (check.sh). That the same executable
-      # signed without allow-jit fails check.sh is not shown here: on GitHub's
-      # macOS runners it passes, on both architectures, so that control runs
-      # before the release is published, on a Mac where the copy fails
-      # (RELEASING.md step 5).
+      # must target macOS 13.0 and start a child (check.sh).
       - name: Check the slice runs under its signature
         run: |
           host="$RUNNER_TEMP/agent-host/cc-agent-host-darwin-${{ matrix.arch }}"
+          minos="$(vtool -show-build "$host" | awk '$1 == "minos" { print $2; exit }')"
+          if [ "$minos" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
+            echo "::error::cc-agent-host minos is '$minos', expected $MACOSX_DEPLOYMENT_TARGET"
+            exit 1
+          fi
           mac/agent-host/entitled.sh "$host"
           mac/agent-host/check.sh "$host"
 

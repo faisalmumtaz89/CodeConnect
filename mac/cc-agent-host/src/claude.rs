@@ -1,0 +1,1485 @@
+//! Claude Code CLI driver speaking the exact `stream-json` control protocol of
+//! `@anthropic-ai/claude-agent-sdk` directly over stdin/stdout pipes.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::process::Stdio;
+use std::rc::Rc;
+
+use protocol::host::{
+    Account, Decision, InitializeAnswer, OutcomeStatus, PermissionRequest, StartOptions, Trust,
+};
+use serde_json::{json, Map, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::sync::{oneshot, Notify};
+
+use crate::link::{Facts, Outgoing};
+use crate::usage::configure_claude_env;
+use crate::{one_line, signal_name, HostState};
+
+const CONNECTOR_COMMAND_PREFIX: &str = "claude.ai ";
+
+pub enum SettingCommand {
+    SetModel {
+        uuid: String,
+        model: Option<String>,
+        effort: Option<String>,
+    },
+    SetMode {
+        uuid: String,
+        mode: String,
+    },
+}
+
+impl SettingCommand {
+    pub fn uuid(&self) -> &str {
+        match self {
+            Self::SetModel { uuid, .. } | Self::SetMode { uuid, .. } => uuid,
+        }
+    }
+}
+
+struct QueuedUser {
+    uuid: Option<String>, // None for start.prompt (no separate outcome), Some for say/wake
+    line: String,
+}
+
+struct OpenPerm {
+    control_id: String,
+    request: PermissionRequest,
+}
+
+struct PendingAnswer {
+    uuid: String,
+    line: String,
+}
+
+enum PreInitItem {
+    Sdk(Value),
+    Permission(PermissionRequest),
+}
+
+enum ControlReply {
+    Success,
+    Error(String),
+}
+
+struct StoppingTurn {
+    uuid: String,
+    req_id: String,
+    ended: bool,
+    reason: Option<String>,
+    answered: bool,
+    cancelled: Vec<String>,
+}
+
+enum StdinStop {
+    Interrupt(String),
+    Shutdown,
+}
+
+struct PendingWrite {
+    bytes: Vec<u8>,
+    offset: usize,
+    answer_uuid: Option<String>,
+}
+
+pub struct ClaudeDriver {
+    start_uuid: String,
+    start_prompt: String,
+    options: StartOptions,
+    phase: Phase,
+    exiting: bool,
+    stop_requested: bool,
+    sigterm_scheduled: bool,
+    child_pid: Option<u32>,
+    input_open: bool,
+    init_done: bool,
+    init_failed: bool,
+    init_req_id: Option<String>,
+    pre_init_buffer: Vec<PreInitItem>,
+    queued_user: VecDeque<QueuedUser>,
+    queued_settings: VecDeque<SettingCommand>,
+    pending_answers: VecDeque<PendingAnswer>,
+    raw_writes: VecDeque<String>,
+    open_perms_order: Vec<String>,
+    open_perms: HashMap<String, OpenPerm>,
+    control_waiters: HashMap<String, oneshot::Sender<ControlReply>>,
+    next_req_id: u64,
+    running_turn: Option<String>,
+    stopping_turn: Option<StoppingTurn>,
+    stdin_notify: Rc<Notify>,
+    settings_notify: Rc<Notify>,
+    stop_tx: Option<oneshot::Sender<StdinStop>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    PendingSpawn,
+    Running,
+    Ended,
+}
+
+pub fn start_facts(options: &StartOptions) -> Facts {
+    Facts {
+        session_id: None,
+        model: options.model.clone(),
+        effort: None,
+        permission_mode: options.permission_mode.clone(),
+    }
+}
+
+fn is_connector_command(cmd: &Value) -> bool {
+    cmd.as_object()
+        .and_then(|obj| obj.get("name"))
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.starts_with(CONNECTOR_COMMAND_PREFIX))
+}
+
+fn build_initialize_answer(resp: &Value) -> InitializeAnswer {
+    let commands = resp
+        .get("commands")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|cmd| !is_connector_command(cmd))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let models = resp
+        .get("models")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let api_provider = resp
+        .get("account")
+        .and_then(Value::as_object)
+        .and_then(|acc| acc.get("apiProvider"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let claude_code_version = resp
+        .get("claude_code_version")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    InitializeAnswer {
+        commands,
+        models,
+        account: Account { api_provider },
+        claude_code_version,
+        modes: Vec::new(),
+    }
+}
+
+fn forward_sdk_message(mut message: Value) -> Value {
+    let is_commands_changed = message.get("type").and_then(Value::as_str) == Some("system")
+        && message.get("subtype").and_then(Value::as_str) == Some("commands_changed");
+    if is_commands_changed {
+        if let Some(arr) = message.get_mut("commands").and_then(Value::as_array_mut) {
+            arr.retain(|cmd| !is_connector_command(cmd));
+        }
+    }
+    message
+}
+
+fn note_sdk_facts(facts: &mut Facts, message: &Value) {
+    if message.get("type").and_then(Value::as_str) == Some("system")
+        && message.get("subtype").and_then(Value::as_str) == Some("init")
+    {
+        if let Some(sid) = message.get("session_id").and_then(Value::as_str) {
+            facts.session_id = Some(sid.to_string());
+        }
+        if let Some(model) = message.get("model").and_then(Value::as_str) {
+            facts.model = Some(model.to_string());
+        }
+        if let Some(mode) = message.get("permissionMode").and_then(Value::as_str) {
+            facts.permission_mode = Some(mode.to_string());
+        }
+    }
+}
+
+fn user_message_line(uuid: &str, text: &str, is_wake: bool) -> String {
+    let origin_kind = if is_wake {
+        "task-notification"
+    } else {
+        "human"
+    };
+    let mut s = serde_json::to_string(&json!({
+        "type": "user",
+        "message": { "role": "user", "content": text },
+        "parent_tool_use_id": Value::Null,
+        "session_id": "",
+        "uuid": uuid,
+        "origin": { "kind": origin_kind },
+    }))
+    .expect("user message serialization is infallible");
+    s.push('\n');
+    s
+}
+
+/// Build the `options` object of [`PermissionRequest`] matching `@anthropic-ai/claude-agent-sdk`
+/// `can_use_tool` mapping (excluding `signal`, `toolUseID`, `requestId`).
+fn build_permission_options(req: &Map<String, Value>) -> Value {
+    let mut out = Map::new();
+    let copy = |dst: &mut Map<String, Value>, src_key: &str, dst_key: &str| {
+        if let Some(val) = req.get(src_key) {
+            if !val.is_null() {
+                dst.insert(dst_key.to_string(), val.clone());
+            }
+        }
+    };
+    copy(&mut out, "permission_suggestions", "suggestions");
+    copy(&mut out, "blocked_path", "blockedPath");
+    copy(&mut out, "decision_reason", "decisionReason");
+    if let Some(s) = req.get("decision_reason_type").and_then(Value::as_str) {
+        out.insert("decisionReasonType".into(), Value::String(s.to_string()));
+    }
+    if let Some(s) = req.get("decision_reason_code").and_then(Value::as_str) {
+        out.insert("decisionReasonCode".into(), Value::String(s.to_string()));
+    }
+    if let Some(b) = req.get("server_policy_ask_only").and_then(Value::as_bool) {
+        out.insert("serverPolicyAskOnly".into(), Value::Bool(b));
+    }
+    if let Some(mcp) = req.get("mcp_server").and_then(Value::as_object) {
+        let mut m = Map::new();
+        if let Some(name) = mcp.get("name") {
+            m.insert("name".into(), name.clone());
+        }
+        if let Some(source) = mcp.get("source") {
+            m.insert("source".into(), source.clone());
+        }
+        out.insert("mcpServer".into(), Value::Object(m));
+    }
+    copy(&mut out, "title", "title");
+    copy(&mut out, "display_name", "displayName");
+    copy(&mut out, "description", "description");
+    copy(&mut out, "default_to_no", "defaultToNo");
+    copy(
+        &mut out,
+        "suppress_always_allow_rule",
+        "suppressAlwaysAllowRule",
+    );
+    copy(&mut out, "agent_id", "agentID");
+    if let Some(s) = req.get("plugin").and_then(Value::as_str) {
+        out.insert("plugin".into(), Value::String(s.to_string()));
+    }
+    if let Some(b) = req
+        .get("requires_user_interaction")
+        .and_then(Value::as_bool)
+    {
+        out.insert("requiresUserInteraction".into(), Value::Bool(b));
+    }
+    if let Some(s) = req.get("server_prompt").and_then(Value::as_str) {
+        out.insert("serverPrompt".into(), Value::String(s.to_string()));
+    }
+    if let Some(cf) = req.get("computer_folder").and_then(Value::as_object) {
+        if let (Some(path), Some(cname)) = (
+            cf.get("path").and_then(Value::as_str),
+            cf.get("computer_name").and_then(Value::as_str),
+        ) {
+            out.insert(
+                "computerFolder".into(),
+                json!({ "path": path, "computer_name": cname }),
+            );
+        }
+    }
+    if let Some(rule) = req.get("matched_ask_rule").and_then(Value::as_object) {
+        let mut m = Map::new();
+        if let Some(source) = rule.get("source") {
+            m.insert("source".into(), source.clone());
+        }
+        if let Some(tn) = rule.get("tool_name") {
+            m.insert("toolName".into(), tn.clone());
+        }
+        if let Some(rc) = rule.get("rule_content") {
+            if !rc.is_null() {
+                m.insert("ruleContent".into(), rc.clone());
+            }
+        }
+        out.insert("matchedAskRule".into(), Value::Object(m));
+    }
+    Value::Object(out)
+}
+
+fn build_claude_args(options: &StartOptions) -> Vec<String> {
+    let mut args = vec![
+        "--output-format".to_string(),
+        "stream-json".to_string(),
+        "--verbose".to_string(),
+        "--input-format".to_string(),
+        "stream-json".to_string(),
+    ];
+    if let Some(effort) = &options.effort {
+        args.push(format!("--effort={effort}"));
+    }
+    if let Some(model) = &options.model {
+        args.push(format!("--model={model}"));
+    }
+    args.push("--permission-prompt-tool=stdio".to_string());
+    if let Some(resume) = &options.resume {
+        args.push(format!("--resume={resume}"));
+    }
+    if options.trust == Trust::Trusted {
+        args.push(
+            "--allowedTools=mcp__codeconnect__msg_sessions,mcp__codeconnect__msg_read".to_string(),
+        );
+    }
+    let mcp_json = serde_json::to_string(&json!({
+        "mcpServers": {
+            "codeconnect": {
+                "type": "stdio",
+                "command": options.mail.command,
+                "args": options.mail.args,
+            }
+        }
+    }))
+    .expect("mcp_config serialization is infallible");
+    args.push("--mcp-config".to_string());
+    args.push(mcp_json);
+    if options.trust == Trust::NotTrusted {
+        args.push("--setting-sources=user".to_string());
+        args.push("--strict-mcp-config".to_string());
+    }
+    if let Some(mode) = &options.permission_mode {
+        args.push(format!("--permission-mode={mode}"));
+    }
+    args.push("--allow-dangerously-skip-permissions".to_string());
+    for dir in &options.additional_directories {
+        args.push(format!("--add-dir={dir}"));
+    }
+    args.push("--replay-user-messages".to_string());
+    if let Some(wt) = &options.worktree {
+        args.push("--worktree".to_string());
+        args.push(wt.clone());
+    }
+    args
+}
+
+fn schedule_sigterm_fallback(state_rc: Rc<RefCell<HostState>>, pid: u32) {
+    tokio::task::spawn_local(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let still_running = {
+            let st = state_rc.borrow();
+            matches!(
+                &st.driver,
+                crate::Driver::Claude(d)
+                    if d.child_pid == Some(pid) && d.phase == Phase::Running && !d.exiting
+            )
+        };
+        if still_running {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(pid as i32, libc::SIGTERM);
+            }
+        }
+    });
+}
+
+impl ClaudeDriver {
+    pub fn new(start_uuid: String, start_prompt: String, options: StartOptions) -> Self {
+        Self {
+            start_uuid,
+            start_prompt,
+            options,
+            phase: Phase::PendingSpawn,
+            exiting: false,
+            stop_requested: false,
+            sigterm_scheduled: false,
+            child_pid: None,
+            input_open: true,
+            init_done: false,
+            init_failed: false,
+            init_req_id: None,
+            pre_init_buffer: Vec::new(),
+            queued_user: VecDeque::new(),
+            queued_settings: VecDeque::new(),
+            pending_answers: VecDeque::new(),
+            raw_writes: VecDeque::new(),
+            open_perms_order: Vec::new(),
+            open_perms: HashMap::new(),
+            control_waiters: HashMap::new(),
+            next_req_id: 0,
+            running_turn: None,
+            stopping_turn: None,
+            stdin_notify: Rc::new(Notify::new()),
+            settings_notify: Rc::new(Notify::new()),
+            stop_tx: None,
+        }
+    }
+
+    fn alloc_req_id(&mut self) -> String {
+        self.next_req_id += 1;
+        format!("req_{}", self.next_req_id)
+    }
+
+    fn push_control_request(&mut self, request: Value) -> String {
+        let req_id = self.alloc_req_id();
+        let mut line = serde_json::to_string(&json!({
+            "type": "control_request",
+            "request_id": req_id,
+            "request": request,
+        }))
+        .expect("control_request serialization is infallible");
+        line.push('\n');
+        self.raw_writes.push_back(line);
+        self.stdin_notify.notify_one();
+        req_id
+    }
+
+    fn enqueue_control_request(&mut self, request: Value) -> oneshot::Receiver<ControlReply> {
+        let req_id = self.push_control_request(request);
+        let (tx, rx) = oneshot::channel();
+        self.control_waiters.insert(req_id, tx);
+        rx
+    }
+
+    pub fn pending(&self) -> Vec<PermissionRequest> {
+        if !self.init_done {
+            return Vec::new();
+        }
+        self.open_perms_order
+            .iter()
+            .filter_map(|id| self.open_perms.get(id).map(|p| p.request.clone()))
+            .collect()
+    }
+
+    pub fn say(&mut self, link: &mut crate::link::Link, uuid: String, text: String, is_wake: bool) {
+        if !self.input_open || self.phase == Phase::Ended || self.exiting {
+            link.send(Outgoing::outcome_refused(
+                uuid,
+                "the session is not taking messages",
+            ));
+            return;
+        }
+        let line = user_message_line(&uuid, &text, is_wake);
+        self.queued_user.push_back(QueuedUser {
+            uuid: Some(uuid),
+            line,
+        });
+        self.stdin_notify.notify_one();
+    }
+
+    pub fn setting(&mut self, link: &mut crate::link::Link, cmd: SettingCommand) {
+        if self.phase == Phase::Ended
+            || self.exiting
+            || (self.phase == Phase::Running && self.stop_requested)
+        {
+            link.send(Outgoing::outcome_refused(
+                cmd.uuid().to_string(),
+                "the session is not taking settings",
+            ));
+            return;
+        }
+        self.queued_settings.push_back(cmd);
+        self.settings_notify.notify_one();
+    }
+
+    pub fn answer(
+        &mut self,
+        link: &mut crate::link::Link,
+        uuid: String,
+        tool_use_id: String,
+        decision: Decision,
+    ) {
+        if !self.init_done {
+            link.send(Outgoing::outcome_refused(
+                uuid,
+                "the request is no longer open",
+            ));
+            return;
+        }
+        let Some(held) = self.open_perms.remove(&tool_use_id) else {
+            link.send(Outgoing::outcome_refused(
+                uuid,
+                "the request is no longer open",
+            ));
+            return;
+        };
+        self.open_perms_order.retain(|id| id != &tool_use_id);
+        let resp_body = match decision {
+            Decision::Allow {
+                updated_input,
+                updated_permissions,
+            } => {
+                let mut m = Map::new();
+                m.insert("behavior".into(), Value::String("allow".into()));
+                m.insert(
+                    "updatedInput".into(),
+                    updated_input.unwrap_or(held.request.input),
+                );
+                if let Some(perms) = updated_permissions {
+                    m.insert("updatedPermissions".into(), perms);
+                }
+                m.insert("toolUseID".into(), Value::String(tool_use_id));
+                Value::Object(m)
+            }
+            Decision::Deny { message, interrupt } => json!({
+                "behavior": "deny",
+                "message": message,
+                "interrupt": interrupt,
+                "toolUseID": tool_use_id,
+            }),
+        };
+        let mut line = serde_json::to_string(&json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": held.control_id,
+                "response": resp_body,
+            }
+        }))
+        .expect("control_response serialization is infallible");
+        line.push('\n');
+        self.pending_answers.push_back(PendingAnswer { uuid, line });
+        self.stdin_notify.notify_one();
+    }
+
+    pub fn interrupt(&mut self, link: &mut crate::link::Link, uuid: String, turn_id: String) {
+        if self.phase != Phase::Running
+            || self.exiting
+            || self.running_turn.as_deref() != Some(turn_id.as_str())
+        {
+            link.send(Outgoing::outcome_refused(uuid, "that turn is not running"));
+            return;
+        }
+        let req_id = self.push_control_request(json!({
+            "subtype": "interrupt",
+            "cancel_queued": true,
+        }));
+        self.stopping_turn = Some(StoppingTurn {
+            uuid,
+            req_id,
+            ended: false,
+            reason: None,
+            answered: false,
+            cancelled: Vec::new(),
+        });
+    }
+
+    fn maybe_emit_stopped_outcome(&mut self, link: &mut crate::link::Link) {
+        let ready = self
+            .stopping_turn
+            .as_ref()
+            .is_some_and(|s| s.ended && s.answered);
+        if !ready {
+            return;
+        }
+        let stopping = self.stopping_turn.take().unwrap();
+        link.send(Outgoing::Outcome {
+            uuid: stopping.uuid,
+            status: OutcomeStatus::Done,
+            detail: None,
+            initialize: None,
+            cancelled: Some(stopping.cancelled),
+            terminal_reason: stopping.reason,
+        });
+    }
+
+    fn refuse_queued_user(&mut self, link: &mut crate::link::Link) {
+        self.input_open = false;
+        while let Some(item) = self.queued_user.pop_front() {
+            if let Some(uuid) = item.uuid {
+                link.send(Outgoing::outcome_refused(
+                    uuid,
+                    "the session is not taking messages",
+                ));
+            }
+        }
+    }
+
+    fn refuse_pending_answers(&mut self, link: &mut crate::link::Link) {
+        while let Some(ans) = self.pending_answers.pop_front() {
+            link.send(Outgoing::outcome_refused(
+                ans.uuid,
+                "the session ended before the answer reached Claude",
+            ));
+        }
+    }
+
+    fn refuse_queued_settings(&mut self, link: &mut crate::link::Link, detail: &str) {
+        while let Some(cmd) = self.queued_settings.pop_front() {
+            link.send(Outgoing::outcome_refused(cmd.uuid().to_string(), detail));
+        }
+    }
+
+    fn withdraw_open_perms(&mut self, link: &mut crate::link::Link) {
+        let ids = std::mem::take(&mut self.open_perms_order);
+        self.open_perms.clear();
+        self.pre_init_buffer
+            .retain(|item| !matches!(item, PreInitItem::Permission(_)));
+        if self.init_done {
+            for tool_use_id in ids {
+                link.send(Outgoing::Withdrawn { tool_use_id });
+            }
+        }
+    }
+
+    fn take_sigterm_pid(&mut self) -> Option<u32> {
+        if self.sigterm_scheduled {
+            return None;
+        }
+        self.sigterm_scheduled = true;
+        self.child_pid
+    }
+
+    fn fail_initialize_sync(&mut self, link: &mut crate::link::Link, detail: &str) -> Option<u32> {
+        if self.init_done || self.init_failed {
+            return None;
+        }
+        self.init_failed = true;
+        self.init_req_id = None;
+        self.pre_init_buffer.clear();
+        link.send(Outgoing::outcome_refused(self.start_uuid.clone(), detail));
+        self.refuse_queued_user(link);
+        self.refuse_pending_answers(link);
+        self.refuse_queued_settings(link, detail);
+        self.withdraw_open_perms(link);
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(StdinStop::Interrupt(String::new()));
+        }
+        self.stdin_notify.notify_one();
+        self.settings_notify.notify_one();
+        self.take_sigterm_pid()
+    }
+
+    pub fn stop(&mut self, state_rc: &Rc<RefCell<HostState>>, link: &mut crate::link::Link) {
+        if self.stop_requested || self.phase == Phase::Ended || self.exiting {
+            return;
+        }
+        self.stop_requested = true;
+        if self.phase == Phase::Running {
+            self.refuse_queued_user(link);
+            self.refuse_pending_answers(link);
+            // If a setting is already in flight, defer refusing queued settings until
+            // `settings_done_rx` completes on exit so FIFO outcome order is preserved.
+            if self.control_waiters.is_empty() {
+                self.refuse_queued_settings(link, "the session was stopped");
+            }
+            self.withdraw_open_perms(link);
+            let req_id = self.alloc_req_id();
+            let mut interrupt_line = serde_json::to_string(&json!({
+                "type": "control_request",
+                "request_id": req_id,
+                "request": { "subtype": "interrupt" },
+            }))
+            .expect("interrupt serialization is infallible");
+            interrupt_line.push('\n');
+            if let Some(tx) = self.stop_tx.take() {
+                let _ = tx.send(StdinStop::Interrupt(interrupt_line));
+            }
+            if let Some(pid) = self.take_sigterm_pid() {
+                schedule_sigterm_fallback(Rc::clone(state_rc), pid);
+            }
+            self.stdin_notify.notify_one();
+            self.settings_notify.notify_one();
+        }
+    }
+}
+
+pub fn spawn_claude(state_rc: Rc<RefCell<HostState>>) {
+    tokio::task::spawn_local(async move {
+        // Yield once so commands sent in the same socket chunk as `start` (e.g., `start\nstop\n`
+        // or `start\nsay\nset_model\n`) are processed synchronously first.
+        tokio::task::yield_now().await;
+
+        let (start_uuid, start_prompt, options, stdin_notify, settings_notify) = {
+            let mut st = state_rc.borrow_mut();
+            let HostState { link, driver, .. } = &mut *st;
+            let crate::Driver::Claude(drv) = driver else {
+                return;
+            };
+            if drv.stop_requested {
+                drv.phase = Phase::Ended;
+                let start_uuid = drv.start_uuid.clone();
+                link.send(Outgoing::outcome_refused(
+                    start_uuid,
+                    "the session was stopped",
+                ));
+                drv.refuse_queued_user(link);
+                drv.refuse_queued_settings(link, "the session was stopped");
+                drv.refuse_pending_answers(link);
+                drv.withdraw_open_perms(link);
+                if link.finish() {
+                    std::process::exit(0);
+                }
+                return;
+            }
+            (
+                drv.start_uuid.clone(),
+                drv.start_prompt.clone(),
+                drv.options.clone(),
+                Rc::clone(&drv.stdin_notify),
+                Rc::clone(&drv.settings_notify),
+            )
+        };
+
+        let args = build_claude_args(&options);
+        let mut cmd = Command::new(&options.claude_path);
+        cmd.args(&args)
+            .current_dir(&options.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        configure_claude_env(&mut cmd);
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                let detail = format!(
+                    "Failed to spawn {}: {}",
+                    options.claude_path,
+                    one_line(&err.to_string())
+                );
+                let mut st = state_rc.borrow_mut();
+                let HostState { link, driver, .. } = &mut *st;
+                if let crate::Driver::Claude(drv) = driver {
+                    drv.phase = Phase::Ended;
+                    link.send(Outgoing::outcome_refused(start_uuid, detail.clone()));
+                    drv.refuse_queued_user(link);
+                    drv.refuse_queued_settings(link, &detail);
+                    drv.refuse_pending_answers(link);
+                    drv.withdraw_open_perms(link);
+                }
+                if link.finish() {
+                    std::process::exit(0);
+                }
+                return;
+            }
+        };
+
+        let child_pid = child.id();
+        let child_stdin = child.stdin.take().expect("piped stdin");
+        let child_stdout = child.stdout.take().expect("piped stdout");
+
+        let (stop_tx, stop_rx) = oneshot::channel::<StdinStop>();
+        {
+            let mut st = state_rc.borrow_mut();
+            let crate::Driver::Claude(drv) = &mut st.driver else {
+                return;
+            };
+            drv.phase = Phase::Running;
+            drv.child_pid = child_pid;
+            drv.stop_tx = Some(stop_tx);
+            if !start_prompt.is_empty() {
+                let line = user_message_line(&start_uuid, &start_prompt, false);
+                drv.queued_user.push_front(QueuedUser { uuid: None, line });
+            }
+            let init_id = drv.push_control_request(json!({ "subtype": "initialize" }));
+            drv.init_req_id = Some(init_id);
+        }
+
+        // Spawn stdin writer task.
+        let stdin_state = Rc::clone(&state_rc);
+        let stdin_notify_clone = Rc::clone(&stdin_notify);
+        let (stdin_done_tx, stdin_done_rx) = oneshot::channel::<()>();
+        tokio::task::spawn_local(async move {
+            run_stdin_writer(stdin_state, child_stdin, stdin_notify_clone, stop_rx).await;
+            let _ = stdin_done_tx.send(());
+        });
+
+        // Spawn settings task (serializes set_model / apply_flag_settings / set_permission_mode).
+        let settings_state = Rc::clone(&state_rc);
+        let settings_notify_clone = Rc::clone(&settings_notify);
+        let (settings_done_tx, settings_done_rx) = oneshot::channel::<()>();
+        tokio::task::spawn_local(async move {
+            run_settings_loop(settings_state, settings_notify_clone).await;
+            let _ = settings_done_tx.send(());
+        });
+
+        // Spawn stdout reader task (detached from child.wait so leaked grandchild stdout FDs
+        // cannot hang `Exited` forever).
+        let stdout_state = Rc::clone(&state_rc);
+        let (stdout_done_tx, stdout_done_rx) = oneshot::channel::<()>();
+        tokio::task::spawn_local(async move {
+            read_claude_stdout(&stdout_state, child_stdout).await;
+            let _ = stdout_done_tx.send(());
+        });
+
+        // Wait for child exit status and clear `child_pid` immediately so the 2 s SIGTERM
+        // fallback can never signal a recycled PID during the 200 ms stdout drain window.
+        let status = child.wait().await.ok();
+        {
+            let mut st = state_rc.borrow_mut();
+            if let crate::Driver::Claude(drv) = &mut st.driver {
+                drv.child_pid = None;
+            }
+        }
+        let (code, signal) = match status {
+            Some(st) => {
+                #[cfg(unix)]
+                let sig = {
+                    use std::os::unix::process::ExitStatusExt;
+                    st.signal().map(signal_name)
+                };
+                #[cfg(not(unix))]
+                let sig: Option<String> = None;
+                (st.code(), sig)
+            }
+            None => (None, None),
+        };
+
+        // Drain any trailing stdout lines up to 200 ms (matching ACP).
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(200), stdout_done_rx).await;
+
+        // Shut down helper tasks cleanly BEFORE emitting `Exited` so no frame can ever follow it.
+        {
+            let mut st = state_rc.borrow_mut();
+            if let crate::Driver::Claude(drv) = &mut st.driver {
+                drv.exiting = true;
+                drv.input_open = false;
+                drv.control_waiters.clear();
+                if let Some(tx) = drv.stop_tx.take() {
+                    let _ = tx.send(StdinStop::Shutdown);
+                }
+                drv.stdin_notify.notify_one();
+                drv.settings_notify.notify_one();
+            }
+        }
+        let _ = stdin_done_rx.await;
+        let _ = settings_done_rx.await;
+
+        let mut st = state_rc.borrow_mut();
+        let HostState { link, driver, .. } = &mut *st;
+        if let crate::Driver::Claude(drv) = driver {
+            if !drv.init_done && !drv.init_failed {
+                drv.init_failed = true;
+                drv.init_req_id = None;
+                drv.pre_init_buffer.clear();
+                let detail = match (code, &signal) {
+                    (Some(c), _) => format!("Claude Code process exited with code {c}"),
+                    (_, Some(s)) => format!("Claude Code process killed by {s}"),
+                    _ => "Claude Code process exited before initialize".to_string(),
+                };
+                link.send(Outgoing::outcome_refused(start_uuid, detail));
+            }
+            drv.phase = Phase::Ended;
+            drv.refuse_queued_user(link);
+            drv.refuse_pending_answers(link);
+            let setting_detail = if drv.stop_requested {
+                "the session was stopped"
+            } else {
+                "the session ended"
+            };
+            drv.refuse_queued_settings(link, setting_detail);
+            drv.withdraw_open_perms(link);
+        }
+        link.send(Outgoing::Exited { code, signal });
+        if link.finish() {
+            std::process::exit(0);
+        }
+    });
+}
+
+fn pull_ready_writes(
+    state_rc: &Rc<RefCell<HostState>>,
+    write_queue: &mut VecDeque<PendingWrite>,
+) -> bool {
+    let mut st = state_rc.borrow_mut();
+    let HostState { link, driver, .. } = &mut *st;
+    let crate::Driver::Claude(drv) = driver else {
+        return true;
+    };
+    if drv.exiting || drv.phase == Phase::Ended {
+        return true;
+    }
+    while let Some(line) = drv.raw_writes.pop_front() {
+        write_queue.push_back(PendingWrite {
+            bytes: line.into_bytes(),
+            offset: 0,
+            answer_uuid: None,
+        });
+    }
+    while let Some(ans) = drv.pending_answers.pop_front() {
+        write_queue.push_back(PendingWrite {
+            bytes: ans.line.into_bytes(),
+            offset: 0,
+            answer_uuid: Some(ans.uuid),
+        });
+    }
+    while drv.input_open {
+        // Pipeline the start prompt right after `initialize` (matching SDK `streamInput`),
+        // while waiting for `init_done` before pulling follow-up `say`/`wake` commands.
+        let ready = drv.init_done || drv.queued_user.front().is_some_and(|u| u.uuid.is_none());
+        if !ready {
+            break;
+        }
+        let Some(user) = drv.queued_user.pop_front() else {
+            break;
+        };
+        // Emit `done` as soon as `say`/`wake` enters the host's userspace pipe buffer
+        // (matching `main.ts:242-247` so `ccd` crash-recovery replay carries `done` even
+        // when a >64 KiB say outruns `claude`'s stdin consumption).
+        if let Some(uuid) = user.uuid {
+            link.send(Outgoing::outcome_done(uuid));
+        }
+        write_queue.push_back(PendingWrite {
+            bytes: user.line.into_bytes(),
+            offset: 0,
+            answer_uuid: None,
+        });
+    }
+    false
+}
+
+fn refuse_unwritten_answers(
+    state_rc: &Rc<RefCell<HostState>>,
+    write_queue: &mut VecDeque<PendingWrite>,
+) {
+    let mut st = state_rc.borrow_mut();
+    while let Some(item) = write_queue.pop_front() {
+        if let Some(uuid) = item.answer_uuid {
+            st.link.send(Outgoing::outcome_refused(
+                uuid,
+                "the session ended before the answer reached Claude",
+            ));
+        }
+    }
+}
+
+async fn run_stdin_writer(
+    state_rc: Rc<RefCell<HostState>>,
+    mut stdin: ChildStdin,
+    notify: Rc<Notify>,
+    mut stop_rx: oneshot::Receiver<StdinStop>,
+) {
+    let mut write_queue: VecDeque<PendingWrite> = VecDeque::new();
+    loop {
+        if let Ok(stop_msg) = stop_rx.try_recv() {
+            let mid_line = write_queue.front().is_some_and(|w| w.offset > 0);
+            refuse_unwritten_answers(&state_rc, &mut write_queue);
+            if let StdinStop::Interrupt(interrupt_line) = stop_msg {
+                if !interrupt_line.is_empty() && !mid_line {
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(50), async {
+                        let _ = stdin.write_all(interrupt_line.as_bytes()).await;
+                        let _ = stdin.flush().await;
+                    })
+                    .await;
+                }
+            }
+            drop(stdin);
+            return;
+        }
+
+        if pull_ready_writes(&state_rc, &mut write_queue) {
+            refuse_unwritten_answers(&state_rc, &mut write_queue);
+            break;
+        }
+
+        if let Some(front) = write_queue.front_mut() {
+            let slice = &front.bytes[front.offset..];
+            let write_res = tokio::select! {
+                biased;
+                stop_msg = &mut stop_rx => {
+                    let mid_line = front.offset > 0;
+                    refuse_unwritten_answers(&state_rc, &mut write_queue);
+                    if let Ok(StdinStop::Interrupt(interrupt_line)) = stop_msg {
+                        if !interrupt_line.is_empty() && !mid_line {
+                            let _ = tokio::time::timeout(std::time::Duration::from_millis(50), async {
+                                let _ = stdin.write_all(interrupt_line.as_bytes()).await;
+                                let _ = stdin.flush().await;
+                            })
+                            .await;
+                        }
+                    }
+                    drop(stdin);
+                    return;
+                }
+                res = stdin.write(slice) => res,
+                _ = notify.notified() => continue,
+            };
+            match write_res {
+                Ok(0) | Err(_) => {
+                    refuse_unwritten_answers(&state_rc, &mut write_queue);
+                    break;
+                }
+                Ok(n) => {
+                    front.offset += n;
+                    if front.offset >= front.bytes.len() {
+                        let done = write_queue.pop_front().unwrap();
+                        if let Some(uuid) = done.answer_uuid {
+                            state_rc
+                                .borrow_mut()
+                                .link
+                                .send(Outgoing::outcome_done(uuid));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        tokio::select! {
+            biased;
+            stop_msg = &mut stop_rx => {
+                if let Ok(StdinStop::Interrupt(interrupt_line)) = stop_msg {
+                    if !interrupt_line.is_empty() {
+                        let _ = tokio::time::timeout(std::time::Duration::from_millis(50), async {
+                            let _ = stdin.write_all(interrupt_line.as_bytes()).await;
+                            let _ = stdin.flush().await;
+                        })
+                        .await;
+                    }
+                }
+                drop(stdin);
+                return;
+            }
+            _ = notify.notified() => {}
+        }
+    }
+    drop(stdin);
+}
+
+async fn run_settings_loop(state_rc: Rc<RefCell<HostState>>, notify: Rc<Notify>) {
+    loop {
+        let next = {
+            let mut st = state_rc.borrow_mut();
+            match &mut st.driver {
+                crate::Driver::Claude(drv)
+                    if drv.phase == Phase::Ended || drv.exiting || drv.stop_requested =>
+                {
+                    return;
+                }
+                crate::Driver::Claude(drv) if drv.init_done => drv.queued_settings.pop_front(),
+                _ => None,
+            }
+        };
+        let Some(cmd) = next else {
+            notify.notified().await;
+            continue;
+        };
+
+        let uuid = cmd.uuid().to_string();
+        let res: Result<(), String> = match cmd {
+            SettingCommand::SetMode { mode, .. } => {
+                send_and_await_control(
+                    &state_rc,
+                    json!({ "subtype": "set_permission_mode", "mode": mode }),
+                )
+                .await
+            }
+            SettingCommand::SetModel {
+                model: None,
+                effort: None,
+                ..
+            } => Err("nothing to change".to_string()),
+            SettingCommand::SetModel { model, effort, .. } => {
+                let mut result = Ok(());
+                if let Some(m) = model {
+                    result = send_and_await_control(
+                        &state_rc,
+                        json!({ "subtype": "set_model", "model": m }),
+                    )
+                    .await;
+                }
+                if result.is_ok() {
+                    if let Some(e) = effort {
+                        result = send_and_await_control(
+                            &state_rc,
+                            json!({
+                                "subtype": "apply_flag_settings",
+                                "settings": { "effortLevel": e },
+                            }),
+                        )
+                        .await;
+                    }
+                }
+                result
+            }
+        };
+
+        let mut st = state_rc.borrow_mut();
+        if matches!(&st.driver, crate::Driver::Claude(d) if d.phase == Phase::Ended) {
+            return;
+        }
+        match res {
+            Ok(()) => st.link.send(Outgoing::outcome_done(uuid)),
+            Err(detail) => st
+                .link
+                .send(Outgoing::outcome_refused(uuid, one_line(&detail))),
+        }
+    }
+}
+
+async fn send_and_await_control(
+    state_rc: &Rc<RefCell<HostState>>,
+    request: Value,
+) -> Result<(), String> {
+    let rx = {
+        let mut st = state_rc.borrow_mut();
+        let crate::Driver::Claude(drv) = &mut st.driver else {
+            return Err("the session ended".into());
+        };
+        if drv.phase != Phase::Running || drv.exiting || drv.stop_requested {
+            return Err("the session was stopped".into());
+        }
+        drv.enqueue_control_request(request)
+    };
+    match rx.await {
+        Ok(ControlReply::Success) => Ok(()),
+        Ok(ControlReply::Error(msg)) => Err(msg),
+        Err(_) => Err("the session ended".into()),
+    }
+}
+
+async fn read_claude_stdout(state_rc: &Rc<RefCell<HostState>>, mut stdout: ChildStdout) {
+    let mut buf = Vec::<u8>::with_capacity(16 * 1024);
+    let mut chunk = [0u8; 16 * 1024];
+    let mut scan_from = 0usize;
+    loop {
+        match stdout.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                let mut start = 0usize;
+                let mut search_from = scan_from;
+                while let Some(rel) = buf[search_from..].iter().position(|&b| b == b'\n') {
+                    let end = search_from + rel;
+                    let mut line_bytes = &buf[start..end];
+                    if line_bytes.ends_with(b"\r") {
+                        line_bytes = &line_bytes[..line_bytes.len() - 1];
+                    }
+                    if !line_bytes.is_empty() {
+                        if let Ok(text) = std::str::from_utf8(line_bytes) {
+                            handle_claude_line(state_rc, text);
+                        }
+                    }
+                    start = end + 1;
+                    search_from = start;
+                }
+                if start > 0 {
+                    buf.drain(..start);
+                }
+                scan_from = buf.len();
+            }
+            Err(_) => break,
+        }
+    }
+    if !buf.is_empty() {
+        let mut line_bytes = buf.as_slice();
+        if line_bytes.ends_with(b"\r") {
+            line_bytes = &line_bytes[..line_bytes.len() - 1];
+        }
+        if !line_bytes.is_empty() {
+            if let Ok(text) = std::str::from_utf8(line_bytes) {
+                handle_claude_line(state_rc, text);
+            }
+        }
+    }
+}
+
+fn handle_claude_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
+    let Ok(val) = serde_json::from_str::<Value>(text) else {
+        return;
+    };
+    let Some(msg_type) = val.get("type").and_then(Value::as_str) else {
+        return;
+    };
+
+    let mut sigterm_pid: Option<u32> = None;
+    {
+        let mut st = state_rc.borrow_mut();
+        let HostState {
+            link,
+            facts,
+            driver,
+        } = &mut *st;
+        let crate::Driver::Claude(drv) = driver else {
+            return;
+        };
+        if drv.phase == Phase::Ended || drv.exiting {
+            return;
+        }
+
+        match msg_type {
+            "control_response" => {
+                if let Some(resp) = val.get("response").and_then(Value::as_object) {
+                    if let Some(req_id) = resp.get("request_id").and_then(Value::as_str) {
+                        let is_success =
+                            resp.get("subtype").and_then(Value::as_str) == Some("success");
+                        if drv.init_req_id.as_deref() == Some(req_id) {
+                            drv.init_req_id = None;
+                            if is_success {
+                                if !drv.init_failed && !drv.init_done {
+                                    let payload =
+                                        resp.get("response").cloned().unwrap_or(Value::Null);
+                                    let answer = build_initialize_answer(&payload);
+                                    drv.init_done = true;
+                                    link.send(Outgoing::Outcome {
+                                        uuid: drv.start_uuid.clone(),
+                                        status: OutcomeStatus::Done,
+                                        detail: None,
+                                        initialize: Some(answer),
+                                        cancelled: None,
+                                        terminal_reason: None,
+                                    });
+                                    let buffered = std::mem::take(&mut drv.pre_init_buffer);
+                                    for item in buffered {
+                                        match item {
+                                            PreInitItem::Sdk(msg) => {
+                                                emit_sdk_message(link, facts, drv, msg);
+                                            }
+                                            PreInitItem::Permission(request) => {
+                                                link.send(Outgoing::Permission { request });
+                                            }
+                                        }
+                                    }
+                                    drv.stdin_notify.notify_one();
+                                    drv.settings_notify.notify_one();
+                                }
+                            } else {
+                                let err = resp
+                                    .get("error")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("control request refused");
+                                sigterm_pid = drv.fail_initialize_sync(link, &one_line(err));
+                            }
+                        } else if drv
+                            .stopping_turn
+                            .as_ref()
+                            .is_some_and(|s| s.req_id == req_id)
+                        {
+                            if is_success {
+                                let cancelled = resp
+                                    .get("response")
+                                    .and_then(|r| r.get("cancelled"))
+                                    .and_then(Value::as_array)
+                                    .map(|arr| {
+                                        arr.iter()
+                                            .filter_map(Value::as_str)
+                                            .map(str::to_string)
+                                            .collect::<Vec<_>>()
+                                    })
+                                    .unwrap_or_default();
+                                if let Some(stopping) = drv.stopping_turn.as_mut() {
+                                    stopping.cancelled = cancelled;
+                                    stopping.answered = true;
+                                }
+                                drv.maybe_emit_stopped_outcome(link);
+                            }
+                        } else if let Some(waiter) = drv.control_waiters.remove(req_id) {
+                            let reply = if is_success {
+                                ControlReply::Success
+                            } else {
+                                let err = resp
+                                    .get("error")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("control request refused")
+                                    .to_string();
+                                ControlReply::Error(err)
+                            };
+                            let _ = waiter.send(reply);
+                        }
+                    }
+                }
+            }
+            "control_request" => {
+                let Some(req_id) = val.get("request_id").and_then(Value::as_str) else {
+                    return;
+                };
+                let Some(req) = val.get("request").and_then(Value::as_object) else {
+                    return;
+                };
+                let subtype = req.get("subtype").and_then(Value::as_str).unwrap_or("");
+                if subtype == "can_use_tool" {
+                    if drv.init_failed {
+                        return;
+                    }
+                    let tool_use_id = req
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let tool_name = req
+                        .get("tool_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let input = req.get("input").cloned().unwrap_or(Value::Null);
+                    let options = build_permission_options(req);
+                    let request = PermissionRequest {
+                        tool_use_id: tool_use_id.clone(),
+                        tool_name,
+                        input,
+                        options,
+                    };
+                    if !drv.open_perms.contains_key(&tool_use_id) {
+                        drv.open_perms_order.push(tool_use_id.clone());
+                    }
+                    drv.open_perms.insert(
+                        tool_use_id,
+                        OpenPerm {
+                            control_id: req_id.to_string(),
+                            request: request.clone(),
+                        },
+                    );
+                    if drv.init_done {
+                        link.send(Outgoing::Permission { request });
+                    } else {
+                        drv.pre_init_buffer.push(PreInitItem::Permission(request));
+                    }
+                } else {
+                    let mut err_line = serde_json::to_string(&json!({
+                        "type": "control_response",
+                        "response": {
+                            "subtype": "error",
+                            "request_id": req_id,
+                            "error": format!("unsupported control_request subtype: {subtype}"),
+                        }
+                    }))
+                    .expect("control_response serialization is infallible");
+                    err_line.push('\n');
+                    drv.raw_writes.push_back(err_line);
+                    drv.stdin_notify.notify_one();
+                }
+            }
+            "control_cancel_request" => {
+                if let Some(req_id) = val.get("request_id").and_then(Value::as_str) {
+                    if let Some(tool_use_id) = drv
+                        .open_perms
+                        .iter()
+                        .find(|(_, p)| p.control_id == req_id)
+                        .map(|(k, _)| k.clone())
+                    {
+                        drv.open_perms.remove(&tool_use_id);
+                        drv.open_perms_order.retain(|id| id != &tool_use_id);
+                        if drv.init_done {
+                            link.send(Outgoing::Withdrawn { tool_use_id });
+                        } else {
+                            drv.pre_init_buffer.retain(|item| {
+                                !matches!(
+                                    item,
+                                    PreInitItem::Permission(p) if p.tool_use_id == tool_use_id
+                                )
+                            });
+                        }
+                    }
+                }
+            }
+            "keep_alive" => {}
+            _ => {
+                if drv.init_failed {
+                    return;
+                }
+                if !drv.init_done {
+                    drv.pre_init_buffer.push(PreInitItem::Sdk(val));
+                } else {
+                    emit_sdk_message(link, facts, drv, val);
+                }
+            }
+        }
+    }
+    if let Some(pid) = sigterm_pid {
+        schedule_sigterm_fallback(Rc::clone(state_rc), pid);
+    }
+}
+
+fn emit_sdk_message(
+    link: &mut crate::link::Link,
+    facts: &mut Facts,
+    drv: &mut ClaudeDriver,
+    message: Value,
+) {
+    note_sdk_facts(facts, &message);
+    let forwarded = forward_sdk_message(message);
+    let is_init = forwarded.get("type").and_then(Value::as_str) == Some("system")
+        && forwarded.get("subtype").and_then(Value::as_str) == Some("init");
+    let init_uuid = is_init
+        .then(|| {
+            forwarded
+                .get("uuid")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .flatten();
+    let is_result = forwarded.get("type").and_then(Value::as_str) == Some("result");
+    let terminal_reason = is_result
+        .then(|| {
+            forwarded
+                .get("terminal_reason")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .flatten();
+
+    link.send(Outgoing::Sdk { message: forwarded });
+
+    if let Some(uuid) = init_uuid {
+        drv.running_turn = Some(uuid);
+    } else if is_result {
+        drv.running_turn = None;
+        if let Some(stopping) = drv.stopping_turn.as_mut() {
+            stopping.ended = true;
+            if let Some(reason) = terminal_reason {
+                stopping.reason = Some(reason);
+            }
+            drv.maybe_emit_stopped_outcome(link);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::agent::AgentKind;
+    use protocol::host::McpCommand;
+
+    #[test]
+    fn initialize_answer_strips_email_org_and_connector_commands() {
+        let resp = json!({
+            "commands": [
+                { "name": "compact", "description": "Compact" },
+                { "name": "claude.ai Slack:post (MCP)", "description": "Connector" }
+            ],
+            "models": [{ "value": "claude-sonnet-4-6" }],
+            "account": {
+                "apiProvider": "firstParty",
+                "email": "user@example.com",
+                "organization": "secret-org"
+            },
+            "claude_code_version": "2.1.326"
+        });
+        let ans = build_initialize_answer(&resp);
+        assert_eq!(ans.commands.len(), 1);
+        assert_eq!(ans.commands[0]["name"], "compact");
+        assert_eq!(ans.account.api_provider.as_deref(), Some("firstParty"));
+        assert_eq!(ans.claude_code_version.as_deref(), Some("2.1.326"));
+        let wire = serde_json::to_string(&ans).unwrap();
+        assert!(!wire.contains("user@example.com"));
+        assert!(!wire.contains("secret-org"));
+        assert!(!wire.contains("claude.ai Slack"));
+    }
+
+    #[test]
+    fn claude_args_match_trusted_and_untrusted_contracts() {
+        let base = StartOptions {
+            agent: AgentKind::Claude,
+            claude_path: "/usr/bin/claude".into(),
+            cwd: "/tmp/work".into(),
+            trust: Trust::Trusted,
+            permission_mode: Some("default".into()),
+            resume: None,
+            model: Some("claude-sonnet-4-6".into()),
+            effort: Some("high".into()),
+            worktree: None,
+            mail: McpCommand {
+                command: "/usr/bin/codeconnect".into(),
+                args: vec!["mcp".into()],
+            },
+            additional_directories: vec!["/tmp/uploads".into()],
+        };
+        let trusted = build_claude_args(&base);
+        assert!(trusted.iter().any(
+            |a| a == "--allowedTools=mcp__codeconnect__msg_sessions,mcp__codeconnect__msg_read"
+        ));
+        assert!(!trusted.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(trusted.iter().any(|a| a == "--add-dir=/tmp/uploads"));
+
+        let mut untrusted_opts = base;
+        untrusted_opts.trust = Trust::NotTrusted;
+        let untrusted = build_claude_args(&untrusted_opts);
+        assert!(untrusted.iter().any(|a| a == "--setting-sources=user"));
+        assert!(untrusted.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(!untrusted.iter().any(|a| a.starts_with("--allowedTools=")));
+    }
+}

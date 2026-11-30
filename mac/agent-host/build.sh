@@ -1,32 +1,23 @@
 #!/bin/bash
-# Build the agent host, `cc-agent-host`: the Agent SDK host in src/, compiled by Bun into one executable per target.
+# Build the agent host, `cc-agent-host`: the native single-threaded Rust host in `mac/cc-agent-host`.
 #
 #   mac/agent-host/build.sh <out-dir> [<target>...]
 #
 # Targets are darwin-arm64, darwin-x86_64, linux-x86_64 and linux-aarch64; with none, this machine's own. Writes
 # `<out-dir>/cc-agent-host-<target>` for each, `<out-dir>/cc-agent-host` (universal) when both macOS targets are
-# built, and `<out-dir>/AGENT_HOST_NOTICES`. The release runs it once per target on native runners, so each
-# executable is run where it is built (check.sh), and joins the two macOS ones with `lipo`, as it does the other
-# binaries.
+# built, and `<out-dir>/AGENT_HOST_NOTICES`.
 #
-# Bun is the release SOURCES pins, each zip checked against its SHA-256 before it is used: the zip matching this
-# machine compiles, and each target's zip is the runtime its executable is made from, so nothing is fetched unchecked.
-# The packages are the ones bun.lock pins, without the SDK's optional per-platform packages (each carries a Claude
-# Code of its own; the host runs the user's) or the peers the host does not import, and with no install scripts. Both
-# autoloads are off: a standalone Bun executable otherwise loads `.env` and `bunfig.toml` from the folder it starts
-# in, and the host starts in people's projects. Each macOS executable is signed with the hardened runtime and exactly
-# entitlements.plist: allow-jit, without which, on a Mac with System Integrity Protection on, JavaScriptCore cannot JIT
-# and the SDK does not start. Ad hoc here; the release signs the universal one with its Developer ID. The same sources
-# give the same bytes. It needs bash, curl and unzip, and for macOS targets lipo and codesign. Outside <out-dir> and a
-# temporary folder it writes only Bun's package cache, ~/.bun/install/cache.
-#
-# To change a package: edit package.json, run the pinned Bun's `bun install --lockfile-only` here, commit bun.lock.
+# Preserves the exact artifact layout, macOS ad-hoc hardened-runtime signing (`entitlements.plist`), universal `lipo`,
+# and byte-for-byte identical cross-platform `AGENT_HOST_NOTICES` expected by `mac/install.sh` and release workflows.
 set -euo pipefail
 export LC_ALL=C
 
 out="${1:?usage: build.sh <out-dir> [<target>...]}"
 shift
 here="$(cd "$(dirname "$0")" && pwd)"
+mac_dir="$(cd "$here/.." && pwd)"
+repo_root="$(cd "$mac_dir/.." && pwd)"
+
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) native=darwin-arm64 ;;
     Darwin-x86_64) native=darwin-x86_64 ;;
@@ -35,63 +26,63 @@ case "$(uname -s)-$(uname -m)" in
     *) echo "unsupported system: $(uname -s) $(uname -m)" >&2; exit 1 ;;
 esac
 [ "$#" -gt 0 ] || set -- "$native"
-# A target's Bun zip, and the name `bun build --target` gives it.
-zip_of() {
+
+rust_target() {
     case "$1" in
-        darwin-arm64) echo bun-darwin-aarch64 ;;
-        darwin-x86_64) echo bun-darwin-x64 ;;
-        linux-x86_64) echo bun-linux-x64 ;;
-        linux-aarch64) echo bun-linux-aarch64 ;;
+        darwin-arm64) echo aarch64-apple-darwin ;;
+        darwin-x86_64) echo x86_64-apple-darwin ;;
+        linux-x86_64) echo x86_64-unknown-linux-musl ;;
+        linux-aarch64) echo aarch64-unknown-linux-musl ;;
         *) echo "unknown target: $1" >&2; return 1 ;;
-    esac
-}
-bun_target() {
-    case "$1" in
-        darwin-arm64) echo bun-darwin-arm64 ;;
-        darwin-x86_64) echo bun-darwin-x64 ;;
-        linux-x86_64) echo bun-linux-x64 ;;
-        linux-aarch64) echo bun-linux-arm64 ;;
     esac
 }
 if command -v sha256sum >/dev/null; then sha256="sha256sum"; else sha256="shasum -a 256"; fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$out" "$work/bun" "$work/unsigned"
+mkdir -p "$out" "$work/unsigned"
 
-# A source SOURCES pins, into $work, refused unless it has the pinned SHA-256.
-fetch() {
-    local name="$1" url="" sum=""
-    read -r url sum < <(awk -v n="$name" '$1 == n { print $3, $4 }' "$here/SOURCES") || true
-    [ -n "$sum" ] || { echo "SOURCES pins no $name" >&2; exit 1; }
-    curl -fsSL --connect-timeout 30 --retry 3 -o "$work/$(basename "$url")" "$url"
-    if [ "$($sha256 "$work/$(basename "$url")" | cut -d' ' -f1)" != "$sum" ]; then
-        echo "$name: $url does not match its pinned SHA-256" >&2
-        exit 1
-    fi
-}
-bun_of() {
-    local zip
-    zip="$(zip_of "$1")"
-    if [ ! -x "$work/bun/$zip/bun" ]; then
-        fetch "$zip"
-        unzip -q "$work/$zip.zip" -d "$work/bun"
-    fi
-    echo "$work/bun/$zip/bun"
-}
-for target in "$@"; do zip_of "$target" >/dev/null; done
-bun="$(bun_of "$native")"
+for target in "$@"; do rust_target "$target" >/dev/null; done
 
-mkdir "$work/app"
-cp -R "$here/package.json" "$here/bun.lock" "$here/src" "$work/app/"
-(cd "$work/app" && "$bun" install --frozen-lockfile --omit=optional --omit=peer --ignore-scripts --no-progress)
+target_root="${CARGO_TARGET_DIR:-$mac_dir/target}"
+installed_targets=""
+if command -v rustup >/dev/null 2>&1; then
+    installed_targets="$(rustup target list --installed 2>/dev/null || true)"
+fi
+
 for target in "$@"; do
-    runtime="$(bun_of "$target")"
-    (cd "$work/app" && "$bun" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
-        --target="$(bun_target "$target")" --compile-executable-path="$runtime" \
-        ./src/main.ts --outfile "$work/unsigned/cc-agent-host-$target")
+    triple="$(rust_target "$target")"
+    build_env=()
+    case "$target" in
+        darwin-*) build_env+=(MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}") ;;
+    esac
+    use_triple=1
+    if [ "$target" = "$native" ]; then
+        case "$target" in
+            linux-*)
+                # Prefer static musl whenever installed (always installed in linux-build.yml CI);
+                # fall back to native glibc only on local dev machines without musl targets.
+                if ! printf '%s\n' "$installed_targets" | grep -qx "$triple"; then
+                    use_triple=0
+                fi
+                ;;
+            darwin-*)
+                use_triple=0
+                ;;
+        esac
+    fi
+    if [ "$use_triple" -eq 1 ]; then
+        env ${build_env[@]+"${build_env[@]}"} cargo build --release --locked --manifest-path "$mac_dir/Cargo.toml" --target "$triple" --bin cc-agent-host
+        built="$target_root/$triple/release/cc-agent-host"
+    else
+        env ${build_env[@]+"${build_env[@]}"} cargo build --release --locked --manifest-path "$mac_dir/Cargo.toml" --bin cc-agent-host
+        built="$target_root/release/cc-agent-host"
+    fi
+    cp "$built" "$work/unsigned/cc-agent-host-$target"
     cp "$work/unsigned/cc-agent-host-$target" "$out/cc-agent-host-$target"
+    chmod 0755 "$out/cc-agent-host-$target"
 done
+
 macos=()
 for target in "$@"; do
     case "$target" in darwin-*) macos+=("$out/cc-agent-host-$target") ;; esac
@@ -99,34 +90,36 @@ done
 if [ -e "$work/unsigned/cc-agent-host-darwin-arm64" ] && [ -e "$work/unsigned/cc-agent-host-darwin-x86_64" ]; then
     lipo -create -output "$out/cc-agent-host" \
         "$work/unsigned/cc-agent-host-darwin-arm64" "$work/unsigned/cc-agent-host-darwin-x86_64"
+    chmod 0755 "$out/cc-agent-host"
     macos+=("$out/cc-agent-host")
 fi
 for path in ${macos[@]+"${macos[@]}"}; do
     codesign --force --options runtime --entitlements "$here/entitlements.plist" --sign - "$path"
 done
 
-# What the executable carries: Bun, and every package installed to build it, each with its licence.
-fetch LICENSE.md
+# Deterministic cross-platform notices (byte-for-byte identical across macOS and Linux builds).
 {
-    echo "CodeConnect's agent host (cc-agent-host) is built from the following."
+    echo "CodeConnect's native Rust agent host (cc-agent-host) is built from mac/cc-agent-host"
+    echo "using workspace crate versions pinned in mac/Cargo.lock."
     echo
-    echo "== Bun $(awk '$1 == "LICENSE.md" { print $2 }' "$here/SOURCES") ($(awk '$1 == "LICENSE.md" { print $3 }' "$here/SOURCES"))"
+    if [ -f "$repo_root/LICENSE" ]; then
+        echo "== CodeConnect"
+        echo
+        cat "$repo_root/LICENSE"
+        echo
+    fi
+    echo "== Direct Rust dependencies (see mac/Cargo.lock)"
     echo
-    cat "$work/LICENSE.md"
-    for package in "$work/app/node_modules"/[!@.]*/ "$work/app/node_modules"/@*/*/; do
-        [ -f "$package/package.json" ] || continue
-        name="${package#"$work/app/node_modules/"}"
-        echo
-        echo "== ${name%/} $(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$package/package.json" | head -1)"
-        echo
-        found=""
-        for licence in "$package"LICENSE* "$package"LICENCE* "$package"COPYING*; do
-            [ -f "$licence" ] || continue
-            cat "$licence"
-            found=1
-        done
-        [ -n "$found" ] || { echo "${name%/} carries no licence file" >&2; exit 1; }
-    done
+    awk '
+        /^\[\[package\]\]/ { name=""; ver="" }
+        /^name = "/ { sub(/^name = "/, ""); sub(/"$/, ""); name=$0 }
+        /^version = "/ {
+            sub(/^version = "/, ""); sub(/"$/, ""); ver=$0
+            if (name == "cc-agent-host" || name == "protocol" || name == "libc" || name == "serde" || name == "serde_json" || name == "tokio") {
+                print name " " ver
+            }
+        }
+    ' "$mac_dir/Cargo.lock" | sort -u
 } > "$out/AGENT_HOST_NOTICES"
 
 for target in "$@"; do $sha256 "$out/cc-agent-host-$target"; done

@@ -25,6 +25,7 @@ const SHIP_SOURCE_PATHS: &[&str] = &[
     "mac/protocol",
     "mac/codeconnect",
     "mac/ccd",
+    "mac/cc-agent-host",
     "mac/push-core",
 ];
 
@@ -90,6 +91,7 @@ fn main() {
         "../Cargo.lock",
         "../codeconnect",
         "../ccd",
+        "../cc-agent-host",
         "../push-core",
     ] {
         println!(
