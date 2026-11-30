@@ -104,7 +104,7 @@ struct StoppedCardsStrip: View {
                     Button("Send") { send(card, text: draft) }
                         .fontWeight(.semibold)
                         .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy.contains(id))
-                        .accessibilityIdentifier("session.stopped.send.\(id)")
+                        .accessibilityIdentifier("session.stopped.editSend.\(id)")
                 }
                 .ccType(CC.type.footnote)
                 .buttonStyle(.plain)
@@ -132,10 +132,12 @@ struct StoppedCardsStrip: View {
                 HStack(spacing: CC.space.xxs) {
                     iconButton("arrow-up", label: "Send", id: "session.stopped.send.\(id)") { send(card, text: nil) }
                         .disabled(busy.contains(id))
+                    // One card is edited at a time.
                     iconButton("pencil-simple", label: "Edit", id: "session.stopped.edit.\(id)") {
                         draft = card.text
                         editing = id
                     }
+                    .disabled(editing != nil)
                     iconButton("x", label: "Delete", id: "session.stopped.delete.\(id)") {
                         Task { await model.deleteStopped(card, from: key) }
                     }

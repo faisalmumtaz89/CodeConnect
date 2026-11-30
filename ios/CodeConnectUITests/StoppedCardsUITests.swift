@@ -42,4 +42,21 @@ final class StoppedCardsUITests: XCTestCase {
         XCTAssertEqual(app.descendants(matching: .any)["session.stopped.heading"].label, "Not sent: stopped")
         XCTAssertFalse(app.buttons["session.stopped.sendAll"].exists, "one card offers no Send all")
     }
+
+    /// A card's Edit opens its words in a field whose Send is `session.stopped.editSend.<rid>` (the one id scheme, as
+    /// the Mac's), and while it is open no other card's Edit can be pressed.
+    func testEditingOneCardIsTheOnlyEdit() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "timeline", "-CC_DEEPLINK", "codeconnect://session/fx-7", "-CC_FIXTURE_TWO_STOPPED", "YES",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+        ]
+        app.launch()
+        let edit = app.buttons["session.stopped.edit.fx-stop-1"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 20), "the first card's Edit")
+        edit.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["session.stopped.field.fx-stop-1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["session.stopped.editSend.fx-stop-1"].exists, "the edit's Send")
+        XCTAssertFalse(app.buttons["session.stopped.edit.fx-stop-2"].isEnabled, "the other card's Edit waits")
+    }
 }
