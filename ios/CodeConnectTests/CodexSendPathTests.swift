@@ -70,7 +70,7 @@ final class CodexSendPathTests: XCTestCase {
                 canApproveReliably: true, sendText: true,
                 extra: [
                     "codex_interrupt": .bool(interrupt), "codex_compose": .bool(compose),
-                    "claude_interrupt": .bool(claudeInterrupt),
+                    "claude_interrupt": .bool(claudeInterrupt), "settle_not_sent": .bool(true),
                 ]),
             minor: minor)
         model.connection.injectForTesting(
@@ -127,6 +127,28 @@ final class CodexSendPathTests: XCTestCase {
     }
 
     private func key(_ uid: String = "01K1B3XQ8ZC0DE5FGH7JKMNPQR") -> String { uid }
+
+    // MARK: Stopped cards: each card's resend is its own message
+
+    /// Codex's own trace (attack-codex-r1, 1): "continue" stopped in one turn and again in a later one, each card sent.
+    /// The same words twice are two messages: a compose id made of the words alone made ccd replay the first for the
+    /// second, and both cards settled on one delivery. (Which notices make cards is `StoppedCardsTests`' and the
+    /// catch-up tests' business; here the two cards are given.)
+    func testTwoCardsWithTheSameWordsAreTwoMessages() async throws {
+        let (model, wire) = model(link: "subscribed")
+        let uid = key()
+        let cards = [StoppedCards.Card(requestID: "r-a", text: "continue"), StoppedCards.Card(requestID: "r-b", text: "continue")]
+        wire.composeResult = .started(turnID: "turn-10")
+        _ = await model.sendStopped(cards[0], to: uid)
+        _ = await model.sendStopped(cards[1], to: uid)
+        let ids = wire.frames.compactMap { message -> String? in
+            if case .compose(_, let requestID, _, _, _) = message { return requestID }
+            return nil
+        }
+        XCTAssertEqual(ids.count, 2, "two composes")
+        guard ids.count == 2 else { return }
+        XCTAssertNotEqual(ids[0], ids[1], "two cards' sends of the same words are two messages")
+    }
 
     // MARK: The link state is enforced on the SEND path
 

@@ -4282,9 +4282,13 @@ public final class AppModel {
     }
 
     /// Cards' words sent as the reply box sends, never while catching up (what is on screen may not yet show another
-    /// device's settle).
+    /// device's settle). To Codex, whose message id is made of the words, the cards' own ids mark them, so the same
+    /// words from two cards are two messages, and a retry of one card is the same one.
     private func sendCards(_ cards: [StoppedCards.Card], text: String, to key: String) async -> ComposeAttempt {
         guard !isCatchingUp else { return .refused(Self.catchingUpSentence) }
+        if summary(for: key)?.isCodex == true {
+            return await composeComment(text: text, to: key, card: cards.map(\.requestID).joined(separator: "\n"))
+        }
         return await send(text: text, to: key)
     }
 
