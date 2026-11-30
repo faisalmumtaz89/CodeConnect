@@ -237,7 +237,7 @@ final class TimelineTurnTests: XCTestCase {
     /// call the daemon's recordings carry, and each run's rows otherwise as
     /// they were.
     func testACallOnlyTheTranscriptAnnouncedIsOneRow() async throws {
-        let interrupted = "notice:Interrupted · What should Claude do instead?"
+        let interrupted = "notice:Stopped"
         let runs: [(name: String, run: String?, rows: [String])] = [
             (
                 "transcript-scheduled-prompt-wire", nil,

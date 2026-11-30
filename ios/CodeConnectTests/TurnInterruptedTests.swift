@@ -42,6 +42,8 @@ final class TurnInterruptedTests: XCTestCase {
             try event(2, "turn_complete", "acp", ["stop_reason": .string("cancelled")]),
         ]
         XCTAssertEqual(turnEnds(events), [.turnInterrupted])
+        let row = TimelineBuilder.drawn(TimelineBuilder.build(events)).last?.content
+        XCTAssertEqual(row, .notice(NoticeItem(kind: .turnInterrupted, symbol: "stop-circle", title: "Stopped", detail: nil, severity: .info)))
     }
 
     func testAnAntigravityTurnThatEndedOnItsOwnIsComplete() throws {

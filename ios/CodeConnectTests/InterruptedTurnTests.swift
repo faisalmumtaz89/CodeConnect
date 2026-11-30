@@ -50,7 +50,7 @@ final class InterruptedTurnTests: XCTestCase {
         let interrupted = try events("esc-mid-reply", through: 18)
         let items = TimelineBuilder.build(interrupted)
         XCTAssertEqual(spoken(items), ["LONGREPLY please write a long answer"])
-        XCTAssertEqual(notices(items), ["Interrupted · What should Claude do instead?"])
+        XCTAssertEqual(notices(items), ["Stopped"])
         let result = try await status(interrupted)
         XCTAssertEqual(result, .doneUnreviewed)
         let reviewed = try await status(interrupted, reviewedSeq: 18)
@@ -64,7 +64,7 @@ final class InterruptedTurnTests: XCTestCase {
         let interrupted = try events("esc-during-tool", through: 21)
         let items = TimelineBuilder.build(interrupted)
         XCTAssertEqual(spoken(items), ["SLEEPTOOL please run the sleep"])
-        XCTAssertEqual(notices(items), ["Interrupted · What should Claude do instead?"])
+        XCTAssertEqual(notices(items), ["Stopped"])
         let tools = items.compactMap { item -> ToolItem? in
             if case .tool(let tool) = item.content { return tool }
             return nil
@@ -84,7 +84,7 @@ final class InterruptedTurnTests: XCTestCase {
         let items = TimelineBuilder.build(refused)
         XCTAssertEqual(spoken(items), ["REFUSETOOL please create the marker"])
         XCTAssertEqual(
-            notices(items), ["Interrupted · What should Claude do instead?", "Turn complete"])
+            notices(items), ["Stopped", "Turn complete"])
         let result = try await status(refused, reviewedSeq: 22)
         XCTAssertEqual(result, .done)
     }

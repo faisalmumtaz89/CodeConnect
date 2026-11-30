@@ -422,7 +422,7 @@ public enum FleetStatusRule {
         }
     }
 
-    /// Whether the run's last turn was stopped by the person: its last substantive item is the "Interrupted" row
+    /// Whether the run's last turn was stopped by the person: its last substantive item is the "Stopped" row
     /// (`NoticeKind.turnInterrupted`), so the next turn that ends on its own clears it.
     public static func wasStopped(_ shown: SessionState.Shown?) -> Bool {
         guard let shown, let last = lastSubstantiveItem(in: shown.timeline),

@@ -307,7 +307,7 @@ final class HostedRunRowsTests: XCTestCase {
             let shown = await state(events.filter { $0.seq <= end }).shown
             let rows = TimelineBuilder.drawn(shown.timeline)
             XCTAssertEqual(
-                shape(rows.filter { $0.seq == interrupt }), ["notice:Interrupted · What should Claude do instead?"])
+                shape(rows.filter { $0.seq == interrupt }), ["notice:Stopped"])
             XCTAssertEqual(rows.filter { $0.seq == end }, [], "s\(end) draws no row")
             XCTAssertEqual(shape(shown.timeline.filter { $0.seq == end }), ["notice:Turn complete"], "s\(end)'s item")
             XCTAssertEqual(
@@ -326,7 +326,7 @@ final class HostedRunRowsTests: XCTestCase {
         let shown = await state(refused)
         XCTAssertEqual(
             shape(TimelineBuilder.drawn(shown.timeline).filter { (21...22).contains($0.seq) }),
-            ["notice:Interrupted · What should Claude do instead?"])
+            ["notice:Stopped"])
         XCTAssertEqual(shape(shown.timeline.filter { $0.seq == 22 }), ["notice:Turn complete"], "the item stays")
     }
 }

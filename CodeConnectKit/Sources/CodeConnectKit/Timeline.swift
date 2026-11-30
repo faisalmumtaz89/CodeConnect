@@ -320,7 +320,7 @@ public enum TimelineBuilder {
     /// that something on screen already ends, and an ask to start sessions that started them.**
     ///
     /// A turn that ends on Claude's words needs no second line saying so, nor
-    /// one that ends on "Interrupted", which says where the turn ended. A
+    /// one that ends on "Stopped", which says where the turn ended. A
     /// command's own turn end (`/clear`, `/compact`, `/effort low` on a run
     /// CodeConnect started) draws none either, as a terminal run files none. One
     /// that ends on a tool call, a card or nothing at all has no other end on
@@ -548,7 +548,7 @@ public enum TimelineBuilder {
                                 NoticeItem(
                                     kind: .turnInterrupted,
                                     symbol: "stop-circle",
-                                    title: "Interrupted · What should Claude do instead?",
+                                    title: SessionWords.stopped,
                                     detail: nil,
                                     severity: .info))))
                 } else if let notification = event.taskNotification {
@@ -751,7 +751,7 @@ public enum TimelineBuilder {
                 items.append(event.item(.notice(endNotice(for: event, keepsWorktree: keepsWorktree))))
 
             case .turnComplete:
-                // A stopped turn ends in one "Interrupted" row for every agent, never "Turn complete"; Claude's own
+                // A stopped turn ends in one "Stopped" row for every agent, never "Turn complete"; Claude's own
                 // interrupt marker may have drawn it already.
                 if event.turnFailure == nil, event.isStoppedTurnEnd {
                     if case .notice(let last)? = items.last?.content, last.kind == .turnInterrupted { break }
@@ -759,7 +759,7 @@ public enum TimelineBuilder {
                         event.item(
                             .notice(
                                 NoticeItem(
-                                    kind: .turnInterrupted, symbol: "stop-circle", title: SessionWords.interrupted,
+                                    kind: .turnInterrupted, symbol: "stop-circle", title: SessionWords.stopped,
                                     detail: nil, severity: .info))))
                     break
                 }

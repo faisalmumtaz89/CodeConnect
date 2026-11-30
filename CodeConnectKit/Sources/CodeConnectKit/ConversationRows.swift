@@ -6,7 +6,7 @@ import Foundation
 /// were.
 ///
 /// A run is two or more tool calls in a row, in the order given, whatever each did and however it ended. Any other row
-/// ends it, and every turn's end is one (the person's message, the agent's words, "Turn complete", "Interrupted"), so a
+/// ends it, and every turn's end is one (the person's message, the agent's words, "Turn complete", "Stopped"), so a
 /// run never crosses a turn. A row built from a result whose call was never seen (`ToolItem.callSeen`) stands alone
 /// and ends one too, and so does a break the caller names (where its missed-events notice sits). A call alone stays its
 /// own row, with the words that row has always had.

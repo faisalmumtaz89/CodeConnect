@@ -246,6 +246,8 @@ public enum SessionWords {
         }
         return ([notice.title, summary.agent.productName] + [model].compactMap { $0 }).joined(separator: " · ")
     }
+    /// A turn the person stopped, for every agent: the conversation's row at its end and its run's mark in the list.
+    public static let stopped = "Stopped"
     public static let interrupted = "Interrupted"
     public static let interruptedSpoken = "Interrupted: this reply was cut short"
     public static let loadingEarlier = "Loading earlier history…"

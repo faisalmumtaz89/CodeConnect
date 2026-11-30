@@ -670,8 +670,8 @@ function of the events:
   never says, and draws "Run started";
 * a turn's end stays in the timeline for the fleet's status and preview, but draws no
   "Turn complete" row when the screen already shows the turn ended: on Claude's reply,
-  on "Interrupted · What should Claude do instead?" (an Esc, a Stop, a refused or denied
-  call), and at a command's own end (`/clear`, `/compact`, `/effort low`). A command an app sends
+  on "Stopped" (an Esc, a Stop, a refused or denied call; for every agent, a turn its end says the person
+  stopped draws that one row and never "Turn complete"), and at a command's own end (`/clear`, `/compact`, `/effort low`). A command an app sends
   draws as a command row, and the run reads Running until the command's own turn ends;
   a `/clear` draws only "Conversation cleared.";
 * a Codex plan in Plan mode (ccd's `codex_plan` fact, its payload Codex's `plan` item) is
