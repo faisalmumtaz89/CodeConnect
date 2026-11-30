@@ -1,13 +1,15 @@
 import Foundation
 
-/// The rows a conversation draws from its drawn items, with each run of calls that only looked folded under one row:
-/// "Read 16 files", closed until the reader opens it. Display only: the items themselves are unchanged, and every
-/// rule that reads the timeline (the fleet's status, the mail and turn filters) reads them as they were.
+/// The rows a conversation draws from its drawn items, with each run of tool calls folded under one row, Orca's way:
+/// "Read 3 files and ran 2 commands", closed until the reader opens it. Display only: the items themselves are
+/// unchanged, and every rule that reads the timeline (the fleet's status, the mail and turn filters) reads them as they
+/// were.
 ///
-/// A run is two or more items in a row, in the order given, each a tool call that only looked (`ToolItem.looked`) and
-/// finished well. Any other row ends it, and so does a call still running or one that failed, was denied, was
-/// interrupted or has no result: that one stays its own row, as it is today. A break the caller names (where its
-/// missed-events notice sits) ends one too.
+/// A run is two or more tool calls in a row, in the order given, whatever each did and however it ended. Any other row
+/// ends it, and every turn's end is one (the person's message, the agent's words, "Turn complete", "Interrupted"), so a
+/// run never crosses a turn. A row built from a result whose call was never seen (`ToolItem.callSeen`) stands alone
+/// and ends one too, and so does a break the caller names (where its missed-events notice sits). A call alone stays its
+/// own row, with the words that row has always had.
 ///
 /// A run's row is placed by its first call (`fold.<place>`); open, it is followed by each call's own row at the
 /// call's own place, so a reader's place in an open run is kept by the call they are reading.
@@ -16,17 +18,17 @@ public enum ConversationRows {
         /// An item drawn as itself, at its place.
         case item(TimelineItem, place: String)
         /// A run's own row; its calls follow it as `.item` rows when it is open.
-        case looked(LookedRun)
+        case run(ToolRun)
 
         public var place: String {
             switch self {
             case .item(_, let place): return place
-            case .looked(let run): return run.place
+            case .run(let run): return run.place
             }
         }
     }
 
-    public struct LookedRun: Equatable, Sendable {
+    public struct ToolRun: Equatable, Sendable {
         public let place: String
         /// Its calls' own places, in order.
         public let memberPlaces: [String]
@@ -34,7 +36,15 @@ public enum ConversationRows {
         /// Its last call's, so the run stands where it ended.
         public let date: Date
         public let isOpen: Bool
-        public var words: String { SessionWords.looked(tools) }
+        /// The run is the last row of a turn still running: its words are in the present tense. An agent's words, or
+        /// any other row, after it settle it.
+        public let isLive: Bool
+        public var words: String { SessionWords.run(tools, live: isLive) }
+        /// Calls that failed, a denied one among them (it never ran).
+        public var failed: Int { tools.filter { $0.status == .failed || $0.status == .denied }.count }
+        public var interrupted: Int { tools.filter { $0.status == .interrupted }.count }
+        /// Every call finished well. One with no result (`.unresolved`) or still running did not.
+        public var succeeded: Bool { tools.allSatisfy { $0.status == .succeeded } }
     }
 
     public static func place(ofRunFrom first: String) -> String { "fold.\(first)" }
@@ -48,7 +58,7 @@ public enum ConversationRows {
             start = nil
         }
         for (index, item) in items.enumerated() {
-            if case .tool(let tool) = item.content, tool.looked != nil, tool.status == .succeeded {
+            if case .tool(let tool) = item.content, tool.callSeen {
                 if start == nil { start = index }
             } else {
                 close(index)
@@ -60,9 +70,10 @@ public enum ConversationRows {
     }
 
     /// The rows to draw. `places`: the items' places (`TimelineItem.places`); `open`: the runs' places the reader
-    /// opened.
+    /// opened; `turnRunning`: the session's turn is still running, so a run that is the last item is live.
     public static func folded(
-        _ items: [TimelineItem], places: [String], breaks: Set<Int> = [], open: Set<String> = []
+        _ items: [TimelineItem], places: [String], breaks: Set<Int> = [], open: Set<String> = [],
+        turnRunning: Bool = false
     ) -> [Row] {
         var rows: [Row] = []
         var index = 0
@@ -77,9 +88,9 @@ public enum ConversationRows {
                     return nil
                 }
                 let isOpen = open.contains(place)
-                rows.append(.looked(LookedRun(
+                rows.append(.run(ToolRun(
                     place: place, memberPlaces: memberPlaces, tools: tools, date: items[run.upperBound - 1].date,
-                    isOpen: isOpen)))
+                    isOpen: isOpen, isLive: turnRunning && run.upperBound == items.count)))
                 if isOpen { rows += run.map { .item(items[$0], place: places[$0]) } }
                 index = run.upperBound
             } else {
@@ -115,9 +126,10 @@ public enum ConversationRows {
         ///
         /// A run is open when the reader opened it; when it took in a run that was open; and when it took in a call
         /// whose own row the reader had open while it stood alone, so what they were reading stays on screen.
+        /// `turnRunning`: the session's turn is still running (`ToolRun.isLive`).
         public mutating func fold(
             _ items: [TimelineItem], places: [String], gapAfter: Int? = nil, hidden: Set<String> = [],
-            callOpen: (String) -> Bool = { _ in false }
+            turnRunning: Bool = false, callOpen: (String) -> Bool = { _ in false }
         ) -> Folded {
             let breaks: Set<Int> = gapAfter.map { [$0] } ?? []
             var renamed: [String: String] = [:], nextRunOf: [String: String] = [:], nextOpen: Set<String> = []
@@ -138,7 +150,9 @@ public enum ConversationRows {
             }
             runOf = nextRunOf
             open = nextOpen
-            let rows = ConversationRows.folded(items, places: places, breaks: breaks, open: nextOpen).filter {
+            let rows = ConversationRows.folded(
+                items, places: places, breaks: breaks, open: nextOpen, turnRunning: turnRunning
+            ).filter {
                 if case .item(let item, _) = $0 { return !hidden.contains(item.id) }
                 return true
             }

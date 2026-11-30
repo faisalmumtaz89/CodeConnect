@@ -2,12 +2,12 @@ import XCTest
 
 @testable import CodeConnectKit
 
-/// Runs of calls that only looked fold into one row ("Read 16 files"), on both apps (`ConversationRows`,
-/// `ToolItem.looked`, `SessionWords.looked`).
-final class LookedRunTests: XCTestCase {
+/// Runs of tool calls fold into one row, Orca's way ("Read 3 files and ran 2 commands"), on both apps
+/// (`ConversationRows`, `ToolItem.category`, `SessionWords.run`).
+final class ToolRunTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
-    // MARK: Which calls only looked, from the events
+    // MARK: What kind of call each is, from the events
 
     private func event(_ seq: Int, _ kind: String, _ source: String, _ payload: String) throws -> Event {
         let json = """
@@ -17,14 +17,14 @@ final class LookedRunTests: XCTestCase {
         return try JSONDecoder().decode(Event.self, from: Data(json.utf8))
     }
 
-    private func looked(_ events: [Event]) -> [ToolItem.Looking?] {
+    private func categories(_ events: [Event]) -> [ToolItem.Category] {
         TimelineBuilder.build(events).compactMap { item in
-            if case .tool(let tool) = item.content { return .some(tool.looked) }
+            if case .tool(let tool) = item.content { return tool.category }
             return nil
         }
     }
 
-    func testClaudesLookingToolsAreKnownByName() throws {
+    func testClaudesToolsAreKnownByNameAsOrcasWordTableReadsThem() throws {
         var events: [Event] = []
         for (index, (name, input)) in [
             ("Read", #"{"file_path":"/w/a.swift"}"#), ("Grep", #"{"pattern":"TODO"}"#), ("Glob", #"{"pattern":"*.md"}"#),
@@ -35,22 +35,34 @@ final class LookedRunTests: XCTestCase {
             events.append(try event(2 * index + 2, "tool_result", "hook",
                 #"{"tool_use_id":"t\#(index)","tool_name":"\#(name)","tool_response":"ok"}"#))
         }
-        XCTAssertEqual(looked(events), [.read, .search, .search, .list, .read, nil])
+        XCTAssertEqual(categories(events), [.read, .search, .search, .other, .other, .edit])
+        func of(_ name: String) -> ToolItem.Category {
+            ToolItem.Category.of(name: name, source: .sdk, acpKind: nil, input: nil)
+        }
+        XCTAssertEqual(
+            ["Bash", "Write", "NotebookEdit", "WebSearch", "WebFetch", "Task", "Agent", "TodoWrite", "mcp__end__finish",
+             "Skill"].map(of),
+            [.command, .edit, .edit, .web, .web, .agent, .agent, .plan, .mcp, .other])
     }
 
     /// As ccd files agy's calls: the call carries the kind agy gave it, and a completion that does not repeat it is
     /// filed as `other`.
-    func testAnAntigravityCallLooksOnlyByTheKindItsAgentGaveIt() throws {
+    func testAnAntigravityCallIsKnownOnlyByTheKindItsAgentGaveIt() throws {
         let events = [
             try event(1, "tool_call", "acp", #"{"tool_use_id":"c1","tool_name":"Read","kind":"read","tool_input":{}}"#),
             try event(2, "tool_result", "acp",
                 #"{"tool_use_id":"c1","tool":"other","status":"completed","aggregated_output":"text"}"#),
-            // A call of no known kind is named by its title, which may well say "Read": it never folds.
+            // A call of no known kind is named by its title, which may well say "Read": it is no read.
             try event(3, "tool_call", "acp", #"{"tool_use_id":"c2","tool_name":"Read","tool_input":{}}"#),
             try event(4, "tool_result", "acp",
                 #"{"tool_use_id":"c2","tool":"other","status":"completed","aggregated_output":"text"}"#),
         ]
-        XCTAssertEqual(looked(events), [.read, nil])
+        XCTAssertEqual(categories(events), [.read, .other])
+        XCTAssertEqual(
+            ["execute", "edit", "search", "delete", "fetch", nil].map {
+                ToolItem.Category.of(name: "Run", source: .acp, acpKind: $0, input: nil)
+            },
+            [.command, .edit, .search, .other, .other, .other])
     }
 
     /// agy's read as it really comes (Kit G's read capture, 2026-11-30): its input names the file as `Path`, and the
@@ -67,20 +79,31 @@ final class LookedRunTests: XCTestCase {
         }
         XCTAssertEqual(tools.map(\.argument), ["/w/proj/NOTE.txt"])
         XCTAssertEqual(tools.map(\.status), [.succeeded])
-        XCTAssertEqual(tools.map(\.looked), [.read])
+        XCTAssertEqual(tools.map(\.category), [.read])
     }
 
-    func testACodexCommandNeverLooksEvenWhenItsAgentCallsItARead() throws {
+    /// Orca's rule: the actions Codex parsed name the kind when they all agree, an action of no known kind skipped.
+    func testACodexCommandTakesTheKindItsParsedActionsAgreeOn() throws {
         let events = [
             try event(1, "tool_call", "codex",
                 #"{"tool_use_id":"x1","tool_name":"command","tool_input":{"command":"cat README.md","command_actions":[{"type":"read","command":"cat README.md","name":"README.md","path":"README.md"}]}}"#),
             try event(2, "tool_result", "codex",
                 #"{"tool_use_id":"x1","tool":"command","status":"completed","exit_code":0,"aggregated_output":"hi"}"#),
         ]
-        XCTAssertEqual(looked(events), [nil])
+        XCTAssertEqual(categories(events), [.read])
+        func of(_ actions: String) -> ToolItem.Category {
+            let input = try? JSONDecoder().decode(JSONValue.self, from: Data(#"{"command_actions":\#(actions)}"#.utf8))
+            return ToolItem.Category.of(name: "command", source: .codex, acpKind: nil, input: input)
+        }
+        XCTAssertEqual(of(#"[{"type":"search"},{"type":"unknown"},{"type":"search"}]"#), .search)
+        XCTAssertEqual(of(#"[{"type":"listFiles"}]"#), .list)
+        XCTAssertEqual(of(#"[{"type":"read"},{"type":"search"}]"#), .command, "mixed kinds")
+        XCTAssertEqual(of(#"[{"type":"unknown"}]"#), .command)
+        XCTAssertEqual(of("[]"), .command)
+        XCTAssertEqual(ToolItem.Category.of(name: "file change", source: .codex, acpKind: nil, input: nil), .edit)
     }
 
-    func testACallWhoseResultTheComputerCutShortNeverFolds() throws {
+    func testACallWhoseResultTheComputerCutShortKeepsItsKind() throws {
         let events = [
             try event(1, "tool_call", "hook", #"{"tool_use_id":"t1","tool_name":"Read","tool_input":{"file_path":"/w/a"}}"#),
             try event(2, "tool_result", "hook",
@@ -90,7 +113,7 @@ final class LookedRunTests: XCTestCase {
             if case .tool(let tool) = item.content { return tool }
             return nil
         }
-        XCTAssertEqual(tools.map(\.looked), [nil])
+        XCTAssertEqual(tools.map(\.category), [.read])
         XCTAssertEqual(tools.map(\.isTruncated), [false], "the row's own cut-short mark is as it was")
         XCTAssertEqual(tools.map(\.status), [.succeeded])
         // A hosted run's failure cut short still reads as a failure.
@@ -117,11 +140,12 @@ final class LookedRunTests: XCTestCase {
 
     // MARK: Folding
 
-    private func tool(_ id: String, _ looked: ToolItem.Looking?, _ argument: String? = nil, _ status: ToolStatus = .succeeded)
-        -> TimelineItem.Content
-    {
+    private func tool(
+        _ id: String, _ category: ToolItem.Category, _ argument: String? = nil, _ status: ToolStatus = .succeeded,
+        callSeen: Bool = true
+    ) -> TimelineItem.Content {
         .tool(ToolItem(toolUseID: id, name: "Read", argument: argument, status: status, durationMS: nil, input: nil,
-            output: "x", isTruncated: false, looked: looked))
+            output: "x", isTruncated: false, category: category, callSeen: callSeen))
     }
 
     private func items(_ contents: [TimelineItem.Content]) -> [TimelineItem] {
@@ -130,9 +154,20 @@ final class LookedRunTests: XCTestCase {
         }
     }
 
-    private func folded(_ items: [TimelineItem], breaks: Set<Int> = [], open: Set<String> = []) -> [ConversationRows.Row] {
-        ConversationRows.folded(items, places: TimelineItem.places(items), breaks: breaks, open: open)
+    private func folded(
+        _ items: [TimelineItem], breaks: Set<Int> = [], open: Set<String> = [], turnRunning: Bool = false
+    ) -> [ConversationRows.Row] {
+        ConversationRows.folded(
+            items, places: TimelineItem.places(items), breaks: breaks, open: open, turnRunning: turnRunning)
     }
+
+    private func run(_ row: ConversationRows.Row) -> ConversationRows.ToolRun? {
+        if case .run(let run) = row { return run }
+        return nil
+    }
+
+    private let turnComplete = TimelineItem.Content.notice(
+        NoticeItem(kind: .turnComplete, symbol: "check", title: "Turn complete", detail: nil, severity: .info))
 
     func testARunFoldsClosedUnderItsFirstCallAndStandsWhereItEnded() {
         let rows = folded(items([
@@ -140,10 +175,10 @@ final class LookedRunTests: XCTestCase {
             .agentMessage("done"),
         ]))
         XCTAssertEqual(rows.map(\.place), ["e0", "fold.tool.a", "e4"])
-        guard case .looked(let run) = rows[1] else { return XCTFail("a run") }
+        guard let run = run(rows[1]) else { return XCTFail("a run") }
         XCTAssertEqual(run.memberPlaces, ["tool.a", "tool.b", "tool.c"])
         XCTAssertEqual(run.date, t0.addingTimeInterval(3))
-        XCTAssertEqual(run.words, "Read 2 files, searched 1 time")
+        XCTAssertEqual(run.words, "Read 2 files and searched 1 time")
         XCTAssertFalse(run.isOpen)
     }
 
@@ -153,21 +188,71 @@ final class LookedRunTests: XCTestCase {
     }
 
     func testOneCallAloneStaysItsOwnRow() {
-        XCTAssertEqual(folded(items([.userMessage("look"), tool("a", .read, "/w/a"), .agentMessage("ok")])).map(\.place),
+        XCTAssertEqual(folded(items([.userMessage("look"), tool("a", .command), .agentMessage("ok")])).map(\.place),
             ["e0", "tool.a", "e2"])
     }
 
-    func testAnyOtherRowOrACallThatDidNotFinishWellEndsARun() {
-        for status in [ToolStatus.running, .failed, .denied, .interrupted, .unresolved] {
-            let rows = folded(items([
-                tool("a", .read, "/w/a"), tool("b", .read, "/w/b"), tool("c", .read, "/w/c", status),
-                tool("d", .read, "/w/d"),
-            ]))
-            XCTAssertEqual(rows.map(\.place), ["fold.tool.a", "tool.c", "tool.d"], "\(status)")
-        }
+    /// The decision's first red test (Kit 6): calls of any kind and any ending, side by side in one turn, are one run.
+    func testAdjacentCallsOfMixedKindAndStatusInOneTurnFoldIntoOneRun() {
+        let rows = folded(items([
+            .userMessage("go"), tool("a", .read, "/w/a"), tool("b", .command, nil, .failed),
+            tool("c", .edit, "/w/c", .interrupted), tool("d", .read, "/w/d", .denied), tool("e", .other, nil, .unresolved),
+            tool("f", .command, nil, .running), .agentMessage("so far"),
+        ]))
+        XCTAssertEqual(rows.map(\.place), ["e0", "fold.tool.a", "e7"])
+        guard let run = run(rows[1]) else { return XCTFail("a run") }
+        XCTAssertEqual(run.tools.count, 6)
+        XCTAssertEqual(run.words, "Read 2 files, ran 2 commands, edited 1 file, and used 1 tool")
+        XCTAssertEqual(run.failed, 2, "a denied call counts as failed")
+        XCTAssertEqual(run.interrupted, 1)
+        XCTAssertFalse(run.succeeded)
+    }
+
+    func testATurnChangeSplitsARun() {
+        let rows = folded(items([
+            tool("a", .command), tool("b", .command), turnComplete, tool("c", .read, "/w/c"), tool("d", .read, "/w/d"),
+        ]))
+        XCTAssertEqual(rows.map(\.place), ["fold.tool.a", "e2", "fold.tool.c"])
+    }
+
+    func testACallWithNoResultIsNoSuccess() {
+        let unresolved = folded(items([tool("a", .read, "/w/a"), tool("b", .read, "/w/b", .unresolved)]))
+        XCTAssertEqual(unresolved.compactMap(run).map(\.succeeded), [false])
+        let running = folded(items([tool("a", .read, "/w/a"), tool("b", .read, "/w/b", .running)]))
+        XCTAssertEqual(running.compactMap(run).map(\.succeeded), [false])
+        let fine = folded(items([tool("a", .read, "/w/a"), tool("b", .read, "/w/b")]))
+        XCTAssertEqual(fine.compactMap(run).map(\.succeeded), [true])
+        XCTAssertEqual(unresolved.compactMap(run).map(\.failed), [0])
+    }
+
+    func testARunIsLiveOnlyWhileItIsTheLastRowOfARunningTurn() {
+        let trailing: [TimelineItem.Content] = [.userMessage("go"), tool("a", .read, "/w/a"), tool("b", .command)]
+        XCTAssertEqual(folded(items(trailing), turnRunning: true).compactMap(run).map(\.isLive), [true])
+        XCTAssertEqual(folded(items(trailing), turnRunning: true).compactMap(run).map(\.words),
+            ["Reading 1 file and running 1 command"])
+        XCTAssertEqual(folded(items(trailing)).compactMap(run).map(\.isLive), [false], "the turn ended")
         XCTAssertEqual(
-            folded(items([tool("a", .read, "/w/a"), tool("e", nil), tool("b", .read, "/w/b")])).map(\.place),
-            ["tool.a", "tool.e", "tool.b"])
+            folded(items(trailing + [.agentMessage("found it")]), turnRunning: true).compactMap(run).map(\.isLive),
+            [false], "words after it settle it")
+        XCTAssertEqual(
+            folded(items(trailing + [.agentMessage("next"), tool("c", .read), tool("d", .read)]), turnRunning: true)
+                .compactMap(run).map(\.isLive),
+            [false, true], "only the last run")
+    }
+
+    func testARowFromAResultWhoseCallWasNeverSeenStandsAloneAndEndsARun() {
+        XCTAssertEqual(
+            folded(items([
+                tool("a", .read, "/w/a"), tool("b", .read, "/w/b"), tool("c", .command, nil, callSeen: false),
+                tool("d", .read, "/w/d"), tool("e", .read, "/w/e"),
+            ])).map(\.place),
+            ["fold.tool.a", "tool.c", "fold.tool.d"])
+    }
+
+    func testAnyOtherRowEndsARun() {
+        XCTAssertEqual(
+            folded(items([tool("a", .read, "/w/a"), .agentMessage("hm"), tool("b", .read, "/w/b")])).map(\.place),
+            ["tool.a", "e1", "tool.b"])
     }
 
     func testABreakTheCallerNamesEndsARun() {
@@ -177,28 +262,43 @@ final class LookedRunTests: XCTestCase {
             ["tool.a", "fold.tool.b"])
     }
 
+    /// Orca's copy (`chat.toolRun`, its `native-chat-tool-run-sentence.ts`): counted by calls, kinds in first-use order,
+    /// its joiners.
     func testTheWords() {
-        func make(_ list: [(ToolItem.Looking, String?)]) -> String {
-            SessionWords.looked(list.enumerated().map { index, pair in
-                ToolItem(toolUseID: "t\(index)", name: "x", argument: pair.1, status: .succeeded, durationMS: nil,
-                    input: nil, output: nil, isTruncated: false, looked: pair.0)
-            })
+        func words(_ list: [ToolItem.Category], live: Bool = false) -> String {
+            SessionWords.run(list.enumerated().map { index, category in
+                ToolItem(toolUseID: "t\(index)", name: "x", argument: "/w/a", status: .succeeded, durationMS: nil,
+                    input: nil, output: nil, isTruncated: false, category: category)
+            }, live: live)
         }
-        XCTAssertEqual(make(Array(repeating: (.read, "/w/a"), count: 2) + [(.read, "/w/b")]), "Read 2 files")
-        XCTAssertEqual(make([(.read, "/w/a"), (.read, nil)]), "Read 2 times", "a call that names no file: calls counted")
-        XCTAssertEqual(make([(.search, "x"), (.search, "y")]), "Searched 2 times")
-        XCTAssertEqual(make([(.list, "/w"), (.read, "/w/a")]), "Read 1 file, listed 1 folder")
-        XCTAssertEqual(make([(.list, nil), (.list, "/w")]), "Listed 2 times")
+        XCTAssertEqual(words([.read, .read, .read]), "Read 3 files", "calls counted, the same file or not")
+        XCTAssertEqual(words([.search, .search]), "Searched 2 times")
+        XCTAssertEqual(words([.list, .read]), "Listed 1 directory and read 1 file")
+        XCTAssertEqual(words([.command, .read, .command, .edit]), "Ran 2 commands, read 1 file, and edited 1 file")
+        XCTAssertEqual(words([.web, .mcp, .agent]), "Searched the web 1 time, used 1 integration, and ran 1 agent")
+        XCTAssertEqual(words([.plan, .plan, .other]), "Updated the plan 2 times and used 1 tool")
+        XCTAssertEqual(words([.plan]), "Updated the plan")
+        XCTAssertEqual(words([.read, .read, .command], live: true), "Reading 2 files and running 1 command")
+        XCTAssertEqual(words([.web, .plan, .other], live: true),
+            "Searching the web 1 time, updating the plan, and using 1 tool")
     }
 
     // MARK: What a column keeps from one fold to the next (`ConversationRows.Folding`)
 
     private func fold(_ folding: inout ConversationRows.Folding, _ contents: [TimelineItem.Content],
-        gapAfter: Int? = nil, hidden: Set<String> = [], open calls: Set<String> = []) -> ConversationRows.Folding.Folded
+        gapAfter: Int? = nil, hidden: Set<String> = [], turnRunning: Bool = false, open calls: Set<String> = [])
+        -> ConversationRows.Folding.Folded
     {
         let items = items(contents)
         return folding.fold(items, places: TimelineItem.places(items), gapAfter: gapAfter, hidden: hidden,
-            callOpen: { calls.contains($0) })
+            turnRunning: turnRunning, callOpen: { calls.contains($0) })
+    }
+
+    func testAColumnsFoldIsLiveOnlyWhileItsTurnRuns() {
+        var folding = ConversationRows.Folding()
+        let contents: [TimelineItem.Content] = [tool("a", .read, "/w/a"), tool("b", .read, "/w/b")]
+        XCTAssertEqual(fold(&folding, contents, turnRunning: true).rows.compactMap(run).map(\.isLive), [true])
+        XCTAssertEqual(fold(&folding, contents).rows.compactMap(run).map(\.isLive), [false])
     }
 
     func testARunThatTakesInACallTheReaderOpenedOpensAndClosesWhenTheyCloseIt() {
@@ -216,7 +316,7 @@ final class LookedRunTests: XCTestCase {
     func testARunThatTakesInAnOpenRunIsOpen() {
         var folding = ConversationRows.Folding()
         let split: [TimelineItem.Content] = [
-            tool("a", .read, "/w/a"), tool("b", .read, "/w/b"), tool("c", .read, "/w/c", .running),
+            tool("a", .read, "/w/a"), tool("b", .read, "/w/b"), .agentMessage("and"),
             tool("d", .read, "/w/d"), tool("e", .read, "/w/e"),
         ]
         _ = fold(&folding, split)

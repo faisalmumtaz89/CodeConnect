@@ -191,22 +191,46 @@ public enum SessionWords {
     }
     /// What VoiceOver says of that line, once: the ticking digits are not read.
     public static let workingSpoken = "Working"
-    /// A folded run of calls that only looked (`ConversationRows`): "Read 16 files", "Read 12 files, searched 3 times",
-    /// "Searched 2 times". Files and folders are counted by name when every call names one, else calls are counted.
-    public static func looked(_ tools: [ToolItem]) -> String {
-        func count(_ kind: ToolItem.Looking) -> (calls: Int, named: Int?) {
-            let calls = tools.filter { $0.looked == kind }
-            let names = calls.compactMap(\.argument)
-            return (calls.count, names.count == calls.count ? Set(names).count : nil)
+    /// A folded run of calls (`ConversationRows`) in Orca's words: one clause per kind of call, in the order the kinds
+    /// were first used, counted by calls; past tense once settled, present while live, in the same shape so the row
+    /// changes in place. "Read 3 files", "Read 3 files and ran 2 commands", "Reading 3 files, running 2 commands, and
+    /// editing 1 file".
+    public static func run(_ tools: [ToolItem], live: Bool) -> String {
+        var order: [ToolItem.Category] = []
+        var counts: [ToolItem.Category: Int] = [:]
+        for tool in tools {
+            if counts[tool.category] == nil { order.append(tool.category) }
+            counts[tool.category, default: 0] += 1
         }
-        func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
-        let (reads, files) = count(.read), (searches, _) = count(.search), (lists, folders) = count(.list)
-        var clauses: [String] = []
-        if reads > 0 { clauses.append("read " + (files.map { plural($0, "file") } ?? plural(reads, "time"))) }
-        if searches > 0 { clauses.append("searched " + plural(searches, "time")) }
-        if lists > 0 { clauses.append("listed " + (folders.map { plural($0, "folder") } ?? plural(lists, "time"))) }
-        let words = clauses.joined(separator: ", ")
-        return words.prefix(1).uppercased() + words.dropFirst()
+        let clauses = order.enumerated().map { index, category in
+            let clause = runClause(category, counts[category] ?? 0, live: live)
+            return index == 0 ? clause : clause.prefix(1).lowercased() + clause.dropFirst()
+        }
+        switch clauses.count {
+        case 0, 1: return clauses.first ?? ""
+        case 2: return "\(clauses[0]) and \(clauses[1])"
+        default: return clauses.dropLast().joined(separator: ", ") + ", and " + clauses[clauses.count - 1]
+        }
+    }
+
+    private static func runClause(_ category: ToolItem.Category, _ n: Int, live: Bool) -> String {
+        func counted(_ verb: (live: String, settled: String), _ one: String, _ many: String) -> String {
+            "\(live ? verb.live : verb.settled) \(n) \(n == 1 ? one : many)"
+        }
+        switch category {
+        case .read: return counted(("Reading", "Read"), "file", "files")
+        case .search: return counted(("Searching", "Searched"), "time", "times")
+        case .list: return counted(("Listing", "Listed"), "directory", "directories")
+        case .command: return counted(("Running", "Ran"), "command", "commands")
+        case .edit: return counted(("Editing", "Edited"), "file", "files")
+        case .web: return counted(("Searching the web", "Searched the web"), "time", "times")
+        case .mcp: return counted(("Using", "Used"), "integration", "integrations")
+        case .agent: return counted(("Running", "Ran"), "agent", "agents")
+        case .other: return counted(("Using", "Used"), "tool", "tools")
+        case .plan:
+            let verb = live ? "Updating the plan" : "Updated the plan"
+            return n == 1 ? verb : "\(verb) \(n) times"
+        }
     }
 
     public static func replyPrompt(_ agent: String) -> String { "Reply to \(agent)…" }

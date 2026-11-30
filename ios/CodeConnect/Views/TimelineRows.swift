@@ -454,7 +454,7 @@ struct ToolRow: View {
                 guard hasDetail else { return }
                 if !expanded { tailWatch?.open() }
                 withAnimation(CC.motion.small) { expanded.toggle() }
-                if tool.looked != nil { lookedCallOpened?(expanded) }
+                lookedCallOpened?(expanded)
             } label: {
                 summaryLine
             }
@@ -594,19 +594,18 @@ struct ToolRow: View {
     }
 }
 
-/// A folded run of calls that only looked (`ConversationRows`), drawn as a tool row is: its verb's mark, "Read" in
+/// A folded run of calls (`ConversationRows`), drawn as a tool row is: its first call's mark, "Read" in
 /// a tool name's words and "16 files, searched 2 times" in a command's, and a caret that turns down while it is open.
 /// The whole row opens and closes it; open, its calls follow as their own rows, set in under its words.
 struct LookedRunRow: View {
-    let run: ConversationRows.LookedRun
+    let run: ConversationRows.ToolRun
     let toggle: () -> Void
 
     var body: some View {
         let words = run.words
         let verb = String(words.prefix { $0 != " " })
-        // The mark of the verb the words start with: reads first, then searches, then lists, as the words go.
-        let has = { (kind: ToolItem.Looking) in run.tools.contains { $0.looked == kind } }
-        let mark = has(.read) ? "Read" : has(.search) ? "Grep" : "LS"
+        // The mark of the call the words start with.
+        let mark = run.tools[0].name
         Button(action: toggle) {
             HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
                 CCIcon(
@@ -637,7 +636,7 @@ struct LookedRunRow: View {
         .accessibilityLabel(words)
         .accessibilityValue(run.isOpen ? "open" : "closed")
         .accessibilityHint("Double tap to \(run.isOpen ? "hide" : "show") the \(run.tools.count) calls")
-        .accessibilityIdentifier("session.looked.\(run.place)")
+        .accessibilityIdentifier("session.run.\(run.place)")
     }
 }
 

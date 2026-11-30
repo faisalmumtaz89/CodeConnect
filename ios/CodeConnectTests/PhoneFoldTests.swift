@@ -31,8 +31,8 @@ final class PhoneFoldTests: XCTestCase {
         return PhoneRows.folded(items, places: TimelineItem.places(items), gap: gap, openCalls: open)
     }
 
-    private func run(_ rows: [ConversationRows.Row]) -> ConversationRows.LookedRun? {
-        for row in rows { if case .looked(let run) = row { return run } }
+    private func run(_ rows: [ConversationRows.Row]) -> ConversationRows.ToolRun? {
+        for row in rows { if case .run(let run) = row { return run } }
         return nil
     }
 

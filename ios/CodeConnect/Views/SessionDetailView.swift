@@ -1761,20 +1761,20 @@ private struct SessionTimeline: View {
                     // of its own and 0.57–0.61s with it folded in.
                     // Drawn rows, not items: a reply already ends its turn, so
                     // its "Turn complete" row is left out (`TimelineBuilder.drawn`).
-                    // Each run of calls that only looked is one row, its calls under it while open; every row is
+                    // Each run of calls is one row, its calls under it while open; every row is
                     // kept by its place, which a page bringing a call doesn't change.
                     let drawn = PhoneRows.drawn(state.timeline, agent: model.shownSummary(for: key)?.agent)
                     let places = TimelineItem.places(drawn)
                     let gap = PhoneRows.gapIndex(state.gap, in: drawn)
                     let rows = PhoneRows.folded(drawn, places: places, gap: gap, openCalls: openRuns.calls)
                     let inOpenRun = Set(rows.flatMap { row -> [String] in
-                        if case .looked(let run) = row, run.isOpen { return run.memberPlaces }
+                        if case .run(let run) = row, run.isOpen { return run.memberPlaces }
                         return []
                     })
                     ForEach(Array(rows.enumerated()), id: \.element.place) { index, row in
                         VStack(alignment: .leading, spacing: 0) {
                             switch row {
-                            case .looked(let run):
+                            case .run(let run):
                                 LookedRunRow(run: run) { toggle(run) }
                                     .padding(.top, topSpacing(at: index, in: rows))
                             case .item(let item, let place):
@@ -1989,7 +1989,7 @@ private struct SessionTimeline: View {
         func content(_ row: ConversationRows.Row) -> TimelineItem.Content {
             switch row {
             case .item(let item, _): return item.content
-            case .looked(let run): return .tool(run.tools[0])
+            case .run(let run): return .tool(run.tools[0])
             }
         }
         let this = content(rows[index]), before = content(rows[index - 1])
@@ -2007,7 +2007,7 @@ private struct SessionTimeline: View {
     }
 
     /// Opening a run is choosing to read history, so the follow lets go first, as a tool row's own does.
-    private func toggle(_ run: ConversationRows.LookedRun) {
+    private func toggle(_ run: ConversationRows.ToolRun) {
         if run.isOpen {
             openRuns.calls.subtract(run.memberPlaces)
         } else {

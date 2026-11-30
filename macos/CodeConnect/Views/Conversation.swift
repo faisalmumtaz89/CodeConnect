@@ -346,11 +346,11 @@ private struct ToolLine: View {
 /// Something the run reported about itself, quiet unless it went wrong; and the run's missed-events notice, where the
 /// Kit places it (`GapNotice.index(in:)`), as a warning whose Dismiss at the trailing edge lets it go
 /// (`AppModel.dismissGap`), as the iPhone's marker does.
-/// A folded run of calls that only looked (`ConversationRows`), drawn as a call's own row is: its mark, "Read" in the
+/// A folded run of calls (`ConversationRows`), drawn as a call's own row is: its mark, "Read" in the
 /// tool's words and "16 files" in its detail's, and the chevron that turns down when it is open. No duration: each
 /// call keeps its own, under it.
 struct LookedRunLine: View {
-    let looked: ConversationRows.LookedRun
+    let looked: ConversationRows.ToolRun
     let toggle: () -> Void
     /// How far a run's calls are set in under it: their marks stand under its words.
     static let inset: CGFloat = 21
@@ -369,9 +369,9 @@ struct LookedRunLine: View {
                 Spacer(minLength: 0)
             }
         }
-        .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "session.looked.\(looked.place)"))
+        .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "session.run.\(looked.place)"))
         .accessibilityLabel(words)
-        .accessibilityIdentifier("session.looked.\(looked.place)")
+        .accessibilityIdentifier("session.run.\(looked.place)")
         .accessibilityValue(looked.isOpen ? "open" : "closed")
     }
 }

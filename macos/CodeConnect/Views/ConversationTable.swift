@@ -63,7 +63,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         /// The tail's "Working…" line. Its clock ticks in its own view, so a tick changes no entry.
         var working: WorkingLine? = nil
         /// A folded run's own row (`ConversationRows`).
-        var run: ConversationRows.LookedRun? = nil
+        var run: ConversationRows.ToolRun? = nil
         /// A call drawn under its open run's row, set in under it.
         var inRun = false
         var isTimeline: Bool { item != nil || run != nil }
@@ -252,7 +252,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
             callOpen: { [openings] in openings[$0]?.tool == true })
         var timeline: [Entry] = folded.rows.map {
             switch $0 {
-            case .looked(let run): return Entry(place: run.place, item: nil, run: run)
+            case .run(let run): return Entry(place: run.place, item: nil, run: run)
             case .item(let item, let place): return Entry(place: place, item: item, inRun: folding.runOf[place] != nil)
             }
         }

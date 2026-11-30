@@ -7,14 +7,14 @@ struct OpenSessionAction {
     func callAsFunction(_ key: String) { open(key) }
 }
 
-/// The calls of the runs the reader opened, and of calls that only looked the reader opened on their own, by place
+/// The calls of the runs the reader opened, and of calls the reader opened on their own, by place
 /// (`PhoneRows.folded`): read by the list and by `PageAnchor`, which reads the list's rows.
 @Observable final class OpenRuns {
     var calls: Set<String> = []
 }
 
 extension EnvironmentValues {
-    /// A call that only looked tells the list it was opened or closed on its own, so a run it joins opens with it.
+    /// A call tells the list it was opened or closed on its own, so a run it joins opens with it.
     @Entry var lookedCallOpened: ((Bool) -> Void)? = nil
     @Entry var openSession = OpenSessionAction { _ in }
 }
@@ -369,7 +369,7 @@ enum PhoneRows {
             agent: agent)
     }
 
-    /// The drawn rows with each run of calls that only looked folded under one row (`ConversationRows`). A run is open
+    /// The drawn rows with each run of calls folded under one row (`ConversationRows`). A run is open
     /// while any of its calls is in `openCalls` (calls' places), so it stays open as it grows and when a page brings
     /// earlier calls in front of it. `places`: the items' (`TimelineItem.places`); `gap`: the index of the drawn item
     /// the missed-events notice follows, which ends a run.
@@ -396,7 +396,7 @@ enum PhoneRows {
         return folded(items, places: places, gap: gapIndex(gap, in: items), openCalls: openCalls).compactMap { row in
             switch row {
             case .item(let item, _): return item
-            case .looked(let run):
+            case .run(let run):
                 return places.firstIndex(of: run.memberPlaces[0]).map { index in
                     let first = items[index]
                     var call = run.tools[0]
@@ -410,7 +410,7 @@ enum PhoneRows {
     /// Whether the missed-events notice, following the drawn item at `place`, goes under `row`: that item's own row,
     /// or its run's while the run is closed.
     static func gapFollows(_ row: ConversationRows.Row, place: String) -> Bool {
-        if case .looked(let run) = row { return !run.isOpen && run.memberPlaces.last == place }
+        if case .run(let run) = row { return !run.isOpen && run.memberPlaces.last == place }
         return row.place == place
     }
 }

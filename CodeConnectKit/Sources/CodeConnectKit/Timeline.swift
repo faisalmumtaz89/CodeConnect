@@ -11,32 +11,65 @@ public struct ToolItem: Sendable, Hashable {
     public var input: JSONValue?
     public var output: String?
     public var isTruncated: Bool
-    /// What the call did if all it did was look (`Looking`); nil for any other call, for a call its agent does not
-    /// name as one that looks, and for one whose result the computer cut short. Runs of these fold into one row
-    /// (`ConversationRows`).
-    public var looked: Looking? = nil
+    /// What kind of call it is, as Orca names it (`Category`): its run's words count calls by it (`SessionWords.run`).
+    public var category: Category = .other
+    /// False for a row built from a result alone, its call never seen (a resumed Codex history, a call on a page not
+    /// loaded): it stands alone and ends a run (`ConversationRows`).
+    public var callSeen = true
 
-    /// A call that only looks: it reads a file, searches, or lists a folder.
-    public enum Looking: Sendable, Hashable {
-        case read, search, list
+    /// Orca's tool categories (its `native-chat-tool-icon.ts`), less its own browser.
+    public enum Category: Sendable, Hashable {
+        case read, search, list, command, edit, web, mcp, agent, plan, other
 
-        /// Claude's tools by name; an Antigravity call only by the kind its agent gave it (`acpKind`), never by a
-        /// name, which for a call of no known kind is only its title. A Codex command never: its agent's reading of
-        /// a shell command can call one that deletes files a search.
-        static func of(name: String, source: EventSource, acpKind: String?) -> Looking? {
+        /// Antigravity by the kind its agent gave the call, never by its name, which for a call of no known kind is
+        /// only its title. A Codex command by the actions Codex parsed from it (`command_actions`), as Orca reads them:
+        /// one kind for all it names, else a command. Every other call by its name, as Orca's word table reads it.
+        static func of(name: String, source: EventSource, acpKind: String?, input: JSONValue?) -> Category {
             if source == .acp {
                 switch acpKind {
                 case "read": return .read
                 case "search": return .search
-                default: return nil
+                case "execute": return .command
+                case "edit": return .edit
+                default: return .other
                 }
             }
-            switch name {
-            case "Read", "NotebookRead": return .read
-            case "Glob", "Grep": return .search
-            case "LS": return .list
-            default: return nil
+            if source == .codex, name == "command" { return codexCommand(input) }
+            if source == .codex, name == "file change" { return .edit }
+            let word = name.lowercased()
+            if word.hasPrefix("mcp__") { return .mcp }
+            if commandNames.contains(word) { return .command }
+            switch word {
+            case "read": return .read
+            case "search", "grep", "glob": return .search
+            case "list": return .list
+            case "edit", "multiedit", "write", "str_replace", "apply_patch", "diff", "notebookedit": return .edit
+            case "task", "agent", "subagent": return .agent
+            case "webfetch", "websearch", "web search", "web_search": return .web
+            case "todowrite", "update_plan": return .plan
+            default: return .other
             }
+        }
+
+        private static let commandNames: Set<String> = [
+            "bash", "shell", "powershell", "terminal", "execute", "run_command", "run_commands", "run_shell_command",
+            "shell_command", "exec_command", "run_terminal_cmd", "run_terminal_command", "exec", "local_shell",
+        ]
+
+        private static func codexCommand(_ input: JSONValue?) -> Category {
+            var found: Category?
+            for action in input?["command_actions"]?.arrayValue ?? [] {
+                let kind: Category
+                switch action["type"]?.stringValue {
+                case "read": kind = .read
+                case "search": kind = .search
+                case "listFiles": kind = .list
+                default: continue
+                }
+                if let found, found != kind { return .command }
+                found = kind
+            }
+            return found ?? .command
         }
     }
 }
@@ -580,8 +613,7 @@ public enum TimelineBuilder {
                         input: use.input,
                         output: outcome?.text,
                         isTruncated: event.isTruncated,
-                        looked: outcome?.truncated == true
-                            ? nil : ToolItem.Looking.of(name: use.name, source: event.source, acpKind: nil))
+                        category: .of(name: use.name, source: event.source, acpKind: nil, input: use.input))
                     // One assistant turn can announce several tool uses, so the
                     // event id alone would not be unique.
                     items.append(event.item(.tool(tool), suffix: "#\(use.id)"))
@@ -608,11 +640,10 @@ public enum TimelineBuilder {
                                 input: event.toolInput,
                                 output: outcome?.text,
                                 isTruncated: event.isTruncated,
-                                looked: outcome?.truncated == true
-                                    ? nil
-                                    : ToolItem.Looking.of(
-                                        name: name, source: event.source,
-                                        acpKind: event.payload["kind"]?.stringValue ?? outcome?.kind)))))
+                                category: .of(
+                                    name: name, source: event.source,
+                                    acpKind: event.payload["kind"]?.stringValue ?? outcome?.kind,
+                                    input: event.toolInput)))))
 
             case .toolResult:
                 // Folded into its call above, the hook's or the transcript's,
@@ -636,8 +667,9 @@ public enum TimelineBuilder {
                                 input: event.callInput,
                                 output: outcome?.text,
                                 isTruncated: event.isTruncated,
-                                looked: outcome?.truncated == true
-                                    ? nil : ToolItem.Looking.of(name: name, source: event.source, acpKind: outcome?.kind)))))
+                                category: .of(
+                                    name: name, source: event.source, acpKind: outcome?.kind, input: event.callInput),
+                                callSeen: false))))
 
             case .other("codex_mcpToolCall"):
                 // A Codex MCP call (msg_read/msg_send) is call+result in one event, filed as
@@ -656,7 +688,8 @@ public enum TimelineBuilder {
                                 durationMS: call.durationMS,
                                 input: call.input,
                                 output: call.output,
-                                isTruncated: event.isTruncated))))
+                                isTruncated: event.isTruncated,
+                                category: .mcp))))
 
             case .other("codex_plan"):
                 // Codex's plan, filed as Other by ccd, is the turn's reply in Plan mode: drawn as the agent's
@@ -832,8 +865,6 @@ public enum TimelineBuilder {
         var status: ToolStatus
         var durationMS: Int?
         var text: String?
-        /// The computer cut the result short: the call never folds into a run (`ToolItem.looked`).
-        var truncated = false
         /// An Antigravity result's ACP kind (`tool`), which names what its call did.
         var kind: String?
     }
@@ -871,7 +902,6 @@ public enum TimelineBuilder {
         }
         if event.isTruncated {
             outcome.text = "(output too large; \(HostDevice.current.computer("the computer")) cut it short)"
-            outcome.truncated = true
             // The block it replaced said the call failed (ccd keeps that much).
             if event.payload["is_error"]?.boolValue == true { outcome.status = .failed }
         }

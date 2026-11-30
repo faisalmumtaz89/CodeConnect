@@ -17,7 +17,7 @@ final class LookedRunUITests: XCTestCase {
         ]
         app.launch()
         let run = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "session.looked.")).firstMatch
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "session.run.")).firstMatch
         XCTAssertTrue(run.waitForExistence(timeout: 25), "the run's row")
         XCTAssertEqual(run.label, "Read 16 files, searched 2 times")
         XCTAssertEqual(run.value as? String, "closed")
@@ -44,7 +44,7 @@ final class LookedRunUITests: XCTestCase {
         ]
         app.launch()
         let run = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "session.looked.")).firstMatch
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "session.run.")).firstMatch
         XCTAssertTrue(run.waitForExistence(timeout: 25), "the run's row")
         run.tap()
         // Each call's own row, by the label a tool row speaks: "Read tool call, <its file>, …".
