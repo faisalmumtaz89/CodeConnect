@@ -13,6 +13,14 @@ User-facing changes, newest first. Mac releases are cut per
   0.61 MB on disk instead of 190 MB, and on the Mac it is signed with no entitlements. On Linux a source install builds it
   with cargo instead of downloading Bun.
 - A session started from the app starts about 18% sooner, and a change with 200 files opens its diff about 29% sooner.
+- On the Mac and the iPhone, a run of calls that only read, search or list folds into one row, such as "Read 16 files,
+  searched 2 times", closed until it is opened.
+- On the Mac and the iPhone, while a turn works, the foot of its conversation reads "Working… 0:45", so a long think
+  that draws nothing still shows the run is busy.
+- On the Mac and the iPhone, when a Stop cancels messages you queued, they come back to the empty reply box in the order
+  you sent them.
+- An Antigravity read names its file, and a tool result too large to keep still shows its call and whether it failed,
+  for every agent.
 
 ## CodeConnect 0.19.38
 
