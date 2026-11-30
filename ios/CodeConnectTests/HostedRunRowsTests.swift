@@ -300,7 +300,11 @@ final class HostedRunRowsTests: XCTestCase {
     func testATurnsEndAfterInterruptedDrawsNoRow() async throws {
         let session = try recorded("sdk-session-events")
         let denied = try recorded("denied-call-wire")
-        for (events, interrupt, end) in [(session, UInt64(70), UInt64(71)), (session, 76, 77), (denied, 36, 37)] {
+        // The recorded session's two ends carry Claude's `terminal_reason: "aborted_tools"`, so each is part of the one
+        // "Stopped" boundary and files no end of its own; `denied-call-wire`'s end carries none and stays "Turn complete".
+        for (events, interrupt, end, aborted) in [
+            (session, UInt64(70), UInt64(71), true), (session, 76, 77, true), (denied, 36, 37, false),
+        ] {
             let running = await state(events.filter { $0.seq < interrupt }).shown
             XCTAssertEqual(
                 FleetStatusRule.status(summary: try liveRun, shown: running, reviewedSeq: 0), .running, "s\(end)")
@@ -309,10 +313,16 @@ final class HostedRunRowsTests: XCTestCase {
             XCTAssertEqual(
                 shape(rows.filter { $0.seq == interrupt }), ["notice:Stopped"])
             XCTAssertEqual(rows.filter { $0.seq == end }, [], "s\(end) draws no row")
-            XCTAssertEqual(shape(shown.timeline.filter { $0.seq == end }), ["notice:Turn complete"], "s\(end)'s item")
+            XCTAssertEqual(
+                shape(rows.filter { (interrupt...end).contains($0.seq) }), ["notice:Stopped"],
+                "one Stopped row for the stop, never Stopped and another")
+            let ends = aborted ? [] : ["notice:Turn complete"]
+            XCTAssertEqual(shape(shown.timeline.filter { $0.seq == end }), ends, "s\(end)'s item")
             XCTAssertEqual(
                 FleetStatusRule.status(summary: try liveRun, shown: shown, reviewedSeq: 0), .doneUnreviewed, "s\(end)")
-            XCTAssertEqual(shape(shown.timeline.suffix(1)), ["notice:Turn complete"], "the preview through s\(end)")
+            XCTAssertEqual(
+                shape(shown.timeline.suffix(1)), aborted ? ["notice:Stopped"] : ["notice:Turn complete"],
+                "the preview through s\(end)")
         }
         // The allowed call's turn ends on Claude's reply, and that end draws no row, as before.
         let allowed = await state(denied.filter { $0.seq <= 8 })
