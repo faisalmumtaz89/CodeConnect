@@ -635,6 +635,33 @@ struct LookedRunRow: View {
     }
 }
 
+/// The conversation's foot while the run works (`WorkingLine`): "Working… 0:45" in a notice's quiet words. Its clock
+/// ticks here alone, each second, so nothing else in the list is measured for it; VoiceOver hears "Working" once, not
+/// each digit.
+struct WorkingFoot: View {
+    let line: WorkingLine
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
+            CCIcon("circle-dashed", size: TimelineSpine.mark, weight: .medium, maxSize: CCColumn.markMaxSize)
+                .foregroundStyle(CC.text.tertiary)
+                .ccGutterMark()
+                .ccMark(beside: CC.type.reading)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text(SessionWords.working(since: line.since, now: context.date))
+                    .ccType(CC.type.reading)
+                    .foregroundStyle(CC.text.secondary)
+                    .monospacedDigit()
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, CC.space.xs)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(SessionWords.workingSpoken)
+        .accessibilityIdentifier("session.working")
+    }
+}
+
 private struct CCToolRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

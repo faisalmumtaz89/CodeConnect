@@ -1827,10 +1827,20 @@ private struct SessionTimeline: View {
                     // equally the tail sliding off under a still reader when
                     // the last row grows or the keyboard shrinks the view,
                     // which is the moment `TailObserver` re-pins it.
-                    Color.clear
-                        .frame(height: 1)
-                        .background(TailObserver(watch: tailWatch, anchor: pageAnchor))
-                        .id(Self.tailAnchor)
+                    //
+                    // "Working… 0:45" stands in this row while the run works, above the probe, so the latest is
+                    // still the row's foot.
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let working = model.shownSummary(for: key).flatMap({
+                            WorkingLine.of(summary: $0, shown: state, stopping: model.codexStop(for: key) == .inFlight)
+                        }) {
+                            WorkingFoot(line: working)
+                        }
+                        Color.clear
+                            .frame(height: 1)
+                            .background(TailObserver(watch: tailWatch, anchor: pageAnchor))
+                    }
+                    .id(Self.tailAnchor)
                 }
                 // No list chrome at all: the page margin the stack's padding
                 // gave, no separators, the screen's own ground, and rows as
