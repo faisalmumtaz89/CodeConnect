@@ -1788,13 +1788,16 @@ pub(crate) mod tests {
             Vec::<String>::new(),
             "one read at a time per account"
         );
-        facts.read(
-            &a.id,
-            super::read_facts(&environment, Some(&on_a), &codex).await,
+        // Both read first, then kept one after the other: what is fresh is judged from when each was kept, and a
+        // slow read between the two would age the first.
+        let (of_a, of_default) = tokio::join!(
+            super::read_facts(&environment, Some(&on_a), &codex),
+            super::read_facts(&environment, None, &codex)
         );
+        facts.read(&a.id, of_a);
         facts.read(
             &super::default_key(&protocol::agent::AgentKind::Codex),
-            super::read_facts(&environment, None, &codex).await,
+            of_default,
         );
         assert_eq!(
             facts.claim_stale(&keys),
