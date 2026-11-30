@@ -4253,7 +4253,12 @@ public final class AppModel {
     /// computer that cannot settle one (`Capabilities.settlesNotSent`): a card it could never take back would stand
     /// for good.
     public func stoppedCards(for key: String) -> [StoppedCards.Card] {
-        guard connection.capabilities?.settlesNotSent == true, let state = states[key] else { return [] }
+        var settles = connection.capabilities?.settlesNotSent == true
+        #if DEBUG
+            // A fixture's computer settles them (`settle`).
+            settles = settles || fixturesActive
+        #endif
+        guard settles, let state = states[key] else { return [] }
         return StoppedCards.of(state.events)
     }
 
@@ -4284,6 +4289,20 @@ public final class AppModel {
     /// The card goes when the daemon's `send_not_sent_settled` event comes back; one lost on a dropped link leaves the
     /// card standing, where it can be settled again.
     private func settle(_ cards: [StoppedCards.Card], _ how: NotSentSettled, _ key: String) async {
+        #if DEBUG
+            // A fixture has no computer to file the settle, so it files it here, as the computer would.
+            if fixturesActive, let last = states[key]?.events.last {
+                for (index, card) in cards.enumerated() {
+                    if let frame = Fixtures.settledEvent(
+                        session: last.sessionID, seq: last.seq + 1 + UInt64(index), requestID: card.requestID,
+                        how: how)
+                    {
+                        connection.injectForTesting(frame)
+                    }
+                }
+                return
+            }
+        #endif
         guard let uid = summary(for: key).flatMap(Self.sessionReference) else { return }
         for card in cards {
             try? await connection.send(.settleNotSent(session: uid, requestID: card.requestID, how: how))

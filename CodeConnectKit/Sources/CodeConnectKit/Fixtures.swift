@@ -1347,6 +1347,14 @@ enum Fixtures {
                 + #""tool_input":{"command":"./soak/run.sh --tail \#(seq)"}}}}"#)
     }
 
+    /// The event a computer files once a stopped send's card is done with (`settle_not_sent`), as a fixture answers it.
+    static func settledEvent(session: String, seq: UInt64, requestID: String, how: NotSentSettled) -> ServerMessage? {
+        decode(
+            #"{"type":"event","event":{"seq":\#(seq),"session_id":"\#(session)","ts":"\#(rfc3339(Date()))","#
+                + #""kind":"send_not_sent_settled","source":"daemon","#
+                + #""payload":{"request_id":"\#(requestID)","how":"\#(how.rawValue)"}}}"#)
+    }
+
     /// `fx-5`'s next call: a real MCP tool, whose name alone is wider than a row.
     private static func wideToolJSON(now: Date) -> String {
         """
@@ -1423,7 +1431,7 @@ enum Fixtures {
             // follow-up, for the website's picture of a conversation.
             if UserDefaults.standard.bool(forKey: "CC_FIXTURE_PLAIN_CONVERSATION") { return Array(events.dropLast(2)) }
             // `-CC_FIXTURE_TWO_STOPPED YES`: two follow-ups, then one Stop that cancelled both, its notices in the
-            // order they were sent; with `-CC_FIXTURE_LATE_EVENTS 4` they land live and come back to the reply box.
+            // order they were sent: two cards above the reply box.
             if UserDefaults.standard.bool(forKey: "CC_FIXTURE_TWO_STOPPED") {
                 func follow(_ seq: Int, _ ago: Double, _ id: String, _ text: String) -> String {
                     event("fx-7", seq, ago, "user_message", "hook",
