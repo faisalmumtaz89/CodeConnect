@@ -168,6 +168,9 @@ public struct FleetRow: Sendable, Identifiable, Hashable {
     /// is live — `Machines.model(for: machineID)?.linkHealth`.
     public var machineID: String?
     public var machineName: String?
+    /// The person stopped this run's last turn (`FleetStatusRule.wasStopped`): its row says "Stopped" where a finished
+    /// one says done. Its status is unchanged.
+    public var wasStopped = false
 
     /// What the run is called on its row and in its header: its title, the first line of the first message the person
     /// sent it (`SessionSummary.title`), else its label.
@@ -417,6 +420,15 @@ public enum FleetStatusRule {
                 return true
             }
         }
+    }
+
+    /// Whether the run's last turn was stopped by the person: its last substantive item is the "Interrupted" row
+    /// (`NoticeKind.turnInterrupted`), so the next turn that ends on its own clears it.
+    public static func wasStopped(_ shown: SessionState.Shown?) -> Bool {
+        guard let shown, let last = lastSubstantiveItem(in: shown.timeline),
+            case .notice(let notice) = last.content
+        else { return false }
+        return notice.kind == .turnInterrupted
     }
 
     private static func isTurnBoundary(_ item: TimelineItem) -> Bool {

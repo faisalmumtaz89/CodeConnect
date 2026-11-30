@@ -80,4 +80,35 @@ final class TurnInterruptedTests: XCTestCase {
         ]
         XCTAssertEqual(turnEnds(events), [.turnInterrupted])
     }
+
+    // MARK: The list row: stopped, until a turn ends on its own (`FleetRow.wasStopped`)
+
+    private func shown(_ events: [Event]) -> SessionState.Shown {
+        var shown = SessionState.Shown()
+        shown.timeline = TimelineBuilder.build(events)
+        return shown
+    }
+
+    func testAStoppedTurnMarksItsRunStoppedUntilATurnEndsOnItsOwn() throws {
+        let stopped = [
+            try event(1, "agent_message", "acp", ["text": .string("Reading the files")]),
+            try event(2, "turn_complete", "acp", ["stop_reason": .string("cancelled")]),
+        ]
+        XCTAssertTrue(FleetStatusRule.wasStopped(shown(stopped)))
+        let carriedOn = stopped + [
+            try event(3, "user_message", "acp", ["text": .string("carry on")]),
+            try event(4, "agent_message", "acp", ["text": .string("Done")]),
+            try event(5, "turn_complete", "acp", ["stop_reason": .string("end_turn")]),
+        ]
+        XCTAssertFalse(FleetStatusRule.wasStopped(shown(carriedOn)))
+    }
+
+    func testARunWhoseTurnEndedOnItsOwnIsNotStopped() throws {
+        let done = [
+            try event(1, "agent_message", "acp", ["text": .string("Done")]),
+            try event(2, "turn_complete", "acp", ["stop_reason": .string("end_turn")]),
+        ]
+        XCTAssertFalse(FleetStatusRule.wasStopped(shown(done)))
+        XCTAssertFalse(FleetStatusRule.wasStopped(nil))
+    }
 }

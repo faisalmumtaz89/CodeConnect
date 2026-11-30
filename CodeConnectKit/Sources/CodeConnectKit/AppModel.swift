@@ -2248,7 +2248,7 @@ public final class AppModel {
                     blockedCount: max(summary.blockedOn.count, pending.count),
                     lastActivityAt: shown?.lastActivityAt,
                     cachedAt: (shown?.hasLiveData ?? false) ? nil : shown?.loadedFromCacheAt,
-                    machineID: machineID, machineName: name)
+                    machineID: machineID, machineName: name, wasStopped: FleetStatusRule.wasStopped(shown))
             })
     }
 
