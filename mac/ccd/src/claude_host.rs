@@ -99,6 +99,10 @@ pub(crate) fn stopped_end() -> serde_json::Value {
 /// person's next message relaunches a run from ([`relaunch`], [`crate::codex_host::relaunch`]).
 pub(crate) const PROCESS_ENDED: &str = "Stopped: its process ended";
 
+/// How the agent host begins its refusal of a start whose claude exited before its initialize
+/// (`cc-agent-host/src/claude.rs`).
+const CLAUDE_EXITED: &str = "Claude Code process exited with code";
+
 /// One Claude start, as the app asked for it and the checks before the row resolved it.
 pub(crate) struct Run<'a> {
     /// The agent the host runs: Claude, or Antigravity through `agy acp`.
@@ -425,6 +429,7 @@ async fn attach(
             resumed: resumes(Some(start)),
             effort: start_effort(Some(start)),
             account,
+            launch_log: Some((dir.to_path_buf(), since)),
         },
         Some(begun),
         lines,
@@ -533,6 +538,7 @@ pub(crate) async fn attach_run(
             effort,
             // A relaunch's start goes on the account it was launched on, which its begin recorded.
             account: linked.launched,
+            launch_log: None,
         },
         None,
         BufReader::new(read).lines(),
@@ -980,6 +986,9 @@ struct Linked {
     /// The account this ccd launched the host on (`Some`; inside, `None` for Default), recorded as the run's once its
     /// start goes live, whenever that is; `None` for a host attached again, whose account is recorded already.
     account: Option<Option<String>>,
+    /// The run's folder and its `host.log`'s length when this ccd launched the host, so a refused start reads only
+    /// what this launch wrote; `None` for a host attached again.
+    launch_log: Option<(PathBuf, u64)>,
 }
 
 /// The effort `start` gives claude, if it names one.
@@ -1058,6 +1067,7 @@ async fn link(
         resumed,
         effort: start_effort_named,
         account: mut launched_on,
+        launch_log,
     } = linked;
     let mut turns = Turns {
         init: turn,
@@ -1209,6 +1219,22 @@ async fn link(
                         },
                         Err(detail.unwrap_or_else(|| "the agent host refused the start".into())),
                     ),
+                };
+                // A Claude start refused because claude exited before its initialize says what claude itself last
+                // wrote, after the host's words (a conversation it could not find, a flag it refused): its output goes
+                // to this launch's `host.log`, as Codex's does. Any other refusal (a stop, a spawn that failed) is the
+                // host's words alone, as the log's last line is then the login shell's.
+                let said = match (said, &launch_log) {
+                    (Err(why), Some((dir, since)))
+                        if why.starts_with(CLAUDE_EXITED)
+                            && agent_named(&daemon, &uid).await == "Claude" =>
+                    {
+                        Err(match crate::start_session::launch_last_line(dir, *since) {
+                            Some(line) => format!("{why}: {line}"),
+                            None => why,
+                        })
+                    }
+                    (said, _) => said,
                 };
                 // A relaunch's message names the command it is to claude, as any message does.
                 let command = relaunched.as_ref().and_then(|_| {
@@ -4670,6 +4696,44 @@ mod tests {
         assert_eq!(result, failed("claude would not start".into()));
         assert_eq!(kept(&rig, &played.uid), ("failed".to_string(), None));
         assert_eq!(cursor(&rig, &played.uid), 3);
+        stop(&played.dir);
+    }
+
+    /// A start refused because claude ended before its initialize says why in claude's own words: the last line
+    /// claude wrote, which reaches the run's `host.log`, after the host's. The words are those Orca's
+    /// `claude-stream-json-exit-error.ts` matches for a `--resume` of a conversation claude does not have.
+    #[tokio::test]
+    async fn a_start_claude_ended_says_claudes_last_line() {
+        use std::io::Write as _;
+        let rig = rig();
+        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+        let cwd = rig.root.to_str().unwrap().to_string();
+        let said = "No conversation found with session ID: 0b6c5a3e-6a2f-4d0e-9a51-2f1f0c1d7e44";
+        let (result, played) = tokio::join!(
+            start(&rig.daemon, run(&rig, "req-1", &cwd, &host)),
+            async {
+                let mut played = play_to_start(&rig).await;
+                let uuid = played.start_uuid();
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(played.dir.join("host.log"))
+                    .unwrap()
+                    .write_all(format!("{said}\n").as_bytes())
+                    .unwrap();
+                say(
+                    &mut played.write,
+                    serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid, "status": "refused",
+                                       "detail": "Claude Code process exited with code 1"}),
+                )
+                .await;
+                assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
+                played
+            }
+        );
+        assert_eq!(
+            result,
+            failed(format!("Claude Code process exited with code 1: {said}"))
+        );
         stop(&played.dir);
     }
 
@@ -13413,6 +13477,66 @@ mod tests {
             tokio::time::sleep(POLL).await;
         }
         false
+    }
+
+    /// A Claude start refused for any other reason keeps the host's words alone: the log's last line is then the
+    /// login shell's (bash's on Linux), never claude's reason.
+    #[tokio::test]
+    async fn a_start_refused_for_another_reason_keeps_the_hosts_words() {
+        use std::io::Write as _;
+        let rig = rig();
+        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+        let cwd = rig.root.to_str().unwrap().to_string();
+        let (result, played) = tokio::join!(
+            start(&rig.daemon, run(&rig, "req-1", &cwd, &host)),
+            async {
+                let mut played = play_to_start(&rig).await;
+                let uuid = played.start_uuid();
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(played.dir.join("host.log"))
+                    .unwrap()
+                    .write_all(b"bash: no job control in this shell\n")
+                    .unwrap();
+                say(
+                    &mut played.write,
+                    serde_json::json!({"type": "outcome", "seq": 2, "uuid": uuid, "status": "refused",
+                                       "detail": "the session was stopped"}),
+                )
+                .await;
+                assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
+                played
+            }
+        );
+        assert_eq!(result, failed("the session was stopped".into()));
+        stop(&played.dir);
+    }
+
+    /// A start claude ends before its initialize, on the real host: claude's own last line, which it writes to its
+    /// stderr and so to the run's `host.log`, follows the host's words in the start's answer. The stand-in writes the
+    /// words Orca's `claude-stream-json-exit-error.ts` matches for a `--resume` of a conversation claude lacks.
+    #[tokio::test]
+    #[ignore = "needs the built agent host: CODECONNECT_TEST_AGENT_HOST=<path>"]
+    async fn a_real_hosts_start_claude_ended_says_claudes_last_line() {
+        let (host, rig) = real_host_rig();
+        let cwd = rig.root.to_str().unwrap().to_string();
+        let said = "No conversation found with session ID: 0b6c5a3e-6a2f-4d0e-9a51-2f1f0c1d7e44";
+        let claude = rig.root.join("claude-ended");
+        std::fs::write(&claude, format!("#!/bin/sh\necho '{said}' >&2\nexit 1\n")).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let result = start(
+            &rig.daemon,
+            Run {
+                agent: AgentKind::Claude,
+                claude_path: claude.to_str().unwrap(),
+                ..run(&rig, "req-1", &cwd, &host)
+            },
+        )
+        .await;
+        assert_eq!(
+            result,
+            failed(format!("Claude Code process exited with code 1: {said}"))
+        );
     }
 
     /// **B7 G3: the escalation, on the real host.** The host is SIGSTOPped, so it cannot

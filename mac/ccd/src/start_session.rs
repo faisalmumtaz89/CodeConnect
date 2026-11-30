@@ -2887,6 +2887,14 @@ pub(crate) fn make_run_dir(root: &Path, dir: &Path) -> std::io::Result<std::fs::
         .open(dir.join("host.log"))
 }
 
+/// The last line the run's launch wrote to its `host.log`: read past `since`, the log's length when it was
+/// launched, so a launch into a folder that held one before reads only its own. None when it wrote none.
+pub(crate) fn launch_last_line(dir: &Path, since: u64) -> Option<String> {
+    let log = std::fs::read(dir.join("host.log")).ok()?;
+    let own = usize::try_from(since).ok().and_then(|at| log.get(at..));
+    last_line(own.unwrap_or_default())
+}
+
 /// An error once the run's [`spawn_detached`] child has ended (with what it last said
 /// in the run's `host.log` past `since`, the log's length when it was launched, so a
 /// launch into a folder that held one before reads only its own) or the start's time is up.
@@ -2898,11 +2906,8 @@ pub(crate) fn give_up_if_ended(
     waiting: &str,
 ) -> Result<(), String> {
     if let Ok(Some(status)) = child.try_wait() {
-        let said = std::fs::read(dir.join("host.log")).ok().and_then(|log| {
-            let own = usize::try_from(since).ok().and_then(|at| log.get(at..));
-            last_line(own.unwrap_or_default())
-        });
-        return Err(said.unwrap_or_else(|| format!("the agent host ended ({status})")));
+        return Err(launch_last_line(dir, since)
+            .unwrap_or_else(|| format!("the agent host ended ({status})")));
     }
     if tokio::time::Instant::now() >= deadline {
         return Err(format!("{waiting} within {} s", START_TIMEOUT.as_secs()));
@@ -4451,6 +4456,41 @@ mod tests {
             Some("could not find the claude binary: install Claude Code")
         );
         assert_eq!(last_line(b"  \n\n"), None);
+    }
+
+    /// **A launch's last line is its own**: what an earlier launch into the same folder wrote to `host.log`,
+    /// before the length the log had at this launch, is never read as this launch's.
+    #[test]
+    fn a_launchs_last_line_is_read_only_past_the_logs_length_at_its_launch() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!("ccll.{}", protocol::uid::new().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let log = dir.join("host.log");
+        std::fs::write(&log, "an earlier launch's last words\n").unwrap();
+        let since = std::fs::metadata(&log).unwrap().len();
+        assert_eq!(
+            launch_last_line(&dir, since),
+            None,
+            "this launch wrote nothing"
+        );
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .unwrap()
+            .write_all(
+                b"No conversation found with session ID: 0b6c5a3e-6a2f-4d0e-9a51-2f1f0c1d7e44\n",
+            )
+            .unwrap();
+        assert_eq!(
+            launch_last_line(&dir, since).as_deref(),
+            Some("No conversation found with session ID: 0b6c5a3e-6a2f-4d0e-9a51-2f1f0c1d7e44")
+        );
+        assert_eq!(
+            launch_last_line(&dir, since + 1_000),
+            None,
+            "a length past the log's end reads nothing"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// **A double tap starts one session**: the second ask waits for the first
