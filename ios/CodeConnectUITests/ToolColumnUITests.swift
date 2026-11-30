@@ -72,6 +72,8 @@ final class ToolColumnUITests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 25), "the running session row, \(size)")
             row.tap()
             XCTAssertTrue(app.buttons["session-more"].waitForExistence(timeout: 20), "session detail, \(size)")
+            // Adjacent calls fold into one row; their own rows are read open.
+            app.openToolRuns()
 
             // `Bash`, `Read` and `MultiEdit`: different widths, so a shared
             // column would show as commands starting on one edge.
