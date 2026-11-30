@@ -41,6 +41,13 @@ final class CatchUpTests: XCTestCase {
         var interrupts: Int {
             sent.filter { if case .interrupt = $0 { return true } else { return false } }.count
         }
+
+        var settles: [String] {
+            sent.compactMap {
+                guard case .settleNotSent(_, let requestID, let how) = $0 else { return nil }
+                return "\(requestID) \(how.rawValue)"
+            }
+        }
     }
 
     private static let capabilities = Capabilities(
@@ -48,7 +55,7 @@ final class CatchUpTests: XCTestCase {
         extra: [
             "history_pages": .bool(true), "session_uid": .bool(true),
             "hook_only_approvals": .bool(true), "codex_interrupt": .bool(true),
-            "delete_session": .bool(true),
+            "delete_session": .bool(true), "settle_not_sent": .bool(true),
         ])
 
     private func model() -> (AppModel, Sent) {
@@ -727,36 +734,15 @@ final class CatchUpTests: XCTestCase {
         XCTAssertEqual(wire.sessionsAsked, before + 1, "the moving run's refused message asks for the list once")
     }
 
-    // MARK: "Not sent: stopped" — the hand-back fires on a live arrival, never a replay
+    // MARK: Stopped cards: a Stop's cancelled sends stand as cards, never in the reply box
 
-    /// A Stop cancels a send **live**: its text is offered back to the composer (the view takes it only
-    /// when empty). The daemon's real order (claude_host.rs: `a_stop_aborts_…`) is the send answering
-    /// `.sent` FIRST — which clears the send's identity — then the person's row, then, after the Stop,
-    /// the notice. So the hand-back rides on live arrival, not on a held identity. Driving the real
-    /// `.sent` answer is the point: an identity-gated hand-back would never fire here (must-fail).
-    func testALiveStoppedSendOffersItsTextToTheComposer() async throws {
-        let (model, _) = await caughtUp([Row(uid: a, lastSeq: 2)])
-        // The send answers `.sent`, exactly as the daemon's canonical stop sequence does, so its
-        // identity is already cleared before the notice arrives (not a hand-built `sentButUnanswered`).
-        model.connection.sendTextStub = { _, _ in .sent(matched: "cc-1") }
-        _ = await model.send(text: "and the docs", to: a)
-        let requestID = try XCTUnwrap(
-            model.connection.sendTextIdentities.last?.requestID, "the send carried a request id")
-        XCTAssertFalse(
-            model.holdsSendIdentity(text: "and the docs", to: a),
-            "a `.sent` send clears its identity, as the daemon's flow does")
-        inject(model, userMessageFrame(a, seq: 3, requestID: requestID, text: "and the docs"))
-        inject(model, sendNotSentFrame(a, seq: 4, requestID: requestID))
-        await settle(model)
-        XCTAssertEqual(
-            model.composerRestore[a], "and the docs",
-            "a live stopped send hands its text back — on liveness, not a held identity")
-    }
+    /// The words each send carried, in order.
+    @MainActor private final class Texts { var all: [String] = [] }
 
-    /// **Two sends one Stop cancelled both come back, in the order they were sent**, one under the other: the
-    /// composer is offered both before it takes either.
-    func testTwoLiveStoppedSendsBothComeBackInOrder() async throws {
-        let (model, _) = await caughtUp([Row(uid: a, lastSeq: 2)])
+    /// Two sends one Stop cancelled, as the daemon files them: each send answered `.sent` first (its identity
+    /// cleared), then the person's rows, then the notices in send order (claude_host.rs `a_stop_aborts_…`).
+    private func twoStopped() async throws -> (AppModel, Sent, [StoppedCards.Card]) {
+        let (model, wire) = await caughtUp([Row(uid: a, lastSeq: 2)])
         model.connection.sendTextStub = { _, _ in .sent(matched: "cc-1") }
         _ = await model.send(text: "and the docs", to: a)
         let first = try XCTUnwrap(model.connection.sendTextIdentities.last?.requestID)
@@ -767,54 +753,78 @@ final class CatchUpTests: XCTestCase {
         inject(model, sendNotSentFrame(a, seq: 5, requestID: first))
         inject(model, sendNotSentFrame(a, seq: 6, requestID: second))
         await settle(model)
-        XCTAssertEqual(model.composerRestore[a], "and the docs\nand the tests")
+        let cards = model.stoppedCards(for: a)
+        XCTAssertEqual(cards.map(\.text), ["and the docs", "and the tests"], "both, in the order they were sent")
+        XCTAssertEqual(cards.map(\.requestID), [first, second])
+        XCTAssertEqual(model.drafts(for: a)?.reply ?? "", "", "the reply box is never filled")
+        return (model, wire, cards)
     }
 
-    /// **A reply box takes the second message a Stop hands back under the first**, when it took the first before the
-    /// second arrived; never into words the person typed or changed (`ComposerRestore`).
-    func testAReplyBoxTakesTheSecondStoppedMessageUnderTheFirst() {
-        var box = "", restored: String?
-        for restore in ["and the docs", "and the tests"] {
-            if let taken = ComposerRestore.take(restore, into: box, restored: restored) { box = taken; restored = taken }
+    /// **Send on a card sends its words as a new message, then settles it**: a fresh request id (the stopped one's
+    /// identity was dropped), and one `settle_not_sent {sent}` naming the card, only after the send landed.
+    func testSendingACardSendsItsWordsAsANewMessageThenSettlesIt() async throws {
+        let (model, wire, cards) = try await twoStopped()
+        let texts = Texts()
+        model.connection.sendTextStub = { _, text in
+            await MainActor.run { texts.all.append(text) }
+            return .sent(matched: "cc-1")
         }
-        XCTAssertEqual(box, "and the docs\nand the tests")
-        XCTAssertNil(ComposerRestore.take("and the tests", into: "and the docs, please", restored: "and the docs"))
-        XCTAssertNil(ComposerRestore.take("and the tests", into: "my own words", restored: nil))
+        let attempt = await model.sendStopped(cards[0], to: a)
+        XCTAssertEqual(attempt, .sent(matched: "cc-1"))
+        XCTAssertEqual(texts.all, ["and the docs"])
+        XCTAssertNotEqual(model.connection.sendTextIdentities.last?.requestID, cards[0].requestID, "a new message")
+        XCTAssertEqual(wire.settles, ["\(cards[0].requestID) sent"])
     }
 
-    /// **Typing or sending ends what a Stop handed back**: words typed after a send, the same words or not, are the
-    /// person's, and a later Stop never writes into them.
-    @MainActor
-    func testTypingOrSendingEndsWhatAStopHandedBack() {
-        let drafts = RunDrafts()
-        drafts.restored = "continue"
-        drafts.reply = "continue"
-        XCTAssertEqual(drafts.restored, "continue", "the restore itself keeps it")
-        drafts.reply = ""
-        XCTAssertNil(drafts.restored, "sent")
-        drafts.reply = "continue"
-        XCTAssertNil(ComposerRestore.take("also check the docs", into: drafts.reply, restored: drafts.restored))
-        drafts.restored = "a"
-        drafts.reply = "a"
-        drafts.reply = "a!"
-        drafts.reply = "a"
-        XCTAssertNil(drafts.restored, "edited, then put back by hand")
+    /// **Edit's Save sends the edited words**, and settles the card it came from.
+    func testSavingAnEditedCardSendsTheEditedWords() async throws {
+        let (model, wire, cards) = try await twoStopped()
+        let texts = Texts()
+        model.connection.sendTextStub = { _, text in
+            await MainActor.run { texts.all.append(text) }
+            return .sent(matched: "cc-1")
+        }
+        _ = await model.sendStopped(cards[1], text: "and the unit tests", to: a)
+        XCTAssertEqual(texts.all, ["and the unit tests"])
+        XCTAssertEqual(wire.settles, ["\(cards[1].requestID) sent"])
     }
 
-    /// **The replay gate.** A reopened session replays its history — the person's send and the
-    /// Stop's notice among it — and must NOT refill the composer from that old stopped row.
-    /// Must-fail: without the gate, the replayed notice refills the composer.
-    func testAReplayedStoppedSendDoesNotRefillTheComposer() async {
-        let (model, wire) = model()
-        model.refreshFleet()
-        answer(model, [Row(uid: a, lastSeq: 4)])
-        await subscribed(wire, a)
-        inject(model, a, 1...2)
-        inject(model, userMessageFrame(a, seq: 3, requestID: "send-1", text: "and the docs"))
-        inject(model, sendNotSentFrame(a, seq: 4, requestID: "send-1"))
+    /// **A send that did not land settles nothing**: the card stays to be sent again.
+    func testARefusedSendSettlesNothing() async throws {
+        let (model, wire, cards) = try await twoStopped()
+        model.connection.sendTextStub = { _, _ in .refused(reason: "This session is not taking messages.") }
+        _ = await model.sendStopped(cards[0], to: a)
+        XCTAssertEqual(wire.settles, [])
+    }
+
+    /// **Delete settles the card deleted**, sending nothing.
+    func testDeletingACardSettlesItDeletedAndSendsNothing() async throws {
+        let (model, wire, cards) = try await twoStopped()
+        let sendsBefore = model.connection.sendTextIdentities.count
+        await model.deleteStopped(cards[1], from: a)
+        XCTAssertEqual(wire.settles, ["\(cards[1].requestID) deleted"])
+        XCTAssertEqual(model.connection.sendTextIdentities.count, sendsBefore)
+    }
+
+    /// **Send all is one message**: the cards' words in order, a blank line between, then every card settled.
+    func testSendAllSendsOneMessageInOrderThenSettlesEveryCard() async throws {
+        let (model, wire, cards) = try await twoStopped()
+        let texts = Texts()
+        model.connection.sendTextStub = { _, text in
+            await MainActor.run { texts.all.append(text) }
+            return .sent(matched: "cc-1")
+        }
+        _ = await model.sendAllStopped(to: a)
+        XCTAssertEqual(texts.all, ["and the docs\n\nand the tests"])
+        XCTAssertEqual(wire.settles, cards.map { "\($0.requestID) sent" })
+    }
+
+    /// **A settled card goes** when the daemon's event comes back, on this device or another.
+    func testASettledEventTakesItsCardAway() async throws {
+        let (model, _, cards) = try await twoStopped()
+        inject(model, settledFrame(a, seq: 7, requestID: cards[0].requestID, how: "deleted"))
         await settle(model)
-        XCTAssertNil(
-            model.composerRestore[a], "a replayed stopped send must not refill the composer")
+        XCTAssertEqual(model.stoppedCards(for: a), [cards[1]])
     }
 
     private func userMessageFrame(_ uid: String, seq: Int, requestID: String, text: String)
@@ -826,6 +836,15 @@ final class CatchUpTests: XCTestCase {
             "ts":"2026-10-16T10:00:00Z","kind":"user_message","source":"hook",
             "payload":{"type":"user","request_id":"\(requestID)",
             "message":{"role":"user","content":"\(text)"}}}}
+            """)
+    }
+
+    private func settledFrame(_ uid: String, seq: Int, requestID: String, how: String) -> ServerMessage {
+        frame(
+            """
+            {"type":"event","event":{"seq":\(seq),"session_uid":"\(uid)","session_id":"cc-1",
+            "ts":"2026-10-16T10:00:02Z","kind":"notification","source":"daemon",
+            "payload":{"notification_type":"send_not_sent_settled","request_id":"\(requestID)","how":"\(how)"}}}
             """)
     }
 

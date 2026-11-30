@@ -2647,10 +2647,6 @@ public final class AppModel {
         case .event(let event):
             let sessionState = state(for: event.sessionKey)
             let heldThrough = sessionState.lastSeq
-            // Whether this event arrives live, captured BEFORE `ingest`/`settleLaunchIfCaughtUp`:
-            // the event that completes a catch-up flips `launchSettled` true, so reading it afterward
-            // would read a replay's last event as live. Used by the "Not sent: stopped" hand-back.
-            let wasLiveArrival = launchSettled && catchUp == nil
             // The run's setting-fact seqs before ingest, to learn whether this event moves one: the
             // sheet's model/effort/mode selection is the daemon's resolved value, carried only by the
             // list, so a fact an event changes is asked for below rather than waited for at the next poll.
@@ -2683,22 +2679,11 @@ public final class AppModel {
             {
                 askFleetForFact()
             }
-            // A send a Stop cancelled ("Not sent: stopped"): drop its retry identity so the
-            // text handed back to the composer re-sends fresh, not as the duplicate the
-            // daemon would replay as "already applied". Only this notice drops one.
+            // A send a Stop cancelled ("Not sent: stopped"): drop its retry identity so its card's words
+            // (`stoppedCards`) re-send fresh, not as the duplicate the daemon would replay as "already applied".
+            // Only this notice drops one.
             if let stoppedRequestID = event.sendNotSentStoppedRequestID {
                 dropSendIdentity(requestID: stoppedRequestID)
-                // Offer the cancelled text to the composer on a LIVE arrival (`wasLiveArrival`, captured
-                // before the settle). The real stopped send answered `.sent` before the Stop, so its
-                // identity is already cleared by then — liveness, not a held identity, is what separates
-                // a live stop from a replay. The view takes the text only when its composer is empty.
-                if wasLiveArrival,
-                    let text = sessionState.events
-                        .first(where: { $0.sendRequestID == stoppedRequestID })?.userText
-                {
-                    // Another stopped send not yet taken goes under it, so each comes back in the order its notice came.
-                    composerRestore[event.sessionKey] = composerRestore[event.sessionKey].map { $0 + "\n" + text } ?? text
-                }
             }
             if catchUp != nil {
                 // Only a session still short of what it owes is progress: one
@@ -4262,6 +4247,49 @@ public final class AppModel {
         return await sendUnchecked(text: text, to: key, submit: submit, files: files ? arrivedFileIDs(key) : [])
     }
 
+    // MARK: - Stopped cards
+
+    /// The messages a Stop kept from this run's agent, as cards above its reply box (`StoppedCards`). None from a
+    /// computer that cannot settle one (`Capabilities.settlesNotSent`): a card it could never take back would stand
+    /// for good.
+    public func stoppedCards(for key: String) -> [StoppedCards.Card] {
+        guard connection.capabilities?.settlesNotSent == true, let state = states[key] else { return [] }
+        return StoppedCards.of(state.events)
+    }
+
+    /// A card's words, or `text` edited from them, sent as a new message the way the reply box sends one; once they
+    /// reached the run, the card is settled `sent` for every device. A send that did not land settles nothing, so
+    /// the card stays.
+    public func sendStopped(_ card: StoppedCards.Card, text: String? = nil, to key: String) async -> ComposeAttempt {
+        let attempt = await send(text: text ?? card.text, to: key)
+        if attempt.landed { await settle([card], .sent, key) }
+        return attempt
+    }
+
+    /// Every card's words as one message, in their order, a blank line between them; once they reached the run, every
+    /// card is settled `sent`. Nil with no cards.
+    public func sendAllStopped(to key: String) async -> ComposeAttempt? {
+        let cards = stoppedCards(for: key)
+        guard !cards.isEmpty else { return nil }
+        let attempt = await send(text: cards.map(\.text).joined(separator: "\n\n"), to: key)
+        if attempt.landed { await settle(cards, .sent, key) }
+        return attempt
+    }
+
+    /// The card goes for every device, its words not sent.
+    public func deleteStopped(_ card: StoppedCards.Card, from key: String) async {
+        await settle([card], .deleted, key)
+    }
+
+    /// The card goes when the daemon's `send_not_sent_settled` event comes back; one lost on a dropped link leaves the
+    /// card standing, where it can be settled again.
+    private func settle(_ cards: [StoppedCards.Card], _ how: NotSentSettled, _ key: String) async {
+        guard let uid = summary(for: key).flatMap(Self.sessionReference) else { return }
+        for card in cards {
+            try? await connection.send(.settleNotSent(session: uid, requestID: card.requestID, how: how))
+        }
+    }
+
     /// The native adapters' own injections — the ONLY paths that may carry
     /// a slash command past the policy, because each sheet *is* the
     /// policy's answer for its command.
@@ -4400,19 +4428,6 @@ public final class AppModel {
         var files: [String] = []
     }
     private var pendingSendIdentities: [SendMutationKey: String] = [:]
-
-    /// The text of the sends a **live** Stop cancelled, one under the other, by session key, for the composer to take back. Set
-    /// only when a `send_not_sent {stopped}` arrives on a LIVE event (`wasLiveArrival`): the real stopped
-    /// send answered `.sent` before the Stop, so its identity is already gone by notice time — liveness,
-    /// not a held identity, is the signal. Consumed by the view, which fills its composer only when it is
-    /// empty, so a draft in progress is never overwritten.
-    public private(set) var composerRestore: [String: String] = [:]
-
-    /// The view took the handed-back text, or declined it because its composer was busy; either way
-    /// clear it, so a later notice is its own one-shot event and the same text is never re-offered.
-    public func consumeComposerRestore(for key: String) {
-        composerRestore[key] = nil
-    }
 
     // MARK: - Machine stats
 

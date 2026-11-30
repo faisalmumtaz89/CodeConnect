@@ -959,11 +959,6 @@ struct SessionDetailView: View {
         get { model.drafts(for: key)?.reply ?? "" }
         nonmutating set { model.drafts(for: key)?.reply = newValue }
     }
-    /// The words a Stop handed back that the reply holds as they came (`RunDrafts.restored`).
-    private var restoredText: String? {
-        get { model.drafts(for: key)?.restored }
-        nonmutating set { model.drafts(for: key)?.restored = newValue }
-    }
     @State private var askingAgain = false
     @State private var showHostedSettingsSheet = false
     @State private var showUsageSheet = false
@@ -1086,20 +1081,6 @@ struct SessionDetailView: View {
                 // Editing is the user's next act; a standing failure
                 // note has been read. A landed outcome's note retires itself.
                 if composeResult?.clearsOnEdit == true { composeResult = nil }
-            }
-            .onChange(of: model.composerRestore[key], initial: true) { _, restore in
-                // A send a live Stop cancelled hands its text back here — but only into an EMPTY
-                // composer, or under text a Stop handed back that it still holds as it came
-                // (`ComposerRestore`), so a draft the person is typing now is never overwritten. Consumed
-                // either way, so the words are offered once; the dropped identity (C2) makes the
-                // resend fresh. The row keeps reading "Not sent: stopped" regardless. Offered while no
-                // composer showed the run, they are taken as one appears.
-                guard let restore else { return }
-                if let taken = ComposerRestore.take(restore, into: composeText, restored: restoredText) {
-                    restoredText = taken
-                    composeText = taken
-                }
-                model.consumeComposerRestore(for: key)
             }
         }
         // A new handshake is the link back: the unanswered send is asked again.
@@ -1605,8 +1586,6 @@ struct SessionDetailView: View {
 
     private func send() {
         let text = composeText
-        // Sent, the words are no longer what a Stop handed back, though the box holds them until the send lands.
-        restoredText = nil
         let again = askingAgain
         askingAgain = false
         // A Codex session's message, a native command's own control (measured:

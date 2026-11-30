@@ -1221,6 +1221,9 @@ public struct Capabilities: Codable, Sendable, Hashable {
     /// This daemon ends a run it started (`stop_run`, minor 35). An older one
     /// answers `stop_run` with `bad_request`, so the frame is sent only when this is set.
     public var endsRuns: Bool { advertises(["stop_run"]) }
+    /// This daemon files a stopped send's card as done (`settle_not_sent`, minor 75). Without it a card could never go,
+    /// so none is shown, and nothing is sent.
+    public var settlesNotSent: Bool { advertises(["settle_not_sent"]) }
     /// This daemon takes files for a session's agent (`put_file`, and `attachments` on `send_text` and `compose`, minor
     /// 50). An older one answers `put_file` with `bad_request`, so nothing is sent unless this is set.
     public var takesUploads: Bool { advertises(["uploads"]) }
@@ -2642,6 +2645,11 @@ public enum HelloCredential: Sendable, Hashable {
 /// name). The app sends the uid whenever the daemon mints them, because a name
 /// can resolve to a *different run* than the one the screen is showing — and for
 /// `sendText` that would send to the wrong agent.
+/// How a stopped send's card was done with (`ClientMessage.settleNotSent`): its words went out again, or it was deleted.
+public enum NotSentSettled: String, Sendable {
+    case sent, deleted
+}
+
 public enum ClientMessage: Sendable {
     case hello(credential: HelloCredential, clientID: String?, clientName: String?, deviceName: String? = nil)
     case sessions
@@ -2701,6 +2709,10 @@ public enum ClientMessage: Sendable {
     /// **End a run CodeConnect started**, Claude's or Codex's. Minor 35, sent only when
     /// `Capabilities.endsRuns`. `session` is the run's `session_uid`.
     case stopRun(session: String, requestID: String)
+    /// **A stopped send's card is done with** (minor 75, sent only when `Capabilities.settlesNotSent`): `requestID` is the
+    /// one its `send_not_sent {stopped}` notice carries, `session` the run's `session_uid`. Answered by the
+    /// `send_not_sent_settled` event the daemon files once per card (`StoppedCards`), or `bad_request`.
+    case settleNotSent(session: String, requestID: String, how: NotSentSettled)
     /// Commit every change in a run's folder (minor 59, `git_actions` naming `commit`), by `session_uid`, answered with
     /// `gitActionResult` carrying `requestID`. The same id again replays the first answer.
     case commit(requestID: String, sessionUID: String, message: String)
@@ -2809,6 +2821,7 @@ extension ClientMessage: Encodable {
         case sessionID = "session_id"
         case sessionUID = "session_uid"
         case action
+        case how
         case afterSeq = "after_seq"
         case beforeSeq = "before_seq"
         case limit
@@ -2957,6 +2970,11 @@ extension ClientMessage: Encodable {
             try c.encode("stop_run", forKey: .type)
             try c.encode(session, forKey: .sessionID)
             try c.encode(requestID, forKey: .requestID)
+        case .settleNotSent(let session, let requestID, let how):
+            try c.encode("settle_not_sent", forKey: .type)
+            try c.encode(session, forKey: .sessionID)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encode(how.rawValue, forKey: .how)
         case .commit(let requestID, let sessionUID, let message):
             try c.encode("git_action", forKey: .type)
             try c.encode(requestID, forKey: .requestID)

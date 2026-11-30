@@ -197,19 +197,6 @@ private struct Composer: View {
             if !new.isEmpty, case .failed = running?.phase { running = nil }
             if !new.isEmpty, case .neutral = running?.phase { running = nil }
         }
-        // A send a live Stop cancelled hands its words back here, but only into an empty reply, or under words a Stop
-        // handed back that it still holds as they came (`ComposerRestore`), so a draft being typed is never touched;
-        // offered while no box showed the run, they are taken as one appears. Taken or not, Kit's offer is consumed, so
-        // the words are offered once. Taken, the caret stands at their end, so the next key adds to them.
-        .onChange(of: model.composerRestore[key], initial: true) { _, restore in
-            guard let restore else { return }
-            if let taken = ComposerRestore.take(restore, into: kept.reply, restored: kept.restored) {
-                kept.restored = taken
-                kept.reply = taken
-                selection = TextSelection(insertionPoint: taken.endIndex)
-            }
-            model.consumeComposerRestore(for: key)
-        }
         // A new handshake is the link back, and so is the box coming back, from another tab or another run: the
         // unanswered send is asked again, if Kit's rule still allows it.
         .onChange(of: model.connection.generation) { _, _ in askUnansweredAgain() }
@@ -470,8 +457,6 @@ private struct Composer: View {
     private func submit() {
         guard canSend else { return }
         let draft = kept.reply
-        // Sent, the words are no longer what a Stop handed back, though the box holds them until the send lands.
-        kept.restored = nil
         let again = askingAgain
         askingAgain = false
         switch model.submission(of: draft, to: key) {
