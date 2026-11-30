@@ -258,8 +258,9 @@ struct SentRow: View {
 
     var body: some View {
         let to = machines.fleet.first { $0.summary.sessionUID == mail.toUID }
+        let title = to.map { StartAskWords.shortTitle($0.title) }
         let recipient = MessageWords.messageTo(
-            to?.title, project: mail.toProject?.displaySafe, computer: addressComputer(mail.toComputer, here: model.machineName))
+            title, project: mail.toProject?.displaySafe, computer: addressComputer(mail.toComputer, here: model.machineName))
         let state = " · " + MessageWords.state(mail.state, at: mail.at)
         let label = VStack(alignment: .leading, spacing: CC.space.xxs) {
             HStack(spacing: CC.space.sm) {
@@ -268,9 +269,9 @@ struct SentRow: View {
                     .foregroundStyle(CC.text.tertiary)
                     .frame(width: TimelineSpine.mark)
                     .accessibilityHidden(true)
-                // A long title shortens inside its quotes; the state stays whole.
+                // The recipient by its short title, as the boxes name a sender; the state stays whole.
                 HStack(spacing: 0) {
-                    if let title = to?.title {
+                    if let title {
                         Text(verbatim: "Message to “").fixedSize()
                         Text(verbatim: title).lineLimit(1).truncationMode(.tail)
                         Text(verbatim: "”" + state).fixedSize()

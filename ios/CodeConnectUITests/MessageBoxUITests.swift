@@ -38,7 +38,7 @@ final class MessageBoxUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'Done: the devices pane.'")).count, 1)
         let sent = any(app, "identifier == %@", "session.sent.01K1B3XQ8ZC0DE5FGH7JKMS003")
         XCTAssertTrue(sent.waitForExistence(timeout: 5), "the sent message's row")
-        XCTAssertTrue(sent.label.contains("Delivered"), sent.label)
+        XCTAssertTrue(sent.label.hasPrefix("Message to “Retry the router…” · Delivered "), sent.label)
         XCTAssertFalse(any(app, "label CONTAINS %@", "msg_read").exists, "no mail call")
         XCTAssertFalse(any(app, "label BEGINSWITH %@", "Reading CodeConnect messages").exists, "no wake")
     }
