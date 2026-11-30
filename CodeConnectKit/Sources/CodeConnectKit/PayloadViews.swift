@@ -209,6 +209,15 @@ extension Event {
         return requestID
     }
 
+    /// A `send_not_sent_settled` notice (minor 75): the stopped send `request_id` names was sent again or deleted, so
+    /// its card goes (`StoppedCards`).
+    public var sendNotSentSettledRequestID: String? {
+        guard notificationType == "send_not_sent_settled",
+            let requestID = payload["request_id"]?.stringValue, !requestID.isEmpty
+        else { return nil }
+        return requestID
+    }
+
     /// The `request_id` the daemon puts on a `user_message` event (additive), so a
     /// `send_not_sent` notice can find the row of the send it cancelled.
     public var sendRequestID: String? {
