@@ -104,6 +104,16 @@ pub async fn collect(
 /// head, or when git cannot answer within `timeout`.
 pub async fn branch(cwd: &str, configured_bin: Option<&str>, timeout: Duration) -> Option<String> {
     let git = git_bin(configured_bin)?;
+    // With git's own choice of git and nothing in the environment that steers git, the branch is read from the
+    // repository's files when they prove what git would print ([`head_branch`]), and git is asked otherwise.
+    let steered = std::env::vars_os().any(|(key, _)| key.as_encoded_bytes().starts_with(b"GIT_"));
+    if configured_bin.is_none() && !steered {
+        let dir = PathBuf::from(cwd);
+        let read = tokio::task::spawn_blocking(move || head_branch(&dir));
+        if let Ok(Ok(Some(name))) = tokio::time::timeout(timeout, read).await {
+            return Some(name);
+        }
+    }
     let out = run(
         &git,
         cwd,
@@ -115,6 +125,196 @@ pub async fn branch(cwd: &str, configured_bin: Option<&str>, timeout: Duration) 
     .ok()?;
     let name = out.stdout.trim();
     (out.ok && !name.is_empty()).then(|| name.to_string())
+}
+
+/// The branch `git symbolic-ref --quiet --short HEAD` prints in `cwd`, read from the repository's own files without
+/// starting git, for the layout `git init` and `git clone` make: `cwd` is the top of a repository whose `.git` folder
+/// is ours, its config only what they write, HEAD names a branch git would print as it is, and no other ref could make
+/// git shorten it otherwise. `None` for every other layout, which git is then asked about.
+fn head_branch(cwd: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let git_dir = cwd.join(".git");
+    let dot_git = std::fs::symlink_metadata(&git_dir).ok()?;
+    if euid == 0
+        || std::fs::metadata(cwd).ok()?.uid() != euid
+        || !dot_git.is_dir()
+        || dot_git.uid() != euid
+        || ![
+            git_dir.clone(),
+            git_dir.join("objects"),
+            git_dir.join("refs"),
+        ]
+        .iter()
+        .all(|dir| searchable_dir(dir))
+        || !absent(&git_dir.join("commondir"))?
+        || !plain_config(&small_file(&git_dir.join("config"), 64 * 1024)?)
+    {
+        return None;
+    }
+    let head = small_file(&git_dir.join("HEAD"), 1024)?;
+    let name = head.strip_prefix("ref: refs/heads/")?.strip_suffix('\n')?;
+    let branch_ref = git_dir.join("refs/heads").join(name);
+    if !plain_branch_name(name)
+        || !(absent(&branch_ref)?
+            || small_file(&branch_ref, 128).is_some_and(|oid| is_oid_line(&oid)))
+        || ![
+            git_dir.join(name),
+            git_dir.join("refs").join(name),
+            git_dir.join("refs/tags").join(name),
+        ]
+        .iter()
+        .all(|path| absent(path) == Some(true))
+    {
+        return None;
+    }
+    let packed = git_dir.join("packed-refs");
+    if !absent(&packed)? && !packed_refs_lack(&small_file(&packed, 16 << 20)?, name) {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// Whether nothing is at `path`; `None` when that cannot be told.
+fn absent(path: &Path) -> Option<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Some(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(true),
+        Err(_) => None,
+    }
+}
+
+/// Whether `dir` is a folder this process may search, as git asks of a repository's folders.
+fn searchable_dir(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a valid NUL-terminated string for the length of the call.
+    dir.is_dir() && unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0
+}
+
+/// The text of the regular file at `path` (not a link), when it is UTF-8 and shorter than `cap` bytes.
+fn small_file(path: &Path, cap: u64) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    (meta.is_file() && meta.len() < cap).then_some(())?;
+    std::fs::read_to_string(path).ok()
+}
+
+/// Whether `text` is a SHA-1 object name, the only kind a repository read by [`head_branch`] has.
+fn is_oid(text: &str) -> bool {
+    text.len() == 40 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_oid_line(text: &str) -> bool {
+    text.strip_suffix('\n').is_some_and(is_oid)
+}
+
+/// Whether `name` is a branch name git prints as it is: ASCII letters, digits, `.`, `_`, `-` and `/` only, within
+/// git's rules for a ref name, and none of the names git resolves another way (`HEAD`, `refs/…`, the worktree ones).
+fn plain_branch_name(name: &str) -> bool {
+    name.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+        && !name.contains("..")
+        && !name.contains("HEAD")
+        && !["refs/", "main-worktree/", "worktrees/"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        && !name.ends_with('.')
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
+/// Whether `config` holds only what `git init` and `git clone` write: `[core]` with its usual keys and values, and
+/// `[remote "…"]` and `[branch "…"]` with theirs, one plain `key = value` to a line.
+fn plain_config(config: &str) -> bool {
+    if config.contains(|c: char| c.is_control() && c != '\t' && c != '\n') {
+        return false;
+    }
+    let mut section = None;
+    for line in config.split('\n') {
+        let line = line.trim_start_matches([' ', '\t']);
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        if let Some(header) = line.strip_prefix('[') {
+            let quoted = |kind: &str| {
+                header
+                    .strip_prefix(kind)
+                    .and_then(|rest| rest.strip_prefix(" \""))
+                    .and_then(|rest| rest.strip_suffix("\"]"))
+                    .is_some_and(|name| !name.contains(['"', '\\']))
+            };
+            section = match header {
+                "core]" => Some("core"),
+                _ if quoted("remote") => Some("remote"),
+                _ if quoted("branch") => Some("branch"),
+                _ => return false,
+            };
+            continue;
+        }
+        let (Some(section), Some((key, value))) = (section, line.split_once(" = ")) else {
+            return false;
+        };
+        let plain_key = key.starts_with(|c: char| c.is_ascii_alphabetic())
+            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        let plain_value =
+            !value.is_empty() && value.trim() == value && !value.contains(['"', '\\', '#', ';']);
+        let boolean = value == "true" || value == "false";
+        let allowed = match (section, key.to_ascii_lowercase().as_str()) {
+            ("core", "repositoryformatversion") => value == "0" || value == "1",
+            (
+                "core",
+                "filemode" | "logallrefupdates" | "ignorecase" | "precomposeunicode" | "symlinks",
+            ) => boolean,
+            ("core", "bare") => value == "false",
+            ("remote", "url" | "fetch" | "pushurl") | ("branch", "remote" | "merge") => true,
+            _ => false,
+        };
+        if !(plain_key && plain_value && allowed) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `packed`, a `packed-refs` file, is one git reads without complaint and names none of the refs that would
+/// make git shorten `refs/heads/<name>` otherwise (`<name>`, `refs/<name>`, `refs/tags/<name>`).
+fn packed_refs_lack(packed: &str, name: &str) -> bool {
+    if packed.is_empty() {
+        return true;
+    }
+    let Some(body) = packed.strip_suffix('\n') else {
+        return false;
+    };
+    let (refs, tags) = (format!("refs/{name}"), format!("refs/tags/{name}"));
+    let mut after_ref = false;
+    for (index, line) in body.split('\n').enumerate() {
+        if index == 0 && line.starts_with("# pack-refs with:") {
+            continue;
+        }
+        if let Some(peeled) = line.strip_prefix('^') {
+            if !(after_ref && is_oid(peeled)) {
+                return false;
+            }
+            after_ref = false;
+            continue;
+        }
+        let Some((oid, reference)) = line.split_once(' ') else {
+            return false;
+        };
+        if !is_oid(oid)
+            || reference.is_empty()
+            || reference.contains(|c: char| c.is_whitespace() || c.is_control())
+            || [name, refs.as_str(), tags.as_str()].contains(&reference)
+        {
+            return false;
+        }
+        after_ref = true;
+    }
+    true
 }
 
 /// The base of a run started by the session working in `main_cwd`: that session's branch, local, with no remote (it
@@ -4559,5 +4759,357 @@ lint-only-in-bashrc
             diff.note.as_deref(),
             Some("no base is known; showing changes against HEAD")
         );
+    }
+
+    /// What `git symbolic-ref --quiet --short HEAD` prints in `dir`, as [`branch`] reads it.
+    fn git_prints(dir: &Path) -> Option<String> {
+        let out = std::process::Command::new(git_bin(None).expect("git must be installed"))
+            .arg("-C")
+            .arg(dir)
+            .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !name.is_empty()).then_some(name)
+    }
+
+    /// **A branch read from a repository's files is the one git prints**, for every layout read that way, and every
+    /// other layout is left to git: each shape here is named as one or the other, and real git is asked about each.
+    #[test]
+    fn a_branch_read_from_the_files_is_the_one_git_prints() {
+        type Setup = Box<dyn Fn(&Path)>;
+        let init = |dir: &Path, branch: &str| git_sync(dir, &["init", "-q", "-b", branch]);
+        let commit = |dir: &Path| {
+            std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+            git_sync(dir, &["add", "a.txt"]);
+            git_sync(dir, &["commit", "-qm", "a"]);
+        };
+        let repo = move |dir: &Path, branch: &str| {
+            init(dir, branch);
+            commit(dir);
+        };
+        let write = |path: PathBuf, text: &[u8]| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let head_oid = |dir: &Path| {
+            let out = std::process::Command::new(git_bin(None).unwrap())
+                .arg("-C")
+                .arg(dir)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let read_here: Vec<(&str, Setup)> = vec![
+            ("a branch", Box::new(move |d| repo(d, "main"))),
+            ("an unborn branch", Box::new(move |d| init(d, "main"))),
+            ("a nested name", Box::new(move |d| repo(d, "a/b/c"))),
+            (
+                "a remote ref of the same name",
+                Box::new(move |d| {
+                    repo(d, "x");
+                    git_sync(d, &["update-ref", "refs/remotes/x", "HEAD"]);
+                }),
+            ),
+            (
+                "a cloned repository's config",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    git_sync(d, &["config", "remote.origin.url", "/elsewhere"]);
+                    git_sync(
+                        d,
+                        &[
+                            "config",
+                            "remote.origin.fetch",
+                            "+refs/heads/*:refs/remotes/origin/*",
+                        ],
+                    );
+                    git_sync(d, &["config", "branch.main.remote", "origin"]);
+                    git_sync(d, &["config", "branch.main.merge", "refs/heads/main"]);
+                }),
+            ),
+            (
+                "packed refs naming other things",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    git_sync(d, &["tag", "-a", "-m", "v1", "v1"]);
+                    git_sync(d, &["pack-refs", "--all"]);
+                }),
+            ),
+        ];
+        let left_to_git: Vec<(&str, Setup)> = vec![
+            ("a non-ASCII name", Box::new(move |d| repo(d, "f\u{ea}te"))),
+            (
+                "a tag of the same name",
+                Box::new(move |d| {
+                    repo(d, "x");
+                    git_sync(d, &["tag", "x"]);
+                }),
+            ),
+            (
+                "a packed tag of the same name",
+                Box::new(move |d| {
+                    repo(d, "x");
+                    git_sync(d, &["tag", "x"]);
+                    git_sync(d, &["pack-refs", "--all"]);
+                }),
+            ),
+            (
+                "refs/<name>",
+                Box::new(move |d| {
+                    repo(d, "x");
+                    git_sync(d, &["update-ref", "refs/x", "HEAD"]);
+                }),
+            ),
+            (
+                "a packed refs/<name>",
+                Box::new(move |d| {
+                    repo(d, "x");
+                    git_sync(d, &["update-ref", "refs/x", "HEAD"]);
+                    git_sync(d, &["pack-refs", "--all"]);
+                }),
+            ),
+            ("a branch named HEAD", Box::new(move |d| repo(d, "HEAD"))),
+            (
+                "a branch named as a full ref",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    git_sync(d, &["branch", "topic"]);
+                    git_sync(d, &["pack-refs", "--all"]);
+                    git_sync(d, &["update-ref", "refs/heads/refs/heads/topic", "HEAD"]);
+                    git_sync(d, &["symbolic-ref", "HEAD", "refs/heads/refs/heads/topic"]);
+                }),
+            ),
+            (
+                "a branch under main-worktree/",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    let oid = head_oid(d);
+                    write(d.join(".git/refs/heads/main-worktree/HEAD"), oid.as_bytes());
+                    write(d.join(".git/HEAD"), b"ref: refs/heads/main-worktree/HEAD\n");
+                }),
+            ),
+            (
+                "a branch under main-worktree/ naming a bisect ref",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    let oid = head_oid(d);
+                    write(
+                        d.join(".git/refs/heads/main-worktree/refs/bisect/bad"),
+                        oid.as_bytes(),
+                    );
+                    write(d.join(".git/refs/bisect/bad"), oid.as_bytes());
+                    write(
+                        d.join(".git/HEAD"),
+                        b"ref: refs/heads/main-worktree/refs/bisect/bad\n",
+                    );
+                }),
+            ),
+            (
+                "a branch that is a symbolic ref",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    git_sync(d, &["symbolic-ref", "refs/heads/master", "refs/heads/main"]);
+                    git_sync(d, &["symbolic-ref", "HEAD", "refs/heads/master"]);
+                }),
+            ),
+            (
+                "an empty branch file",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    write(d.join(".git/refs/heads/zz"), b"");
+                    write(d.join(".git/HEAD"), b"ref: refs/heads/zz\n");
+                }),
+            ),
+            (
+                "objects git cannot search",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(
+                        d.join(".git/objects"),
+                        std::fs::Permissions::from_mode(0o600),
+                    )
+                    .unwrap();
+                }),
+            ),
+            (
+                "a work tree set in the config",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    git_sync(d, &["config", "core.worktree", "missing"]);
+                }),
+            ),
+            (
+                "a boolean git refuses",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    git_sync(d, &["config", "core.filemode", "maybe"]);
+                }),
+            ),
+            (
+                "a config line git refuses",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    let mut config = std::fs::read(d.join(".git/config")).unwrap();
+                    config.extend_from_slice(b"[core\n");
+                    write(d.join(".git/config"), &config);
+                }),
+            ),
+            (
+                "an extension",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    git_sync(d, &["config", "core.repositoryformatversion", "1"]);
+                    git_sync(d, &["config", "extensions.worktreeConfig", "true"]);
+                }),
+            ),
+            (
+                "an include",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    git_sync(d, &["config", "include.path", "elsewhere"]);
+                }),
+            ),
+            (
+                "repository format 2",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    git_sync(d, &["config", "core.repositoryformatversion", "2"]);
+                }),
+            ),
+            (
+                "a corrupt packed-refs",
+                Box::new(move |d| {
+                    init(d, "main");
+                    write(d.join(".git/packed-refs"), b"garbage line\n");
+                }),
+            ),
+            (
+                "a 64-digit branch file in a SHA-1 repository",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    let oid = head_oid(d);
+                    let long = format!("{}{}\n", oid.trim(), &oid[..24]);
+                    write(d.join(".git/refs/heads/main"), long.as_bytes());
+                }),
+            ),
+            (
+                "a NUL in a config section name",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    let mut config = std::fs::read(d.join(".git/config")).unwrap();
+                    config.extend_from_slice(b"[branch \"autosetupmerge\0\"]\n\tremote = origin\n");
+                    write(d.join(".git/config"), &config);
+                }),
+            ),
+            (
+                "a packed-refs line of one word",
+                Box::new(move |d| {
+                    init(d, "main");
+                    write(d.join(".git/packed-refs"), b"garbage\n");
+                }),
+            ),
+            (
+                "a packed-refs without its last newline",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    let oid = head_oid(d);
+                    write(
+                        d.join(".git/packed-refs"),
+                        format!("{} refs/tags/a", oid.trim()).as_bytes(),
+                    );
+                }),
+            ),
+            (
+                "a name ending in a no-break space",
+                Box::new(move |d| {
+                    init(d, "main");
+                    write(d.join(".git/HEAD"), "ref: refs/heads/x\u{a0}\n".as_bytes());
+                }),
+            ),
+            (
+                "HEAD ending in CRLF",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    write(d.join(".git/HEAD"), b"ref: refs/heads/main\r\n");
+                }),
+            ),
+            (
+                "HEAD a symbolic link",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    std::fs::remove_file(d.join(".git/HEAD")).unwrap();
+                    std::os::unix::fs::symlink("refs/heads/main", d.join(".git/HEAD")).unwrap();
+                }),
+            ),
+            (
+                "HEAD on a remote ref",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    git_sync(d, &["update-ref", "refs/remotes/origin/x", "HEAD"]);
+                    write(d.join(".git/HEAD"), b"ref: refs/remotes/origin/x\n");
+                }),
+            ),
+            (
+                "a detached head",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    git_sync(d, &["checkout", "-q", "--detach"]);
+                }),
+            ),
+            (
+                "a linked worktree",
+                Box::new(move |d| {
+                    let main = temp_dir("head-main");
+                    repo(&main, "main");
+                    git_sync(
+                        &main,
+                        &["worktree", "add", "-q", "-b", "side", d.to_str().unwrap()],
+                    );
+                }),
+            ),
+            (
+                "a folder inside a repository",
+                Box::new(move |d| {
+                    repo(d, "main");
+                    std::fs::create_dir(d.join("sub")).unwrap();
+                }),
+            ),
+            (
+                "a bare repository",
+                Box::new(move |d| git_sync(d, &["init", "-q", "--bare", "-b", "main"])),
+            ),
+            ("not a repository", Box::new(|_| {})),
+        ];
+        for (shape, setup) in &read_here {
+            let dir = temp_dir("head");
+            setup(&dir);
+            let git = git_prints(&dir);
+            assert!(git.is_some(), "{shape}: git prints no branch");
+            assert_eq!(head_branch(&dir), git, "{shape}: not the branch git prints");
+        }
+        for (shape, setup) in &left_to_git {
+            let dir = temp_dir("head");
+            setup(&dir);
+            let asked = match *shape {
+                "a folder inside a repository" => dir.join("sub"),
+                _ => dir.clone(),
+            };
+            assert_eq!(
+                head_branch(&asked),
+                None,
+                "{shape}: read from the files, where git prints {:?}",
+                git_prints(&asked)
+            );
+            let objects = dir.join(".git/objects");
+            if objects.is_dir() || std::fs::symlink_metadata(&objects).is_ok() {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&objects, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        assert_eq!(head_branch(&temp_dir("head").join("missing")), None);
     }
 }
