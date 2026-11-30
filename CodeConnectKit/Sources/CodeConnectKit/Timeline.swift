@@ -997,8 +997,8 @@ public enum TimelineBuilder {
     /// each message is drawn by its own `mail_sent` or `mail_received` notice, so a CodeConnect mail row goes unless it
     /// carries a message no notice carries: its result names a message that was never filed (ccd's "Message <id> …"), as
     /// a send or read from before minor 74 does. `msg_sessions`, a read with nothing waiting, and a send that was denied
-    /// or is still going name none. A mail wake goes with the read it leads to. A report never mailed draws no row, and a report's own message no box. A conversation
-    /// with no message filed is left as `withoutReportWakes` leaves it.
+    /// or is still going name none, a session's first calls included. A mail wake goes with the read it leads to. A report
+    /// never mailed draws no row, and a report's own message no box.
     public static func withoutMailRows(_ items: [TimelineItem]) -> [TimelineItem] {
         // A report that names its message (minor 74) is drawn where that message was read, as its box carrying the
         // report: a report whose read was denied never reached this session and draws nothing. One that names no
@@ -1020,7 +1020,6 @@ public enum TimelineBuilder {
             guard case .notice(let notice) = item.content else { return nil }
             return notice.sentMail?.messageID ?? notice.receivedMail?.messageID
         })
-        guard !filed.isEmpty else { return withoutReportWakes(items) }
         /// For a CodeConnect mail row: whether it stays, as the one copy of a message never filed.
         func mailRowStays(_ item: TimelineItem) -> Bool? {
             guard case .tool(let tool) = item.content,
