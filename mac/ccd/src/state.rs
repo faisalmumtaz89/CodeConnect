@@ -5943,6 +5943,47 @@ impl Daemon {
         Ok(Ok(git))
     }
 
+    /// Record what became of the message `request_id` a Stop cancelled in the run `session_uid`
+    /// ([`protocol::ws::ClientMessage::SettleNotSent`]): one `send_not_sent_settled` event, filed and pushed as any
+    /// event is, the first settle standing (a repeat files nothing). Refused, with the reason, when the run filed no
+    /// stopped `send_not_sent` for that message.
+    pub async fn settle_not_sent(
+        &self,
+        session_uid: &str,
+        request_id: &str,
+        how: protocol::ws::NotSentSettled,
+    ) -> Result<(), String> {
+        let Some(row) = self
+            .db
+            .get_session(session_uid.to_string())
+            .await
+            .map_err(|err| format!("{err:#}"))?
+        else {
+            return Err(format!("no session {session_uid}"));
+        };
+        let stopped = self
+            .db
+            .stopped_send(session_uid.to_string(), request_id.to_string())
+            .await
+            .map_err(|err| format!("{err:#}"))?;
+        if !stopped {
+            return Err(format!(
+                "session {session_uid} has no message {request_id} a Stop cancelled"
+            ));
+        }
+        let settled = PendingEvent::new(
+            &SessionKey::new(session_uid, &row.session_id),
+            EventKind::Other(protocol::event::SEND_NOT_SENT_SETTLED.into()),
+            serde_json::json!({"request_id": request_id, "how": how.as_str()}),
+            Source::Daemon,
+        )
+        .with_source_event_id(format!("not_sent_settled:{request_id}"));
+        self.ingest(settled)
+            .await
+            .map(|_| ())
+            .map_err(|err| format!("{err:#}"))
+    }
+
     /// Do `action` on the run `session_uid`'s repository, kept per `request_id`
     /// ([`protocol::ws::ClientMessage::GitAction`]). The claim is taken under the folder's
     /// git gate, so a retry arriving while the first try runs waits and replays its answer.
@@ -15848,6 +15889,76 @@ mod tests {
         drop(held);
         assert!(ingest.await.unwrap().unwrap().is_some());
         assert_eq!(daemon.store.max_seq(&key.uid).unwrap(), 1);
+    }
+
+    /// **A message a Stop cancelled is settled once** (minor 75): its card's settle files one
+    /// `send_not_sent_settled` event, which a subscriber receives; the same settle again, or another way, files
+    /// nothing, the first standing. A message the run filed no stopped notice for, or a run that does not exist, is
+    /// refused and files nothing.
+    #[tokio::test]
+    async fn a_stopped_message_is_settled_once_and_only_one_a_stop_cancelled() {
+        use protocol::ws::NotSentSettled;
+        let daemon = test_daemon();
+        let key = test_key();
+        seed_session(&daemon, &key.uid, &key.name, Lifecycle::Live);
+        daemon
+            .ingest(crate::claude_host::not_sent_notice(
+                &key.uid, "uuid-1", "r-1",
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut events = daemon.events_tx.subscribe();
+        let settled = |daemon: &Arc<Daemon>| {
+            daemon
+                .store
+                .events_after(&key.uid, 0, 100)
+                .unwrap()
+                .into_iter()
+                .filter(|event| event.kind.as_str() == "send_not_sent_settled")
+                .map(|event| (event.source_event_id.clone(), event.payload.clone()))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            daemon
+                .settle_not_sent(&key.uid, "r-1", NotSentSettled::Sent)
+                .await,
+            Ok(())
+        );
+        let pushed = events.try_recv().expect("a subscriber receives the settle");
+        assert_eq!(pushed.kind.as_str(), "send_not_sent_settled");
+        assert_eq!(pushed.payload, json!({"request_id": "r-1", "how": "sent"}));
+        assert_eq!(
+            daemon
+                .settle_not_sent(&key.uid, "r-1", NotSentSettled::Sent)
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            daemon
+                .settle_not_sent(&key.uid, "r-1", NotSentSettled::Deleted)
+                .await,
+            Ok(())
+        );
+        assert!(events.try_recv().is_err(), "a repeat pushes nothing");
+        assert_eq!(
+            settled(&daemon),
+            [(
+                Some("not_sent_settled:r-1".to_string()),
+                json!({"request_id": "r-1", "how": "sent"})
+            )]
+        );
+
+        assert!(daemon
+            .settle_not_sent(&key.uid, "r-unknown", NotSentSettled::Deleted)
+            .await
+            .is_err());
+        assert!(daemon
+            .settle_not_sent("01M00000000000000000000000", "r-1", NotSentSettled::Deleted)
+            .await
+            .is_err());
+        assert_eq!(settled(&daemon).len(), 1, "a refused settle files nothing");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

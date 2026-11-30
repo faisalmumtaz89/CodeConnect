@@ -111,6 +111,11 @@ pub const SWITCHED_TO: &str = "switched_to";
 pub const ENDED_BY: &str = "ended_by";
 /// [`ENDED_BY`]'s value on an end the person asked for.
 pub const ENDED_BY_PERSON: &str = "person";
+/// The kind of the event that says what became of a message a Stop cancelled, its [`notice::SEND_NOT_SENT`]'s
+/// `request_id`: sent again from its card, or deleted (`{request_id, how: "sent" | "deleted"}`, minor 75,
+/// [`crate::ws::ClientMessage::SettleNotSent`]), one per message, the first settle standing. An event kind of its own
+/// ([`EventKind::Other`]), not a notification: an app that does not know it draws nothing for it.
+pub const SEND_NOT_SENT_SETTLED: &str = "send_not_sent_settled";
 
 pub mod notice {
     /// `/clear` reset the conversation; the run's Claude session id changes.

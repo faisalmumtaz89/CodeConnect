@@ -127,6 +127,8 @@ db_ops! {
     /// The session each started run was started by ([`Store::started_sessions`]).
     fn started_sessions() -> std::collections::HashMap<String, (String, String)>;
     fn filed_event(session_uid: String, source: Source, source_event_id: String) -> Option<(u64, Option<String>)>;
+    /// Whether a run filed a stopped `send_not_sent` for a message ([`Store::stopped_send`]).
+    fn stopped_send(session_uid: String, request_id: String) -> bool;
     fn session_facts(session_uid: String) -> protocol::facts::SessionFacts;
     /// The settings Codex last named for a Codex run's thread, as filed.
     fn newest_codex_settings(session_uid: String) -> Option<serde_json::Value>;

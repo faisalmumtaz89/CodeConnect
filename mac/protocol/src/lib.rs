@@ -1064,7 +1064,14 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     says what it sent and read: the notices `mail_sent`, `mail_state` and `mail_received`, with the states of
 ///     [`event::MailLabel`]; a started run's `report` notice names its message with `message_id`. A daemon below 74
 ///     sends none of these.
-pub const PROTOCOL_MINOR: u32 = 74;
+///   * `75` — **Cards for the messages a Stop cancelled.**
+///
+///     [`ws::ClientMessage::SettleNotSent`] says what became of one (`sent` again from its card, or `deleted`), and the
+///     daemon files an event of the kind `send_not_sent_settled` (`{request_id, how}`; a kind of its own, so an
+///     older app draws nothing for it) once per message, the first settle standing; [`ws::Capabilities::settle_not_sent`] says it takes them. A Claude turn's `turn_complete` carries
+///     claude's `terminal_reason` (`aborted_streaming` or `aborted_tools` for a turn a Stop ended). A daemon below 75
+///     sends neither.
+pub const PROTOCOL_MINOR: u32 = 75;
 
 #[cfg(test)]
 mod ledger_tests {

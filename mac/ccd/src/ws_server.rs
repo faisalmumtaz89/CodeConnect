@@ -766,6 +766,24 @@ where
                     continue;
                 }
 
+                // What became of a message a Stop cancelled: for a paired device; its notice, pushed as any
+                // event is, is the answer, and a refusal is `bad_request`.
+                if let ClientMessage::SettleNotSent { session_id, request_id, how } = parsed {
+                    let refusal = if device_id.is_none() {
+                        Some(("not_authorised", "only a paired device may settle a stopped message".to_string()))
+                    } else {
+                        daemon
+                            .settle_not_sent(&session_id, &request_id, how)
+                            .await
+                            .err()
+                            .map(|why| ("bad_request", why))
+                    };
+                    if let Some((code, message)) = refusal {
+                        send(&mut sink, &ServerMessage::Error { code: code.into(), message }).await?;
+                    }
+                    continue;
+                }
+
                 // An action on a run's repository: off the loop and for a paired device, as
                 // the read is; a commit's hooks may take minutes.
                 if let ClientMessage::GitAction { request_id, session_uid, action } = parsed {
@@ -1222,6 +1240,7 @@ where
         | ClientMessage::GetConflicts { .. }
         | ClientMessage::GetConflict { .. }
         | ClientMessage::GitAction { .. }
+        | ClientMessage::SettleNotSent { .. }
         | ClientMessage::ListProjects
         | ClientMessage::GetProjectGit { .. }
         | ClientMessage::ListFolder { .. }
@@ -2459,6 +2478,8 @@ pub(crate) fn capabilities(
         },
         // A run's conflicts with its base, read for a paired device, as its repository is.
         conflicts: paired,
+        // What became of a message a Stop cancelled: said by a paired device, as sending is.
+        settle_not_sent: paired,
     }
 }
 
@@ -7836,6 +7857,88 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(gone, "the closed connection's pending file was removed");
+    }
+
+    /// **A stopped message is settled by a paired device, once** (minor 75): advertised to it and refused to the
+    /// bootstrap token; a request id the run filed no stopped notice for is `bad_request` and files nothing; a settle
+    /// reaches the subscribed device as its event, and the same settle again sends nothing.
+    #[tokio::test]
+    async fn a_stopped_message_is_settled_by_a_paired_device_once() {
+        let (server, _) = live_server(protocol::config::Config::default()).await;
+        register_stub_session(&server.store, "/tmp".into());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNPQR";
+        let notice = server
+            .daemon
+            .ingest(crate::claude_host::not_sent_notice(uid, "uuid-1", "r-1"))
+            .await
+            .unwrap()
+            .unwrap();
+        let settle = |request_id: &str| {
+            Message::Text(
+                serde_json::json!({"type": "settle_not_sent", "session_id": uid,
+                                   "request_id": request_id, "how": "deleted"})
+                .to_string(),
+            )
+        };
+
+        let (mut bootstrap, ack) = server.hello(protocol::PROTOCOL_VERSION, None).await;
+        assert!(
+            ack["capabilities"].get("settle_not_sent").is_none(),
+            "{ack}"
+        );
+        bootstrap.send(settle("r-1")).await.unwrap();
+        let reply = next_json(&mut bootstrap).await.unwrap();
+        assert_eq!(
+            (&reply["type"], &reply["code"]),
+            (
+                &serde_json::json!("error"),
+                &serde_json::json!("not_authorised")
+            ),
+            "{reply}"
+        );
+
+        let (mut phone, ack) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        assert_eq!(ack["capabilities"]["settle_not_sent"], true, "{ack}");
+        phone
+            .send(Message::Text(
+                serde_json::json!({"type": "subscribe", "session_id": uid, "after_seq": notice.seq})
+                    .to_string(),
+            ))
+            .await
+            .unwrap();
+        phone.send(settle("r-unknown")).await.unwrap();
+        let reply = next_json(&mut phone).await.unwrap();
+        assert_eq!(
+            (&reply["type"], &reply["code"]),
+            (
+                &serde_json::json!("error"),
+                &serde_json::json!("bad_request")
+            ),
+            "{reply}"
+        );
+        phone.send(settle("r-1")).await.unwrap();
+        let pushed = next_json(&mut phone).await.unwrap();
+        assert_eq!(pushed["type"], "event", "{pushed}");
+        assert_eq!(pushed["event"]["kind"], "send_not_sent_settled", "{pushed}");
+        assert_eq!(
+            pushed["event"]["payload"],
+            serde_json::json!({"request_id": "r-1", "how": "deleted"}),
+            "{pushed}"
+        );
+        phone.send(settle("r-1")).await.unwrap();
+        phone
+            .send(Message::Text(
+                serde_json::json!({"type": "ping"}).to_string(),
+            ))
+            .await
+            .unwrap();
+        let next = next_json(&mut phone).await.unwrap();
+        assert_eq!(
+            next["type"], "pong",
+            "a repeat sends nothing before the pong: {next}"
+        );
     }
 
     /// **A run's repository is read for a paired device only** (minor 58): advertised to it

@@ -276,6 +276,17 @@ pub enum ClientMessage {
     GetRunGit {
         session_id: String,
     },
+    /// **What became of a message a Stop cancelled** (minor 75, [`Capabilities::settle_not_sent`]): the card for the
+    /// session's `send_not_sent {reason: "stopped"}` notice naming `request_id` was sent again (after its send came
+    /// back `sent`) or deleted. Paired devices only. The daemon files one
+    /// [`crate::event::SEND_NOT_SENT_SETTLED`] event for it, which is the answer, pushed as any event is; a
+    /// repeat files nothing, the first settle standing. A session or `request_id` with no such notice is refused
+    /// `bad_request`.
+    SettleNotSent {
+        session_id: String,
+        request_id: String,
+        how: NotSentSettled,
+    },
     /// **An action on a run's repository from its Changes panel** (minor 59, `git_actions`
     /// names the ones this daemon takes), answered with one [`ServerMessage::GitActionResult`]
     /// carrying the same `request_id`. Paired devices only. By `session_uid`, never by name.
@@ -2057,6 +2068,30 @@ pub struct Capabilities {
     /// `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conflicts: bool,
+    /// **This daemon takes [`ClientMessage::SettleNotSent`]** (minor 75), from paired devices only. Absent decodes
+    /// `false`: an older daemon answers it with `bad_request`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settle_not_sent: bool,
+}
+
+/// What became of a message a Stop cancelled ([`ClientMessage::SettleNotSent`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotSentSettled {
+    /// Sent again from its card; that send came back `sent`.
+    Sent,
+    /// Deleted from its card, never sent.
+    Deleted,
+}
+
+impl NotSentSettled {
+    /// Its word on the wire, as the notice carries it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sent => "sent",
+            Self::Deleted => "deleted",
+        }
+    }
 }
 
 /// The most events one [`ClientMessage::History`] page carries, whatever its
@@ -3154,9 +3189,13 @@ mod tests {
             crate::PROTOCOL_MINOR >= 74,
             "messages as each side's mode asks (`mail` on a read card, the mail notices) are minor 74"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 75,
+            "settling the messages a Stop cancelled (`settle_not_sent`) is minor 75"
+        );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 74);
+        assert_eq!(crate::PROTOCOL_MINOR, 75);
     }
 
     /// **The tags, pinned on this side too.**
@@ -3877,6 +3916,7 @@ mod tests {
                 "archive".into(),
             ],
             conflicts: true,
+            settle_not_sent: true,
         }
     }
 
@@ -5072,6 +5112,48 @@ mod tests {
         assert_eq!(encoded["files_truncated"], true);
         let decoded: ServerMessage = serde_json::from_value(encoded.clone()).unwrap();
         assert_eq!(serde_json::to_value(&decoded).unwrap(), encoded);
+    }
+
+    /// **A stopped message's settle, as the apps send it** (minor 75): by the session's uid and the stopped send's
+    /// request id, `sent` or `deleted`; a daemon that takes it says so, and one that does not says nothing.
+    #[test]
+    fn a_settle_of_a_stopped_message_encodes_as_the_apps_send_it() {
+        for (how, settled) in [
+            ("sent", NotSentSettled::Sent),
+            ("deleted", NotSentSettled::Deleted),
+        ] {
+            let wire = format!(
+                r#"{{"type":"settle_not_sent","session_id":"u","request_id":"r-1","how":"{how}"}}"#
+            );
+            let ask: ClientMessage = serde_json::from_str(&wire).unwrap();
+            assert!(
+                matches!(&ask, ClientMessage::SettleNotSent { session_id, request_id, how }
+                    if session_id == "u" && request_id == "r-1" && *how == settled),
+                "{ask:?}"
+            );
+            assert_eq!(
+                serde_json::to_value(&ask).unwrap(),
+                serde_json::from_str::<serde_json::Value>(&wire).unwrap()
+            );
+            assert_eq!(settled.as_str(), how);
+        }
+        let older: Capabilities = serde_json::from_str(
+            r#"{"can_approve_reliably":true,"send_text":true,"push":false,"tls":false}"#,
+        )
+        .unwrap();
+        assert!(!older.settle_not_sent);
+        let taking = Capabilities {
+            settle_not_sent: true,
+            ..older.clone()
+        };
+        assert_eq!(
+            serde_json::to_value(&taking).unwrap()["settle_not_sent"],
+            true
+        );
+        assert!(serde_json::to_value(&older)
+            .unwrap()
+            .get("settle_not_sent")
+            .is_none());
     }
 
     /// **A pull request from the Changes panel, as the apps send and read it** (minor 61): the

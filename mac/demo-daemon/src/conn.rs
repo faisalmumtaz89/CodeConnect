@@ -312,6 +312,17 @@ where
             )
             .await?
         }
+        // Not advertised (`settle_not_sent` is false): answered as a daemon below minor 75 answers it.
+        ClientMessage::SettleNotSent { .. } => {
+            send(
+                sink,
+                &ServerMessage::Error {
+                    code: "bad_request".into(),
+                    message: "the demo daemon has no stopped messages".into(),
+                },
+            )
+            .await?
+        }
         // Not advertised (`machine_stats` is false): answered as a daemon below
         // minor 31 answers it.
         ClientMessage::GetMachineStats => {
@@ -578,6 +589,7 @@ fn capabilities() -> Capabilities {
         changes: false,
         git_actions: Vec::new(),
         conflicts: false,
+        settle_not_sent: false,
     }
 }
 

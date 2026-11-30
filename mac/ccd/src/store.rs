@@ -5283,6 +5283,30 @@ impl Store {
         Ok(rows)
     }
 
+    /// Whether the run `session_uid` filed a `send_not_sent {reason: "stopped"}` notice for its
+    /// message `request_id`: the card a settle names.
+    pub fn stopped_send(&self, session_uid: &str, request_id: &str) -> Result<bool> {
+        let conn = self.read();
+        Ok(conn
+            .query_row(
+                "SELECT 1 FROM events
+                  WHERE session_uid = ?1 AND kind = ?4
+                    AND json_extract(payload, '$.notification_type') = ?2
+                    AND json_extract(payload, '$.reason') = 'stopped'
+                    AND json_extract(payload, '$.request_id') = ?3
+                  LIMIT 1",
+                params![
+                    session_uid,
+                    protocol::event::notice::SEND_NOT_SENT,
+                    request_id,
+                    EventKind::Notification.as_str()
+                ],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// The run `session_uid`'s messages to its agent host still claimed, each by its
     /// request id with its text.
     pub fn host_sends(&self, session_uid: &str) -> Result<Vec<(String, String)>> {

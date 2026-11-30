@@ -34,6 +34,7 @@
     "send_text": true,
     "send_text_idempotent": true,
     "session_uid": true,
+    "settle_not_sent": true,
     "start_session": true,
     "start_worktree": true,
     "stop_run": true,

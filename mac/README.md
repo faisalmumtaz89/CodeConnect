@@ -1016,7 +1016,10 @@ nothing is sent. The Stop reads `aborted` when the turn ends interrupted, and "t
 its own" when it finished first. A second Stop of the turn while one waits, and a Stop of a run
 that is ending, has ended or is still starting, are refused at once. A message the Stop cancelled
 before claude ran it gets a `send_not_sent` notice ("Not sent: stopped", with its `request_id`,
-which the person's own row of it carries too). A card open when the Stop ends the turn closes
+which the person's own row of it carries too). A paired device says what became of such a message
+(`settle_not_sent`, minor 75: sent again from its card, or deleted), and ccd files one
+`send_not_sent_settled` event for it (a kind of its own, which an older app draws nothing for), the first
+settle standing. A card open when the Stop ends the turn closes
 "The turn was stopped before anyone answered." A Stop in flight when ccd restarts reads unknown,
 and is never sent again.
 A Codex start that goes on is checked the same way: the daemon finds the codex a
