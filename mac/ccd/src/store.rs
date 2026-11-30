@@ -665,29 +665,34 @@ fn live_codex_run_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<LiveCodexRun
 /// it has a thread and a recorded app-server, or a switch, whose relaunch a restart may have left with none. A run
 /// ended by End run ("Stopped") or a start that failed is not one. No column says how a run ended; its end's
 /// `reason` does.
-fn relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<LiveCodexRun>> {
+/// The query [`relaunchable_in`] asks.
+fn codex_relaunch_sql() -> String {
     let (table, _) = session_tables_for(&AgentKind::Codex);
+    format!(
+        "SELECT h.session_uid, s.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
+                h.boot_sec, h.boot_usec, s.cwd, s.codex_thread_id, h.start
+           FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
+          WHERE h.session_uid = ?1 AND s.lifecycle = ?2
+            AND (h.host_pid IS NOT NULL OR h.switching IS NOT NULL)
+            AND s.codex_thread_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
+            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
+                                        WHERE session_uid = ?1 AND kind = ?3
+                                        ORDER BY seq DESC LIMIT 1)
+                         WHERE reason = ?4 OR reason GLOB '{switched}*')",
+        switched = crate::switch::SWITCHED
+    )
+}
+
+fn relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<LiveCodexRun>> {
     Ok(conn
-        .prepare_cached(&format!(
-                "SELECT h.session_uid, s.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
-                        h.boot_sec, h.boot_usec, s.cwd, s.codex_thread_id, h.start
-                   FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
-                  WHERE h.session_uid = ?1 AND s.lifecycle = ?2
-                    AND (h.host_pid IS NOT NULL OR h.switching IS NOT NULL)
-                    AND s.codex_thread_id IS NOT NULL
-                    AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
-                    AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
-                                                WHERE session_uid = ?1 AND kind = ?3
-                                                ORDER BY seq DESC LIMIT 1)
-                                 WHERE reason = ?4 OR reason GLOB ?5)"
-        ))?
+        .prepare_cached(&codex_relaunch_sql())?
         .query_row(
             params![
                 session_uid,
                 lifecycle_str(Lifecycle::Exited),
                 EventKind::SessionEnd.as_str(),
                 crate::claude_host::PROCESS_ENDED,
-                format!("{}*", crate::switch::SWITCHED)
             ],
             live_codex_run_from,
         )
@@ -712,27 +717,32 @@ pub struct ClaudeRelaunch {
 /// claude named its session, which `--resume` needs. A recorded host is not required: one an
 /// earlier relaunch never recorded left no claude. A run ended by End run ("Stopped") or a start
 /// that failed is not one.
-fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<ClaudeRelaunch>> {
+/// The query [`claude_relaunchable_in`] asks.
+fn claude_relaunch_sql() -> String {
     let (table, _) = session_tables_for(&AgentKind::Claude);
+    format!(
+        "SELECT h.start, s.claude_session_id, s.cwd
+           FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
+          WHERE h.session_uid = ?1 AND s.lifecycle = ?2 AND h.start IS NOT NULL
+            AND s.claude_session_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
+            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
+                                        WHERE session_uid = ?1 AND kind = ?3
+                                        ORDER BY seq DESC LIMIT 1)
+                         WHERE reason = ?4 OR reason GLOB '{switched}*')",
+        switched = crate::switch::SWITCHED
+    )
+}
+
+fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<ClaudeRelaunch>> {
     Ok(conn
-        .prepare_cached(&format!(
-                "SELECT h.start, s.claude_session_id, s.cwd
-                   FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
-                  WHERE h.session_uid = ?1 AND s.lifecycle = ?2 AND h.start IS NOT NULL
-                    AND s.claude_session_id IS NOT NULL
-                    AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
-                    AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
-                                                WHERE session_uid = ?1 AND kind = ?3
-                                                ORDER BY seq DESC LIMIT 1)
-                                 WHERE reason = ?4 OR reason GLOB ?5)"
-        ))?
+        .prepare_cached(&claude_relaunch_sql())?
         .query_row(
             params![
                 session_uid,
                 lifecycle_str(Lifecycle::Exited),
                 EventKind::SessionEnd.as_str(),
                 crate::claude_host::PROCESS_ENDED,
-                format!("{}*", crate::switch::SWITCHED)
             ],
             |row| {
                 Ok(ClaudeRelaunch {
@@ -11483,6 +11493,34 @@ mod tests {
         transcript.source = Source::Transcript;
         assert!(store.append_event(&hook).unwrap().is_some());
         assert!(store.append_event(&transcript).unwrap().is_some());
+    }
+
+    /// **Whether a run relaunches is asked with a statement prepared once**: asked again for other runs, the kept
+    /// statement is not compiled again.
+    #[test]
+    fn a_relaunch_query_is_prepared_once_for_every_run_asked() {
+        // The pattern is written into the query as it is, so it holds nothing a quote or GLOB would read.
+        assert!(!crate::switch::SWITCHED.contains(['\'', '*', '?', '[', '\0']));
+        let (store, _path) = temp_store();
+        let conn = store.write();
+        for uid in ["CR", "CX", "CY", "CZ"] {
+            relaunchable_in(&conn, uid).unwrap();
+            claude_relaunchable_in(&conn, uid).unwrap();
+        }
+        for sql in [codex_relaunch_sql(), claude_relaunch_sql()] {
+            let statement = conn.prepare_cached(&sql).unwrap();
+            // The statement the four asks ran, kept: a new one would have run none and compiled nothing again.
+            assert_eq!(
+                statement.get_status(rusqlite::StatementStatus::Run),
+                4,
+                "not the kept statement: {sql}"
+            );
+            assert_eq!(
+                statement.get_status(rusqlite::StatementStatus::RePrepare),
+                0,
+                "compiled again: {sql}"
+            );
+        }
     }
 
     /// **Whether a run relaunches is read afresh every time, by every reader**: a Claude run and a
