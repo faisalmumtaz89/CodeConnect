@@ -1,7 +1,8 @@
 #!/bin/bash
 # Whether a macOS agent host is signed with the hardened runtime and carries no entitlements, in every
 # architecture's signature. It needs none (it runs no JIT), and any entitlement widens what the signed executable
-# may do. An executable codesign cannot read is refused, never taken for one that carries none.
+# may do. An empty list carries none: the Developer ID export of the app re-signs the code inside it with one. An
+# executable codesign cannot read is refused, never taken for one that carries none.
 #
 #   mac/agent-host/entitled.sh <executable>
 set -euo pipefail
@@ -16,7 +17,7 @@ for arch in $(lipo -archs "$executable"); do
     exit 1
   fi
   carried="$(codesign --display --entitlements - --xml --arch "$arch" "$executable" 2>/dev/null)"
-  if [ -n "$carried" ]; then
+  if grep -q '<key>' <<<"$carried"; then
     echo "$executable ($arch) carries entitlements, and needs none: $carried" >&2
     exit 1
   fi
