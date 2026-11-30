@@ -1258,7 +1258,8 @@ impl Daemon {
     /// result is still replaced: the phone says its output was too large, where
     /// a result cut to its blocks' names would read as a tool that printed
     /// nothing. The replacement keeps the `tool_use_id` it named, at its top or
-    /// in its tool_result block, so the result still answers its call.
+    /// in its tool_result block, so the result still answers its call, and the
+    /// block's `is_error`, so a failure still reads as one.
     fn truncate_payload(&self, pending: &mut PendingEvent) {
         let encoded = pending.payload.to_string();
         // Measured before the cut, not after: the whole point of recording it is
@@ -1277,19 +1278,19 @@ impl Daemon {
                 }
             }
         }
-        // A hook's result names its call at the top; a hosted Claude run's, as its transcript's, in its block.
+        // A hook's result names its call at the top; a hosted Claude run's, as its transcript's, in its block, which
+        // also says whether the call failed.
+        let block = pending.payload["message"]["content"]
+            .as_array()
+            .and_then(|blocks| blocks.iter().find(|block| block["type"] == "tool_result"))
+            .cloned();
         let call = pending
             .payload
             .get("tool_use_id")
-            .or_else(|| {
-                pending.payload["message"]["content"]
-                    .as_array()?
-                    .iter()
-                    .find(|block| block["type"] == "tool_result")?
-                    .get("tool_use_id")
-            })
+            .or_else(|| block.as_ref()?.get("tool_use_id"))
             .filter(|id| id.is_string())
             .cloned();
+        let failed = block.is_some_and(|block| block["is_error"] == true);
         let replacement = |preview: &str| {
             let mut replaced = serde_json::json!({
                 "_codeconnect_truncated": true,
@@ -1298,6 +1299,9 @@ impl Daemon {
             });
             if let Some(call) = &call {
                 replaced["tool_use_id"] = call.clone();
+            }
+            if failed {
+                replaced["is_error"] = true.into();
             }
             replaced
         };
@@ -15980,16 +15984,16 @@ mod tests {
             .unwrap()
     }
 
-    /// The preview object, within the limit once written and over half of it:
-    /// the preview takes half the room, and written again inside the
-    /// replacement it at most doubles.
-    /// The preview object, with the `tool_use_id` a tool's result keeps besides.
+    /// The preview object, with the `tool_use_id` and `is_error` a tool's result
+    /// keeps besides, within the limit once written and over half of it: the
+    /// preview takes half the room, and written again inside the replacement it
+    /// at most doubles.
     fn is_replaced(payload: &serde_json::Value, original_bytes: usize, limit: usize) -> bool {
         let keys: Vec<&String> = payload
             .as_object()
             .unwrap()
             .keys()
-            .filter(|key| *key != "tool_use_id")
+            .filter(|key| *key != "tool_use_id" && *key != "is_error")
             .collect();
         let written = payload.to_string().len();
         keys == ["_codeconnect_truncated", "_original_bytes", "_preview"]
@@ -19673,6 +19677,18 @@ mod tests {
         daemon.truncate_payload(&mut hosted);
         assert_eq!(hosted.payload["_codeconnect_truncated"], true);
         assert_eq!(hosted.payload["tool_use_id"], "toolu_2");
+        assert!(hosted.payload.get("is_error").is_none(), "it did not fail");
+        // One that failed still says so.
+        let mut failed = PendingEvent::new(
+            &SessionKey::new(TEST_UID, "cc-1"),
+            EventKind::ToolResult,
+            serde_json::json!({"message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_3",
+                "is_error": true, "content": "x".repeat(4096)}]}}),
+            Source::Sdk,
+        );
+        daemon.truncate_payload(&mut failed);
+        assert_eq!(failed.payload["tool_use_id"], "toolu_3");
+        assert_eq!(failed.payload["is_error"], true);
     }
 
     /// **A worst-case card survives the daemon's own truncation, intact.**
