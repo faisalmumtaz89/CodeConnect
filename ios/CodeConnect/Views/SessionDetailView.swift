@@ -1694,6 +1694,7 @@ private struct SessionTimeline: View {
     @State private var toolLabelWidths: Set<CGFloat> = []
     @State private var pageAnchor = PageAnchor()
     @State private var openRuns = OpenRuns()
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// What is on screen for this run, read here so a publication re-runs this
     /// body and not the screen around it.
@@ -1813,8 +1814,11 @@ private struct SessionTimeline: View {
                                 // 8pt inside a turn, 20pt between turns. One rule, and it
                                 // does more for readability than any amount of styling.
                                 .padding(.top, topSpacing(at: index, in: rows))
-                                // A call of an open run is set in under the run's words.
-                                .padding(.leading, inOpenRun.contains(place) ? TimelineSpine.content : 0)
+                                // A call of an open run is set in under the run's words; flush at accessibility
+                                // sizes, where the inset would cut every path to the same few letters.
+                                .padding(
+                                    .leading,
+                                    inOpenRun.contains(place) && !typeSize.isAccessibilitySize ? TimelineSpine.content : 0)
                             }
 
                             if let notice = state.gap, let gap, PhoneRows.gapFollows(row, place: places[gap]) {
