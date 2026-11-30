@@ -199,6 +199,28 @@ final class FleetRowHeightTests: XCTestCase {
         XCTAssertTrue(pictures[0] == pictures[1], "the failed run's title is not where the running run's is")
     }
 
+    /// A run whose last turn the person stopped says "Stopped" where its last sentence was, and VoiceOver says
+    /// "Stopped" for its status; its status itself is unchanged (T2).
+    func testAStoppedRunSaysStoppedOnItsRow() throws {
+        let summary = try summary("claude", ended: false, waiting: 0)
+        func row(stopped: Bool) -> FleetRow {
+            var row = FleetRow(
+                summary: summary, status: .done, subtitle: "Finished the change and ran the tests.",
+                activity: nil, label: RunLabel(project: "alpha", qualifier: nil), capability: .control,
+                blockedCount: 0, lastActivityAt: Date(timeIntervalSinceNow: -64), cachedAt: nil,
+                machineID: nil, machineName: nil)
+            row.wasStopped = stopped
+            return row
+        }
+        let stopped = row(stopped: true)
+        XCTAssertEqual(stopped.line, "Stopped")
+        XCTAssertEqual(stopped.statusWord, "Stopped")
+        XCTAssertEqual(stopped.status, .done, "its status is unchanged")
+        XCTAssertEqual(row(stopped: false).line, "Finished the change and ran the tests.")
+        XCTAssertEqual(row(stopped: false).statusWord, FleetStatus.done.label)
+        XCTAssertFalse(try picture(stopped) == picture(row(stopped: false)), "the row draws the stopped line")
+    }
+
     /// The run as a card draws it, at one pixel a point, from the dot's column
     /// to the middle of the card: its RGBA bytes.
     private func picture(_ row: FleetRow) throws -> [UInt8] {

@@ -2412,8 +2412,9 @@ struct FleetRowView: View {
                         tone: blocked == nil ? CC.text.secondary : CC.text.primary)
                 } else {
                     // The daemon's own *sentence* — a user message, an agent
-                    // reply, a notice — which has no argument to set as code.
-                    Text(verbatim: row.subtitle.isEmpty ? " " : row.subtitle)
+                    // reply, a notice — which has no argument to set as code; "Stopped" in its place when the person
+                    // stopped the run's last turn (`FleetRow.wasStopped`).
+                    Text(verbatim: row.line.isEmpty ? " " : row.line)
                         .ccType(CC.type.footnote)
                         .foregroundStyle(CC.text.secondary)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
@@ -2638,7 +2639,8 @@ struct FleetRowView: View {
     /// readers read, they do not scan, and the economics are different.
     private var accessibilityLabel: String {
         var parts = [
-            row.label.spoken, CCTag(agent: row.summary.agent).accessibilityText, row.status.label,
+            row.label.spoken, CCTag(agent: row.summary.agent).accessibilityText,
+            row.statusWord,
         ]
         if let blocked {
             if let risk = blocked.risk { parts.append("risk \(risk.label)") }
@@ -2666,7 +2668,8 @@ struct FleetRowView: View {
     /// from code with, so the comma is what does the work. An argument whose
     /// first line is blank is no argument, not an empty clause (`Bash, ,`).
     private var spokenActivity: String {
-        guard let activity else { return row.subtitle }
+        // A stopped run's line says only "Stopped", which its status word already said.
+        guard let activity else { return row.wasStopped ? "" : row.line }
         return [activity.tool, activity.argument].compactMap { $0 }.filter { !$0.isEmpty }
             .joined(separator: ", ")
     }

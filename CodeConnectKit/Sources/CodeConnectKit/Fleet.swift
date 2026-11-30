@@ -171,6 +171,11 @@ public struct FleetRow: Sendable, Identifiable, Hashable {
     /// The person stopped this run's last turn (`FleetStatusRule.wasStopped`): its row says "Stopped" where a finished
     /// one says done. Its status is unchanged.
     public var wasStopped = false
+    /// The row's status as VoiceOver says it: "Stopped" for a run the person stopped, its status's word otherwise.
+    public var statusWord: String { wasStopped ? SessionWords.stopped : status.label }
+    /// The row's line where no tool names what the run is doing: "Stopped" in place of its last sentence for a run the
+    /// person stopped.
+    public var line: String { wasStopped ? SessionWords.stopped : subtitle }
 
     /// What the run is called on its row and in its header: its title, the first line of the first message the person
     /// sent it (`SessionSummary.title`), else its label.
