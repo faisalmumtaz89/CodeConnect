@@ -1257,8 +1257,8 @@ impl Daemon {
     /// content is a bare string, it is replaced like any payload. A tool's
     /// result is still replaced: the phone says its output was too large, where
     /// a result cut to its blocks' names would read as a tool that printed
-    /// nothing. The replacement keeps the `tool_use_id` it had, so the result
-    /// still answers its call.
+    /// nothing. The replacement keeps the `tool_use_id` it named, at its top or
+    /// in its tool_result block, so the result still answers its call.
     fn truncate_payload(&self, pending: &mut PendingEvent) {
         let encoded = pending.payload.to_string();
         // Measured before the cut, not after: the whole point of recording it is
@@ -1277,9 +1277,17 @@ impl Daemon {
                 }
             }
         }
+        // A hook's result names its call at the top; a hosted Claude run's, as its transcript's, in its block.
         let call = pending
             .payload
             .get("tool_use_id")
+            .or_else(|| {
+                pending.payload["message"]["content"]
+                    .as_array()?
+                    .iter()
+                    .find(|block| block["type"] == "tool_result")?
+                    .get("tool_use_id")
+            })
             .filter(|id| id.is_string())
             .cloned();
         let replacement = |preview: &str| {
@@ -15975,8 +15983,14 @@ mod tests {
     /// The preview object, within the limit once written and over half of it:
     /// the preview takes half the room, and written again inside the
     /// replacement it at most doubles.
+    /// The preview object, with the `tool_use_id` a tool's result keeps besides.
     fn is_replaced(payload: &serde_json::Value, original_bytes: usize, limit: usize) -> bool {
-        let keys: Vec<&String> = payload.as_object().unwrap().keys().collect();
+        let keys: Vec<&String> = payload
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|key| *key != "tool_use_id")
+            .collect();
         let written = payload.to_string().len();
         keys == ["_codeconnect_truncated", "_original_bytes", "_preview"]
             && payload["_codeconnect_truncated"] == true
@@ -16147,13 +16161,17 @@ mod tests {
             (EventKind::AgentMessage, reply),
         ] {
             let original = line.to_string().len();
-            let mut pending = PendingEvent::new(&test_key(), kind, line, Source::Transcript);
+            let mut pending =
+                PendingEvent::new(&test_key(), kind.clone(), line, Source::Transcript);
             daemon.truncate_payload(&mut pending);
             assert!(
                 is_replaced(&pending.payload, original, 4096),
                 "{}",
                 pending.payload
             );
+            // The result still names the call it answers; the reply names none.
+            let call = (kind == EventKind::ToolResult).then_some("toolu_read");
+            assert_eq!(pending.payload["tool_use_id"].as_str(), call);
         }
     }
 
@@ -19644,6 +19662,17 @@ mod tests {
         assert_eq!(result.payload["_codeconnect_truncated"], true);
         assert_eq!(result.payload["tool_use_id"], "toolu_1");
         assert!(result.payload.to_string().len() <= 512);
+        // A hosted Claude run's result names its call in its block, as its transcript's does.
+        let mut hosted = PendingEvent::new(
+            &SessionKey::new(TEST_UID, "cc-1"),
+            EventKind::ToolResult,
+            serde_json::json!({"message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_2",
+                "is_error": false, "content": "x".repeat(4096)}]}}),
+            Source::Sdk,
+        );
+        daemon.truncate_payload(&mut hosted);
+        assert_eq!(hosted.payload["_codeconnect_truncated"], true);
+        assert_eq!(hosted.payload["tool_use_id"], "toolu_2");
     }
 
     /// **A worst-case card survives the daemon's own truncation, intact.**
