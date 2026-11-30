@@ -204,8 +204,8 @@ private struct Composer: View {
         .onChange(of: model.composerRestore[key], initial: true) { _, restore in
             guard let restore else { return }
             if let taken = ComposerRestore.take(restore, into: kept.reply, restored: kept.restored) {
-                kept.reply = taken
                 kept.restored = taken
+                kept.reply = taken
             }
             model.consumeComposerRestore(for: key)
         }
@@ -469,6 +469,8 @@ private struct Composer: View {
     private func submit() {
         guard canSend else { return }
         let draft = kept.reply
+        // Sent, the words are no longer what a Stop handed back, though the box holds them until the send lands.
+        kept.restored = nil
         let again = askingAgain
         askingAgain = false
         switch model.submission(of: draft, to: key) {

@@ -782,6 +782,25 @@ final class CatchUpTests: XCTestCase {
         XCTAssertNil(ComposerRestore.take("and the tests", into: "my own words", restored: nil))
     }
 
+    /// **Typing or sending ends what a Stop handed back**: words typed after a send, the same words or not, are the
+    /// person's, and a later Stop never writes into them.
+    @MainActor
+    func testTypingOrSendingEndsWhatAStopHandedBack() {
+        let drafts = RunDrafts()
+        drafts.restored = "continue"
+        drafts.reply = "continue"
+        XCTAssertEqual(drafts.restored, "continue", "the restore itself keeps it")
+        drafts.reply = ""
+        XCTAssertNil(drafts.restored, "sent")
+        drafts.reply = "continue"
+        XCTAssertNil(ComposerRestore.take("also check the docs", into: drafts.reply, restored: drafts.restored))
+        drafts.restored = "a"
+        drafts.reply = "a"
+        drafts.reply = "a!"
+        drafts.reply = "a"
+        XCTAssertNil(drafts.restored, "edited, then put back by hand")
+    }
+
     /// **The replay gate.** A reopened session replays its history — the person's send and the
     /// Stop's notice among it — and must NOT refill the composer from that old stopped row.
     /// Must-fail: without the gate, the replayed notice refills the composer.

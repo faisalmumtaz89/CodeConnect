@@ -872,6 +872,8 @@ public enum TimelineBuilder {
         if event.isTruncated {
             outcome.text = "(output too large; \(HostDevice.current.computer("the computer")) cut it short)"
             outcome.truncated = true
+            // The block it replaced said the call failed (ccd keeps that much).
+            if event.payload["is_error"]?.boolValue == true { outcome.status = .failed }
         }
         if event.source == .acp, let kind = event.payload["tool"]?.stringValue { outcome.kind = kind }
 

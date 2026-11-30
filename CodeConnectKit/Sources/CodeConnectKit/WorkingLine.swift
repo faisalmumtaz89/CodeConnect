@@ -7,18 +7,21 @@ import Foundation
 ///
 /// Its clock counts from what started the turn: the first of the person's messages since the last turn ended (one sent
 /// while the turn works joins it, and does not set the clock back), or, while the run is still starting, the run's own
-/// start. With neither, or with the run's link down, the line reads "Working…" alone: no clock is better than a wrong
-/// one.
+/// start. With neither, with the run's link down, or with this app offline, the line reads "Working…" alone: no clock
+/// is better than a wrong one.
 public struct WorkingLine: Equatable, Sendable {
     /// When the clock started; nil draws no clock.
     public let since: Date?
 
+    /// `connected`: whether this app reaches the computer now; offline, what it last heard may be over.
     @MainActor
-    public static func of(summary: SessionSummary, shown: SessionState.Shown?, stopping: Bool) -> WorkingLine? {
+    public static func of(
+        summary: SessionSummary, shown: SessionState.Shown?, stopping: Bool, connected: Bool
+    ) -> WorkingLine? {
         guard !stopping, FleetStatusRule.status(summary: summary, shown: shown, reviewedSeq: 0) == .running else {
             return nil
         }
-        guard summary.link == .attached else { return WorkingLine(since: nil) }
+        guard connected, summary.link == .attached else { return WorkingLine(since: nil) }
         if summary.lifecycle == .starting { return WorkingLine(since: ISO8601.parse(summary.createdAt)) }
         return WorkingLine(since: turnStart(shown?.timeline ?? []))
     }

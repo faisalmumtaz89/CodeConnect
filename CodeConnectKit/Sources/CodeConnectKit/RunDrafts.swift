@@ -11,7 +11,10 @@ import Observation
 @MainActor
 @Observable
 public final class RunDrafts {
-    public var reply = ""
+    /// Any change but a Stop's own handing back ends what it handed back (`restored`): the words are the person's.
+    public var reply = "" {
+        didSet { if reply != restored { restored = nil } }
+    }
     /// The send whose answer never came, asked again once the link is back if Kit's rule (`AppModel.asksAgain`)
     /// still allows it.
     public var unanswered: UnansweredSend?
@@ -32,7 +35,7 @@ public final class RunDrafts {
     public var starts: [String: StartAsk] = [:]
     /// The files going with the next message, in order (`AppModel.attach`).
     public internal(set) var files: [Attachment] = []
-    /// The words a Stop handed back that the reply holds as they came (`ComposerRestore`).
+    /// The words a Stop handed back that the reply holds as they came (`ComposerRestore`), set before the reply is.
     @ObservationIgnored public var restored: String?
 
     /// Drops what was typed for requests no longer waiting. Each dictionary is assigned only when something goes:

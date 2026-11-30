@@ -155,9 +155,10 @@ public enum ConversationRows {
             if open.remove(place) == nil { open.insert(place) }
         }
 
-        /// Whether `new` is `old` with earlier items in front: a page of history landed, whatever it folded.
+        /// Whether `new` is `old` with earlier items in front: a page of history landed, whatever it folded. A window
+        /// that drew no item yet takes its first as a page too, as the column's own rows read it.
         public static func paged(from old: [String], to new: [String]) -> Bool {
-            !old.isEmpty && new.count > old.count && Array(new.suffix(old.count)) == old
+            new.count > old.count && Array(new.suffix(old.count)) == old
         }
     }
 }

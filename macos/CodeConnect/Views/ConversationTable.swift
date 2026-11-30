@@ -260,8 +260,9 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
             timeline.insert(Entry(place: Self.gap, item: nil, notice: gap), at: after + 1)
         }
         let renamed = folded.renamed
-        // A page of earlier items, read on the items, whatever folded: the column then asks for the next one.
-        let paged = ConversationRows.Folding.paged(from: itemPlaces, to: places)
+        // A page of earlier items, read on the items, whatever folded: the column then asks for the next one. Never the
+        // column's first rows, which it opens on.
+        let paged = !entries.isEmpty && ConversationRows.Folding.paged(from: itemPlaces, to: places)
         let next =
             [Entry(place: Self.earlier, item: nil)] + timeline + [Entry(place: Self.end, item: nil, working: working)]
         var was: [String: Entry] = [:], heights: [String: CGFloat] = [:]

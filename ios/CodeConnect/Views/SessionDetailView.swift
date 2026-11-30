@@ -1096,8 +1096,8 @@ struct SessionDetailView: View {
                 // composer showed the run, they are taken as one appears.
                 guard let restore else { return }
                 if let taken = ComposerRestore.take(restore, into: composeText, restored: restoredText) {
-                    composeText = taken
                     restoredText = taken
+                    composeText = taken
                 }
                 model.consumeComposerRestore(for: key)
             }
@@ -1605,6 +1605,8 @@ struct SessionDetailView: View {
 
     private func send() {
         let text = composeText
+        // Sent, the words are no longer what a Stop handed back, though the box holds them until the send lands.
+        restoredText = nil
         let again = askingAgain
         askingAgain = false
         // A Codex session's message, a native command's own control (measured:

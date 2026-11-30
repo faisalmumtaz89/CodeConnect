@@ -27,6 +27,12 @@ final class WorkingLineTests: XCTestCase {
         return shown
     }
 
+    private func line(
+        _ summary: SessionSummary, _ shown: SessionState.Shown?, stopping: Bool = false, connected: Bool = true
+    ) -> WorkingLine? {
+        WorkingLine.of(summary: summary, shown: shown, stopping: stopping, connected: connected)
+    }
+
     private let asked = TimelineItem.Content.userMessage("look into the build")
     private let reading = TimelineItem.Content.tool(
         ToolItem(toolUseID: "t1", name: "Read", argument: "a.swift", status: .running, durationMS: nil, input: nil,
@@ -37,28 +43,32 @@ final class WorkingLineTests: XCTestCase {
 
     func testARunningTurnCountsFromThePersonsMessageForEveryAgent() throws {
         for agent in ["claude", "codex", "antigravity"] {
-            let line = WorkingLine.of(summary: try summary(agent: agent), shown: shown([asked, reading]), stopping: false)
-            XCTAssertEqual(line, WorkingLine(since: t0), agent)
-            XCTAssertEqual(SessionWords.working(since: line?.since, now: t0.addingTimeInterval(45)), "Working… 0:45", agent)
+            let working = line(try summary(agent: agent), shown([asked, reading]))
+            XCTAssertEqual(working, WorkingLine(since: t0), agent)
+            XCTAssertEqual(
+                SessionWords.working(since: working?.since, now: t0.addingTimeInterval(45)), "Working… 0:45", agent)
         }
     }
 
     func testNoLineOnceTheTurnEndsWhileACardWaitsOrWhileStopping() throws {
-        XCTAssertNil(WorkingLine.of(summary: try summary(), shown: shown([asked, reading, notice(.turnComplete)]), stopping: false))
-        XCTAssertNil(WorkingLine.of(summary: try summary(blockedOn: ["a1"]), shown: shown([asked, reading]), stopping: false))
-        XCTAssertNil(WorkingLine.of(summary: try summary(), shown: shown([asked, reading]), stopping: true))
-        XCTAssertNil(WorkingLine.of(summary: try summary(lifecycle: "exited"), shown: shown([asked, reading]), stopping: false))
+        XCTAssertNil(line(try summary(), shown([asked, reading, notice(.turnComplete)])))
+        XCTAssertNil(line(try summary(blockedOn: ["a1"]), shown([asked, reading])))
+        XCTAssertNil(line(try summary(), shown([asked, reading]), stopping: true, connected: true))
+        XCTAssertNil(line(try summary(lifecycle: "exited"), shown([asked, reading])))
     }
 
     func testNoClockWithTheLinkDownOrNoMessageStartingTheTurn() throws {
         XCTAssertEqual(
-            WorkingLine.of(summary: try summary(link: "detached"), shown: shown([asked, reading]), stopping: false),
+            line(try summary(link: "detached"), shown([asked, reading])),
             WorkingLine(since: nil))
         // A turn no message of the person's started (another session's mail, a scheduled prompt): its last message
         // belongs to an earlier turn.
         XCTAssertEqual(
-            WorkingLine.of(summary: try summary(), shown: shown([asked, notice(.turnComplete), reading]), stopping: false),
+            line(try summary(), shown([asked, notice(.turnComplete), reading])),
             WorkingLine(since: nil))
+        XCTAssertEqual(
+            line(try summary(), shown([asked, reading]), stopping: false, connected: false),
+            WorkingLine(since: nil), "this app offline")
         XCTAssertEqual(SessionWords.working(since: nil, now: t0), "Working…")
     }
 
@@ -74,14 +84,14 @@ final class WorkingLineTests: XCTestCase {
             ([asked, reading, followUp, reading], 0.0, "a message sent while it works"),
         ] as [([TimelineItem.Content], Double, String)] {
             XCTAssertEqual(
-                WorkingLine.of(summary: try summary(), shown: shown(contents), stopping: false),
+                line(try summary(), shown(contents)),
                 WorkingLine(since: t0.addingTimeInterval(start)), why)
         }
     }
 
     func testAStartingRunCountsFromItsStart() throws {
-        let line = WorkingLine.of(summary: try summary(lifecycle: "starting"), shown: nil, stopping: false)
-        XCTAssertEqual(line?.since, ISO8601.parse("2027-01-15T08:00:00.000Z"))
+        let working = line(try summary(lifecycle: "starting"), nil)
+        XCTAssertEqual(working?.since, ISO8601.parse("2027-01-15T08:00:00.000Z"))
     }
 
     func testTheClocksWords() {

@@ -92,6 +92,17 @@ final class LookedRunTests: XCTestCase {
         }
         XCTAssertEqual(tools.map(\.looked), [nil])
         XCTAssertEqual(tools.map(\.isTruncated), [false], "the row's own cut-short mark is as it was")
+        XCTAssertEqual(tools.map(\.status), [.succeeded])
+        // A hosted run's failure cut short still reads as a failure.
+        let failed = [
+            events[0],
+            try event(2, "tool_result", "sdk",
+                #"{"tool_use_id":"t1","is_error":true,"_codeconnect_truncated":true,"_preview":"…"}"#),
+        ]
+        XCTAssertEqual(TimelineBuilder.build(failed).compactMap { item -> ToolStatus? in
+            if case .tool(let tool) = item.content { return tool.status }
+            return nil
+        }, [.failed])
     }
 
     // MARK: Folding
@@ -230,7 +241,8 @@ final class LookedRunTests: XCTestCase {
         XCTAssertEqual(folding.open, ["fold.tool.a"])
         XCTAssertTrue(ConversationRows.Folding.paged(from: ["x", "y"], to: ["w", "x", "y"]))
         XCTAssertFalse(ConversationRows.Folding.paged(from: ["x", "y"], to: ["x", "y", "z"]), "rows below are no page")
-        XCTAssertFalse(ConversationRows.Folding.paged(from: [], to: ["x"]), "the first rows are no page")
+        XCTAssertTrue(ConversationRows.Folding.paged(from: [], to: ["x"]), "a window that drew nothing yet")
+        XCTAssertFalse(ConversationRows.Folding.paged(from: ["x"], to: ["x"]))
     }
 
     func testARowLeftUndrawnStillEndsARun() {
