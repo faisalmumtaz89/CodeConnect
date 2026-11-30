@@ -98,7 +98,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 2,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "source": "sdk",
     "source_event_id": "61f8c56d-1709-42a3-8a42-6dda2fa0ef23/turn_complete/0",
@@ -266,7 +267,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 2,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "source": "sdk",
     "source_event_id": "0c89ad96-6f76-41cf-802c-645f523dadeb/turn_complete/0",
@@ -410,7 +412,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 2,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "source": "sdk",
     "source_event_id": "5b3b90f6-6aed-43d3-816e-6f2487d89710/turn_complete/0",
@@ -869,7 +872,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 8,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "source": "sdk",
     "source_event_id": "1833719f-bbc6-48b6-8f75-0319cee93089/turn_complete/0",
@@ -1046,7 +1050,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 2,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "source": "sdk",
     "source_event_id": "7a99e6d8-8a3b-4f10-8944-a2102a622d3b/turn_complete/0",
@@ -1244,7 +1249,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 3,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "source": "sdk",
     "source_event_id": "c6b8875e-3f4d-4d1c-9ebd-9cea02c57f55/turn_complete/0",
@@ -1396,7 +1402,8 @@
     "payload": {
       "is_error": true,
       "num_turns": 3,
-      "subtype": "error_during_execution"
+      "subtype": "error_during_execution",
+      "terminal_reason": "aborted_tools"
     },
     "source": "sdk",
     "source_event_id": "f26adfab-da22-4a63-9f4e-3460886795b8/turn_complete/0",
@@ -1526,7 +1533,8 @@
     "payload": {
       "is_error": true,
       "num_turns": 3,
-      "subtype": "error_during_execution"
+      "subtype": "error_during_execution",
+      "terminal_reason": "aborted_tools"
     },
     "source": "sdk",
     "source_event_id": "b8d9d59c-a40f-48db-8df6-bc0018a927b2/turn_complete/0",
@@ -1630,7 +1638,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 1,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "source": "sdk",
     "source_event_id": "45332944-d5bd-4139-bf0a-d4bebc2bbd33/turn_complete/0",
@@ -1727,7 +1736,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 1,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "source": "sdk",
     "source_event_id": "0ca07c68-75f5-4afe-936a-815aec5df552/turn_complete/0",
@@ -1891,7 +1901,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 1,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "source": "sdk",
     "source_event_id": "591e0875-cb02-4e03-ac60-d98707d8d554/turn_complete/0",
@@ -1976,7 +1987,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 1,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "source": "sdk",
     "source_event_id": "fd6a7d23-ba4a-4efa-8b8b-3ee2cb460e9b/turn_complete/0",
@@ -2215,7 +2227,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 1,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "source": "sdk",
     "source_event_id": "4619615a-1338-425d-a67b-c835e570262b/turn_complete/0",
@@ -2319,7 +2332,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 1,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "source": "sdk",
     "source_event_id": "3bf2045f-f24c-4274-a4b9-a3d3e1cf9966/turn_complete/0",

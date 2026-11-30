@@ -209,9 +209,17 @@ pub fn map(session: &SessionKey, turn: Option<&str>, message: &Value) -> Mapped 
         (Some("result"), _) => {
             // A command's own turn (/compact, /clear, /effort) names its command in
             // `local_command`; claude's other ends, an agent turn's among them, carry none.
+            // `terminal_reason` says how the turn ended: `aborted_streaming` or `aborted_tools`
+            // for one a Stop ended, `completed` for one that ran to its end.
             let mut end = pick(
                 message,
-                &["subtype", "is_error", "num_turns", "local_command"],
+                &[
+                    "subtype",
+                    "is_error",
+                    "num_turns",
+                    "local_command",
+                    "terminal_reason",
+                ],
             );
             if let Some(failed) = failed(message) {
                 end["failed"] = failed;
@@ -506,7 +514,13 @@ mod tests {
             if let Some(reason) = reason {
                 stopped["terminal_reason"] = json!(reason);
             }
-            assert_eq!(end(stopped).get("failed"), None, "{reason:?}");
+            let stopped = end(stopped);
+            assert_eq!(stopped.get("failed"), None, "{reason:?}");
+            assert_eq!(
+                stopped.get("terminal_reason"),
+                reason.map(|reason| json!(reason)).as_ref(),
+                "a stopped turn's end says how it was stopped"
+            );
         }
         let reply = map(
             &session(),
@@ -523,6 +537,7 @@ mod tests {
             "num_turns": 1, "result": "Done.", "terminal_reason": "completed"}),
         );
         assert_eq!(ordinary.get("failed"), None);
+        assert_eq!(ordinary["terminal_reason"], "completed");
         assert!(mapped()
             .0
             .iter()

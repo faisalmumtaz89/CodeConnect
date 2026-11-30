@@ -143,7 +143,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 2,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "seq": 8,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -347,7 +348,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 2,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "seq": 16,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -519,7 +521,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 2,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "seq": 22,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -1070,7 +1073,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 8,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "seq": 44,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -1287,7 +1291,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 2,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "seq": 53,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -1529,7 +1534,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 3,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "seq": 63,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -1717,7 +1723,8 @@
     "payload": {
       "is_error": true,
       "num_turns": 3,
-      "subtype": "error_during_execution"
+      "subtype": "error_during_execution",
+      "terminal_reason": "aborted_tools"
     },
     "seq": 71,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -1875,7 +1882,8 @@
     "payload": {
       "is_error": true,
       "num_turns": 3,
-      "subtype": "error_during_execution"
+      "subtype": "error_during_execution",
+      "terminal_reason": "aborted_tools"
     },
     "seq": 77,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -2003,7 +2011,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 1,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "seq": 82,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -2124,7 +2133,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 1,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "seq": 87,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -2328,7 +2338,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 1,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "seq": 96,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -2433,7 +2444,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 1,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "seq": 100,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -2729,7 +2741,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 1,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "seq": 113,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
@@ -2857,7 +2870,8 @@
     "payload": {
       "is_error": false,
       "num_turns": 1,
-      "subtype": "success"
+      "subtype": "success",
+      "terminal_reason": "completed"
     },
     "seq": 118,
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",

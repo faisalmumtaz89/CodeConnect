@@ -1521,7 +1521,9 @@ to probe credentials.
   (kept with the notice, in one transaction); an archived run is never relaunched,
   and Archive of it again is `done` with no second notice.
 * **`EventKind::TurnComplete`** marks the end of a turn. For Claude it is filed
-  from the SDK's `result`, which the run's agent host relays as each turn ends.
+  from the SDK's `result`, which the run's agent host relays as each turn ends, with
+  claude's `terminal_reason`: `aborted_streaming` or `aborted_tools` for a turn a Stop
+  ended, `completed` for one that ran to its end.
   `SessionEnd` now means only what it says: the run ended.
 * **`risk_class`** rides on every `approval_request` card as
   `risk{class, matched_pattern}`. `high` for destructive shell patterns, `low`
