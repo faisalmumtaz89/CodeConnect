@@ -2363,9 +2363,10 @@ mod tests {
     }
 
     /// **A read that fails is answered once the reads before it have answered**, not after the
-    /// reads made beside it. A wrapper slows those other reads. A diff that exits non-zero is answered at once with
-    /// its words, the others reading for 5 s. Untracked names that time out at 2 s are answered
-    /// then, while the file list, its first read taking 1 s, still has its second to time out.
+    /// reads made beside it. A wrapper slows those other reads, and each case is answered before the earliest the
+    /// others could answer. A diff that exits non-zero is answered with its words while the others read for 5 s.
+    /// Untracked names that time out at 5 s are answered then, while the file list, its first read taking 3 s, has its
+    /// second to time out at 8 s.
     #[tokio::test]
     async fn a_failed_read_is_answered_without_waiting_for_the_others() {
         let dir = temp_dir("fail-fast");
@@ -2376,20 +2377,20 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "b\n").unwrap();
         let bin = temp_dir("fail-fast-bin");
         let git = git_bin(None).unwrap();
-        for (case, slow, timeout, within) in [
+        for (case, slow, timeout, others_earliest) in [
             (
                 "diff fails",
                 r#"*" --numstat "*|*" ls-files "*) exec sleep 5 ;;
   *" diff "*) echo broken >&2; exit 1 ;;"#,
                 Duration::from_secs(30),
-                Duration::from_secs(1),
+                Duration::from_secs(5),
             ),
             (
                 "untracked times out",
-                r#"*" --numstat "*) sleep 1 ;;
-  *" ls-files "*) exec sleep 5 ;;"#,
-                Duration::from_secs(2),
-                Duration::from_millis(2600),
+                r#"*" --numstat "*) sleep 3 ;;
+  *" ls-files "*) exec sleep 30 ;;"#,
+                Duration::from_secs(5),
+                Duration::from_secs(3 + 5),
             ),
         ] {
             let wrapper = bin.join(case.replace(' ', "-"));
@@ -2428,7 +2429,7 @@ mod tests {
                     "{case}: {note}"
                 );
             }
-            assert!(took < within, "{case}: answered after {took:?}");
+            assert!(took < others_earliest, "{case}: answered after {took:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&bin);
