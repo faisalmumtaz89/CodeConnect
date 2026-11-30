@@ -1087,6 +1087,11 @@ async fn link(
     // An Antigravity run's words or thoughts so far: its chunk lines, unacknowledged, so
     // the host keeps them until the joined text is committed.
     let mut joining: Option<Joining> = None;
+    let acp_provider = match daemon.db.get_session(uid.clone()).await {
+        Ok(Some(row)) => row.agent.as_acp(),
+        _ => None,
+    }
+    .unwrap_or(protocol::acp::AcpProvider::Antigravity);
     let key = SessionKey::new(&uid, &uid);
     let ended = loop {
         let line = tokio::select! {
@@ -1103,41 +1108,56 @@ async fn link(
                 continue;
             }
         };
-        let read = serde_json::from_str::<FromHost>(&line);
-        let acp = match &read {
-            Ok(FromHost::Acp { seq, turn, message }) if live => Some(protocol::acp_map::read(
-                &key,
-                &start_uuid,
-                *seq,
-                turn.as_deref(),
-                message,
-            )),
-            _ => None,
-        };
-        if let Some(protocol::acp_map::Read::Chunk { thought, text }) = &acp {
-            let Ok(FromHost::Acp { seq, turn, message }) = &read else {
-                unreachable!("a chunk is read from an acp line")
-            };
-            if let Some(open) = joining.take_if(|open| open.thought != *thought) {
-                if let Err(why) =
-                    file_joined(&daemon, &uid, &key, host, open, &mut turns, &mut write).await
-                {
-                    break why;
+        let mut read = serde_json::from_str::<FromHost>(&line);
+        let acp_events = match &mut read {
+            Ok(FromHost::Acp { seq, turn, message }) if live => {
+                let will_open_join = match (
+                    &joining,
+                    message
+                        .pointer("/params/update/sessionUpdate")
+                        .and_then(serde_json::Value::as_str),
+                ) {
+                    (None, Some("agent_message_chunk" | "agent_thought_chunk")) => true,
+                    (Some(open), Some("agent_message_chunk")) => open.thought,
+                    (Some(open), Some("agent_thought_chunk")) => !open.thought,
+                    _ => false,
+                };
+                let pending_session = will_open_join.then(|| acp_session(message)).flatten();
+                match protocol::acp::map::read(
+                    acp_provider,
+                    &key,
+                    &start_uuid,
+                    *seq,
+                    turn.as_deref(),
+                    message,
+                ) {
+                    protocol::acp::map::Read::Chunk { thought, text } => {
+                        if let Some(open) = joining.take_if(|open| open.thought != thought) {
+                            if let Err(why) =
+                                file_joined(&daemon, &uid, &key, host, open, &mut turns, &mut write)
+                                    .await
+                            {
+                                break why;
+                            }
+                        }
+                        let open = joining.get_or_insert_with(|| Joining {
+                            thought,
+                            text: String::new(),
+                            first: *seq,
+                            last: *seq,
+                            turn: turn.clone(),
+                            session: pending_session,
+                            run: start_uuid.clone(),
+                        });
+                        open.text.push_str(text);
+                        open.last = *seq;
+                        continue;
+                    }
+                    protocol::acp::map::Read::Events(events) => Some(events),
                 }
             }
-            let open = joining.get_or_insert_with(|| Joining {
-                thought: *thought,
-                text: String::new(),
-                first: *seq,
-                last: *seq,
-                turn: turn.clone(),
-                session: acp_session(message),
-                run: start_uuid.clone(),
-            });
-            open.text.push_str(text);
-            open.last = *seq;
-            continue;
-        }
+            _ => None,
+        };
         if let Some(open) = joining.take() {
             if let Err(why) =
                 file_joined(&daemon, &uid, &key, host, open, &mut turns, &mut write).await
@@ -1252,10 +1272,10 @@ async fn link(
                     let account = launched_on.clone().flatten();
                     daemon
                         .agents
-                        .forget(&AgentKind::Antigravity, account.as_deref());
+                        .forget(&AgentKind::ANTIGRAVITY, account.as_deref());
                     daemon.account_facts.forget(
                         &account.unwrap_or_else(|| {
-                            crate::accounts::default_key(&AgentKind::Antigravity)
+                            crate::accounts::default_key(&AgentKind::ANTIGRAVITY)
                         }),
                     );
                     let daemon = Arc::clone(&daemon);
@@ -1386,11 +1406,11 @@ async fn link(
                 }
             }
             Ok(FromHost::Acp { seq, turn, message }) if live => {
-                let Some(protocol::acp_map::Read::Events(mut events)) = acp else {
+                let Some(mut events) = acp_events else {
                     unreachable!("a live run's acp line is read above")
                 };
-                // agy's context, several times a turn: the newest is filed once, as the turn ends.
-                if let Some(context) = protocol::acp_map::usage_of(&message) {
+                // Context usage, several times a turn: the newest is filed once, as the turn ends.
+                if let Some(context) = protocol::acp::map::usage_of(acp_provider, &message) {
                     turns.acp_usage = Some(context);
                 }
                 if let Some(end) = events
@@ -1398,7 +1418,7 @@ async fn link(
                     .position(|event| event.kind == EventKind::TurnComplete)
                 {
                     if let Some((used, size)) = turns.acp_usage.take() {
-                        let usage = protocol::acp_map::usage(
+                        let usage = protocol::acp::map::usage(
                             &key,
                             &start_uuid,
                             seq,
@@ -1408,11 +1428,14 @@ async fn link(
                         );
                         events.insert(end, usage);
                     }
-                    // A turn spends from the plan's limits, as claude's rate_limit_event says of Claude's: the
-                    // accounts are refreshed, so Antigravity's are read again once what is held is old (at most once a
-                    // FACTS_FRESH, however many runs and turns), and pushed.
-                    let daemon = Arc::clone(&daemon);
-                    tokio::spawn(async move { crate::start_session::refresh_facts(&daemon).await });
+                    // A turn spends from the plan's limits, as claude's rate_limit_event says of Claude's:
+                    // only providers with account/usage polling (Antigravity) trigger refresh_facts.
+                    if acp_provider.spec().capabilities.has_account_facts {
+                        let daemon = Arc::clone(&daemon);
+                        tokio::spawn(async move {
+                            crate::start_session::refresh_facts(&daemon).await
+                        });
+                    }
                 }
                 let session = acp_session(&message);
                 if let Err(why) = apply_acp(
@@ -1631,10 +1654,13 @@ async fn apply_acp(
     send(write, &ToHost::Ack { seq }).await
 }
 
-/// The name a sentence gives the hosted run `uid`'s agent: Antigravity, or Claude.
+/// The name a sentence gives the hosted run `uid`'s agent.
 async fn agent_named(daemon: &Daemon, uid: &str) -> &'static str {
     match daemon.db.get_session(uid.to_string()).await {
-        Ok(Some(row)) if row.agent == AgentKind::Antigravity => "Antigravity",
+        Ok(Some(row)) => match row.agent {
+            AgentKind::Acp(p) => p.spec().display_name,
+            _ => "Claude",
+        },
         _ => "Claude",
     }
 }
@@ -1942,19 +1968,25 @@ pub(crate) fn menus(models: &[serde_json::Value]) -> RunMenus {
     }
 }
 
-/// An Antigravity run's menus, from its start's outcome: its model families (`models`, in Claude's shape, read as
-/// [`menus`] reads Claude's) and agy's own `modes` (`{value, label}`), none of which asks nothing, so none is marked
-/// `confirm` (decision 214).
-pub(crate) fn acp_menus(models: &[serde_json::Value], modes: &[serde_json::Value]) -> RunMenus {
+/// An ACP run's menus, from its start's outcome: its model families (`models`, in Claude's shape, read as
+/// [`menus`] reads Claude's) and the provider's own `modes` (`{value, label}`), failing closed to
+/// `confirm: true` (decision 214) for any mode not in `provider.spec().safe_modes`.
+pub(crate) fn acp_menus(
+    provider: protocol::acp::AcpProvider,
+    models: &[serde_json::Value],
+    modes: &[serde_json::Value],
+) -> RunMenus {
+    let safe_modes = provider.spec().safe_modes;
     RunMenus {
         modes: modes
             .iter()
             .filter_map(|mode| {
                 let value = mode["value"].as_str()?.to_string();
+                let confirm = !safe_modes.contains(&value.as_str());
                 Some(MenuMode {
                     label: mode["label"].as_str().unwrap_or(&value).to_string(),
                     value,
-                    confirm: false,
+                    confirm,
                 })
             })
             .collect(),
@@ -2080,37 +2112,48 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
     let refused = |reason: &str| SettingResult::Refused {
         reason: reason.to_string(),
     };
-    let agent = agent_named(daemon, uid).await;
-    let antigravity = agent == "Antigravity";
-    let parts: Vec<(Option<String>, Option<String>, Option<String>)> =
-        match setting {
-            Setting::Model {
-                model: None,
-                effort: None,
-            } => return refused("Choose a model or an effort; nothing was changed."),
-            Setting::Model { model, effort } => model
-                .map(|model| (Some(model), None, None))
-                .into_iter()
-                .chain(effort.map(|effort| (None, Some(effort), None)))
-                .collect(),
-            // An Antigravity run's modes are agy's, checked with its menus below.
-            Setting::Mode { mode, .. } if antigravity => vec![(None, None, Some(mode))],
-            Setting::Mode { mode, confirmed } => {
-                match MODES.iter().find(|(value, _, _)| *value == mode) {
-                    None => return refused(
+    let acp_provider = match daemon.db.get_session(uid.to_string()).await {
+        Ok(Some(row)) => row.agent.as_acp(),
+        Ok(None) => None,
+        Err(err) => {
+            crate::log_error!("{uid}: could not read its session: {err:#}");
+            return refused("This computer could not read the session.");
+        }
+    };
+    let agent = acp_provider
+        .map(|p| p.spec().display_name)
+        .unwrap_or("Claude");
+    let mode_confirmed = matches!(&setting, Setting::Mode { confirmed: true, .. });
+    let parts: Vec<(Option<String>, Option<String>, Option<String>)> = match setting {
+        Setting::Model {
+            model: None,
+            effort: None,
+        } => return refused("Choose a model or an effort; nothing was changed."),
+        Setting::Model { model, effort } => model
+            .map(|model| (Some(model), None, None))
+            .into_iter()
+            .chain(effort.map(|effort| (None, Some(effort), None)))
+            .collect(),
+        // An ACP run's modes are the provider's own, checked against its menus and safe_modes below.
+        Setting::Mode { mode, .. } if acp_provider.is_some() => vec![(None, None, Some(mode))],
+        Setting::Mode { mode, confirmed } => {
+            match MODES.iter().find(|(value, _, _)| *value == mode) {
+                None => {
+                    return refused(
                         "That permission mode isn’t offered in this session; nothing was changed.",
-                    ),
-                    Some((_, label, true)) if !confirmed => {
-                        return refused(&format!(
-                            "Turning on {label} needs your confirmation in the app; nothing was \
-                         changed."
-                        ))
-                    }
-                    Some(_) => {}
+                    )
                 }
-                vec![(None, None, Some(mode))]
+                Some((_, label, true)) if !confirmed => {
+                    return refused(&format!(
+                        "Turning on {label} needs your confirmation in the app; nothing was \
+                         changed."
+                    ))
+                }
+                Some(_) => {}
             }
-        };
+            vec![(None, None, Some(mode))]
+        }
+    };
     match daemon.db.hosted_link(uid.to_string()).await {
         Ok(Some(linked)) if linked.lifecycle == Lifecycle::Live => {}
         Ok(Some(_)) => return refused("This session isn’t running, so nothing was changed."),
@@ -2121,13 +2164,15 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
         }
     }
     let menus = match daemon.db.hosted_models(uid.to_string()).await {
-        Ok(Some(models)) if antigravity => match daemon.db.hosted_modes(uid.to_string()).await {
-            Ok(modes) => acp_menus(&models, &modes),
-            Err(err) => {
-                crate::log_error!("{uid}: could not read its modes: {err:#}");
-                return refused("This computer could not read the session.");
+        Ok(Some(models)) if acp_provider.is_some() => {
+            match daemon.db.hosted_modes(uid.to_string()).await {
+                Ok(modes) => acp_menus(acp_provider.unwrap(), &models, &modes),
+                Err(err) => {
+                    crate::log_error!("{uid}: could not read its modes: {err:#}");
+                    return refused("This computer could not read the session.");
+                }
             }
-        },
+        }
         Ok(Some(models)) => menus(&models),
         Ok(None) => return refused("This session isn’t running, so nothing was changed."),
         Err(err) => {
@@ -2154,13 +2199,21 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
                 "{agent} doesn’t offer that effort in this session; nothing was changed."
             ));
         }
-        if mode
-            .as_ref()
-            .is_some_and(|mode| !menus.modes.iter().any(|offered| &offered.value == mode))
-        {
-            return refused(
-                "That permission mode isn’t offered in this session; nothing was changed.",
-            );
+        if let Some(mode) = mode.as_ref() {
+            match menus.modes.iter().find(|offered| &offered.value == mode) {
+                None => {
+                    return refused(
+                        "That permission mode isn’t offered in this session; nothing was changed.",
+                    );
+                }
+                Some(offered) if offered.confirm && !mode_confirmed => {
+                    return refused(&format!(
+                        "Turning on {} needs your confirmation in the app; nothing was changed.",
+                        offered.label
+                    ));
+                }
+                Some(_) => {}
+            }
         }
     }
     let with_effort = parts.iter().any(|(_, effort, _)| effort.is_some());
@@ -2598,7 +2651,7 @@ async fn relaunch(
         let reason = format!("This session could not start again ({why}); nothing was sent.");
         return refuse_relaunch(daemon, uid, request_id, &reason).await;
     };
-    let antigravity = kept.agent == AgentKind::Antigravity;
+    let antigravity = kept.agent == AgentKind::ANTIGRAVITY;
     let environment = crate::start_session::phone_environment();
     // The account its agent's starts use now (306 Slice E): a run relaunched, by a message or by a switch, goes on the
     // active one, and records it.
@@ -2640,23 +2693,39 @@ async fn relaunch(
         }
     }
     let checked = async {
-        // An Antigravity run goes on with the agy a start would find now.
-        let binary = if antigravity {
-            crate::start_session::agy_path(&environment, daemon.config.agy_bin.as_deref())
-                .await
-                .ok_or_else(|| "Antigravity isn’t installed here".to_string())?
-        } else {
-            crate::start_session::claude_preflight(
-                &environment,
-                account.as_ref(),
-                daemon.config.claude_bin.as_deref(),
-            )
-            .await
-            .map_err(|refusal| match refusal {
-                StartSessionResult::Failed { detail, .. } => detail,
-                _ => "Claude Code cannot start here".to_string(),
-            })?
-            .path
+        let configured_bin = match (
+            daemon.config.has_explicit_agent_bin(&kept.agent),
+            daemon.config.agent_bin(&kept.agent),
+        ) {
+            (true, None) => {
+                return Err(format!(
+                    "the configured agent_bins path for {} is not a valid absolute file path",
+                    kept.agent.product_name()
+                ));
+            }
+            (_, bin) => bin,
+        };
+        let binary = match &kept.agent {
+            AgentKind::Acp(protocol::acp::AcpProvider::Antigravity) => {
+                crate::start_session::agy_path(&environment, configured_bin)
+                    .await
+                    .ok_or_else(|| "Antigravity isn’t installed here".to_string())?
+            }
+            AgentKind::Claude => {
+                crate::start_session::claude_preflight(&environment, account.as_ref(), configured_bin)
+                    .await
+                    .map_err(|refusal| match refusal {
+                        StartSessionResult::Failed { detail, .. } => detail,
+                        _ => "Claude Code cannot start here".to_string(),
+                    })?
+                    .path
+            }
+            other => {
+                return Err(format!(
+                    "{} runs cannot relaunch on this host",
+                    other.product_name()
+                ));
+            }
         };
         let host_bin = host_binary(&daemon.config)?;
         let codeconnect = launcher.clone()?;
@@ -2700,15 +2769,20 @@ async fn relaunch(
             kept.model.clone()
         }
     };
-    // The run goes on with the settings it ended with: its model, its mode (but Bypass, unless a switch) and its
-    // effort.
+    // The run goes on with the settings it ended with: its model, its mode (stripping any
+    // non-safe / bypass mode on crash relaunch per decision 214 unless this is an account switch),
+    // and its effort.
     let (mode, effort) = match daemon.db.session_facts(uid.to_string()).await {
         Ok(facts) => (
-            // None of agy's modes asks nothing (decision 214): an Antigravity run keeps the one it was in.
-            if kept.agent == AgentKind::Antigravity {
-                facts.permission_mode.map(|fact| fact.value)
-            } else {
-                relaunch_mode(facts.permission_mode.map(|fact| fact.value), switching)
+            match kept.agent {
+                AgentKind::Acp(provider) => {
+                    let safe_modes = provider.spec().safe_modes;
+                    facts
+                        .permission_mode
+                        .map(|fact| fact.value)
+                        .filter(|mode| switching || safe_modes.contains(&mode.as_str()))
+                }
+                _ => relaunch_mode(facts.permission_mode.map(|fact| fact.value), switching),
             },
             facts.ended_with.map(|fact| fact.value),
         ),
@@ -2853,7 +2927,7 @@ fn agy_homes(
         Ok(Some(id)) => {
             let was = crate::store::Account {
                 id,
-                agent: AgentKind::Antigravity.as_str().into(),
+                agent: AgentKind::ANTIGRAVITY.as_str().into(),
                 label: String::new(),
             };
             crate::accounts::AccountEnv::for_account(root, &was)
@@ -4184,7 +4258,7 @@ mod tests {
             start(
                 &daemon,
                 Run {
-                    agent: AgentKind::Antigravity,
+                    agent: AgentKind::ANTIGRAVITY,
                     claude_path: "/nonexistent/agy",
                     ..run(rig, "req-agy", &cwd, &host)
                 }
@@ -4232,7 +4306,7 @@ mod tests {
             start(
                 &daemon,
                 Run {
-                    agent: AgentKind::Antigravity,
+                    agent: AgentKind::ANTIGRAVITY,
                     claude_path: "/nonexistent/agy",
                     ..run(&rig, "req-agy", &cwd, &host)
                 }
@@ -4434,7 +4508,7 @@ mod tests {
         let (uid, mut played) = antigravity_run(&rig).await;
         match &played.start {
             ToHost::Start { options, .. } => {
-                assert_eq!(options.agent, AgentKind::Antigravity);
+                assert_eq!(options.agent, AgentKind::ANTIGRAVITY);
                 assert_eq!(options.claude_path, "/nonexistent/agy");
             }
             other => panic!("no start: {other:?}"),
@@ -4554,7 +4628,7 @@ mod tests {
     async fn an_antigravity_start_refused_as_signed_out_forgets_its_kept_sign_in() {
         let _env = crate::ProcessEnvRead::take();
         let rig = rig();
-        let key = crate::accounts::default_key(&AgentKind::Antigravity);
+        let key = crate::accounts::default_key(&AgentKind::ANTIGRAVITY);
         rig.daemon.account_facts.keep_agent_signed(&key, Some(true));
         let mut pushed = rig.daemon.accounts_tx.subscribe();
         let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
@@ -4563,7 +4637,7 @@ mod tests {
             start(
                 &rig.daemon,
                 Run {
-                    agent: AgentKind::Antigravity,
+                    agent: AgentKind::ANTIGRAVITY,
                     claude_path: "/nonexistent/agy",
                     ..run(&rig, "req-agy-out", &cwd, &host)
                 }
@@ -4607,7 +4681,7 @@ mod tests {
     async fn an_antigravity_accounts_start_refused_as_signed_out_forgets_that_account() {
         let _env = crate::ProcessEnvRead::take();
         let mut rig = rig();
-        let key = crate::accounts::default_key(&AgentKind::Antigravity);
+        let key = crate::accounts::default_key(&AgentKind::ANTIGRAVITY);
         rig.daemon.account_facts.keep_agent_signed(&key, Some(true));
         let b = rig.daemon.store.add_account("antigravity", "B").unwrap();
         rig.daemon.account_facts.read(
@@ -4627,7 +4701,7 @@ mod tests {
             start(
                 &rig.daemon,
                 Run {
-                    agent: AgentKind::Antigravity,
+                    agent: AgentKind::ANTIGRAVITY,
                     claude_path: "/nonexistent/agy",
                     ..run(&rig, "req-agy-b-out", &cwd, &host)
                 }
@@ -5542,7 +5616,7 @@ mod tests {
         let agy = start_options(
             "u",
             &Run {
-                agent: AgentKind::Antigravity,
+                agent: AgentKind::ANTIGRAVITY,
                 ..run(&rig, "r", "/tmp", &host)
             },
         );
@@ -9333,7 +9407,8 @@ mod tests {
             decision,
             protocol::host::Decision::Allow {
                 updated_input: None,
-                updated_permissions: None
+                updated_permissions: None,
+                structured_answers: None,
             }
         );
         let AnswerResult::Applied { outcome } = result else {
@@ -9989,6 +10064,7 @@ mod tests {
         let protocol::host::Decision::Allow {
             updated_input: Some(input),
             updated_permissions: None,
+            structured_answers: None,
         } = decision
         else {
             panic!("{decision:?}");
@@ -10472,6 +10548,7 @@ mod tests {
                     for_the_session_only(allow_rule()),
                     for_the_session_only(project)
                 ])),
+                structured_answers: None,
             }
         );
         let AnswerResult::Applied { outcome } = result else {
@@ -10556,7 +10633,8 @@ mod tests {
             decision,
             protocol::host::Decision::Allow {
                 updated_input: None,
-                updated_permissions: None
+                updated_permissions: None,
+                structured_answers: None,
             }
         );
         stop(&played.dir);
@@ -13122,6 +13200,7 @@ mod tests {
             protocol::host::Decision::Allow {
                 updated_input: None,
                 updated_permissions: Some(serde_json::json!([for_the_session_only(allow_rule())])),
+                structured_answers: None,
             }
         );
         let (result, (_, decision)) = tokio::join!(
@@ -14880,7 +14959,7 @@ mod tests {
             lifecycle: Lifecycle::Live,
             created_at: now.clone(),
             updated_at: now,
-            agent: AgentKind::Antigravity,
+            agent: AgentKind::ANTIGRAVITY,
             codex_thread_id: None,
         };
         assert_eq!(
@@ -14950,7 +15029,7 @@ mod tests {
             start(
                 &daemon,
                 Run {
-                    agent: AgentKind::Antigravity,
+                    agent: AgentKind::ANTIGRAVITY,
                     claude_path: "/nonexistent/agy",
                     ..run(&rig, "req-agy", &cwd, &host)
                 }
@@ -15003,7 +15082,7 @@ mod tests {
             0,
             protocol::ws::ClientMessage::ActivateAccount {
                 request_id: "choose".into(),
-                agent: AgentKind::Antigravity,
+                agent: AgentKind::ANTIGRAVITY,
                 account_id: Some(b.id.clone()),
             },
         )
@@ -15149,7 +15228,7 @@ mod tests {
             start(
                 &daemon,
                 Run {
-                    agent: AgentKind::Antigravity,
+                    agent: AgentKind::ANTIGRAVITY,
                     claude_path: "/nonexistent/agy",
                     ..run(&rig, "req-agy", &cwd, &host)
                 }
@@ -15324,7 +15403,7 @@ mod tests {
             start(
                 &daemon,
                 Run {
-                    agent: AgentKind::Antigravity,
+                    agent: AgentKind::ANTIGRAVITY,
                     claude_path: "/nonexistent/agy",
                     ..run(rig, "req-agy", &cwd, &host)
                 }
@@ -15531,7 +15610,7 @@ mod tests {
                 else {
                     panic!("not a start: {:?}", relaunched.start);
                 };
-                assert_eq!(options.agent, AgentKind::Antigravity);
+                assert_eq!(options.agent, AgentKind::ANTIGRAVITY);
                 assert_eq!(options.claude_path, agy.display().to_string());
                 assert_eq!(options.resume.as_deref(), Some("sess-7"));
                 assert_eq!(

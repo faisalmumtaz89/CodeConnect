@@ -1,0 +1,580 @@
+//! Provider-aware ACP message mapper: turns forwarded `FromHost::Acp` frames into timeline events.
+//!
+//! Zero-copy chunk path: [`Read::Chunk`] borrows `&'a str` directly from `message` so `ccd` can
+//! append into its open text buffer without allocating a throwaway `String` per streamed token.
+//! In-place normalization: [`read`] accepts `&'a mut Value` so `spec.hooks.normalize_tool_update`
+//! mutates `params.update` directly without deep-cloning the JSON envelope.
+
+use serde_json::{json, Value};
+
+use crate::event::{EventKind, PendingEvent, SessionKey, Source};
+use crate::facts::ACP_SETTINGS;
+
+use super::common::config_option_leaf_count;
+use super::spec::{AcpSpec, NotificationAction, UsageSample};
+use super::AcpProvider;
+
+/// What one forwarded ACP message is.
+#[derive(Debug)]
+pub enum Read<'a> {
+    /// A piece of the agent's reply, or of its thinking: joined with the pieces next to it.
+    Chunk { thought: bool, text: &'a str },
+    /// The events the message files, none for one the timeline does not draw.
+    Events(Vec<PendingEvent>),
+}
+
+/// Map `message`, the line `seq` of the host started as `run`, of the turn `turn`, using
+/// `provider`'s dialect hooks where defined. Mutates `message["params"]["update"]` in-place when
+/// `provider.spec().hooks.normalize_tool_update` is set (zero envelope clones).
+pub fn read<'a>(
+    provider: AcpProvider,
+    session: &SessionKey,
+    run: &str,
+    seq: u64,
+    turn: Option<&str>,
+    message: &'a mut Value,
+) -> Read<'a> {
+    read_with_spec(provider.spec(), session, run, seq, turn, message)
+}
+
+/// Read-only helper for callers with `&'a Value` (e.g. legacy `acp_map::read` compatibility wrapper
+/// for Antigravity, whose `normalize_tool_update` is `None`).
+pub(crate) fn read_ref<'a>(
+    provider: AcpProvider,
+    session: &SessionKey,
+    run: &str,
+    seq: u64,
+    turn: Option<&str>,
+    message: &'a Value,
+) -> Read<'a> {
+    let spec = provider.spec();
+    debug_assert!(
+        spec.hooks.normalize_tool_update.is_none(),
+        "providers with normalize_tool_update must call acp::map::read with &mut Value"
+    );
+    read_normalized(spec, session, run, seq, turn, message)
+}
+
+fn read_with_spec<'a>(
+    spec: &AcpSpec,
+    session: &SessionKey,
+    run: &str,
+    seq: u64,
+    turn: Option<&str>,
+    message: &'a mut Value,
+) -> Read<'a> {
+    if let Some(norm) = spec.hooks.normalize_tool_update {
+        let is_tool_update = message.get("method").and_then(Value::as_str) == Some("session/update")
+            && matches!(
+                message
+                    .pointer("/params/update/sessionUpdate")
+                    .and_then(Value::as_str),
+                Some("tool_call" | "tool_call_update")
+            );
+        if is_tool_update {
+            if let Some(update) = message.pointer_mut("/params/update") {
+                norm(update);
+            }
+        }
+    }
+    read_normalized(spec, session, run, seq, turn, message)
+}
+
+fn read_normalized<'a>(
+    spec: &AcpSpec,
+    session: &SessionKey,
+    run: &str,
+    seq: u64,
+    turn: Option<&str>,
+    message: &'a Value,
+) -> Read<'a> {
+    let event = |kind: EventKind, id: String, payload: Value| {
+        PendingEvent::new(session, kind, payload, Source::Acp)
+            .with_source_event_id(id)
+            .with_turn_id(turn.map(str::to_string))
+    };
+
+    if let Some(method) = message.get("method").and_then(Value::as_str) {
+        if let Some(classify) = spec.hooks.classify_notification {
+            match classify(method, &message["params"]) {
+                NotificationAction::Default => {}
+                NotificationAction::Suppress => return Read::Events(Vec::new()),
+                NotificationAction::FailureNotice {
+                    message: msg,
+                    auth_required,
+                } => {
+                    let mut payload = json!({ "message": msg });
+                    if auth_required {
+                        payload["auth_required"] = json!(true);
+                    }
+                    return Read::Events(vec![event(
+                        EventKind::Error,
+                        format!("{run}/notice/{seq}"),
+                        payload,
+                    )]);
+                }
+            }
+        }
+        if method == "session/update" {
+            let update = &message["params"]["update"];
+            let text = |key: &str| update.get(key).and_then(Value::as_str);
+            let call = text("toolCallId").unwrap_or_default();
+            return match text("sessionUpdate") {
+                Some(kind @ ("agent_message_chunk" | "agent_thought_chunk")) => {
+                    match update["content"]["text"].as_str() {
+                        Some(words) if update["content"]["type"] == "text" => Read::Chunk {
+                            thought: kind == "agent_thought_chunk",
+                            text: words,
+                        },
+                        _ => Read::Events(Vec::new()),
+                    }
+                }
+                Some("tool_call") => {
+                    let name = resolve_tool_name(spec, update).unwrap_or("tool");
+                    let mut events = vec![event(
+                        EventKind::ToolCall,
+                        format!("{run}/tool_call/{call}"),
+                        json!({
+                            "tool_use_id": call,
+                            "tool_name": name,
+                            "tool_input": update.get("rawInput").cloned().unwrap_or_else(|| json!({})),
+                        }),
+                    )];
+                    events.extend(result(spec, update, call).map(|payload| {
+                        event(
+                            EventKind::ToolResult,
+                            format!("{run}/tool_result/{call}"),
+                            payload,
+                        )
+                    }));
+                    Read::Events(events)
+                }
+                Some("config_option_update") => Read::Events(
+                    settings(&update["configOptions"])
+                        .map(|payload| {
+                            event(
+                                EventKind::Other(ACP_SETTINGS.into()),
+                                format!("{run}/settings/{seq}"),
+                                payload,
+                            )
+                        })
+                        .into_iter()
+                        .collect(),
+                ),
+                Some("current_mode_update") => Read::Events(
+                    text("currentModeId")
+                        .map(|mode| {
+                            event(
+                                EventKind::Other(ACP_SETTINGS.into()),
+                                format!("{run}/settings/{seq}"),
+                                json!({ "mode": mode }),
+                            )
+                        })
+                        .into_iter()
+                        .collect(),
+                ),
+                Some("tool_call_update") => Read::Events(
+                    result(spec, update, call)
+                        .map(|payload| {
+                            event(
+                                EventKind::ToolResult,
+                                format!("{run}/tool_result/{call}"),
+                                payload,
+                            )
+                        })
+                        .into_iter()
+                        .collect(),
+                ),
+                _ => Read::Events(Vec::new()),
+            };
+        }
+        return Read::Events(Vec::new());
+    }
+
+    let turn_end = |reason: &str| {
+        event(
+            EventKind::TurnComplete,
+            format!("{run}/turn/{seq}"),
+            json!({ "stop_reason": reason }),
+        )
+    };
+    // Check `stopReason` and `error` BEFORE `opening_settings`: a `session/prompt` reply that also
+    // carries settings metadata must never swallow `TurnComplete`.
+    if let Some(reason) = message["result"]["stopReason"].as_str() {
+        let mut events = Vec::with_capacity(2);
+        if let Some(payload) = opening_settings(&message["result"]) {
+            events.push(event(
+                EventKind::Other(ACP_SETTINGS.into()),
+                format!("{run}/settings/{seq}"),
+                payload,
+            ));
+        }
+        events.push(turn_end(reason));
+        return Read::Events(events);
+    }
+    if let Some(error) = message.get("error") {
+        let words = error["message"]
+            .as_str()
+            .unwrap_or("the agent refused the prompt");
+        let mut end = turn_end("error");
+        end.payload["failed"] = json!({ "message": error["message"].as_str() });
+        return Read::Events(vec![
+            event(
+                EventKind::Error,
+                format!("{run}/error/{seq}"),
+                json!({ "message": words }),
+            ),
+            end,
+        ]);
+    }
+    // The reply to the session's opening (`session/new`, `session/resume`, `session/load`): its settings.
+    if let Some(payload) = opening_settings(&message["result"]) {
+        return Read::Events(vec![event(
+            EventKind::Other(ACP_SETTINGS.into()),
+            format!("{run}/settings/{seq}"),
+            payload,
+        )]);
+    }
+    Read::Events(Vec::new())
+}
+
+/// Extract `(used, size)` context usage from standard `usage_update` or a provider-specific hook.
+pub fn usage_of(provider: AcpProvider, message: &Value) -> Option<(u64, u64)> {
+    let update = &message["params"]["update"];
+    if update["sessionUpdate"] == "usage_update" {
+        if let (Some(used), Some(size)) = (update["used"].as_u64(), update["size"].as_u64()) {
+            return Some((used, size));
+        }
+    }
+    if let Some(extract) = provider.spec().hooks.extract_usage {
+        if let Some(UsageSample { used, size }) = extract(message) {
+            return Some((used, size));
+        }
+    }
+    None
+}
+
+/// The `usage` event of the turn that ends at line `seq` of `run`.
+pub fn usage(
+    session: &SessionKey,
+    run: &str,
+    seq: u64,
+    turn: Option<&str>,
+    used: u64,
+    size: u64,
+) -> PendingEvent {
+    PendingEvent::new(
+        session,
+        EventKind::Usage,
+        json!({ "last": { "totalTokens": used }, "modelContextWindow": size }),
+        Source::Acp,
+    )
+    .with_source_event_id(format!("{run}/usage/{seq}"))
+    .with_turn_id(turn.map(str::to_string))
+}
+
+/// Extract current settings from `configOptions` (standard ACP) merged per-key with legacy
+/// `models.currentModelId` / `modes.currentModeId` fallbacks on a session opening reply.
+fn opening_settings(result: &Value) -> Option<Value> {
+    let mut current = match settings(&result["configOptions"]) {
+        Some(Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    if !current.contains_key("model") {
+        if let Some(m) = result.pointer("/models/currentModelId").and_then(Value::as_str) {
+            current.insert("model".into(), m.into());
+        }
+    }
+    if !current.contains_key("mode") {
+        if let Some(mode) = result.pointer("/modes/currentModeId").and_then(Value::as_str) {
+            current.insert("mode".into(), mode.into());
+        }
+    }
+    (!current.is_empty()).then_some(Value::Object(current))
+}
+
+/// The settings ACP `configOptions` report as current, mapped by category (`model`, `thought_level`
+/// as `effort`, `mode`). When multiple `thought_level` options exist (e.g. Cursor's boolean toggle +
+/// multi-level selector), the option with the most leaf choices wins (including grouped options).
+fn settings(options: &Value) -> Option<Value> {
+    let arr = options.as_array()?;
+    let mut current = serde_json::Map::new();
+    let mut best_effort_len: Option<usize> = None;
+    for option in arr {
+        let Some(cat) = option["category"].as_str() else {
+            continue;
+        };
+        let Some(val) = option["currentValue"].as_str() else {
+            continue;
+        };
+        match cat {
+            "model" => {
+                current.insert("model".into(), val.into());
+            }
+            "mode" => {
+                current.insert("mode".into(), val.into());
+            }
+            "thought_level" => {
+                let len = config_option_leaf_count(option);
+                if best_effort_len.is_none_or(|best| len >= best) {
+                    best_effort_len = Some(len);
+                    current.insert("effort".into(), val.into());
+                }
+            }
+            _ => {}
+        }
+    }
+    (!current.is_empty()).then_some(Value::Object(current))
+}
+
+/// The run of chunks that began at line `first` of `run`, of `turn`, as one event.
+pub fn joined(
+    session: &SessionKey,
+    run: &str,
+    thought: bool,
+    text: &str,
+    first: u64,
+    turn: Option<&str>,
+) -> PendingEvent {
+    let kind = if thought {
+        EventKind::Reasoning
+    } else {
+        EventKind::AgentMessage
+    };
+    PendingEvent::new(session, kind, json!({ "text": text }), Source::Acp)
+        .with_source_event_id(format!("{run}/text/{first}"))
+        .with_turn_id(turn.map(str::to_string))
+}
+
+fn resolve_tool_name<'a>(spec: &AcpSpec, update: &'a Value) -> Option<&'a str> {
+    if let Some(hook) = spec.hooks.tool_name {
+        if let Some(name) = hook(update) {
+            return Some(name);
+        }
+    }
+    default_tool_name(update)
+}
+
+fn default_tool_name(update: &Value) -> Option<&str> {
+    let named = match update.get("kind").and_then(Value::as_str) {
+        Some("execute") => "Run",
+        Some("read") => "Read",
+        Some("edit") => "Edit",
+        Some("delete") => "Delete",
+        Some("move") => "Move",
+        Some("search") => "Search",
+        Some("fetch") => "Fetch",
+        Some("think") => "Think",
+        _ => return update.get("title").and_then(Value::as_str),
+    };
+    Some(named)
+}
+
+/// A finished tool's result: its status, and what it printed or wrote as text (reading `content`
+/// first, with fallback to normalized `rawOutput` for providers like Grok that omit `content`).
+fn result(spec: &AcpSpec, update: &Value, call: &str) -> Option<Value> {
+    let status = update.get("status").and_then(Value::as_str)?;
+    if status != "completed" && status != "failed" {
+        return None;
+    }
+    let mut output: Vec<String> = update["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| match item["type"].as_str() {
+            Some("content") => item["content"]["text"].as_str().map(str::to_string),
+            // A new file's diff has no old text: its path and its whole new text.
+            Some("diff") => Some(format!(
+                "{}\n{}",
+                item["path"].as_str().unwrap_or_default(),
+                item["newText"].as_str().unwrap_or_default()
+            )),
+            _ => None,
+        })
+        .collect();
+
+    if output.is_empty() {
+        if let Some(raw) = update.get("rawOutput") {
+            match raw {
+                Value::String(s) if !s.is_empty() => output.push(s.clone()),
+                Value::Object(obj) => {
+                    // Pick at most one primary output alias and one error alias so overlapping
+                    // fields (e.g. `stdout` + `output`) are never duplicated.
+                    if let Some(primary) = ["stdout", "output", "content"]
+                        .iter()
+                        .find_map(|k| obj.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
+                    {
+                        output.push(primary.to_string());
+                    }
+                    if let Some(err_out) = ["stderr", "error"]
+                        .iter()
+                        .find_map(|k| obj.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
+                    {
+                        if output.first().map(String::as_str) != Some(err_out) {
+                            output.push(err_out.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut payload = json!({
+        "tool_use_id": call,
+        "tool": update.get("kind").and_then(Value::as_str).unwrap_or("other"),
+        "status": status,
+        "aggregated_output": output.join("\n"),
+    });
+    if let Some(name) = resolve_tool_name(spec, update) {
+        payload["tool_name"] = name.into();
+    }
+    if let Some(input) = update.get("rawInput") {
+        payload["tool_input"] = input.clone();
+    }
+    Some(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::spec::AcpHooks;
+
+    fn session() -> SessionKey {
+        SessionKey::new("01RUN", "01RUN")
+    }
+
+    #[test]
+    fn stop_reason_takes_precedence_over_opening_settings() {
+        let mut msg = json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "result": {
+                "stopReason": "end_turn",
+                "configOptions": [{ "category": "mode", "currentValue": "plan" }]
+            }
+        });
+        let Read::Events(events) =
+            read(AcpProvider::Antigravity, &session(), "r1", 5, Some("t1"), &mut msg)
+        else {
+            panic!("expected events");
+        };
+        assert!(events.iter().any(|e| e.kind == EventKind::TurnComplete));
+        assert!(events
+            .iter()
+            .any(|e| e.kind == EventKind::Other(ACP_SETTINGS.into())));
+    }
+
+    #[test]
+    fn opening_settings_merges_partial_config_options_with_legacy_fallbacks() {
+        let mut msg = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "configOptions": [{ "category": "mode", "currentValue": "ask" }],
+                "models": { "currentModelId": "claude-sonnet" }
+            }
+        });
+        let Read::Events(events) =
+            read(AcpProvider::Antigravity, &session(), "r1", 2, None, &mut msg)
+        else {
+            panic!("expected events");
+        };
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].payload,
+            json!({ "mode": "ask", "model": "claude-sonnet" })
+        );
+    }
+
+    #[test]
+    fn raw_output_fallback_does_not_duplicate_aliased_fields() {
+        let mut msg = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc1",
+                    "status": "completed",
+                    "rawOutput": { "stdout": "ok", "output": "ok", "stderr": "warn", "error": "warn" }
+                }
+            }
+        });
+        let Read::Events(events) =
+            read(AcpProvider::Antigravity, &session(), "r1", 3, None, &mut msg)
+        else {
+            panic!("expected events");
+        };
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload["aggregated_output"], "ok\nwarn");
+    }
+
+    #[test]
+    fn dialect_hooks_mutate_in_place_and_propagate_auth_required() {
+        fn norm(u: &mut Value) {
+            u["toolCallId"] = json!("normalized-id");
+            u["rawOutput"] = json!("hook-output");
+        }
+        fn custom_name(u: &Value) -> Option<&str> {
+            u.pointer("/_meta/tool").and_then(Value::as_str)
+        }
+        fn classify(method: &str, _params: &Value) -> NotificationAction {
+            if method == "x/auth" {
+                NotificationAction::FailureNotice {
+                    message: "sign in".into(),
+                    auth_required: true,
+                }
+            } else {
+                NotificationAction::Default
+            }
+        }
+        let spec = AcpSpec {
+            hooks: AcpHooks {
+                normalize_tool_update: Some(norm),
+                tool_name: Some(custom_name),
+                classify_notification: Some(classify),
+                ..AcpHooks::NONE
+            },
+            ..AcpSpec::base(AcpProvider::Antigravity)
+        };
+
+        let mut notice = json!({ "jsonrpc": "2.0", "method": "x/auth", "params": {} });
+        let Read::Events(ev) = read_with_spec(&spec, &session(), "r1", 1, None, &mut notice) else {
+            panic!("expected events");
+        };
+        assert_eq!(ev[0].kind, EventKind::Error);
+        assert_eq!(ev[0].payload["auth_required"], true);
+
+        let mut tc = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "raw-id",
+                    "status": "completed",
+                    "_meta": { "tool": "CustomBash" }
+                }
+            }
+        });
+        let Read::Events(ev) = read_with_spec(&spec, &session(), "r1", 2, None, &mut tc) else {
+            panic!("expected events");
+        };
+        assert_eq!(ev.len(), 2);
+        assert_eq!(ev[0].payload["tool_use_id"], "normalized-id");
+        assert_eq!(ev[0].payload["tool_name"], "CustomBash");
+        assert_eq!(ev[1].payload["aggregated_output"], "hook-output");
+    }
+
+    #[test]
+    fn grouped_thought_level_selects_longest_leaf_count() {
+        let opts = json!([
+            { "category": "thought_level", "currentValue": "on", "options": [{ "value": "off" }, { "value": "on" }] },
+            { "category": "thought_level", "currentValue": "high", "options": [
+                { "group": "std", "options": [{ "value": "low" }, { "value": "medium" }, { "value": "high" }] }
+            ]}
+        ]);
+        assert_eq!(settings(&opts), Some(json!({ "effort": "high" })));
+    }
+}

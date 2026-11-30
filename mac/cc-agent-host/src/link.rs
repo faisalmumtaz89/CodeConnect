@@ -148,6 +148,14 @@ impl Link {
         self.drained
     }
 
+    #[cfg(test)]
+    pub fn kept_frames(&self) -> Vec<FromHost> {
+        self.kept
+            .iter()
+            .map(|e| serde_json::from_str::<FromHost>(&e.wire).expect("valid FromHost"))
+            .collect()
+    }
+
     fn push_frame(&mut self, frame: FromHost, is_state: bool) {
         let seq = match &frame {
             FromHost::Sdk { seq, .. }

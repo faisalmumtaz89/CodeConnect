@@ -4457,14 +4457,14 @@ mod tests {
         round_trip_client(
             ClientMessage::SignInAgent {
                 request_id: "a9".into(),
-                agent: crate::agent::AgentKind::Antigravity,
+                agent: crate::agent::AgentKind::ANTIGRAVITY,
             },
             serde_json::json!({"type": "sign_in_agent", "request_id": "a9", "agent": "antigravity"}),
         );
         round_trip_client(
             ClientMessage::SignOutAgent {
                 request_id: "a10".into(),
-                agent: crate::agent::AgentKind::Antigravity,
+                agent: crate::agent::AgentKind::ANTIGRAVITY,
             },
             serde_json::json!({"type": "sign_out_agent", "request_id": "a10", "agent": "antigravity"}),
         );
@@ -4474,7 +4474,7 @@ mod tests {
             active: Vec::new(),
             defaults: Vec::new(),
             agent_sign_ins: vec![AgentSignIn {
-                agent: crate::agent::AgentKind::Antigravity,
+                agent: crate::agent::AgentKind::ANTIGRAVITY,
                 signed_in: Some(false),
                 signing_in: true,
             }],

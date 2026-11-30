@@ -113,7 +113,7 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
                 // Signed in, its plan goes out at once and its limits follow: what is held is aged, so the refresh reads
                 // agy's /usage now rather than a FACTS_FRESH later.
                 move |said| {
-                    ended.agents.forget(&AgentKind::Antigravity, None);
+                    ended.agents.forget(&AgentKind::ANTIGRAVITY, None);
                     let known = said.is_some();
                     let signed_in = matches!(said, Some((true, _)));
                     crate::accounts::keep_antigravity(&ended.account_facts, said);
@@ -124,7 +124,7 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
                         if signed_in {
                             ended
                                 .account_facts
-                                .age(&crate::accounts::default_key(&AgentKind::Antigravity));
+                                .age(&crate::accounts::default_key(&AgentKind::ANTIGRAVITY));
                         }
                         if !known || signed_in {
                             refresh_facts(&ended).await
@@ -152,12 +152,12 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
                 request_id,
             )
             .await;
-            daemon.agents.forget(&AgentKind::Antigravity, None);
+            daemon.agents.forget(&AgentKind::ANTIGRAVITY, None);
             // Refused, agy's sign-in is not known: read again.
             if !matches!(reply, ServerMessage::Accounts { .. }) {
                 daemon
                     .account_facts
-                    .forget(&crate::accounts::default_key(&AgentKind::Antigravity));
+                    .forget(&crate::accounts::default_key(&AgentKind::ANTIGRAVITY));
             }
             reply
         }
@@ -260,7 +260,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
         return;
     };
     let mut wanted: Vec<(String, AgentKind, Option<crate::store::Account>)> = Vec::new();
-    for agent in [AgentKind::Codex, AgentKind::Claude, AgentKind::Antigravity] {
+    for agent in [AgentKind::Codex, AgentKind::Claude, AgentKind::ANTIGRAVITY] {
         wanted.push((crate::accounts::default_key(&agent), agent.clone(), None));
         for account in accounts
             .iter()
@@ -303,7 +303,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
             async move {
                 // Antigravity, its Default (agy's own sign-in) or an account's folder: what agy offers a start there
                 // (kept while it is signed in, so no new run of agy), its plan its tier's name as agy gives it.
-                if *agent == AgentKind::Antigravity {
+                if *agent == AgentKind::ANTIGRAVITY {
                     let home = match account {
                         Some(account) => {
                             match crate::accounts::AccountEnv::for_account(root, account) {
@@ -403,7 +403,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
 }
 
 /// The agents the phone can start. An app that does not know one leaves it out of its menu.
-const AGENTS: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Codex, AgentKind::Antigravity];
+const AGENTS: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Codex, AgentKind::ANTIGRAVITY];
 
 /// The answer to a `get_project_git`, `list_folder`, `create_folder`,
 /// `start_session` or one of the folder-trust frames. A `list_projects` is answered
@@ -551,25 +551,27 @@ pub async fn answer(
                     );
                     daemon.starts.once(&request_id, start).await
                 }
-                AgentKind::Antigravity => {
-                    let start = hosted_start(
-                        AgentKind::Antigravity,
-                        daemon,
-                        crate::state::codex_launcher(),
-                        &state_dir,
-                        &request_id,
-                        &path,
-                        prompt,
-                        worktree.as_ref(),
-                        model.as_deref(),
-                        &environment,
-                        account.as_ref(),
-                        trust,
-                        attachments,
-                        None,
-                    );
-                    daemon.starts.once(&request_id, start).await
-                }
+                AgentKind::Acp(provider) => match provider {
+                    protocol::acp::AcpProvider::Antigravity => {
+                        let start = hosted_start(
+                            AgentKind::Acp(provider),
+                            daemon,
+                            crate::state::codex_launcher(),
+                            &state_dir,
+                            &request_id,
+                            &path,
+                            prompt,
+                            worktree.as_ref(),
+                            model.as_deref(),
+                            &environment,
+                            account.as_ref(),
+                            trust,
+                            attachments,
+                            None,
+                        );
+                        daemon.starts.once(&request_id, start).await
+                    }
+                },
                 AgentKind::Unsupported(name) => failed(
                     StartFailure::LaunchFailed,
                     format!("{name} cannot be started from the phone"),
@@ -712,9 +714,7 @@ async fn check_and_keep(
         &daemon.agents,
         &phone_environment(),
         accounts,
-        daemon.config.claude_bin.as_deref(),
-        daemon.config.codex_bin.as_deref(),
-        daemon.config.agy_bin.as_deref(),
+        &daemon.config,
     )
     .await;
     daemon.agents.set(selections(accounts), checked.clone());
@@ -725,17 +725,23 @@ async fn check_agents(
     known: &KnownAgents,
     environment: &HashMap<OsString, OsString>,
     accounts: &[Option<crate::accounts::AccountEnv>],
-    claude_bin: Option<&str>,
-    codex_bin: Option<&str>,
-    agy_bin: Option<&str>,
+    config: &protocol::config::Config,
 ) -> Vec<AgentAvailability> {
-    futures_util::future::join_all(AGENTS.iter().zip(accounts).map(|(agent, account)| {
-        let configured = match agent {
-            AgentKind::Codex => codex_bin,
-            AgentKind::Antigravity => agy_bin,
-            _ => claude_bin,
-        };
-        agent_availability(agent, known, environment, account.as_ref(), configured)
+    futures_util::future::join_all(AGENTS.iter().zip(accounts).map(|(agent, account)| async move {
+        if config.has_explicit_agent_bin(agent) && config.agent_bin(agent).is_none() {
+            return AgentAvailability {
+                agent: agent.clone(),
+                available: false,
+                detail: Some(format!(
+                    "the configured agent_bins path for {} is not a valid absolute file path",
+                    agent.product_name()
+                )),
+                models: Vec::new(),
+                signed_in: None,
+            };
+        }
+        let configured = config.agent_bin(agent);
+        agent_availability(agent, known, environment, account.as_ref(), configured).await
     }))
     .await
 }
@@ -831,7 +837,22 @@ async fn codex_start(
         Ok(trust) => trust,
         Err(asked) => return asked,
     };
-    let ready = match codex_probe(environment, daemon.config.codex_bin.as_deref()).await {
+    let configured_codex = match (
+        daemon.config.has_explicit_agent_bin(&AgentKind::Codex),
+        daemon.config.agent_bin(&AgentKind::Codex),
+    ) {
+        (true, None) => {
+            return failed(
+                StartFailure::LaunchFailed,
+                format!(
+                    "the configured agent_bins path for {} is not a valid absolute file path",
+                    AgentKind::Codex.product_name()
+                ),
+            );
+        }
+        (_, bin) => bin,
+    };
+    let ready = match codex_probe(environment, configured_codex).await {
         Ok(ready) => ready,
         Err((reason, detail)) => return failed(reason, detail),
     };
@@ -1035,33 +1056,54 @@ async fn hosted_start(
     if let Some(refusal) = refusal(path, prompt) {
         return refusal;
     }
-    // The start path's answer; the folder the run runs in can only lower it (below). agy has no folder trust (its
-    // mode governs what it may do unasked), so an Antigravity start asks no question and goes as not trusted, a value
-    // its host never reads.
-    let trust = if agent == AgentKind::Antigravity {
-        Trust::NotTrusted
+    // The start path's answer; the folder the run runs in can only lower it (below). Antigravity
+    // asks no folder-trust question (row 5), so it runs Trusted unless the person explicitly
+    // answered NotTrusted for this folder (honoring both worktree hook isolation and the host's
+    // Trust::Trusted gate on `msg_sessions` auto-allow).
+    let trust = if agent == AgentKind::ANTIGRAVITY {
+        if declined(&daemon.db, Path::new(path)).await {
+            Trust::NotTrusted
+        } else {
+            Trust::Trusted
+        }
     } else {
         match folder_question(&daemon.db, path, trust).await {
             Ok(trust) => trust,
             Err(asked) => return asked,
         }
     };
-    let binary = match agent {
-        AgentKind::Antigravity => {
-            match agy_path(environment, daemon.config.agy_bin.as_deref()).await {
-                Some(path) => path,
-                None => {
-                    let (reason, detail) = missing(&agent);
-                    return failed(reason, detail);
-                }
-            }
+    let configured_bin = match (
+        daemon.config.has_explicit_agent_bin(&agent),
+        daemon.config.agent_bin(&agent),
+    ) {
+        (true, None) => {
+            return failed(
+                StartFailure::LaunchFailed,
+                format!(
+                    "the configured agent_bins path for {} is not a valid absolute file path",
+                    product(&agent)
+                ),
+            );
         }
-        _ => {
-            match claude_preflight(environment, account, daemon.config.claude_bin.as_deref()).await
-            {
-                Ok(ready) => ready.path,
-                Err(refusal) => return refusal,
+        (_, bin) => bin,
+    };
+    let binary = match agent {
+        AgentKind::ANTIGRAVITY => match agy_path(environment, configured_bin).await {
+            Some(path) => path,
+            None => {
+                let (reason, detail) = missing(&agent);
+                return failed(reason, detail);
             }
+        },
+        AgentKind::Claude => match claude_preflight(environment, account, configured_bin).await {
+            Ok(ready) => ready.path,
+            Err(refusal) => return refusal,
+        },
+        other => {
+            return failed(
+                StartFailure::LaunchFailed,
+                format!("{} cannot be started here", product(&other)),
+            );
         }
     };
     let host_bin = match crate::claude_host::host_binary(&daemon.config) {
@@ -1092,7 +1134,7 @@ async fn hosted_start(
         None => (path.to_string(), None),
         // Claude makes its own (`--worktree`), and its checkout runs none of the repository's hooks
         // (claude 2.1.332); agy has no such flag, so ccd makes one for it as for Codex.
-        Some(StartWorktree::New { name }) if agent != AgentKind::Antigravity => {
+        Some(StartWorktree::New { name }) if !agent.is_acp() => {
             match check_worktree_name(name) {
                 Ok(()) => (path.to_string(), Some(name.as_str())),
                 Err(why) => return failed(StartFailure::LaunchFailed, why),
@@ -1103,12 +1145,7 @@ async fn hosted_start(
             daemon.config.git_bin.as_deref(),
             path,
             worktree,
-            // Antigravity asks no folder question: its hooks are off where the folder was answered not
-            // trusted for another agent's start.
-            match agent {
-                AgentKind::Antigravity => !declined(&daemon.db, Path::new(path)).await,
-                _ => trust == Trust::Trusted,
-            },
+            trust == Trust::Trusted,
         )
         .await
         {
@@ -1483,7 +1520,7 @@ pub(crate) async fn start_started(
             )
             .await
         }
-        AgentKind::Claude | AgentKind::Antigravity => {
+        AgentKind::Claude | AgentKind::Acp(protocol::acp::AcpProvider::Antigravity) => {
             hosted_start(
                 agent,
                 daemon,
@@ -1754,20 +1791,20 @@ async fn agent_availability(
         models: Vec::new(),
         signed_in: None,
     };
-    // Antigravity is startable where an agy is found, with what agy offers.
-    if *agent == AgentKind::Antigravity {
-        return match agy_path(environment, configured).await {
-            Some(agy) => {
-                let offer = agy_offer(known, environment, &agy, account)
-                    .await
-                    .unwrap_or_default();
-                startable(agent, offer.signed_in, offer.models, &this_computer())
+    match agent {
+        // Antigravity is startable where an agy is found, with what agy offers.
+        AgentKind::Acp(protocol::acp::AcpProvider::Antigravity) => {
+            match agy_path(environment, configured).await {
+                Some(agy) => {
+                    let offer = agy_offer(known, environment, &agy, account)
+                        .await
+                        .unwrap_or_default();
+                    startable(agent, offer.signed_in, offer.models, &this_computer())
+                }
+                None => unavailable(missing(agent).1),
             }
-            None => unavailable(missing(agent).1),
-        };
-    }
-    if *agent == AgentKind::Claude {
-        return match claude_probe(environment, account, configured).await {
+        }
+        AgentKind::Claude => match claude_probe(environment, account, configured).await {
             Err((_, detail)) => unavailable(detail),
             Ok(ready) => startable(
                 agent,
@@ -1775,23 +1812,24 @@ async fn agent_availability(
                 claude_models(known, environment, account, &ready).await,
                 &this_computer(),
             ),
-        };
-    }
-    match codex_probe(environment, configured).await {
-        Err((_, detail)) => unavailable(detail),
-        Ok(ready) => {
-            let offer = offer(
-                known,
-                environment,
-                account,
-                &ready.path,
-                agent,
-                &ready.version,
-            )
-            .await
-            .unwrap_or_default();
-            startable(agent, offer.signed_in, offer.models, &this_computer())
-        }
+        },
+        AgentKind::Codex => match codex_probe(environment, configured).await {
+            Err((_, detail)) => unavailable(detail),
+            Ok(ready) => {
+                let offer = offer(
+                    known,
+                    environment,
+                    account,
+                    &ready.path,
+                    agent,
+                    &ready.version,
+                )
+                .await
+                .unwrap_or_default();
+                startable(agent, offer.signed_in, offer.models, &this_computer())
+            }
+        },
+        AgentKind::Unsupported(name) => unavailable(format!("{name} is not supported")),
     }
 }
 
@@ -1803,12 +1841,8 @@ const CLAUDE_FLOOR: (u32, u32, u32) = (2, 1, 268);
 const CODEX_FLOOR: (u32, u32, u32) = (0, 167, 0);
 
 /// The name the sentences give `agent`.
-fn product(agent: &AgentKind) -> &'static str {
-    match agent {
-        AgentKind::Codex => "Codex",
-        AgentKind::Antigravity => "Antigravity",
-        _ => "Claude Code",
-    }
+fn product(agent: &AgentKind) -> &str {
+    agent.product_name()
 }
 
 /// The Claude Code a start runs, as [`claude_probe`] found it: where it is, the
@@ -2566,7 +2600,7 @@ pub(crate) async fn agy_offer(
     let version = std::fs::metadata(agy)
         .map(|meta| format!("{} {:?}", meta.len(), meta.modified().ok()))
         .unwrap_or_default();
-    if let Some(kept) = known.offered(&AgentKind::Antigravity, account, &version) {
+    if let Some(kept) = known.offered(&AgentKind::ANTIGRAVITY, account, &version) {
         return Some(kept);
     }
     let home = home_in(environment);
@@ -2626,7 +2660,7 @@ pub(crate) async fn agy_offer(
         .as_ref()
         .is_some_and(|offer| offer.signed_in == Some(true))
     {
-        known.keep(&AgentKind::Antigravity, account, &version, offer.clone()?);
+        known.keep(&AgentKind::ANTIGRAVITY, account, &version, offer.clone()?);
     }
     offer
 }
@@ -3635,7 +3669,7 @@ mod tests {
         let _env = crate::ProcessEnvRead::take();
         let rig = Rig::new("agysig", "exit 1");
         let agy = usage_agy(&rig);
-        let key = crate::accounts::default_key(&AgentKind::Antigravity);
+        let key = crate::accounts::default_key(&AgentKind::ANTIGRAVITY);
         let runs = || std::fs::read_to_string(format!("{}.p", agy.display())).unwrap_or_default();
         crate::accounts::keep_antigravity(
             &rig.daemon.account_facts,
@@ -4591,7 +4625,7 @@ mod tests {
             .display()
             .to_string();
         let agy = rig
-            .start_as(AgentKind::Antigravity, &path, "fix the tests", None, None)
+            .start_as(AgentKind::ANTIGRAVITY, &path, "fix the tests", None, None)
             .await;
         assert!(reached(&agy), "{agy:?}");
         assert_eq!(
@@ -5267,7 +5301,7 @@ mod tests {
         let result = rig
             .start_in(
                 &rig.project(),
-                AgentKind::Antigravity,
+                AgentKind::ANTIGRAVITY,
                 StartWorktree::New {
                     name: "fix/agy".into(),
                 },
@@ -5338,7 +5372,7 @@ mod tests {
             let result = rig
                 .start_in(
                     &rig.project(),
-                    AgentKind::Antigravity,
+                    AgentKind::ANTIGRAVITY,
                     StartWorktree::New {
                         name: "fix-the-tests".into(),
                     },
@@ -5387,7 +5421,7 @@ mod tests {
         let result = rig
             .start_in(
                 &rig.project(),
-                AgentKind::Antigravity,
+                AgentKind::ANTIGRAVITY,
                 StartWorktree::New {
                     name: "fix-the-tests".into(),
                 },
@@ -5434,7 +5468,7 @@ mod tests {
             Ok("fix-2".into())
         );
         assert_eq!(
-            free("fix", AgentKind::Antigravity, &["fix/x/y", "fix-2"]),
+            free("fix", AgentKind::ANTIGRAVITY, &["fix/x/y", "fix-2"]),
             Ok("fix-3".into())
         );
         assert_eq!(
@@ -6489,7 +6523,7 @@ esac"#;
             .unwrap();
         let listed = |account| {
             agent_availability(
-                &AgentKind::Antigravity,
+                &AgentKind::ANTIGRAVITY,
                 &known,
                 &rig.env,
                 account,
@@ -6525,7 +6559,7 @@ esac"#;
         agy_says(&agy, false);
         let listed = || {
             agent_availability(
-                &AgentKind::Antigravity,
+                &AgentKind::ANTIGRAVITY,
                 &known,
                 &rig.env,
                 None,
@@ -6533,7 +6567,7 @@ esac"#;
             )
         };
         let found = listed().await;
-        assert_eq!(found.agent, AgentKind::Antigravity);
+        assert_eq!(found.agent, AgentKind::ANTIGRAVITY);
         assert!(found.available, "{found:?}");
         assert_eq!(found.detail, None);
         assert_eq!(found.signed_in, Some(true));
@@ -6568,7 +6602,7 @@ esac"#;
         let signed_out = rig.root.join("agy-out");
         agy_says(&signed_out, true);
         let out = agent_availability(
-            &AgentKind::Antigravity,
+            &AgentKind::ANTIGRAVITY,
             &KnownAgents::default(),
             &rig.env,
             None,
@@ -6586,7 +6620,7 @@ esac"#;
             ))
         );
         let missing = agent_availability(
-            &AgentKind::Antigravity,
+            &AgentKind::ANTIGRAVITY,
             &known,
             &rig.env,
             None,

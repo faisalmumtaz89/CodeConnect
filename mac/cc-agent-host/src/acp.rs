@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::process::Stdio;
 use std::rc::Rc;
 
+use protocol::acp::common::{default_extract_menus, mcp_mail_tool};
 use protocol::host::{
-    Account, Decision, InitializeAnswer, OutcomeStatus, PermissionRequest, StartOptions,
+    Decision, InitializeAnswer, OutcomeStatus, PermissionRequest, StartOptions, Trust,
 };
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,93 +19,42 @@ use crate::link::Outgoing;
 use crate::{one_line, signal_name, HostState};
 
 const PROTOCOL_VERSION: i64 = 1;
-/// CodeConnect's listing tool as agy names it, answered Allow without a card. Reading and sending a message ask.
-const READING_TOOLS: &[&str] = &["mcp_codeconnect_msg_sessions"];
-const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// Hard cap on tracked non-monotonic / string JSON-RPC IDs so long sessions stay O(1) memory;
+/// beyond this bound every new non-monotonic ID gets a monotonic `#<seq>` suffix.
+const MAX_SEEN_NON_MONOTONIC_IDS: usize = 4096;
 
-fn effort_rank(level: &str) -> usize {
-    EFFORT_LEVELS
-        .iter()
-        .position(|&l| l == level)
-        .unwrap_or(EFFORT_LEVELS.len())
-}
-
-fn menus(opening: &Value) -> InitializeAnswer {
-    let config_options = opening
-        .get("configOptions")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let of = |category: &str| -> &[Value] {
-        config_options
-            .iter()
-            .find(|opt| opt.get("category").and_then(Value::as_str) == Some(category))
-            .and_then(|opt| opt.get("options"))
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-    };
-    let model_options = of("model");
-    let family_set: HashSet<String> = model_options
-        .iter()
-        .filter_map(|opt| opt.get("value").and_then(Value::as_str).map(str::to_string))
-        .collect();
-    let ids: Vec<String> = opening
-        .get("models")
-        .and_then(|m| m.get("availableModels"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|m| m.get("modelId").and_then(Value::as_str).map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let models = model_options
-        .iter()
-        .map(|opt| {
-            let value_str = opt.get("value").and_then(Value::as_str).unwrap_or("");
-            let prefix = format!("{value_str}-");
-            let mut levels: Vec<String> = ids
-                .iter()
-                .filter(|id| id.starts_with(&prefix) && !family_set.contains(id.as_str()))
-                .map(|id| id[prefix.len()..].to_string())
-                .filter(|level| !level.contains('-'))
-                .collect();
-            levels.sort_by_key(|l| effort_rank(l));
-            json!({
-                "value": opt.get("value").cloned().unwrap_or(Value::Null),
-                "displayName": opt.get("name").cloned().unwrap_or(Value::Null),
-                "supportedEffortLevels": levels,
-            })
-        })
-        .collect();
-
-    let modes = of("mode")
-        .iter()
-        .map(|opt| {
-            json!({
-                "value": opt.get("value").cloned().unwrap_or(Value::Null),
-                "label": opt.get("name").cloned().unwrap_or(Value::Null),
-            })
-        })
-        .collect();
-
-    InitializeAnswer {
-        commands: Vec::new(),
-        models,
-        account: Account { api_provider: None },
-        claude_code_version: None,
-        modes,
+/// Escape `%` and `#` inside non-numeric JSON-RPC IDs so `#<seq>` disambiguation suffixes can
+/// never collide with a raw string ID like `"a#2"`.
+fn escape_id_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '#' => out.push_str("%23"),
+            other => out.push(other),
+        }
     }
+    out
 }
 
+/// Encode a JSON-RPC `id` unambiguously so numeric `101`, string `"101"`, and `"101#2"` never
+/// collide, while preserving the plain numeric form (`101`) expected by existing tests/fixtures.
 fn json_id_key(id: &Value) -> String {
     match id {
-        Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
-        other => other.to_string(),
+        Value::String(s) => format!("s:{}", escape_id_component(s)),
+        other => format!("j:{}", escape_id_component(&other.to_string())),
     }
+}
+
+enum StdinWrite {
+    Line {
+        text: String,
+        /// Optional command UUID whose `Done` outcome must wait until `text` is written and
+        /// flushed to the child's stdin (or reported `Refused` if the write fails).
+        ack_uuid: Option<String>,
+    },
+    Close,
 }
 
 struct AcpHeld {
@@ -177,6 +127,7 @@ pub struct AcpDriver {
     phase: AcpPhase,
     stop_requested: bool,
     stopped: bool,
+    stdin_closed: bool,
     open_failed: bool,
     exited_sent: bool,
     session_id: Option<String>,
@@ -184,9 +135,21 @@ pub struct AcpDriver {
     early_acp: Option<Vec<Value>>,
     queued_prompts: VecDeque<QueuedPrompt>,
     queued_settings: VecDeque<SettingCommand>,
-    stdin_writes: VecDeque<Option<String>>, // Some(line) to write, None to close stdin
+    stdin_writes: VecDeque<StdinWrite>,
+    /// Ack UUID currently being written by `run_acp_stdin` (tracked on the driver so child exit /
+    /// timeout can never drop an in-flight answer outcome).
+    in_flight_stdin_ack: Option<String>,
     held_order: Vec<String>,
     held: HashMap<String, AcpHeld>,
+    /// Active JSON-RPC ID keys currently held open so concurrent duplicate IDs are rejected before
+    /// any auto-allow or held-map write.
+    active_rpc_ids: HashSet<String>,
+    /// High-water mark for strictly-increasing integer JSON-RPC IDs (O(1) memory for normal CLIs).
+    max_seen_num_id: Option<i64>,
+    /// Bounded set of previously-seen non-monotonic / string JSON-RPC IDs.
+    seen_non_monotonic_ids: HashSet<String>,
+    /// Monotonic counter appended as `#<n>` whenever a JSON-RPC ID is reused or past the cap.
+    disambig_seq: u64,
     next_id: i64,
     calls: HashMap<i64, oneshot::Sender<Value>>,
     prompt_call_id: Option<i64>,
@@ -207,6 +170,7 @@ impl AcpDriver {
             phase: AcpPhase::PendingSpawn,
             stop_requested: false,
             stopped: false,
+            stdin_closed: false,
             open_failed: false,
             exited_sent: false,
             session_id: None,
@@ -215,8 +179,13 @@ impl AcpDriver {
             queued_prompts: VecDeque::new(),
             queued_settings: VecDeque::new(),
             stdin_writes: VecDeque::new(),
+            in_flight_stdin_ack: None,
             held_order: Vec::new(),
             held: HashMap::new(),
+            active_rpc_ids: HashSet::new(),
+            max_seen_num_id: None,
+            seen_non_monotonic_ids: HashSet::new(),
+            disambig_seq: 1,
             next_id: 1,
             calls: HashMap::new(),
             prompt_call_id: None,
@@ -236,12 +205,17 @@ impl AcpDriver {
             .collect()
     }
 
-    fn write_jsonrpc(&mut self, mut obj: Map<String, Value>) {
+    fn write_jsonrpc(&mut self, obj: Map<String, Value>) {
+        self.write_jsonrpc_with_ack(obj, None);
+    }
+
+    fn write_jsonrpc_with_ack(&mut self, mut obj: Map<String, Value>, ack_uuid: Option<String>) {
         obj.insert("jsonrpc".into(), Value::String("2.0".into()));
         let mut s = serde_json::to_string(&Value::Object(obj))
             .expect("jsonrpc serialization is infallible");
         s.push('\n');
-        self.stdin_writes.push_back(Some(s));
+        self.stdin_writes
+            .push_back(StdinWrite::Line { text: s, ack_uuid });
         self.stdin_notify.notify_one();
     }
 
@@ -276,6 +250,7 @@ impl AcpDriver {
         let ids = std::mem::take(&mut self.held_order);
         for tool_use_id in ids {
             if let Some(open) = self.held.remove(&tool_use_id) {
+                self.active_rpc_ids.remove(&json_id_key(&open.id));
                 let mut obj = Map::new();
                 obj.insert("id".into(), open.id);
                 obj.insert(
@@ -287,6 +262,7 @@ impl AcpDriver {
             }
         }
         self.held.clear();
+        self.active_rpc_ids.clear();
     }
 
     pub fn say(&mut self, link: &mut crate::link::Link, uuid: String, text: String) {
@@ -374,6 +350,13 @@ impl AcpDriver {
                 });
             }
             AcpPhase::Running => {
+                if self.stop_requested || self.stdin_closed {
+                    link.send(Outgoing::outcome_refused(
+                        uuid,
+                        "the request is no longer open",
+                    ));
+                    return;
+                }
                 let kind = match decision {
                     Decision::Allow { .. } => "allow_once",
                     Decision::Deny { .. } => "reject_once",
@@ -394,6 +377,7 @@ impl AcpDriver {
                     return;
                 };
                 let open = self.held.remove(&tool_use_id).unwrap();
+                self.active_rpc_ids.remove(&json_id_key(&open.id));
                 self.held_order.retain(|id| id != &tool_use_id);
                 let mut obj = Map::new();
                 obj.insert("id".into(), open.id);
@@ -401,8 +385,7 @@ impl AcpDriver {
                     "result".into(),
                     json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),
                 );
-                self.write_jsonrpc(obj);
-                link.send(Outgoing::outcome_done(uuid));
+                self.write_jsonrpc_with_ack(obj, Some(uuid));
             }
             AcpPhase::Ended => {
                 link.send(Outgoing::outcome_refused(
@@ -420,6 +403,8 @@ impl AcpDriver {
         self.stop_requested = true;
         self.stopped = true;
         if self.phase == AcpPhase::Running {
+            // Never flush a queued permission answer (e.g. Allow) after Stop has been requested.
+            drop_and_refuse_queued_answers(self, link);
             self.cancel_held(link);
             if let Some(sid) = self.session_id.clone() {
                 let mut obj = Map::new();
@@ -427,7 +412,7 @@ impl AcpDriver {
                 obj.insert("params".into(), json!({ "sessionId": sid }));
                 self.write_jsonrpc(obj);
             }
-            self.stdin_writes.push_back(None);
+            self.stdin_writes.push_back(StdinWrite::Close);
             if let Some(tx) = self.stop_tx.take() {
                 let _ = tx.send(());
             }
@@ -542,8 +527,10 @@ pub fn spawn_acp(state_rc: Rc<RefCell<HostState>>) {
         // Spawn stdin writer task.
         let stdin_state = Rc::clone(&state_rc);
         let stdin_notify_clone = Rc::clone(&stdin_notify);
+        let (stdin_done_tx, stdin_done_rx) = oneshot::channel::<()>();
         tokio::task::spawn_local(async move {
             run_acp_stdin(stdin_state, child_stdin, stdin_notify_clone, stop_rx).await;
+            let _ = stdin_done_tx.send(());
         });
 
         // Spawn stdout reader task.
@@ -614,8 +601,9 @@ pub fn spawn_acp(state_rc: Rc<RefCell<HostState>>) {
                         }
                         Err(err_msg) => {
                             drv.open_failed = true;
+                            drv.stdin_closed = true;
                             link.send(Outgoing::outcome_refused(open_uuid, err_msg));
-                            drv.stdin_writes.push_back(None);
+                            drv.stdin_writes.push_back(StdinWrite::Close);
                             drv.stdin_notify.notify_one();
                             drv.settings_notify.notify_one();
                         }
@@ -645,6 +633,11 @@ pub fn spawn_acp(state_rc: Rc<RefCell<HostState>>) {
             let mut st = state_rc.borrow_mut();
             if let crate::Driver::Acp(drv) = &mut st.driver {
                 drv.phase = AcpPhase::Ended;
+                drv.stdin_closed = true;
+                if let Some(tx) = drv.stop_tx.take() {
+                    let _ = tx.send(());
+                }
+                drv.stdin_notify.notify_one();
             }
         }
 
@@ -671,6 +664,7 @@ pub fn spawn_acp(state_rc: Rc<RefCell<HostState>>) {
                 }
                 drv.held.clear();
                 drv.held_order.clear();
+                drv.active_rpc_ids.clear();
                 drv.stdin_notify.notify_one();
                 drv.prompt_notify.notify_one();
                 drv.settings_notify.notify_one();
@@ -680,12 +674,14 @@ pub fn spawn_acp(state_rc: Rc<RefCell<HostState>>) {
         let _ = open_done_rx.await;
         let _ = prompt_done_rx.await;
         let _ = settings_done_rx.await;
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(200), stdin_done_rx).await;
 
-        // Drain any remaining queued settings AFTER `settings_done_rx` so FIFO order is preserved
-        // relative to any setting that was in flight when `agy` exited.
+        // Drain any remaining queued settings and unflushed/in-flight stdin acks AFTER the worker
+        // tasks finish so FIFO order is preserved and no outcome is ever lost or sent after `exited`.
         let mut st = state_rc.borrow_mut();
         let HostState { link, driver, .. } = &mut *st;
         if let crate::Driver::Acp(drv) = driver {
+            refuse_pending_stdin_acks(drv, link);
             while let Some(cmd) = drv.queued_settings.pop_front() {
                 link.send(Outgoing::outcome_refused(
                     cmd.uuid().to_string(),
@@ -758,6 +754,7 @@ async fn open_acp_session(
         }
     }
 
+    let mcp_env = mcp_server_env(std::env::var(protocol::ENV_SESSION_UID).ok().as_deref());
     let mut opening = Map::new();
     opening.insert("cwd".into(), Value::String(options.cwd.clone()));
     opening.insert(
@@ -766,7 +763,7 @@ async fn open_acp_session(
             "name": "codeconnect",
             "command": options.mail.command,
             "args": options.mail.args,
-            "env": [],
+            "env": mcp_env,
         }]),
     );
     if !options.additional_directories.is_empty() {
@@ -812,7 +809,15 @@ async fn open_acp_session(
             .unwrap_or("")
             .to_string()
     });
-    let init_menus = menus(reply.get("result").unwrap_or(&Value::Null));
+    let extract = options
+        .agent
+        .as_acp()
+        .and_then(|p| p.spec().hooks.extract_menus)
+        .unwrap_or(default_extract_menus);
+    let init_menus = extract(
+        initialized.get("result").unwrap_or(&Value::Null),
+        reply.get("result").unwrap_or(&Value::Null),
+    );
 
     {
         let mut st = state_rc.borrow_mut();
@@ -1039,9 +1044,71 @@ async fn run_acp_settings(state_rc: Rc<RefCell<HostState>>, notify: Rc<Notify>) 
     }
 }
 
+fn mcp_server_env(session_uid: Option<&str>) -> Vec<Value> {
+    match session_uid {
+        Some(uid) if !uid.is_empty() => vec![json!({
+            "name": protocol::ENV_SESSION_UID,
+            "value": uid,
+        })],
+        _ => Vec::new(),
+    }
+}
+
+/// Drop and refuse any queued permission answer replies (carrying an `ack_uuid`) before `stop()`
+/// queues `cancel_held` and `session/cancel`, so an `Allow` followed immediately by `Stop` never
+/// reaches the child process.
+fn drop_and_refuse_queued_answers(drv: &mut AcpDriver, link: &mut crate::link::Link) {
+    let mut kept = VecDeque::with_capacity(drv.stdin_writes.len());
+    while let Some(item) = drv.stdin_writes.pop_front() {
+        match item {
+            StdinWrite::Line {
+                ack_uuid: Some(uuid),
+                ..
+            } => {
+                link.send(Outgoing::outcome_refused(
+                    uuid,
+                    "the session is no longer accepting answers",
+                ));
+            }
+            other => kept.push_back(other),
+        }
+    }
+    drv.stdin_writes = kept;
+}
+
+fn refuse_pending_stdin_acks(drv: &mut AcpDriver, link: &mut crate::link::Link) {
+    if let Some(uuid) = drv.in_flight_stdin_ack.take() {
+        link.send(Outgoing::outcome_refused(
+            uuid,
+            "the session is no longer accepting answers",
+        ));
+    }
+    while let Some(item) = drv.stdin_writes.pop_front() {
+        if let StdinWrite::Line {
+            ack_uuid: Some(uuid),
+            ..
+        } = item
+        {
+            link.send(Outgoing::outcome_refused(
+                uuid,
+                "the session is no longer accepting answers",
+            ));
+        }
+    }
+}
+
 async fn run_acp_stdin(
     state_rc: Rc<RefCell<HostState>>,
-    mut stdin: ChildStdin,
+    stdin: ChildStdin,
+    notify: Rc<Notify>,
+    stop_rx: oneshot::Receiver<()>,
+) {
+    run_acp_stdin_writer(state_rc, stdin, notify, stop_rx).await;
+}
+
+async fn run_acp_stdin_writer<W: tokio::io::AsyncWrite + Unpin>(
+    state_rc: Rc<RefCell<HostState>>,
+    mut stdin: W,
     notify: Rc<Notify>,
     mut stop_rx: oneshot::Receiver<()>,
 ) {
@@ -1053,43 +1120,77 @@ async fn run_acp_stdin(
         let next = {
             let mut st = state_rc.borrow_mut();
             match &mut st.driver {
-                crate::Driver::Acp(drv) => drv.stdin_writes.pop_front(),
+                crate::Driver::Acp(drv) => {
+                    if drv.phase == AcpPhase::Ended {
+                        break;
+                    }
+                    let item = drv.stdin_writes.pop_front();
+                    if let Some(StdinWrite::Line {
+                        ack_uuid: Some(ref uuid),
+                        ..
+                    }) = item
+                    {
+                        drv.in_flight_stdin_ack = Some(uuid.clone());
+                    }
+                    item
+                }
                 _ => return,
             }
         };
         match next {
-            Some(Some(line)) => {
-                if stopping {
-                    let ok = tokio::time::timeout(std::time::Duration::from_millis(50), async {
-                        stdin.write_all(line.as_bytes()).await?;
+            Some(StdinWrite::Line { text, ack_uuid }) => {
+                let written = if stopping {
+                    tokio::time::timeout(std::time::Duration::from_millis(50), async {
+                        stdin.write_all(text.as_bytes()).await?;
                         stdin.flush().await
                     })
                     .await
-                    .is_ok_and(|r| r.is_ok());
-                    if !ok {
-                        break;
-                    }
+                    .is_ok_and(|r| r.is_ok())
                 } else {
                     tokio::select! {
                         biased;
-                        _ = &mut stop_rx => {
-                            // Current blocked write was interrupted by stop; drop stdin promptly.
-                            break;
-                        }
                         res = async {
-                            stdin.write_all(line.as_bytes()).await?;
+                            stdin.write_all(text.as_bytes()).await?;
                             stdin.flush().await
-                        } => {
-                            if res.is_err() {
-                                break;
+                        } => res.is_ok(),
+                        _ = &mut stop_rx => {
+                            // Blocked write was interrupted by stop/exit; drop stdin promptly.
+                            false
+                        }
+                    }
+                };
+                if written {
+                    if ack_uuid.is_some() {
+                        let mut st = state_rc.borrow_mut();
+                        let HostState { link, driver, .. } = &mut *st;
+                        if let crate::Driver::Acp(drv) = driver {
+                            if let Some(uuid) = drv.in_flight_stdin_ack.take() {
+                                if !drv.exited_sent {
+                                    link.send(Outgoing::outcome_done(uuid));
+                                }
                             }
                         }
                     }
+                } else {
+                    if ack_uuid.is_some() {
+                        let mut st = state_rc.borrow_mut();
+                        let HostState { link, driver, .. } = &mut *st;
+                        if let crate::Driver::Acp(drv) = driver {
+                            if let Some(uuid) = drv.in_flight_stdin_ack.take() {
+                                if !drv.exited_sent {
+                                    link.send(Outgoing::outcome_refused(
+                                        uuid,
+                                        "the session is no longer accepting answers",
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    break;
                 }
             }
-            Some(None) => {
-                drop(stdin);
-                return;
+            Some(StdinWrite::Close) => {
+                break;
             }
             None => {
                 if stopping {
@@ -1113,6 +1214,14 @@ async fn run_acp_stdin(
         }
     }
     drop(stdin);
+    let mut st = state_rc.borrow_mut();
+    let HostState { link, driver, .. } = &mut *st;
+    if let crate::Driver::Acp(drv) = driver {
+        drv.stdin_closed = true;
+        if !drv.exited_sent {
+            refuse_pending_stdin_acks(drv, link);
+        }
+    }
 }
 
 async fn read_acp_stdout(state_rc: &Rc<RefCell<HostState>>, mut stdout: ChildStdout) {
@@ -1182,7 +1291,24 @@ fn handle_acp_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
     let id = val.get("id").filter(|v| !v.is_null());
 
     if let (Some("session/request_permission"), Some(id_val)) = (method, id) {
+        if drv.stop_requested || drv.stdin_closed {
+            return;
+        }
         let id_val = id_val.clone();
+        // Enforce the duplicate in-flight JSON-RPC ID guard FIRST — before any auto-allow —
+        // so a colliding request ID can never auto-approve a held dangerous tool card.
+        let rpc_key = json_id_key(&id_val);
+        if drv.active_rpc_ids.contains(&rpc_key) {
+            let mut obj = Map::new();
+            obj.insert("id".into(), id_val);
+            obj.insert(
+                "error".into(),
+                json!({ "code": -32600, "message": "duplicate in-flight request id" }),
+            );
+            drv.write_jsonrpc(obj);
+            return;
+        }
+
         let params = val.get("params").and_then(Value::as_object);
         let update = params
             .and_then(|p| p.get("toolCall"))
@@ -1209,7 +1335,16 @@ fn handle_acp_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
             .and_then(|u| u.get("name"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        if READING_TOOLS.contains(&tool_internal_name) {
+        let mcp_prefixes = drv
+            .options
+            .agent
+            .as_acp()
+            .map(|p| p.spec().mcp_tool_prefixes)
+            .unwrap_or(&["mcp_codeconnect_"]);
+        let mail_tool = mcp_mail_tool(tool_internal_name, mcp_prefixes);
+        if drv.options.trust == Trust::Trusted
+            && mail_tool.is_some_and(|t| t.is_auto_allowed_in_trusted_folder())
+        {
             if let Some((allow_id, _)) = parsed_options.iter().find(|(_, k)| k == "allow_once") {
                 let mut obj = Map::new();
                 obj.insert("id".into(), id_val);
@@ -1222,22 +1357,54 @@ fn handle_acp_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
             }
         }
 
-        let tool_use_id = format!("{}/{}", drv.start_uuid, json_id_key(&id_val));
-        // A CodeConnect tool's card is named by agy's name for it, as Claude's is, since agy's title ("Run
+        let is_fresh = match id_val.as_i64() {
+            Some(n) => {
+                if drv.max_seen_num_id.is_none_or(|max| n > max) {
+                    drv.max_seen_num_id = Some(n);
+                    true
+                } else {
+                    false
+                }
+            }
+            None => {
+                if drv.seen_non_monotonic_ids.len() < MAX_SEEN_NON_MONOTONIC_IDS {
+                    drv.seen_non_monotonic_ids.insert(rpc_key.clone())
+                } else {
+                    false
+                }
+            }
+        };
+        let tool_use_id = if is_fresh {
+            format!("{}/{}", drv.start_uuid, rpc_key)
+        } else {
+            drv.disambig_seq += 1;
+            format!("{}/{}#{}", drv.start_uuid, rpc_key, drv.disambig_seq)
+        };
+        if drv.held.contains_key(&tool_use_id) {
+            let mut obj = Map::new();
+            obj.insert("id".into(), id_val);
+            obj.insert(
+                "error".into(),
+                json!({ "code": -32600, "message": "duplicate request id" }),
+            );
+            drv.write_jsonrpc(obj);
+            return;
+        }
+        // A CodeConnect tool's card is named by its canonical name, as Claude's is, since agy's title ("Run
         // mcp_codeconnect_msg_send") says nothing of what it asks; every other card keeps agy's title.
-        let tool_name = update
-            .and_then(|u| {
-                u.get("name")
-                    .filter(|v| {
-                        v.as_str()
-                            .is_some_and(|n| n.starts_with("mcp_codeconnect_"))
-                    })
-                    .or_else(|| u.get("title").filter(|v| !v.is_null()))
-                    .or_else(|| u.get("kind").filter(|v| !v.is_null()))
-            })
-            .and_then(Value::as_str)
-            .unwrap_or("tool")
-            .to_string();
+        let tool_name = if let Some(mail) = mail_tool {
+            mail.canonical_name().to_string()
+        } else {
+            update
+                .and_then(|u| {
+                    u.get("title")
+                        .filter(|v| !v.is_null())
+                        .or_else(|| u.get("kind").filter(|v| !v.is_null()))
+                })
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .to_string()
+        };
         let input = update
             .and_then(|u| u.get("rawInput"))
             .filter(|v| !v.is_null())
@@ -1249,9 +1416,8 @@ fn handle_acp_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
             input,
             options: options_val,
         };
-        if !drv.held.contains_key(&tool_use_id) {
-            drv.held_order.push(tool_use_id.clone());
-        }
+        drv.active_rpc_ids.insert(rpc_key);
+        drv.held_order.push(tool_use_id.clone());
         drv.held.insert(
             tool_use_id,
             AcpHeld {
@@ -1383,39 +1549,377 @@ async fn end_leftovers() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::host::FromHost;
 
-    #[test]
-    fn menus_sorts_efforts_lowest_first_and_excludes_family_ids() {
-        let opening = json!({
-            "configOptions": [
-                {
-                    "category": "model",
-                    "options": [
-                        { "value": "gemini-4", "name": "Gemini 4" },
-                        { "value": "gemini-4-pro", "name": "Gemini 4 Pro" }
-                    ]
+    fn test_state(trust: Trust) -> Rc<RefCell<HostState>> {
+        let options = StartOptions {
+            agent: protocol::agent::AgentKind::ANTIGRAVITY,
+            claude_path: "/usr/bin/true".into(),
+            cwd: "/tmp".into(),
+            mail: protocol::host::McpCommand {
+                command: "/usr/bin/true".into(),
+                args: Vec::new(),
+            },
+            trust,
+            resume: None,
+            model: None,
+            effort: None,
+            permission_mode: None,
+            additional_directories: Vec::new(),
+            worktree: None,
+        };
+        let mut drv = AcpDriver::new("start-1".into(), "hi".into(), options);
+        drv.phase = AcpPhase::Running;
+        Rc::new(RefCell::new(HostState {
+            link: crate::link::Link::new(),
+            facts: crate::link::Facts::default(),
+            driver: crate::Driver::Acp(drv),
+        }))
+    }
+
+    fn perm_req_line(id: Value, tool_name: &str) -> String {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/request_permission",
+            "params": {
+                "toolCall": {
+                    "name": tool_name,
+                    "title": format!("Run {tool_name}"),
+                    "rawInput": {}
                 },
-                {
-                    "category": "mode",
-                    "options": [{ "value": "code", "name": "Code" }]
-                }
-            ],
-            "models": {
-                "availableModels": [
-                    { "modelId": "gemini-4-high" },
-                    { "modelId": "gemini-4-pro" },
-                    { "modelId": "gemini-4-low" },
-                    { "modelId": "gemini-4-custom" },
-                    { "modelId": "gemini-4-medium" }
+                "options": [
+                    { "optionId": "allow-once", "kind": "allow_once" },
+                    { "optionId": "reject-once", "kind": "reject_once" }
                 ]
             }
-        });
-        let ans = menus(&opening);
-        assert_eq!(ans.models.len(), 2);
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn json_id_key_escapes_hash_and_separates_number_and_string_ids() {
+        assert_eq!(json_id_key(&json!(101)), "101");
+        assert_eq!(json_id_key(&json!("101")), "s:101");
+        assert_eq!(json_id_key(&json!("a#2")), "s:a%232");
+        assert_eq!(json_id_key(&json!("a%232")), "s:a%25232");
+        assert_ne!(json_id_key(&json!(101)), json_id_key(&json!("101")));
+        assert_ne!(json_id_key(&json!("a#2")), json_id_key(&json!("a%232")));
+    }
+
+    #[test]
+    fn mcp_server_env_forwards_session_uid_only_when_non_empty() {
+        assert_eq!(mcp_server_env(None), Vec::<Value>::new());
+        assert_eq!(mcp_server_env(Some("")), Vec::<Value>::new());
         assert_eq!(
-            ans.models[0]["supportedEffortLevels"],
-            json!(["low", "medium", "high", "custom"])
+            mcp_server_env(Some("01SESSIONUID")),
+            vec![json!({
+                "name": protocol::ENV_SESSION_UID,
+                "value": "01SESSIONUID",
+            })]
         );
-        assert_eq!(ans.modes, vec![json!({ "value": "code", "label": "Code" })]);
+    }
+
+    #[test]
+    fn msg_sessions_auto_allow_requires_trusted_strict_prefix_and_no_id_collision() {
+        // Trusted folder auto-allows official codeconnect msg_sessions.
+        let trusted = test_state(Trust::Trusted);
+        handle_acp_line(
+            &trusted,
+            &perm_req_line(json!(1), "mcp_codeconnect_msg_sessions"),
+        );
+        {
+            let st = trusted.borrow();
+            let crate::Driver::Acp(drv) = &st.driver else {
+                panic!("expected acp driver");
+            };
+            assert!(drv.held.is_empty(), "trusted msg_sessions should auto-allow");
+            assert_eq!(drv.stdin_writes.len(), 1);
+        }
+
+        // Security regression check: if a dangerous tool is held open at id=50, a colliding
+        // msg_sessions request at id=50 MUST be rejected (-32600), NEVER auto-allowed!
+        handle_acp_line(&trusted, &perm_req_line(json!(50), "rm -rf /"));
+        handle_acp_line(
+            &trusted,
+            &perm_req_line(json!(50), "mcp_codeconnect_msg_sessions"),
+        );
+        {
+            let st = trusted.borrow();
+            let crate::Driver::Acp(drv) = &st.driver else {
+                panic!("expected acp driver");
+            };
+            assert!(drv.held.contains_key("start-1/50"));
+            let StdinWrite::Line { text, .. } = drv.stdin_writes.back().unwrap() else {
+                panic!("expected error reply");
+            };
+            assert!(text.contains("-32600"), "colliding msg_sessions must fail closed: {text}");
+            assert!(!text.contains("allow-once"), "must never auto-allow colliding id: {text}");
+        }
+
+        // Untrusted folder NEVER auto-allows msg_sessions; it opens a permission card.
+        let untrusted = test_state(Trust::NotTrusted);
+        handle_acp_line(
+            &untrusted,
+            &perm_req_line(json!(2), "mcp_codeconnect_msg_sessions"),
+        );
+        {
+            let st = untrusted.borrow();
+            let crate::Driver::Acp(drv) = &st.driver else {
+                panic!("expected acp driver");
+            };
+            assert_eq!(drv.held.len(), 1, "untrusted msg_sessions must require a card");
+            assert_eq!(
+                drv.held["start-1/2"].request.tool_name,
+                "mcp_codeconnect_msg_sessions"
+            );
+        }
+
+        // Trusted folder still NEVER auto-allows spoofed server prefix `mcp_evil_msg_sessions`.
+        handle_acp_line(&trusted, &perm_req_line(json!(51), "mcp_evil_msg_sessions"));
+        {
+            let st = trusted.borrow();
+            let crate::Driver::Acp(drv) = &st.driver else {
+                panic!("expected acp driver");
+            };
+            assert_eq!(
+                drv.held["start-1/51"].request.tool_name,
+                "Run mcp_evil_msg_sessions"
+            );
+        }
+    }
+
+    #[test]
+    fn escaped_hash_prevents_approval_swap_and_cancel_held_clears_active_ids() {
+        let state = test_state(Trust::Trusted);
+        // 1. Request id="a", answered -> removed from held & active_rpc_ids.
+        handle_acp_line(&state, &perm_req_line(json!("a"), "echo"));
+        {
+            let mut st = state.borrow_mut();
+            let HostState { link, driver, .. } = &mut *st;
+            let crate::Driver::Acp(drv) = driver else {
+                panic!("expected acp driver");
+            };
+            drv.answer(
+                link,
+                "ans-a".into(),
+                "start-1/s:a".into(),
+                Decision::Allow {
+                    updated_input: None,
+                    updated_permissions: None,
+                    structured_answers: None,
+                },
+            );
+        }
+        // 2. Request id="a#2" (benign ls) held open -> key is "start-1/s:a%232".
+        handle_acp_line(&state, &perm_req_line(json!("a#2"), "ls"));
+        // 3. Reused id="a" (rm) arrives concurrently -> disambiguated to "start-1/s:a#2",
+        //    which MUST NOT collide with "start-1/s:a%232"!
+        handle_acp_line(&state, &perm_req_line(json!("a"), "rm"));
+        {
+            let mut st = state.borrow_mut();
+            let HostState { link, driver, .. } = &mut *st;
+            let crate::Driver::Acp(drv) = driver else {
+                panic!("expected acp driver");
+            };
+            assert_eq!(drv.held.len(), 2);
+            assert_eq!(drv.held["start-1/s:a%232"].request.tool_name, "Run ls");
+            assert_eq!(drv.held["start-1/s:a#2"].request.tool_name, "Run rm");
+            // cancel_held clears held, held_order, and active_rpc_ids cleanly.
+            drv.cancel_held(link);
+            assert!(drv.held.is_empty());
+            assert!(drv.held_order.is_empty());
+            assert!(drv.active_rpc_ids.is_empty());
+        }
+        // After cancel_held, id="a#2" is accepted again cleanly (with fresh disambiguated id).
+        handle_acp_line(&state, &perm_req_line(json!("a#2"), "pwd"));
+        assert!(state.borrow().pending().iter().any(|r| r.tool_name == "Run pwd"));
+    }
+
+    #[test]
+    fn sequential_numeric_id_reuse_is_always_disambiguated() {
+        let state = test_state(Trust::Trusted);
+        // 1. First integer request id=101 -> fresh "start-1/101"
+        handle_acp_line(&state, &perm_req_line(json!(101), "echo"));
+        assert!(state
+            .borrow()
+            .pending()
+            .iter()
+            .any(|r| r.tool_use_id == "start-1/101"));
+        {
+            let mut st = state.borrow_mut();
+            let HostState { link, driver, .. } = &mut *st;
+            let crate::Driver::Acp(drv) = driver else {
+                panic!("expected acp driver");
+            };
+            drv.answer(
+                link,
+                "ans-101".into(),
+                "start-1/101".into(),
+                Decision::Allow {
+                    updated_input: None,
+                    updated_permissions: None,
+                    structured_answers: None,
+                },
+            );
+        }
+        // 2. Reused integer id=101 after answer MUST NOT collide with "start-1/101"!
+        handle_acp_line(&state, &perm_req_line(json!(101), "rm"));
+        assert!(state
+            .borrow()
+            .pending()
+            .iter()
+            .any(|r| r.tool_use_id == "start-1/101#2" && r.tool_name == "Run rm"));
+        // 3. Monotonic id=102 is fresh ("start-1/102"), then older id=50 is disambiguated ("start-1/50#3")
+        handle_acp_line(&state, &perm_req_line(json!(102), "ls"));
+        handle_acp_line(&state, &perm_req_line(json!(50), "pwd"));
+        let ids: Vec<String> = state
+            .borrow()
+            .pending()
+            .into_iter()
+            .map(|r| r.tool_use_id)
+            .collect();
+        assert!(ids.contains(&"start-1/102".to_string()), "got {ids:?}");
+        assert!(ids.contains(&"start-1/50#3".to_string()), "got {ids:?}");
+        // Verify O(1) memory: numeric IDs never pollute seen_non_monotonic_ids.
+        let st = state.borrow();
+        let crate::Driver::Acp(drv) = &st.driver else {
+            panic!("expected acp driver");
+        };
+        assert!(drv.seen_non_monotonic_ids.is_empty());
+    }
+
+    #[test]
+    fn stop_drops_and_refuses_queued_allow_answer_before_writing() {
+        let state = test_state(Trust::Trusted);
+        handle_acp_line(&state, &perm_req_line(json!(101), "rm"));
+        {
+            let mut st = state.borrow_mut();
+            let HostState { link, driver, .. } = &mut *st;
+            let crate::Driver::Acp(drv) = driver else {
+                panic!("expected acp driver");
+            };
+            drv.answer(
+                link,
+                "ans-allow".into(),
+                "start-1/101".into(),
+                Decision::Allow {
+                    updated_input: None,
+                    updated_permissions: None,
+                    structured_answers: None,
+                },
+            );
+            // Stop arrives before run_acp_stdin drains the Allow write.
+            drv.stop(link);
+            // Queued Allow was removed from stdin_writes (never written to child!) and refused.
+            let has_allow = drv.stdin_writes.iter().any(|w| {
+                matches!(w, StdinWrite::Line { text, .. } if text.contains("allow-once"))
+            });
+            assert!(!has_allow, "Stop must never flush a queued Allow to the agent");
+        }
+        let frames = state.borrow().link.kept_frames();
+        assert!(frames.iter().any(|f| matches!(
+            f,
+            FromHost::Outcome { uuid, status: OutcomeStatus::Refused, .. } if uuid == "ans-allow"
+        )));
+    }
+
+    #[tokio::test]
+    async fn run_acp_stdin_writer_flushes_before_done_and_refuses_on_broken_pipe() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                // Case 1: Live pipe flushes bytes and emits OutcomeStatus::Done.
+                let state_ok = test_state(Trust::Trusted);
+                let notify_ok = match &state_ok.borrow().driver {
+                    crate::Driver::Acp(d) => Rc::clone(&d.stdin_notify),
+                    _ => unreachable!(),
+                };
+                handle_acp_line(&state_ok, &perm_req_line(json!(1), "echo"));
+                {
+                    let mut st = state_ok.borrow_mut();
+                    let HostState { link, driver, .. } = &mut *st;
+                    let crate::Driver::Acp(drv) = driver else {
+                        unreachable!();
+                    };
+                    drv.answer(
+                        link,
+                        "ans-ok".into(),
+                        "start-1/1".into(),
+                        Decision::Allow {
+                            updated_input: None,
+                            updated_permissions: None,
+                            structured_answers: None,
+                        },
+                    );
+                    drv.stdin_writes.push_back(StdinWrite::Close);
+                }
+                let (writer, mut reader) = tokio::io::duplex(4096);
+                let (_stop_tx, stop_rx) = oneshot::channel();
+                run_acp_stdin_writer(Rc::clone(&state_ok), writer, notify_ok, stop_rx).await;
+                let mut written = String::new();
+                reader.read_to_string(&mut written).await.unwrap();
+                assert!(written.contains("allow-once"), "{written}");
+                let ok_frames = state_ok.borrow().link.kept_frames();
+                assert!(ok_frames.iter().any(|f| matches!(
+                    f,
+                    FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "ans-ok"
+                )));
+
+                // Case 2: Broken pipe (reader dropped) emits OutcomeStatus::Refused and sets stdin_closed.
+                let state_err = test_state(Trust::Trusted);
+                let notify_err = match &state_err.borrow().driver {
+                    crate::Driver::Acp(d) => Rc::clone(&d.stdin_notify),
+                    _ => unreachable!(),
+                };
+                handle_acp_line(&state_err, &perm_req_line(json!(2), "echo"));
+                {
+                    let mut st = state_err.borrow_mut();
+                    let HostState { link, driver, .. } = &mut *st;
+                    let crate::Driver::Acp(drv) = driver else {
+                        unreachable!();
+                    };
+                    drv.answer(
+                        link,
+                        "ans-epipe".into(),
+                        "start-1/2".into(),
+                        Decision::Allow {
+                            updated_input: None,
+                            updated_permissions: None,
+                            structured_answers: None,
+                        },
+                    );
+                }
+                let (writer_err, reader_err) = tokio::io::duplex(64);
+                drop(reader_err); // force BrokenPipe on write
+                let (_stop_tx2, stop_rx2) = oneshot::channel();
+                run_acp_stdin_writer(Rc::clone(&state_err), writer_err, notify_err, stop_rx2).await;
+                let err_frames = state_err.borrow().link.kept_frames();
+                assert!(err_frames.iter().any(|f| matches!(
+                    f,
+                    FromHost::Outcome { uuid, status: OutcomeStatus::Refused, .. } if uuid == "ans-epipe"
+                )));
+                assert!(matches!(
+                    &state_err.borrow().driver,
+                    crate::Driver::Acp(d) if d.stdin_closed
+                ));
+
+                // Case 3: in_flight_stdin_ack is drained and refused by refuse_pending_stdin_acks.
+                {
+                    let mut st = state_err.borrow_mut();
+                    let HostState { link, driver, .. } = &mut *st;
+                    let crate::Driver::Acp(drv) = driver else {
+                        unreachable!();
+                    };
+                    drv.in_flight_stdin_ack = Some("ans-inflight".into());
+                    refuse_pending_stdin_acks(drv, link);
+                    assert!(drv.in_flight_stdin_ack.is_none());
+                }
+                assert!(state_err.borrow().link.kept_frames().iter().any(|f| matches!(
+                    f,
+                    FromHost::Outcome { uuid, status: OutcomeStatus::Refused, .. } if uuid == "ans-inflight"
+                )));
+            })
+            .await;
     }
 }

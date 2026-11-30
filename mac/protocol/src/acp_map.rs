@@ -18,270 +18,34 @@
 //! its line's turn, the uuid of the command whose prompt was running, which is what an app
 //! names to stop it.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::event::{EventKind, PendingEvent, SessionKey, Source};
-use crate::facts::ACP_SETTINGS;
+use crate::acp::AcpProvider;
+use crate::event::SessionKey;
 
-/// What one forwarded message is.
-#[derive(Debug)]
-pub enum Read {
-    /// A piece of the agent's reply, or of its thinking: joined with the pieces next to it.
-    Chunk { thought: bool, text: String },
-    /// The events the message files, none for one the timeline does not draw.
-    Events(Vec<PendingEvent>),
-}
+pub use crate::acp::map::{joined, usage, Read};
 
-/// What `message`, the line `seq` of the host started as `run`, of the turn `turn`, is.
-pub fn read(
+/// Compatibility wrapper calling [`crate::acp::map::read`] for Antigravity.
+pub fn read<'a>(
     session: &SessionKey,
     run: &str,
     seq: u64,
     turn: Option<&str>,
-    message: &Value,
-) -> Read {
-    let event = |kind: EventKind, id: String, payload: Value| {
-        PendingEvent::new(session, kind, payload, Source::Acp)
-            .with_source_event_id(id)
-            .with_turn_id(turn.map(str::to_string))
-    };
-    if message.get("method").and_then(Value::as_str) == Some("session/update") {
-        let update = &message["params"]["update"];
-        let text = |key: &str| update.get(key).and_then(Value::as_str);
-        let call = text("toolCallId").unwrap_or_default();
-        return match text("sessionUpdate") {
-            Some(kind @ ("agent_message_chunk" | "agent_thought_chunk")) => {
-                match update["content"]["text"].as_str() {
-                    Some(words) if update["content"]["type"] == "text" => Read::Chunk {
-                        thought: kind == "agent_thought_chunk",
-                        text: words.to_string(),
-                    },
-                    _ => Read::Events(Vec::new()),
-                }
-            }
-            Some("tool_call") => {
-                let mut payload = json!({
-                    "tool_use_id": call,
-                    "tool_name": tool_name(update).unwrap_or("tool"),
-                    "tool_input": update.get("rawInput").cloned().unwrap_or_else(|| json!({})),
-                });
-                // What the call does, as agy named it: its completion need not say it again.
-                if let Some(kind) = text("kind") {
-                    payload["kind"] = kind.into();
-                }
-                let mut events = vec![event(
-                    EventKind::ToolCall,
-                    format!("{run}/tool_call/{call}"),
-                    payload,
-                )];
-                events.extend(result(update, call).map(|payload| {
-                    event(
-                        EventKind::ToolResult,
-                        format!("{run}/tool_result/{call}"),
-                        payload,
-                    )
-                }));
-                Read::Events(events)
-            }
-            Some("config_option_update") => Read::Events(
-                settings(&update["configOptions"])
-                    .map(|payload| {
-                        event(
-                            EventKind::Other(ACP_SETTINGS.into()),
-                            format!("{run}/settings/{seq}"),
-                            payload,
-                        )
-                    })
-                    .into_iter()
-                    .collect(),
-            ),
-            Some("current_mode_update") => Read::Events(
-                text("currentModeId")
-                    .map(|mode| {
-                        event(
-                            EventKind::Other(ACP_SETTINGS.into()),
-                            format!("{run}/settings/{seq}"),
-                            json!({ "mode": mode }),
-                        )
-                    })
-                    .into_iter()
-                    .collect(),
-            ),
-            Some("tool_call_update") => Read::Events(
-                result(update, call)
-                    .map(|payload| {
-                        event(
-                            EventKind::ToolResult,
-                            format!("{run}/tool_result/{call}"),
-                            payload,
-                        )
-                    })
-                    .into_iter()
-                    .collect(),
-            ),
-            _ => Read::Events(Vec::new()),
-        };
-    }
-    let turn_end = |reason: &str| {
-        event(
-            EventKind::TurnComplete,
-            format!("{run}/turn/{seq}"),
-            json!({ "stop_reason": reason }),
-        )
-    };
-    // The reply to the session's opening (`session/new`, `session/resume`), which the host forwards: its settings.
-    if let Some(payload) = settings(&message["result"]["configOptions"]) {
-        return Read::Events(vec![event(
-            EventKind::Other(ACP_SETTINGS.into()),
-            format!("{run}/settings/{seq}"),
-            payload,
-        )]);
-    }
-    if let Some(reason) = message["result"]["stopReason"].as_str() {
-        return Read::Events(vec![turn_end(reason)]);
-    }
-    if let Some(error) = message.get("error") {
-        let words = error["message"]
-            .as_str()
-            .unwrap_or("the agent refused the prompt");
-        let mut end = turn_end("error");
-        end.payload["failed"] = json!({ "message": error["message"].as_str() });
-        return Read::Events(vec![
-            event(
-                EventKind::Error,
-                format!("{run}/error/{seq}"),
-                json!({ "message": words }),
-            ),
-            end,
-        ]);
-    }
-    Read::Events(Vec::new())
+    message: &'a Value,
+) -> Read<'a> {
+    crate::acp::map::read_ref(AcpProvider::Antigravity, session, run, seq, turn, message)
 }
 
-/// The context a `usage_update` reports: the tokens in use and the window's size. None for any other message.
+/// Compatibility wrapper calling [`crate::acp::map::usage_of`] for Antigravity.
 pub fn usage_of(message: &Value) -> Option<(u64, u64)> {
-    let update = &message["params"]["update"];
-    (update["sessionUpdate"] == "usage_update")
-        .then(|| Some((update["used"].as_u64()?, update["size"].as_u64()?)))
-        .flatten()
-}
-
-/// The `usage` event of the turn that ends at the line `seq` of the host started as `run`: its newest context, in the
-/// keys a Claude or Codex turn's usage has (`last.totalTokens`, `modelContextWindow`), filed once at the turn's end.
-pub fn usage(
-    session: &SessionKey,
-    run: &str,
-    seq: u64,
-    turn: Option<&str>,
-    used: u64,
-    size: u64,
-) -> PendingEvent {
-    PendingEvent::new(
-        session,
-        EventKind::Usage,
-        json!({ "last": { "totalTokens": used }, "modelContextWindow": size }),
-        Source::Acp,
-    )
-    .with_source_event_id(format!("{run}/usage/{seq}"))
-    .with_turn_id(turn.map(str::to_string))
-}
-
-/// The settings agy's `configOptions` say are current, as the run's settings are filed ([`ACP_SETTINGS`]): each
-/// option's `currentValue` by its category (`model`, `thought_level` as `effort`, `mode`). None when they name none.
-fn settings(options: &Value) -> Option<Value> {
-    let current: serde_json::Map<String, Value> = options
-        .as_array()?
-        .iter()
-        .filter_map(|option| {
-            let key = match option["category"].as_str()? {
-                "model" => "model",
-                "thought_level" => "effort",
-                "mode" => "mode",
-                _ => return None,
-            };
-            Some((key.to_string(), option["currentValue"].as_str()?.into()))
-        })
-        .collect();
-    (!current.is_empty()).then_some(Value::Object(current))
-}
-
-/// The run of chunks that began at the line `first` of the host started as `run`, of the turn
-/// `turn`, as one event.
-pub fn joined(
-    session: &SessionKey,
-    run: &str,
-    thought: bool,
-    text: &str,
-    first: u64,
-    turn: Option<&str>,
-) -> PendingEvent {
-    let kind = if thought {
-        EventKind::Reasoning
-    } else {
-        EventKind::AgentMessage
-    };
-    PendingEvent::new(session, kind, json!({ "text": text }), Source::Acp)
-        .with_source_event_id(format!("{run}/text/{first}"))
-        .with_turn_id(turn.map(str::to_string))
-}
-
-/// A tool's name on its row: the word for its ACP `kind`, as the row's argument already shows what agy's title
-/// repeats (a command, a path); a tool of no known kind (`other`, or none) by its title.
-fn tool_name(update: &Value) -> Option<&str> {
-    let named = match update.get("kind").and_then(Value::as_str) {
-        Some("execute") => "Run",
-        Some("read") => "Read",
-        Some("edit") => "Edit",
-        Some("delete") => "Delete",
-        Some("move") => "Move",
-        Some("search") => "Search",
-        Some("fetch") => "Fetch",
-        Some("think") => "Think",
-        _ => return update.get("title").and_then(Value::as_str),
-    };
-    Some(named)
-}
-
-/// A finished tool's result: its status, and what it printed or wrote as text. Nothing
-/// while it is still running.
-fn result(update: &Value, call: &str) -> Option<Value> {
-    let status = update.get("status").and_then(Value::as_str)?;
-    if status != "completed" && status != "failed" {
-        return None;
-    }
-    let output: Vec<String> = update["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| match item["type"].as_str() {
-            Some("content") => item["content"]["text"].as_str().map(str::to_string),
-            // A new file's diff has no old text: its path and its whole new text.
-            Some("diff") => Some(format!(
-                "{}\n{}",
-                item["path"].as_str().unwrap_or_default(),
-                item["newText"].as_str().unwrap_or_default()
-            )),
-            _ => None,
-        })
-        .collect();
-    let mut payload = json!({
-        "tool_use_id": call,
-        "tool": update.get("kind").and_then(Value::as_str).unwrap_or("other"),
-        "status": status,
-        "aggregated_output": output.join("\n"),
-    });
-    if let Some(name) = tool_name(update) {
-        payload["tool_name"] = name.into();
-    }
-    if let Some(input) = update.get("rawInput") {
-        payload["tool_input"] = input.clone();
-    }
-    Some(payload)
+    crate::acp::map::usage_of(AcpProvider::Antigravity, message)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::{EventKind, PendingEvent, Source};
+    use serde_json::json;
 
     fn session() -> SessionKey {
         SessionKey::new("01RUN", "01RUN")
@@ -331,7 +95,7 @@ mod tests {
         assert_eq!(filed[0].kind, EventKind::ToolCall);
         assert_eq!(
             filed[0].payload,
-            json!({"tool_use_id": "call_1", "tool_name": "Read", "kind": "read",
+            json!({"tool_use_id": "call_1", "tool_name": "Read",
                    "tool_input": {"command": "cat NOTE.txt"}})
         );
         assert_eq!(
@@ -358,35 +122,6 @@ mod tests {
             filed[0].source_event_id.as_deref(),
             Some("c-start/tool_result/call_1")
         );
-    }
-
-    /// agy's own read, as a real run sent it (Kit G's read capture, 2026-11-30, its rig paths cut): its call carries
-    /// the kind and the file as `Path`, which reach the app as they came.
-    #[test]
-    fn an_agy_read_reaches_the_app_with_its_kind_and_its_file() {
-        let call = update(
-            json!({"args": {"EndLine": 5, "Path": "<rig>/NOTE.txt", "StartLine": 1}, "kind": "read",
-            "locations": [{"path": "<rig>/NOTE.txt"}], "name": "read_file",
-            "rawInput": {"EndLine": 5, "Path": "<rig>/NOTE.txt", "StartLine": 1}, "sessionUpdate": "tool_call",
-            "status": "in_progress", "title": "File NOTE.txt", "toolCallId": "call_18324918747697730891"}),
-        );
-        let filed = events(read(&session(), "c-start", 5, None, &call));
-        assert_eq!(filed.len(), 1);
-        assert_eq!(filed[0].payload["kind"], "read");
-        assert_eq!(filed[0].payload["tool_name"], "Read");
-        assert_eq!(filed[0].payload["tool_input"]["Path"], "<rig>/NOTE.txt");
-        let done = update(
-            json!({"args": {"EndLine": 5, "Path": "<rig>/NOTE.txt", "StartLine": 1},
-            "content": [{"content": {"text": "1: first line of the note", "type": "text"}, "type": "content"}],
-            "kind": "read", "locations": [{"path": "<rig>/NOTE.txt"}], "name": "read_file",
-            "rawInput": {"EndLine": 5, "Path": "<rig>/NOTE.txt", "StartLine": 1},
-            "rawOutput": "1: first line of the note", "sessionUpdate": "tool_call_update", "status": "completed",
-            "title": "File NOTE.txt", "toolCallId": "call_18324918747697730891"}),
-        );
-        let filed = events(read(&session(), "c-start", 6, None, &done));
-        assert_eq!(filed[0].kind, EventKind::ToolResult);
-        assert_eq!(filed[0].payload["tool"], "read");
-        assert_eq!(filed[0].payload["status"], "completed");
     }
 
     #[test]

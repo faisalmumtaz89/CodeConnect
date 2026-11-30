@@ -170,6 +170,11 @@ pub enum Decision {
         /// file.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         updated_permissions: Option<Value>,
+        /// Structured 0-based `AskUserQuestion` selections + optional `"Other"` text for ACP
+        /// question codecs so the host never has to reverse-parse comma-joined labels. Omitted
+        /// when absent so golden fixtures and Claude runs remain byte-identical.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        structured_answers: Option<Vec<crate::ws::QuestionAnswer>>,
     },
     Deny {
         message: String,
@@ -420,7 +425,7 @@ mod tests {
             to(ToHost::Start {
                 uuid: "c-antigravity".into(),
                 options: StartOptions {
-                    agent: AgentKind::Antigravity,
+                    agent: AgentKind::ANTIGRAVITY,
                     cwd: "/Users/person/project".into(),
                     claude_path: "/Users/person/.local/bin/agy".into(),
                     permission_mode: None,
@@ -450,6 +455,7 @@ mod tests {
                     updated_permissions: Some(json!([{"type": "addRules",
                         "rules": [{"toolName": "Bash", "ruleContent": "cargo test"}],
                         "behavior": "allow", "destination": "session"}])),
+                    structured_answers: None,
                 },
             }),
             to(ToHost::Answer {
@@ -458,6 +464,7 @@ mod tests {
                 decision: Decision::Allow {
                     updated_input: None,
                     updated_permissions: None,
+                    structured_answers: None,
                 },
             }),
             to(ToHost::Answer {

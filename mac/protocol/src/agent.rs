@@ -15,7 +15,9 @@
 //! that does not know the name, exactly as [`crate::event::EventKind::Other`]
 //! does for event kinds.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::acp::AcpProvider;
 
 /// The agent hosting a session.
 ///
@@ -23,39 +25,98 @@ use serde::{Deserialize, Serialize};
 ///   * **absent ⇒ [`AgentKind::Claude`]** (via `#[serde(default)]` at the field).
 ///   * **unrecognised ⇒ [`AgentKind::Unsupported`]**, never Claude. The string is
 ///     kept so it can be rendered honestly and round-tripped unchanged.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum AgentKind {
     /// The default, and what absence means: every session predating this type is
     /// Claude, so an omitted `agent` field decodes here.
     #[default]
     Claude,
     Codex,
-    /// Google Antigravity's agent, `agy`, run through the Agent Client Protocol.
-    Antigravity,
+    /// Any Agent Client Protocol (ACP) provider compiled into this build (Antigravity,
+    /// OpenCode, Hermes, OMP, Grok, Kimi, Cursor, Copilot, Droid, Qwen Code, Devin, …).
+    Acp(AcpProvider),
     /// An agent name this build does not know. Never treated as Claude: a use
     /// site that could actuate the session must refuse it. Carries the exact
     /// wire string so it survives a round-trip and can be shown to a human.
-    #[serde(untagged)]
     Unsupported(String),
 }
 
+impl Serialize for AgentKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct AgentKindVisitor;
+
+        impl serde::de::Visitor<'_> for AgentKindVisitor {
+            type Value = AgentKind;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an agent name string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(AgentKind::from_str_lossy(v))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                match v.as_str() {
+                    "claude" => Ok(AgentKind::Claude),
+                    "codex" => Ok(AgentKind::Codex),
+                    other => match AcpProvider::from_wire(other) {
+                        Some(provider) => Ok(AgentKind::Acp(provider)),
+                        None => Ok(AgentKind::Unsupported(v)),
+                    },
+                }
+            }
+        }
+
+        deserializer.deserialize_str(AgentKindVisitor)
+    }
+}
+
 impl AgentKind {
+    /// Convenience constant for the Antigravity ACP agent.
+    pub const ANTIGRAVITY: AgentKind = AgentKind::Acp(AcpProvider::Antigravity);
+
     /// The wire/storage string. `Unsupported` returns its preserved name, so
     /// `from_str_lossy(k.as_str()) == k` for every value.
     pub fn as_str(&self) -> &str {
         match self {
             AgentKind::Claude => "claude",
             AgentKind::Codex => "codex",
-            AgentKind::Antigravity => "antigravity",
+            AgentKind::Acp(provider) => provider.wire_name(),
+            AgentKind::Unsupported(name) => name.as_str(),
+        }
+    }
+
+    /// Short human-facing name ("Claude", "Codex", "Antigravity", "OpenCode", or verbatim raw name).
+    pub fn display_name(&self) -> &str {
+        match self {
+            AgentKind::Claude => "Claude",
+            AgentKind::Codex => "Codex",
+            AgentKind::Acp(provider) => provider.display_name(),
+            AgentKind::Unsupported(name) => name.as_str(),
+        }
+    }
+
+    /// Product name for start menus and setup views ("Claude Code", "Codex", "Antigravity", "Qwen Code", …).
+    pub fn product_name(&self) -> &str {
+        match self {
+            AgentKind::Claude => "Claude Code",
+            AgentKind::Codex => "Codex",
+            AgentKind::Acp(provider) => provider.product_name(),
             AgentKind::Unsupported(name) => name.as_str(),
         }
     }
 
     /// Decode a **present** wire/storage string. Only true absence (an omitted
     /// field, decoded through `#[serde(default)]`, or a `NULL` column handled by
-    /// the caller) means Claude. A *present* value that is neither `claude` nor
-    /// `codex` nor `antigravity` — including the empty string — is preserved as
+    /// the caller) means Claude. A *present* value that is neither `claude`,
+    /// `codex`, nor any compiled [`AcpProvider`] — including the empty string — is preserved as
     /// [`AgentKind::Unsupported`], never silently promoted to Claude: an empty or
     /// unrecognised agent that a peer deliberately sent is a fact this build does
     /// not understand, and it fails closed downstream rather than being read as
@@ -64,8 +125,10 @@ impl AgentKind {
         match value {
             "claude" => AgentKind::Claude,
             "codex" => AgentKind::Codex,
-            "antigravity" => AgentKind::Antigravity,
-            other => AgentKind::Unsupported(other.to_string()),
+            other => match AcpProvider::from_wire(other) {
+                Some(provider) => AgentKind::Acp(provider),
+                None => AgentKind::Unsupported(other.to_string()),
+            },
         }
     }
 
@@ -82,10 +145,23 @@ impl AgentKind {
         matches!(self, AgentKind::Claude)
     }
 
+    /// True for any compiled ACP provider.
+    pub fn is_acp(&self) -> bool {
+        matches!(self, AgentKind::Acp(_))
+    }
+
+    /// Extract the [`AcpProvider`] when this is an ACP agent.
+    pub fn as_acp(&self) -> Option<AcpProvider> {
+        match self {
+            AgentKind::Acp(provider) => Some(*provider),
+            _ => None,
+        }
+    }
+
     /// Whether this agent's runs are hosted by CodeConnect's agent host, which holds their permission requests: a
     /// card such a run asks is its host's, answered and closed through the host's link.
     pub fn runs_in_agent_host(&self) -> bool {
-        matches!(self, AgentKind::Claude | AgentKind::Antigravity)
+        matches!(self, AgentKind::Claude | AgentKind::Acp(_))
     }
 }
 
@@ -127,7 +203,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::from_str::<AgentKind>("\"antigravity\"").unwrap(),
-            AgentKind::Antigravity
+            AgentKind::ANTIGRAVITY
         );
     }
 
@@ -151,7 +227,7 @@ mod tests {
         for kind in [
             AgentKind::Claude,
             AgentKind::Codex,
-            AgentKind::Antigravity,
+            AgentKind::ANTIGRAVITY,
             AgentKind::Unsupported("gemini".into()),
         ] {
             assert_eq!(AgentKind::from_str_lossy(kind.as_str()), kind);

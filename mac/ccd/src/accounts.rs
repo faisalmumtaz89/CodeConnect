@@ -405,7 +405,7 @@ pub(crate) fn listing(
         }
     };
     let mut active = Vec::new();
-    for agent in [AgentKind::Claude, AgentKind::Codex, AgentKind::Antigravity] {
+    for agent in [AgentKind::Claude, AgentKind::Codex, AgentKind::ANTIGRAVITY] {
         match store.active_account(agent.as_str()) {
             Ok(Some(account)) => active.push(protocol::ws::ActiveAccount {
                 agent,
@@ -641,7 +641,7 @@ impl Facts {
             }
             account.facts = known.get(&account.id).and_then(|(facts, _)| facts.clone());
         }
-        for agent in [AgentKind::Codex, AgentKind::Claude, AgentKind::Antigravity] {
+        for agent in [AgentKind::Codex, AgentKind::Claude, AgentKind::ANTIGRAVITY] {
             let default = known
                 .get(&default_key(&agent))
                 .and_then(|(facts, _)| facts.clone());
@@ -664,9 +664,9 @@ impl Facts {
             }
         }
         // Antigravity's one sign-in, as last read, beside the one a sign-in going marked.
-        let key = default_key(&AgentKind::Antigravity);
+        let key = default_key(&AgentKind::ANTIGRAVITY);
         if let Some(&(signed_in, _)) = signed.get(&key) {
-            sign_in_of(agent_sign_ins, AgentKind::Antigravity).signed_in = signed_in;
+            sign_in_of(agent_sign_ins, AgentKind::ANTIGRAVITY).signed_in = signed_in;
         }
         reply
     }
@@ -676,7 +676,7 @@ impl Facts {
 /// tier, or its `logout`'s), kept so the listing carries it at once; `None`, not known (a sign-in that ended without
 /// agy's answer), read again by the refresh.
 pub(crate) fn keep_antigravity(facts: &Facts, said: Option<(bool, Option<String>)>) {
-    let key = default_key(&AgentKind::Antigravity);
+    let key = default_key(&AgentKind::ANTIGRAVITY);
     let Some((signed_in, plan)) = said else {
         facts.forget(&key);
         return;
@@ -925,7 +925,7 @@ pub(crate) async fn with_signed_in(
         };
         let root = &root;
         async move {
-            if row.agent == AgentKind::Antigravity.as_str() {
+            if row.agent == AgentKind::ANTIGRAVITY.as_str() {
                 if let (Some(agy), Ok(Some(home))) =
                     (agents.agy, AccountEnv::for_account(root, &row))
                 {
@@ -997,7 +997,7 @@ pub(crate) async fn sign_in(
         );
     };
     // An Antigravity account signs in as Antigravity's own sign-in does, in its own folder.
-    if account.agent == AgentKind::Antigravity.as_str() {
+    if account.agent == AgentKind::ANTIGRAVITY.as_str() {
         let home = match AccountEnv::for_account(&protocol::root_dir(), &account) {
             Ok(home) => home,
             Err(err) => {
@@ -1012,7 +1012,7 @@ pub(crate) async fn sign_in(
             sign_ins,
             move |_| on_end(),
             environment,
-            AgentKind::Antigravity,
+            AgentKind::ANTIGRAVITY,
             agents.agy,
             request_id,
             wait,
@@ -1125,7 +1125,7 @@ pub(crate) async fn sign_in_agent(
     protocol::ws::ServerMessage,
     Option<tokio::task::JoinHandle<()>>,
 ) {
-    if agent != AgentKind::Antigravity {
+    if agent != AgentKind::ANTIGRAVITY {
         return (refused(request_id, NO_SIGN_IN_OF_ITS_OWN.into()), None);
     }
     let Some(agy) = agy else {
@@ -1206,7 +1206,7 @@ pub(crate) async fn sign_out_agent(
     agy: Option<&Path>,
     request_id: String,
 ) -> protocol::ws::ServerMessage {
-    if agent != AgentKind::Antigravity {
+    if agent != AgentKind::ANTIGRAVITY {
         return refused(request_id, NO_SIGN_IN_OF_ITS_OWN.into());
     }
     let Some(agy) = agy else {
@@ -1290,8 +1290,8 @@ impl SignIns {
             for account in accounts.iter_mut().filter(|account| account.id == going) {
                 account.signing_in = true;
             }
-            if going == default_key(&AgentKind::Antigravity) {
-                sign_in_of(agent_sign_ins, AgentKind::Antigravity).signing_in = true;
+            if going == default_key(&AgentKind::ANTIGRAVITY) {
+                sign_in_of(agent_sign_ins, AgentKind::ANTIGRAVITY).signing_in = true;
             }
         }
         reply
@@ -1385,7 +1385,7 @@ pub(crate) async fn remove_with(
     }
     // A sign-in held for it is ended first, so no credential lands in its home after it is gone.
     sign_ins.end_for(&account.id).await;
-    if account.agent == AgentKind::Antigravity.as_str() {
+    if account.agent == AgentKind::ANTIGRAVITY.as_str() {
         return remove_antigravity(store, environment, agents.agy, request_id, &account).await;
     }
     let Some(program) = agents.path(&account.agent) else {
@@ -2465,7 +2465,7 @@ done
             lifecycle: protocol::event::Lifecycle::Live,
             created_at: now.clone(),
             updated_at: now,
-            agent: protocol::agent::AgentKind::Antigravity,
+            agent: protocol::agent::AgentKind::ANTIGRAVITY,
             codex_thread_id: None,
         };
         assert_eq!(
@@ -2546,7 +2546,7 @@ done
         let sign_ins = Arc::new(super::SignIns::default());
         let known = crate::start_session::KnownAgents::default();
         let offered = || async {
-            known.forget(&protocol::agent::AgentKind::Antigravity, None);
+            known.forget(&protocol::agent::AgentKind::ANTIGRAVITY, None);
             crate::start_session::agy_offer(&known, &environment, &agy, None)
                 .await
                 .expect("agy answered")
@@ -2573,7 +2573,7 @@ done
                 let _ = changed.send(());
             },
             &environment,
-            protocol::agent::AgentKind::Antigravity,
+            protocol::agent::AgentKind::ANTIGRAVITY,
             Some(&agy),
             "g1".into(),
             std::time::Duration::from_secs(10),
@@ -2621,7 +2621,7 @@ done
         );
         // As the listing carries it.
         let held = super::Facts::default();
-        let key = super::default_key(&protocol::agent::AgentKind::Antigravity);
+        let key = super::default_key(&protocol::agent::AgentKind::ANTIGRAVITY);
         held.keep_agent_signed(&key, pro.signed_in);
         held.read(&key, crate::start_session::agy_default_facts(&pro));
         let told = serde_json::to_value(held.told(super::listing(&store, None))).unwrap();
@@ -2644,7 +2644,7 @@ done
             &store,
             &facts,
             &environment,
-            protocol::agent::AgentKind::Antigravity,
+            protocol::agent::AgentKind::ANTIGRAVITY,
             Some(&agy),
             "g2".into(),
         )
@@ -2673,7 +2673,7 @@ done
             &sign_ins,
             |_| {},
             &environment,
-            protocol::agent::AgentKind::Antigravity,
+            protocol::agent::AgentKind::ANTIGRAVITY,
             Some(&agy),
             "g3".into(),
             std::time::Duration::from_millis(500),
@@ -2709,7 +2709,7 @@ done
             &store,
             &facts,
             &environment,
-            protocol::agent::AgentKind::Antigravity,
+            protocol::agent::AgentKind::ANTIGRAVITY,
             None,
             "g5".into(),
         )
@@ -2733,7 +2733,7 @@ done
     fn antigravity_sign_in_frames() -> serde_json::Value {
         let store = crate::store::Store::open_temp("ccd-agy-frames");
         let _db = store.temp_db();
-        let key = super::default_key(&protocol::agent::AgentKind::Antigravity);
+        let key = super::default_key(&protocol::agent::AgentKind::ANTIGRAVITY);
         let usage = crate::start_session::agy_usage_windows(
             "Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-03T00:47:31Z\n\
              Gemini Models\tFive Hour Limit Remaining\t45%\t2026-11-26T05:47:31Z\n\

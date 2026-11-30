@@ -261,6 +261,11 @@ pub struct Config {
     #[serde(default)]
     pub agy_bin: Option<String>,
 
+    /// Explicit absolute binary paths per agent wire name (e.g. `{"opencode": "/opt/homebrew/bin/opencode"}`).
+    /// Checked before legacy `claude_bin`/`codex_bin`/`agy_bin` and `PATH` discovery.
+    #[serde(default, deserialize_with = "deserialize_agent_bins")]
+    pub agent_bins: std::collections::BTreeMap<String, String>,
+
     /// Explicit path to GitHub's `gh`, tried before the login shell's `PATH`: what a run's
     /// Changes panel reads the repository's GitHub state with.
     #[serde(default)]
@@ -377,6 +382,7 @@ impl Default for Config {
             claude_bin: None,
             codex_bin: None,
             agy_bin: None,
+            agent_bins: std::collections::BTreeMap::new(),
             gh_bin: None,
             agent_host_bin: None,
             tailscale_bin: None,
@@ -419,7 +425,67 @@ const TAILSCALE_LOCATIONS: &[&str] = &[
     "/usr/bin/tailscale",
 ];
 
+/// Deserialize `agent_bins` tolerating `"agent_bins": null` and `{"claude": null}` so a null
+/// entry never invalidates the entire `config.json`.
+fn deserialize_agent_bins<'de, D>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<std::collections::BTreeMap<String, Option<String>>>::deserialize(deserializer)?;
+    let mut out = std::collections::BTreeMap::new();
+    if let Some(map) = opt {
+        for (k, v) in map {
+            if let Some(path) = v {
+                out.insert(k, path);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// True when `value` is a safe absolute file path (non-empty, absolute, not `"/"`, no trailing
+/// slash, no `..` traversal components, and no NUL/newline control characters).
+pub fn is_valid_agent_bin_path(value: &str) -> bool {
+    if value.is_empty() || value.contains(['\0', '\n', '\r']) || value.ends_with('/') {
+        return false;
+    }
+    let path = std::path::Path::new(value);
+    path.is_absolute()
+        && !path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
 impl Config {
+    /// Configured binary path for `agent`: checks `agent_bins[agent.as_str()]` first,
+    /// falling back to legacy flat fields (`claude_bin`, `codex_bin`, `agy_bin`).
+    ///
+    /// Fails closed on malformed `agent_bins` entries: if an explicit `agent_bins` entry exists
+    /// for `agent` but fails [`is_valid_agent_bin_path`], returns `None` without falling back to
+    /// legacy flat fields, while [`Config::has_explicit_agent_bin`] stays `true` so callers do not
+    /// fall back to `PATH`.
+    pub fn agent_bin(&self, agent: &crate::agent::AgentKind) -> Option<&str> {
+        if let Some(path) = self.agent_bins.get(agent.as_str()) {
+            return is_valid_agent_bin_path(path).then_some(path.as_str());
+        }
+        match agent {
+            crate::agent::AgentKind::Claude => self.claude_bin.as_deref(),
+            crate::agent::AgentKind::Codex => self.codex_bin.as_deref(),
+            crate::agent::AgentKind::Acp(crate::acp::AcpProvider::Antigravity) => {
+                self.agy_bin.as_deref()
+            }
+            _ => None,
+        }
+    }
+
+    /// True if `agent` has an explicit entry in `agent_bins` (including a malformed one, so
+    /// explicit overrides fail closed instead of silently falling back to `PATH`).
+    pub fn has_explicit_agent_bin(&self, agent: &crate::agent::AgentKind) -> bool {
+        self.agent_bins.contains_key(agent.as_str())
+    }
+
     /// Where `tailscale` may be, in the order to try: the configured `tailscale_bin`
     /// alone when it is set, whether or not it exists, else the known locations. A rig
     /// build (`test-launchd-label`) has no known locations: it reads only a tailscale its
@@ -486,6 +552,28 @@ impl Config {
     /// Clamp values whose extremes would break an invariant rather than merely
     /// behave oddly.
     fn sanitised(mut self) -> Config {
+        // Validate `agent_bins`: drop unknown agent keys with a warning; for known agents with
+        // invalid paths, warn and replace the value with "" so `has_explicit_agent_bin` remains
+        // true and `agent_bin` fails closed instead of silently falling back to PATH.
+        let mut checked_bins = std::collections::BTreeMap::new();
+        for (key, value) in std::mem::take(&mut self.agent_bins) {
+            let kind = crate::agent::AgentKind::from_str_lossy(&key);
+            if matches!(kind, crate::agent::AgentKind::Unsupported(_)) {
+                eprintln!(
+                    "codeconnect: config agent_bins has unknown agent {key:?}; ignoring it"
+                );
+                continue;
+            }
+            if !is_valid_agent_bin_path(&value) {
+                eprintln!(
+                    "codeconnect: config agent_bins[{key:?}] = {value:?} must be a valid absolute file path; refusing override"
+                );
+                checked_bins.insert(key, String::new());
+                continue;
+            }
+            checked_bins.insert(key, value);
+        }
+        self.agent_bins = checked_bins;
         // The daemon binds this address as given; one it cannot parse — most
         // often with a port on it — is the same as none.
         if let Some(bind) = &self.ws_bind {
@@ -815,5 +903,68 @@ mod tests {
         let config = config.sanitised();
         assert_eq!(config.log_max_bytes, 64 * 1024);
         assert_eq!(config.log_rotate_secs, 10);
+    }
+
+    #[test]
+    fn agent_bins_precedence_null_tolerance_and_fail_closed_validation() {
+        use crate::agent::AgentKind;
+
+        // Null map and null values do not break config.json deserialization.
+        let cfg_null_map: Config =
+            serde_json::from_str(r#"{"ws_port": 9999, "agent_bins": null}"#).unwrap();
+        assert_eq!(cfg_null_map.ws_port, 9999);
+        assert!(cfg_null_map.agent_bins.is_empty());
+
+        let cfg_null_entry = serde_json::from_str::<Config>(
+            r#"{"agy_bin": "/opt/agy", "agent_bins": {"antigravity": null, "claude": "/opt/claude"}}"#,
+        )
+        .unwrap()
+        .sanitised();
+        assert_eq!(cfg_null_entry.agent_bin(&AgentKind::Claude), Some("/opt/claude"));
+        assert!(cfg_null_entry.has_explicit_agent_bin(&AgentKind::Claude));
+        assert_eq!(cfg_null_entry.agent_bin(&AgentKind::ANTIGRAVITY), Some("/opt/agy"));
+        assert!(!cfg_null_entry.has_explicit_agent_bin(&AgentKind::ANTIGRAVITY));
+
+        // Precedence: valid agent_bins entry overrides legacy flat field.
+        let cfg_override = serde_json::from_str::<Config>(
+            r#"{"agy_bin": "/legacy/agy", "agent_bins": {"antigravity": "/override/agy"}}"#,
+        )
+        .unwrap()
+        .sanitised();
+        assert_eq!(cfg_override.agent_bin(&AgentKind::ANTIGRAVITY), Some("/override/agy"));
+
+        // Fail-closed: malformed explicit agent_bins values return None (never falling back to
+        // legacy flat fields) while keeping has_explicit_agent_bin == true.
+        for bad in [
+            "",
+            "relative/agy",
+            "/",
+            "/opt/bin/",
+            "/opt/../bin/agy",
+            "/opt/agy\0evil",
+            "/opt/agy\nevil",
+            "/opt/agy\revil",
+        ] {
+            let mut cfg = Config {
+                agy_bin: Some("/legacy/agy".into()),
+                ..Config::default()
+            };
+            cfg.agent_bins.insert("antigravity".into(), bad.into());
+            // Works both before and after sanitised().
+            assert!(cfg.has_explicit_agent_bin(&AgentKind::ANTIGRAVITY), "{bad:?}");
+            assert_eq!(cfg.agent_bin(&AgentKind::ANTIGRAVITY), None, "{bad:?}");
+            let cfg = cfg.sanitised();
+            assert!(cfg.has_explicit_agent_bin(&AgentKind::ANTIGRAVITY), "{bad:?}");
+            assert_eq!(cfg.agent_bin(&AgentKind::ANTIGRAVITY), None, "{bad:?}");
+        }
+
+        // Unknown agent keys in agent_bins are dropped by sanitised().
+        let cfg_unknown = serde_json::from_str::<Config>(
+            r#"{"agent_bins": {"not-an-agent": "/usr/bin/foo", "claude": "/opt/claude"}}"#,
+        )
+        .unwrap()
+        .sanitised();
+        assert!(!cfg_unknown.agent_bins.contains_key("not-an-agent"));
+        assert_eq!(cfg_unknown.agent_bin(&AgentKind::Claude), Some("/opt/claude"));
     }
 }
