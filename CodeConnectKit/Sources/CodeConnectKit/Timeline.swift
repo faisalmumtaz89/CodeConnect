@@ -751,6 +751,18 @@ public enum TimelineBuilder {
                 items.append(event.item(.notice(endNotice(for: event, keepsWorktree: keepsWorktree))))
 
             case .turnComplete:
+                // A stopped turn ends in one "Interrupted" row for every agent, never "Turn complete"; Claude's own
+                // interrupt marker may have drawn it already.
+                if event.turnFailure == nil, event.isStoppedTurnEnd {
+                    if case .notice(let last)? = items.last?.content, last.kind == .turnInterrupted { break }
+                    items.append(
+                        event.item(
+                            .notice(
+                                NoticeItem(
+                                    kind: .turnInterrupted, symbol: "stop-circle", title: SessionWords.interrupted,
+                                    detail: nil, severity: .info))))
+                    break
+                }
                 var end = endNotice(for: event)
                 end.endsCommand = event.endedCommand != nil
                 items.append(event.item(.notice(end)))

@@ -237,6 +237,14 @@ extension Event {
     /// The end of a turn, which has its own kind; the session lives on.
     public var isTurnComplete: Bool { kind == .turnComplete }
 
+    /// A turn end that says the person stopped the turn, in each agent's own words: Codex's `status: "interrupted"`,
+    /// an ACP agent's `stop_reason: "cancelled"`, Claude's `terminal_reason` `aborted_streaming` / `aborted_tools`.
+    var isStoppedTurnEnd: Bool {
+        guard kind == .turnComplete else { return false }
+        return payload["status"]?.stringValue == "interrupted" || payload["stop_reason"]?.stringValue == "cancelled"
+            || payload["terminal_reason"]?.stringValue?.hasPrefix("aborted_") == true
+    }
+
     /// How a turn that failed, and that the person did not stop, failed (`failed`, minor 70); nil on any other end.
     public var turnFailure: TurnFailure? {
         guard kind == .turnComplete, let failed = payload["failed"], failed.objectValue != nil else { return nil }
