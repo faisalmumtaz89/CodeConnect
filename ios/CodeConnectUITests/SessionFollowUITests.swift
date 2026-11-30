@@ -204,10 +204,13 @@ final class SessionFollowUITests: XCTestCase {
         // frame is believed only when it also lies inside the window.
         let showLess = app.buttons["Show less"]
         let window = app.windows.firstMatch.frame
+        // In the list's open part, above the reply box: one under the box is inside the window, and a tap on it lands
+        // on the box.
+        let replyTop = app.textFields.firstMatch.frame.minY - 16
         func settledOnScreen(_ element: XCUIElement) -> Bool {
             element.exists && element.isHittable
                 && element.frame.minY >= window.minY
-                && element.frame.maxY <= window.maxY
+                && element.frame.maxY <= replyTop
         }
         var attempts = 0
         while attempts < 16 {

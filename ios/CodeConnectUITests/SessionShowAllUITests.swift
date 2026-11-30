@@ -31,10 +31,13 @@ final class SessionShowAllUITests: XCTestCase {
         app.launch()
         let timeline = app.collectionViews["session-timeline"]
         XCTAssertTrue(timeline.waitForExistence(timeout: 20))
+        // The command is the last call of a folded run: open it, which leaves the tail, then go down to it.
+        app.openToolRuns()
 
         // Open the command's output, then come back to the tail by hand.
         let row = app.buttons.matching(
             NSPredicate(format: "label CONTAINS %@", "cargo test soak")).firstMatch
+        for _ in 0..<8 where !(row.exists && row.isHittable) { timeline.swipeUp(velocity: .slow) }
         XCTAssertTrue(row.waitForExistence(timeout: 10), "the fixture's command is the tail row")
         row.tap()
         for _ in 0..<8 {
