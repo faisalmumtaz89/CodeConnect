@@ -15,6 +15,8 @@ struct StoppedCardsStrip: View {
     /// Cards whose send is on its way, and why one that went did not land.
     @State private var busy: Set<String> = []
     @State private var reasons: [String: String] = [:]
+    @FocusState private var fieldFocused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private static let rowHeight: CGFloat = 52
 
@@ -32,8 +34,8 @@ struct StoppedCardsStrip: View {
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: cards.count > 3 || editing != nil ? Self.rowHeight * 3 : nil)
-                .fixedSize(horizontal: false, vertical: cards.count <= 3 && editing == nil)
+                .frame(maxHeight: cards.count > 3 ? Self.rowHeight * 3 : nil)
+                .fixedSize(horizontal: false, vertical: cards.count <= 3)
             }
             .background { CCBoxSurface() }
             .accessibilityElement(children: .contain)
@@ -79,11 +81,20 @@ struct StoppedCardsStrip: View {
         let id = card.requestID
         if editing == id {
             VStack(alignment: .leading, spacing: CC.space.xs) {
-                // Return adds a line; Send sends, as in the reply box.
+                // Return adds a line; Send sends, as in the reply box. A field of its own, so it reads as one.
                 TextField("", text: $draft, axis: .vertical)
                     .lineLimit(1...5)
                     .ccType(CC.type.reading)
                     .foregroundStyle(CC.text.primary)
+                    .focused($fieldFocused)
+                    .padding(.horizontal, CC.space.sm)
+                    .padding(.vertical, CC.space.xs)
+                    .background(CC.color.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(CC.color.border, lineWidth: CC.stroke.hairline)
+                    }
+                    .onAppear { fieldFocused = true }
                     .accessibilityLabel("Edit the stopped message")
                     .accessibilityIdentifier("session.stopped.field.\(id)")
                 HStack(spacing: CC.space.md) {
@@ -102,12 +113,13 @@ struct StoppedCardsStrip: View {
             .padding(.horizontal, 14)
             .padding(.top, CC.space.sm)
         } else {
-            HStack(spacing: CC.space.xxs) {
+            // At accessibility sizes the words take their own lines above the buttons, so two cards still read apart.
+            CCAdaptiveStack(horizontalSpacing: CC.space.xxs, verticalSpacing: 0) {
                 VStack(alignment: .leading, spacing: CC.space.xxs) {
                     Text(card.text)
                         .ccType(CC.type.reading)
                         .foregroundStyle(CC.text.primary)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                         .truncationMode(.tail)
                         .accessibilityIdentifier("session.stopped.words.\(id)")
                     if let reason = reasons[id] {
@@ -116,17 +128,21 @@ struct StoppedCardsStrip: View {
                             .foregroundStyle(CC.color.warning)
                     }
                 }
-                Spacer(minLength: CC.space.xs)
-                iconButton("arrow-up", label: "Send", id: "session.stopped.send.\(id)") { send(card, text: nil) }
-                    .disabled(busy.contains(id))
-                iconButton("pencil-simple", label: "Edit", id: "session.stopped.edit.\(id)") {
-                    draft = card.text
-                    editing = id
-                }
-                iconButton("x", label: "Delete", id: "session.stopped.delete.\(id)") {
-                    Task { await model.deleteStopped(card, from: key) }
+                CCAdaptiveSpacer(minLength: CC.space.xs)
+                HStack(spacing: CC.space.xxs) {
+                    iconButton("arrow-up", label: "Send", id: "session.stopped.send.\(id)") { send(card, text: nil) }
+                        .disabled(busy.contains(id))
+                    iconButton("pencil-simple", label: "Edit", id: "session.stopped.edit.\(id)") {
+                        draft = card.text
+                        editing = id
+                    }
+                    iconButton("x", label: "Delete", id: "session.stopped.delete.\(id)") {
+                        Task { await model.deleteStopped(card, from: key) }
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, typeSize.isAccessibilitySize ? CC.space.sm : 0)
             .padding(.leading, 14)
             .padding(.trailing, CC.space.xxs)
             .frame(minHeight: Self.rowHeight)
