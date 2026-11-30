@@ -302,7 +302,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         let opened = openings[entry.place] ?? RowOpenings()
         openings[entry.place] = opened
         return AnyView(
-            ConversationRow(item: item, model: model).padding(Self.insets).environment(\.conversationTail, tail)
+            ConversationRow(item: item, model: model, key: key).padding(Self.insets).environment(\.conversationTail, tail)
                 .environment(opened).environment(machines).environment(\.openSession, openSession)
                 .environment(rowMenu))
     }

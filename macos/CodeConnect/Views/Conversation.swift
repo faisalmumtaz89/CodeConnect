@@ -139,6 +139,8 @@ struct Earlier: View {
 struct ConversationRow: View {
     let item: TimelineItem
     let model: AppModel
+    /// The session it is in.
+    let key: String
 
     var body: some View {
         if case .approval(let approval) = item.content, approval.isPending, !RequestBlock.asksToStart(approval) {
@@ -182,6 +184,8 @@ struct ConversationRow: View {
                     ReportBox(report: report)
                 } else if let startedBy = notice.startedBy {
                     StartedByLine(startedBy: startedBy)
+                } else if notice.kind == .sessionStart, let summary = model.shownSummary(for: key) {
+                    NoticeLine(start: notice, summary: summary)
                 } else {
                     NoticeLine(notice: notice)
                 }
@@ -346,6 +350,20 @@ struct NoticeLine: View {
         severity = notice.severity
         title = notice.title
         detail = notice.detail
+    }
+
+    /// A session's start on one line, as the composer names its agent and model (51): "Session started · Claude Code ·
+    /// Opus 5.5". The model is the one the agent started on, named by the entry that runs it, else by the label ccd
+    /// names it by while it is still the session's, else as the agent reported it.
+    init(start notice: NoticeItem, summary: SessionSummary) {
+        let model = notice.detail.map {
+            RunSettings.modelName(
+                confirmed: $0, menus: summary.menus, label: summary.model?.value == $0 ? summary.modelLabel : nil
+            ).text
+        }
+        severity = notice.severity
+        title = ([notice.title, summary.agent.productName] + [model].compactMap { $0 }).joined(separator: " · ")
+        detail = nil
     }
 
     init(gap: GapNotice, dismiss: @escaping () -> Void) {
