@@ -249,7 +249,8 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         let folded = folding.fold(
             drawn, places: places, gapAfter: gap.flatMap { drawn.isEmpty ? nil : $0.index(in: drawn) },
             hidden: Set(drawn.map(\.id)).subtracting(items.map(\.id)),
-            callOpen: { [openings] in openings[$0]?.tool == true })
+            // The turn runs while its Working line shows, as the iPhone reads it: the run that ends it is live.
+            turnRunning: working != nil, callOpen: { [openings] in openings[$0]?.tool == true })
         var timeline: [Entry] = folded.rows.map {
             switch $0 {
             case .run(let run): return Entry(place: run.place, item: nil, run: run)
