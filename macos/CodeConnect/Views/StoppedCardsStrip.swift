@@ -2,8 +2,8 @@ import CodeConnectKit
 import SwiftUI
 
 /// **The messages a Stop kept from the agent**, as cards above what waits on you and the reply box
-/// (`AppModel.stoppedCards`), in the order they were sent: each with Send (the reply box's own button), Edit and Delete
-/// always shown, and Send all
+/// (`AppModel.stoppedCards`), in the order they were sent: each with Send, Edit and Delete as quiet icons always
+/// shown (the reply box keeps the one prominent button), and Send all
 /// once there are two. A card's words are never put in the reply box; Edit opens them in the card's own field. Sent
 /// or deleted, a card is settled for every device and goes when the computer says so.
 struct StoppedCardsStrip: View {
@@ -83,9 +83,7 @@ struct StoppedCardsStrip: View {
                     Text(card.text).font(Theme.reading(13)).foregroundStyle(Theme.text)
                         .lineLimit(1).truncationMode(.tail).help(card.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    InputBoxSubmit(
-                        enabled: !busy.contains(id), id: "session.stopped.send.\(id)", label: "Send", help: "Send"
-                    ) { send(card, words: nil) }
+                    icon("arrow.up", help: "Send", id: "session.stopped.send.\(id)") { send(card, words: nil) }
                     icon("pencil", help: "Edit", id: "session.stopped.edit.\(id)") {
                         words = card.text
                         editing = id
