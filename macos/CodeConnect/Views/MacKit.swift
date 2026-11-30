@@ -1102,3 +1102,12 @@ func giveKeyboard(_ focused: FocusState<Bool>.Binding, caret selection: Binding<
     let end = text.endIndex
     DispatchQueue.main.async { selection.wrappedValue = TextSelection(insertionPoint: end) }
 }
+
+extension NSApplication {
+    /// The press being handled is a double click's second (or later) one: a button that changed under the first, Send
+    /// turned Stop, ignores it.
+    var isSecondClick: Bool {
+        guard let event = currentEvent, [.leftMouseDown, .leftMouseUp].contains(event.type) else { return false }
+        return event.clickCount > 1
+    }
+}

@@ -139,6 +139,8 @@ struct RequestBlock: View {
 struct StopTurnButton: View {
     let model: AppModel
     let key: String
+    /// Beside a Send that holds the box's one prominent face: a plain circle, its square in the text's colour.
+    var quiet = false
     static let size: CGFloat = 24
 
     var body: some View {
@@ -146,13 +148,17 @@ struct StopTurnButton: View {
             let stopping = model.codexStop(for: key) == .inFlight
             let greyed = model.codexControls(for: key).isStopGreyed(now: model.now)
             Button {
+                // A double click's second press lands here when the first sent and the box emptied: it must not stop
+                // the turn it just started.
+                guard !NSApp.isSecondClick else { return }
                 Task { await model.stopCodexTurn(sessionKey: key) }
             } label: {
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(Theme.onProminent)
+                    .fill(quiet ? Theme.text : Theme.onProminent)
                     .frame(width: 8, height: 8)
                     .frame(width: Self.size, height: Self.size)
-                    .background(Circle().fill(Theme.prominentFill))
+                    .background(Circle().fill(quiet ? Theme.buttonFill : Theme.prominentFill))
+                    .overlay(Circle().strokeBorder(quiet ? Theme.buttonBorder : .clear, lineWidth: 1))
             }
             .buttonStyle(.hover(radius: 12, over: true, id: "session.stop"))
             .disabled(stopping || greyed)

@@ -156,10 +156,11 @@ private struct Composer: View {
     }
 
     /// Words, or files alone: either is a message.
-    private var canSend: Bool {
-        blocked == nil && !sending
-            && (!kept.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.files(for: key).isEmpty)
+    private var hasMessage: Bool {
+        !kept.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.files(for: key).isEmpty
     }
+
+    private var canSend: Bool { blocked == nil && !sending && hasMessage }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -399,11 +400,20 @@ private struct Composer: View {
         }
     }
 
-    /// Send, or while a turn runs Stop (`StopTurnButton`), as chat apps do. Return still sends what is typed: a Codex
-    /// run takes it into the running turn, a Claude run takes it once the turn ends.
+    /// Send, or while a turn runs Stop (`StopTurnButton`), as chat apps do; with a message typed while it runs, Stop
+    /// turns quiet and Send stands beside it, so the button reached for to send sends (the iPhone's rule). A message
+    /// that cannot go now keeps its Send greyed with the reason; Stop is never taken from it. Return still sends what
+    /// is typed: a Codex run takes it into the running turn, a Claude run takes it once the turn ends.
     @ViewBuilder private var sendButton: some View {
         if model.stopUnavailable(for: key) == nil {
-            StopTurnButton(model: model, key: key)
+            if hasMessage {
+                HStack(spacing: 6) {
+                    StopTurnButton(model: model, key: key, quiet: true)
+                    plainSendButton
+                }
+            } else {
+                StopTurnButton(model: model, key: key)
+            }
         } else {
             plainSendButton
         }
