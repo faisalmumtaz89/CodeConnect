@@ -21,7 +21,7 @@ cargo build --release --manifest-path "$here/Cargo.toml" \
 
 echo "building the agent host…"
 # ccd runs it from beside itself for every Claude run started from the app. Its
-# build fetches the Bun it pins and signs a macOS executable with the
+# build compiles it with cargo and signs a macOS executable with the
 # entitlements it needs, so it is installed as built, never re-signed here.
 host_out="$(mktemp -d)"
 trap 'rm -rf "$host_out"' EXIT

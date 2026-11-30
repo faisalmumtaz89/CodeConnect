@@ -144,7 +144,7 @@ test("the start's outcome carries the commands, the models, claude's version and
 
 test("the start's outcome leaves out the claude.ai connectors' commands, which name the account's connected services, and keeps every other command", async () => {
   // Made up: no recorded answer comes from an account with connectors. The rows take the form claude 2.1.322's shipped
-  // text gives them (the SDK's pinned build, checked against bun.lock, never run), not a live answer's: a person's own
+  // text gives them (read from the 0.3.322 SDK's bundled claude, never run), not a live answer's: a person's own
   // command, a claude.ai connector's prompt and an MCP server's prompt.
   const own = { name: 'review-diff', description: 'Review the diff (user)', argumentHint: '' };
   const connector = { name: 'claude.ai Marker Connector 7f3a:search (MCP)', description: 'A connector command', argumentHint: '' };

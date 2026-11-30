@@ -1,5 +1,5 @@
 # Builds and packages CodeConnect for Linux: static musl `codeconnect` and
-# `ccd`, and the agent host `cc-agent-host` (Bun's glibc build), for x86_64
+# `ccd`, and the agent host `cc-agent-host`, static musl too, for x86_64
 # and aarch64, each on a native runner.
 #
 # **One place, two callers.** The release calls this with its pinned commit, and

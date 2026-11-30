@@ -1,5 +1,4 @@
-//! Antigravity ACP driver (`agy acp`), speaking JSON-RPC 2.0 over stdio with
-//! full parity to `mac/agent-host/src/acp.ts`.
+//! Antigravity ACP driver (`agy acp`), speaking JSON-RPC 2.0 over stdio.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};

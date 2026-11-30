@@ -752,7 +752,7 @@ pub(crate) async fn read_claude_facts(
 }
 
 /// What Claude Code at `claude` says of its plan's limits for the account whose folder `account` gives (its Default for
-/// none), asked through the agent host's short `--usage` launch (agent-host/src/usage.ts) with the account's variables:
+/// none), asked through the agent host's short `--usage` launch (cc-agent-host/src/usage.rs) with the account's variables:
 /// whether plan limits apply, its plan, and each plan-wide window it names (five hours, seven days). None when the
 /// host did not answer within [`FACTS_WAIT`].
 pub(crate) async fn read_claude_usage(

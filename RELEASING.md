@@ -127,8 +127,7 @@ Each block starts from the repository root.
 
    Pushing the tag starts `.github/workflows/release.yml`, which pins the
    tag to one commit, builds both architectures from that commit — the
-   binaries, and the agent host from the Bun `mac/agent-host/SOURCES`
-   pins and the packages its `bun.lock` pins, each slice run and tested
+   binaries, and the agent host from `mac/cc-agent-host`, each slice run and tested
    (`mac/agent-host/test.sh`) on its own runner under the hardened runtime
    with allow-jit alone — signs
    and notarizes them, attaches the
@@ -147,7 +146,7 @@ Each block starts from the repository root.
    already exists from being installed.
 
    The same run builds the Linux archives (`linux-build.yml`: static x86_64
-   and aarch64 binaries, and the agent host, Bun's glibc build, run
+   and aarch64 binaries, and the agent host, built static the same way, run
    and tested on each runner). Job `linux-sign` — the only job given the
    secret `LINUX_RELEASE_SIGNING_KEY` — refuses unless that key's public half
    is `RELEASE_KEY` in the tagged source
