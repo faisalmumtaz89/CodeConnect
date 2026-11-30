@@ -104,6 +104,15 @@ test('kept messages outlive a connection; an ack drops them', async () => {
   expect(tags(await (await open(dir)).attach(0, 2))).toStrictEqual(['sdk4', 'state5']);
 }, 10_000);
 
+test('an ack with its keys in another order drops what it commits, as the usual one does', async () => {
+  const dir = runDir();
+  startHost(dir);
+  const first = await runWith(dir, 2);
+  first.write('{"seq":3,"type":"ack"}\n');
+  await first.close();
+  expect(tags(await (await open(dir)).attach(0, 2))).toStrictEqual(['sdk4', 'state5']);
+}, 10_000);
+
 test('a newer attach replaces the attached connection, which is read until then and never after', async () => {
   const dir = runDir();
   startHost(dir);

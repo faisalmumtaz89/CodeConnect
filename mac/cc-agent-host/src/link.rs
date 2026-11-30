@@ -438,16 +438,6 @@ mod tests {
     }
 
     #[test]
-    fn an_ack_ccd_writes_with_its_keys_in_another_order_is_read_as_an_ack() {
-        let line = r#"{"seq":3,"type":"ack"}"#;
-        assert_eq!(parse_canonical_ack(line), None);
-        assert!(matches!(
-            serde_json::from_str::<protocol::host::ToHost>(line),
-            Ok(protocol::host::ToHost::Ack { seq: 3 })
-        ));
-    }
-
-    #[test]
     fn attach_at_exited_seq_drains_immediately() {
         let mut link = Link::new();
         link.send(Outgoing::Exited {
