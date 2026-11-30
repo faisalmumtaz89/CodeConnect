@@ -345,7 +345,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private func content(_ entry: Entry) -> AnyView {
         if let run = entry.run {
-            return AnyView(LookedRunLine(looked: run) { [weak self] in self?.toggle(run: run.place) }.padding(Self.insets))
+            return AnyView(ToolRunLine(run: run) { [weak self] in self?.toggle(run: run.place) }.padding(Self.insets))
         }
         guard let item = entry.item else {
             if entry.place == Self.earlier { return AnyView(Earlier(model: model, key: key).padding(Self.insets)) }
@@ -363,7 +363,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         openings[entry.place] = opened
         return AnyView(
             ConversationRow(item: item, model: model, key: key).padding(Self.insets)
-                .padding(.leading, entry.inRun ? LookedRunLine.inset : 0).environment(\.conversationTail, tail)
+                .padding(.leading, entry.inRun ? ToolRunLine.inset : 0).environment(\.conversationTail, tail)
                 .environment(opened).environment(machines).environment(\.openSession, openSession)
                 .environment(rowMenu))
     }

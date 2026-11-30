@@ -346,33 +346,88 @@ private struct ToolLine: View {
 /// Something the run reported about itself, quiet unless it went wrong; and the run's missed-events notice, where the
 /// Kit places it (`GapNotice.index(in:)`), as a warning whose Dismiss at the trailing edge lets it go
 /// (`AppModel.dismissGap`), as the iPhone's marker does.
-/// A folded run of calls (`ConversationRows`), drawn as a call's own row is: its mark, "Read" in the
-/// tool's words and "16 files" in its detail's, and the chevron that turns down when it is open. No duration: each
-/// call keeps its own, under it.
-struct LookedRunLine: View {
-    let looked: ConversationRows.ToolRun
+/// A folded run of calls (`ConversationRows`), as Orca draws one: its category's mark (a wrench for a mixed run), one
+/// sentence in the tool's quiet words ("Read 3 files, ran 2 commands, and edited 1 file"), what failed or was cut short
+/// after it, a check once every call finished well, and the chevron that turns down when it is open. While it ends a
+/// running turn its words are in the present tense, at the text's full colour and pulsing (not under Reduce Motion),
+/// with the latest call named after them. No duration: each call keeps its own, under it.
+struct ToolRunLine: View {
+    let run: ConversationRows.ToolRun
     let toggle: () -> Void
     /// How far a run's calls are set in under it: their marks stand under its words.
     static let inset: CGFloat = 21
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dim = false
 
     var body: some View {
-        let words = looked.words
-        let verb = words.prefix { $0 != " " }
+        let words = run.words
         Button(action: toggle) {
-            HStack(spacing: 7) {
-                Image(systemName: "checkmark.circle").font(.system(size: 11)).foregroundStyle(Theme.text3).frame(width: 14)
-                    .accessibilityHidden(true)
-                Text(verb).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
-                Text(words.dropFirst(verb.count + 1)).font(Theme.mono(11.5)).foregroundStyle(Theme.text3).lineLimit(1)
-                Image(systemName: looked.isOpen ? "chevron.down" : "chevron.right")
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Image(systemName: Self.mark(run.tools)).font(.system(size: 11)).foregroundStyle(Theme.text3)
+                    .frame(width: 14).accessibilityHidden(true)
+                Text(words).font(Theme.ui(12.5)).foregroundStyle(run.isLive ? Theme.text : Theme.text3).lineLimit(2)
+                    .opacity(run.isLive && dim ? 0.5 : 1)
+                    .layoutPriority(1)
+                if let marks {
+                    Text("· " + marks).font(Theme.ui(11)).monospacedDigit().foregroundStyle(Theme.text3).fixedSize()
+                }
+                if !run.isLive, run.succeeded {
+                    Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.text3)
+                        .accessibilityHidden(true)
+                }
+                if run.isLive, let latest {
+                    Text(latest).font(Theme.ui(11)).foregroundStyle(Theme.text3).lineLimit(1).truncationMode(.tail)
+                }
+                Image(systemName: run.isOpen ? "chevron.down" : "chevron.right")
                     .font(.system(size: 8.5, weight: .semibold)).foregroundStyle(Theme.text3).accessibilityHidden(true)
                 Spacer(minLength: 0)
             }
         }
-        .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "session.run.\(looked.place)"))
-        .accessibilityLabel(words)
-        .accessibilityIdentifier("session.run.\(looked.place)")
-        .accessibilityValue(looked.isOpen ? "open" : "closed")
+        .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "session.run.\(run.place)"))
+        .accessibilityLabel([words, marks].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityIdentifier("session.run.\(run.place)")
+        .accessibilityValue(run.isOpen ? "open" : "closed")
+        .onAppear { pulse(run.isLive) }
+        .onChange(of: run.isLive) { _, live in pulse(live) }
+    }
+
+    /// "1 failed, 1 interrupted", or nil when nothing did.
+    private var marks: String? {
+        let parts = [run.failed > 0 ? "\(run.failed) failed" : nil, run.interrupted > 0 ? "\(run.interrupted) interrupted" : nil]
+            .compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    /// The call the run is on, as its own row names it.
+    private var latest: String? {
+        guard let last = run.tools.last else { return nil }
+        return [last.name, last.argument].compactMap { $0 }.joined(separator: " ")
+    }
+
+    private func pulse(_ live: Bool) {
+        guard live, !reduceMotion else {
+            dim = false
+            return
+        }
+        withAnimation(.easeInOut(duration: 1).repeatForever(autoreverses: true)) { dim = true }
+    }
+
+    /// The run's mark: its calls' one category's, or a wrench for a run of more than one.
+    static func mark(_ tools: [ToolItem]) -> String {
+        let categories = Set(tools.map(\.category))
+        guard categories.count == 1, let category = categories.first else { return "wrench.adjustable" }
+        switch category {
+        case .read: return "eye"
+        case .search: return "magnifyingglass"
+        case .list: return "folder"
+        case .command: return "terminal"
+        case .edit: return "pencil"
+        case .web: return "globe"
+        case .mcp: return "powerplug"
+        case .agent: return "person.crop.circle"
+        case .plan: return "checklist"
+        case .other: return "wrench.adjustable"
+        }
     }
 }
 
