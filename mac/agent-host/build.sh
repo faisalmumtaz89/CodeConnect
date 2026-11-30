@@ -59,9 +59,12 @@ for target in "$@"; do
     if [ "$target" = "$native" ]; then
         case "$target" in
             linux-*)
-                # Prefer static musl whenever installed (always installed in linux-build.yml CI);
-                # fall back to native glibc only on local dev machines without musl targets.
+                # Prefer static musl whenever its Rust target and a musl C compiler (which sha2-asm's
+                # build runs) are installed, as in linux-build.yml CI; build for glibc otherwise.
                 if ! printf '%s\n' "$installed_targets" | grep -qx "$triple"; then
+                    use_triple=0
+                elif ! command -v "${triple%%-*}-linux-musl-gcc" >/dev/null 2>&1 && ! command -v musl-gcc >/dev/null 2>&1; then
+                    echo "build.sh: no musl C compiler (${triple%%-*}-linux-musl-gcc or musl-gcc), so the agent host is built for glibc" >&2
                     use_triple=0
                 fi
                 ;;

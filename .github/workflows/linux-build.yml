@@ -98,8 +98,8 @@ jobs:
           fi
           mac/agent-host/check.sh "$host"
 
-      # Its own tests (test.sh): the protocol's types against the lines ccd's
-      # tests emit, and the host's rules over its socket, on this executable.
+      # Its own tests (test.sh): the host's rules over its socket, on this
+      # executable, with the lines ccd's tests emit.
       - name: Test the agent host here
         run: mac/agent-host/test.sh "$RUNNER_TEMP/agent-host/cc-agent-host-linux-${{ matrix.arch }}"
 
