@@ -258,13 +258,38 @@ final class WideToolLabelUITests: XCTestCase {
             ).firstMatch
             var swipes = 0
             // On show means below the bar: the list runs on under it.
-            let shown = list.frame.divided(
+            // and ends above the reply box, which the list also runs on under.
+            let below = list.frame.divided(
                 atDistance: max(0, app.navigationBars.firstMatch.frame.maxY - list.frame.minY), from: .minYEdge
             ).remainder
-            while !(row.exists && shown.contains(row.frame)), swipes < 8 {
-                list.swipeDown(velocity: .slow)
+            let shown = below.divided(
+                atDistance: max(0, below.maxY - (app.textFields.firstMatch.frame.minY - 16)), from: .maxYEdge
+            ).remainder
+            // Its calls fold into runs, opened as they come on screen; an opened run lengthens the list, so the row
+            // is looked for both ways.
+            app.openToolRuns()
+            // Drags a list cannot take for a tap: a 0.3 s hold, then 300 pt, toward the row, from the run's own row when
+            // it is on screen (not a call's).
+            func drag(_ dy: CGFloat) {
+                let header = app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "identifier BEGINSWITH 'session.run.'")).firstMatch
+                let start = header.exists && shown.contains(header.frame)
+                    ? header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                    : list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                start.press(forDuration: 0.3, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)))
+            }
+            while !(row.exists && shown.contains(row.frame)), swipes < 12 {
+                if row.exists && row.frame.minY > shown.maxY {
+                    drag(-300)
+                } else {
+                    drag(300)
+                    app.openToolRuns()
+                }
                 swipes += 1
             }
+            XCTAssertTrue(
+                row.exists && shown.contains(row.frame),
+                "the \(tool) row reached the open list: row \(row.frame), shown \(shown), list \(list.frame)")
             XCTAssertTrue(row.exists, "the \(tool) row")
             assertInside(row, screen, "the \(tool) row")
             assertDraws(row, argument, .middle, "the \(tool) row")
