@@ -1258,8 +1258,9 @@ impl Daemon {
     /// result is still replaced: the phone says its output was too large, where
     /// a result cut to its blocks' names would read as a tool that printed
     /// nothing. The replacement keeps the `tool_use_id` it named, at its top or
-    /// in its tool_result block, so the result still answers its call, and the
-    /// block's `is_error`, so a failure still reads as one.
+    /// in its tool_result block, so the result still answers its call, and how
+    /// the call ended (the block's `is_error`; an agy or Codex result's `tool`,
+    /// `status`, `exit_code` and `interrupted`), so a failure still reads as one.
     fn truncate_payload(&self, pending: &mut PendingEvent) {
         let encoded = pending.payload.to_string();
         // Measured before the cut, not after: the whole point of recording it is
@@ -1278,19 +1279,25 @@ impl Daemon {
                 }
             }
         }
-        // A hook's result names its call at the top; a hosted Claude run's, as its transcript's, in its block, which
-        // also says whether the call failed.
+        // What a result says of its call is kept: a hook's, an agy call's or a Codex command's names its call and how
+        // it ended at its top; a hosted Claude run's, as its transcript's, in its block.
         let block = pending.payload["message"]["content"]
             .as_array()
-            .and_then(|blocks| blocks.iter().find(|block| block["type"] == "tool_result"))
-            .cloned();
+            .and_then(|blocks| blocks.iter().find(|block| block["type"] == "tool_result"));
         let call = pending
             .payload
             .get("tool_use_id")
-            .or_else(|| block.as_ref()?.get("tool_use_id"))
+            .or_else(|| block?.get("tool_use_id"))
             .filter(|id| id.is_string())
             .cloned();
         let failed = block.is_some_and(|block| block["is_error"] == true);
+        let ended: Vec<(&str, serde_json::Value)> = ["tool", "status", "exit_code", "interrupted"]
+            .into_iter()
+            .filter_map(|key| {
+                let value = pending.payload.get(key)?;
+                (!value.is_object() && !value.is_array()).then(|| (key, value.clone()))
+            })
+            .collect();
         let replacement = |preview: &str| {
             let mut replaced = serde_json::json!({
                 "_codeconnect_truncated": true,
@@ -1302,6 +1309,9 @@ impl Daemon {
             }
             if failed {
                 replaced["is_error"] = true.into();
+            }
+            for (key, value) in &ended {
+                replaced[*key] = value.clone();
             }
             replaced
         };
@@ -15984,8 +15994,8 @@ mod tests {
             .unwrap()
     }
 
-    /// The preview object, with the `tool_use_id` and `is_error` a tool's result
-    /// keeps besides, within the limit once written and over half of it: the
+    /// The preview object, with what a tool's result keeps besides (its call, how
+    /// it ended), within the limit once written and over half of it: the
     /// preview takes half the room, and written again inside the replacement it
     /// at most doubles.
     fn is_replaced(payload: &serde_json::Value, original_bytes: usize, limit: usize) -> bool {
@@ -15993,7 +16003,17 @@ mod tests {
             .as_object()
             .unwrap()
             .keys()
-            .filter(|key| *key != "tool_use_id" && *key != "is_error")
+            .filter(|key| {
+                ![
+                    "tool_use_id",
+                    "is_error",
+                    "tool",
+                    "status",
+                    "exit_code",
+                    "interrupted",
+                ]
+                .contains(&key.as_str())
+            })
             .collect();
         let written = payload.to_string().len();
         keys == ["_codeconnect_truncated", "_original_bytes", "_preview"]
@@ -19689,6 +19709,32 @@ mod tests {
         daemon.truncate_payload(&mut failed);
         assert_eq!(failed.payload["tool_use_id"], "toolu_3");
         assert_eq!(failed.payload["is_error"], true);
+        // An agy call that failed and a Codex command that exited 1 say so at their top, as ccd files them.
+        for (source, said) in [
+            (
+                Source::Acp,
+                serde_json::json!({"tool_use_id": "call_2", "tool": "read", "status": "failed"}),
+            ),
+            (
+                Source::Codex,
+                serde_json::json!({"tool_use_id": "item_1", "tool": "command", "status": "completed",
+                    "exit_code": 1, "interrupted": false}),
+            ),
+        ] {
+            let mut payload = said.clone();
+            payload["aggregated_output"] = "x".repeat(8192).into();
+            let mut result = PendingEvent::new(
+                &SessionKey::new(TEST_UID, "cc-1"),
+                EventKind::ToolResult,
+                payload,
+                source,
+            );
+            daemon.truncate_payload(&mut result);
+            assert_eq!(result.payload["_codeconnect_truncated"], true);
+            for (key, value) in said.as_object().unwrap() {
+                assert_eq!(&result.payload[key], value, "{key}");
+            }
+        }
     }
 
     /// **A worst-case card survives the daemon's own truncation, intact.**

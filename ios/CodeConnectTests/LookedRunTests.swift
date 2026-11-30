@@ -103,6 +103,16 @@ final class LookedRunTests: XCTestCase {
             if case .tool(let tool) = item.content { return tool.status }
             return nil
         }, [.failed])
+        // So does an agy call's, which ccd keeps its `tool` and `status` for.
+        let agy = [
+            try event(1, "tool_call", "acp", #"{"tool_use_id":"c2","tool_name":"Read","kind":"read","tool_input":{}}"#),
+            try event(2, "tool_result", "acp",
+                #"{"tool_use_id":"c2","tool":"read","status":"failed","_codeconnect_truncated":true,"_preview":"…"}"#),
+        ]
+        XCTAssertEqual(TimelineBuilder.build(agy).compactMap { item -> ToolStatus? in
+            if case .tool(let tool) = item.content { return tool.status }
+            return nil
+        }, [.failed])
     }
 
     // MARK: Folding
