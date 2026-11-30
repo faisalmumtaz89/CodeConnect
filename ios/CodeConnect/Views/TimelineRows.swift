@@ -26,8 +26,9 @@ struct TimelineRow: View {
     /// whether an absent `risk_class` means "medium" or "this daemon never
     /// said".
     let profile: DaemonProfile
-    /// The run's agent, which decides whether a card is Claude's question.
-    let agent: AgentKind?
+    /// The run, whose agent decides whether a card is Claude's question and whose agent and model name its start.
+    let summary: SessionSummary?
+    private var agent: AgentKind? { summary?.agent }
     /// Why the run's computer cannot be reached now, which a question says
     /// while nothing is known of it.
     let linkReason: String?
@@ -76,10 +77,23 @@ struct TimelineRow: View {
                 ReportBox(report: report)
             } else if let startedBy = notice.startedBy {
                 StartedByRow(startedBy: startedBy)
+            } else if notice.kind == .sessionStart, let summary {
+                NoticeRow(notice: Self.startLine(notice, summary: summary), date: item.date)
             } else {
                 NoticeRow(notice: notice, date: item.date)
             }
         }
+    }
+}
+
+extension TimelineRow {
+    /// A session's start on one line, as the composer names its agent and model (board 51): "Session started · Claude
+    /// Code · Opus 5.5" (`SessionWords.started`, as the Mac draws it).
+    static func startLine(_ notice: NoticeItem, summary: SessionSummary) -> NoticeItem {
+        var line = notice
+        line.title = SessionWords.started(notice, summary: summary)
+        line.detail = nil
+        return line
     }
 }
 

@@ -1743,7 +1743,7 @@ private struct SessionTimeline: View {
                         VStack(alignment: .leading, spacing: 0) {
                             TimelineRow(
                                 item: item, profile: model.daemonProfile,
-                                agent: model.shownSummary(for: key)?.agent,
+                                summary: model.shownSummary(for: key),
                                 linkReason: model.actionsBlockedReason,
                                 // Fired *before* the collapse — see
                                 // `AgentMessageRow` — so the target is the row in
