@@ -5270,11 +5270,13 @@ impl Store {
     }
 
     /// The request id of every message sent to the hosted run `session_uid`, whatever became
-    /// of it: what a Stop's receipt names a cancelled message by.
+    /// of it, in the order they were sent (each row is written once, when its send is
+    /// claimed): what a Stop's receipt names a cancelled message by.
     pub fn send_request_ids(&self, session_uid: &str) -> Result<Vec<String>> {
         let conn = self.read();
-        let mut stmt =
-            conn.prepare("SELECT request_id FROM text_mutations WHERE session_uid = ?1")?;
+        let mut stmt = conn.prepare(
+            "SELECT request_id FROM text_mutations WHERE session_uid = ?1 ORDER BY rowid",
+        )?;
         let rows = stmt
             .query_map(params![session_uid], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;

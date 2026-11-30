@@ -10851,6 +10851,47 @@ mod tests {
         stop(&played.dir);
     }
 
+    /// **The messages a Stop cancelled are marked in the order they were sent.** Two
+    /// messages queued behind the running turn, sent as `r-b` then `r-a` (the reverse of their
+    /// request ids' order, which is the table's key), are both cancelled by the Stop, and the
+    /// receipt lists them in yet another order; their `send_not_sent` notices are filed `r-b`
+    /// then `r-a`, as the person sent them, which is the order the apps restore them in.
+    #[tokio::test]
+    async fn the_messages_a_stop_cancelled_are_marked_in_the_order_they_were_sent() {
+        let rig = rig();
+        let mut played = live_run(&rig).await;
+        let uid = played.uid.clone();
+        turn_begins(&mut played, 3, "turn-1").await;
+        let (first, _) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-b", "first queued"),
+            host_takes(&mut played, 4, "done")
+        );
+        assert!(matches!(first, SendTextResult::Sent { .. }), "{first:?}");
+        let (second, _) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-a", "second queued"),
+            host_takes(&mut played, 5, "done")
+        );
+        assert!(matches!(second, SendTextResult::Sent { .. }), "{second:?}");
+        let cancelled = [send_uuid(&uid, "r-a"), send_uuid(&uid, "r-b")];
+        let (stopped, _) =
+            tokio::join!(stop_as_app(&rig.daemon, &uid, "stop-1", "turn-1"), async {
+                let (uuid, _) = host_reads_stop(&mut played).await;
+                host_ends_turn(&mut played, 6, &uuid, "aborted_tools", &cancelled).await;
+            });
+        assert_eq!(
+            stopped,
+            protocol::ws::InterruptResult::Aborted {
+                turn_id: "turn-1".into()
+            }
+        );
+        let order: Vec<_> = not_sent_notices(&rig, &uid)
+            .into_iter()
+            .map(|notice| notice["request_id"].clone())
+            .collect();
+        assert_eq!(order, ["r-b", "r-a"]);
+        stop(&played.dir);
+    }
+
     /// **B7 part 2 S2 and S3: a turn that ended on its own, and one the host is not
     /// running.** A Stop whose turn ended `completed` before the interrupt took is refused
     /// with that fact and recorded so. One the host refuses (not the turn it runs) is
