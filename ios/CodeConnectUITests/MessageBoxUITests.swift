@@ -39,6 +39,11 @@ final class MessageBoxUITests: XCTestCase {
         let sent = any(app, "identifier == %@", "session.sent.01K1B3XQ8ZC0DE5FGH7JKMS003")
         XCTAssertTrue(sent.waitForExistence(timeout: 5), "the sent message's row")
         XCTAssertTrue(sent.label.hasPrefix("Message to “Retry the router…” · Delivered "), sent.label)
+        // Its recipient and state don't fit one line, so the state goes under the recipient: the row is a line taller
+        // than one whose recipient and state do ("Message to a session · Not sent"), each with a one-line text.
+        let oneLine = any(app, "identifier == %@", "session.sent.01K1B3XQ8ZC0DE5FGH7JKMS005")
+        XCTAssertTrue(oneLine.waitForExistence(timeout: 5), "the row that fits one line")
+        XCTAssertGreaterThan(sent.frame.height, oneLine.frame.height + 10, "the state under a recipient kept whole")
         XCTAssertFalse(any(app, "label CONTAINS %@", "msg_read").exists, "no mail call")
         XCTAssertFalse(any(app, "label BEGINSWITH %@", "Reading CodeConnect messages").exists, "no wake")
     }

@@ -277,21 +277,20 @@ struct SentRow: View {
             title, project: mail.toProject?.displaySafe, computer: addressComputer(mail.toComputer, here: model.machineName))
         let state = " · " + MessageWords.state(mail.state, at: mail.at)
         let label = VStack(alignment: .leading, spacing: CC.space.xxs) {
-            HStack(spacing: CC.space.sm) {
+            // The arrow and the chevron sit on the first line, as a box's caret does.
+            HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 12))
                     .foregroundStyle(CC.text.tertiary)
                     .frame(width: TimelineSpine.mark)
                     .accessibilityHidden(true)
-                // The recipient by its short title, as the boxes name a sender; the state stays whole.
-                HStack(spacing: 0) {
-                    if let title {
-                        Text(verbatim: "Message to “").fixedSize()
-                        Text(verbatim: title).lineLimit(1).truncationMode(.tail)
-                        Text(verbatim: "”" + state).fixedSize()
-                    } else {
+                // The recipient by its short title, as the boxes name a sender, and kept whole: the state goes under
+                // it when one line can't hold both.
+                ViewThatFits(in: .horizontal) {
+                    Text(verbatim: recipient + state).lineLimit(1).fixedSize()
+                    VStack(alignment: .leading, spacing: 0) {
                         Text(verbatim: recipient).lineLimit(1).truncationMode(.tail)
-                        Text(verbatim: state).fixedSize()
+                        Text(verbatim: MessageWords.state(mail.state, at: mail.at))
                     }
                 }
                 .ccType(CC.type.reading)
