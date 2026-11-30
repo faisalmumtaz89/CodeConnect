@@ -701,6 +701,10 @@ fn live_codex_run_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<LiveCodexRun
     })
 }
 
+/// The query [`Store::device_is_active`] asks.
+const DEVICE_IS_ACTIVE_SQL: &str =
+    "SELECT COUNT(*) FROM devices WHERE device_id = ?1 AND revoked_at IS NULL";
+
 /// The hosted Codex run `session_uid` when the person's next message relaunches it (P3 R4): it
 /// is `exited`, the last end it filed reads "Stopped: its process ended"
 /// ([`crate::claude_host::PROCESS_ENDED`]), so its app-server ended without ccd stopping it, or "Switched to …"
@@ -4690,13 +4694,12 @@ impl Store {
     /// Separate from [`Store::device_by_token_hash`] because it is asked on a
     /// live connection that authenticated some time ago: revocation has to take
     /// effect on sockets that are *already open*, not only on the next hello.
+    /// Asked before every message a device sends, so each reader keeps the statement.
     pub fn device_is_active(&self, device_id: &str) -> Result<bool> {
         let conn = self.read();
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM devices WHERE device_id = ?1 AND revoked_at IS NULL",
-            params![device_id],
-            |row| row.get(0),
-        )?;
+        let count: i64 = conn
+            .prepare_cached(DEVICE_IS_ACTIVE_SQL)?
+            .query_row(params![device_id], |row| row.get(0))?;
         Ok(count == 1)
     }
 
@@ -11556,6 +11559,71 @@ mod tests {
         transcript.source = Source::Transcript;
         assert!(store.append_event(&hook).unwrap().is_some());
         assert!(store.append_event(&transcript).unwrap().is_some());
+    }
+
+    /// **Whether a device is active is the answer a fresh query gives, from a statement each reader keeps**:
+    /// one device active, revoked, then let back in, and one never paired. Each state is asked eight times, so
+    /// each of the four readers answers it twice, the second time with the statement it kept.
+    #[test]
+    fn whether_a_device_is_active_is_what_a_fresh_query_reads() {
+        let (store, path) = temp_store();
+        let fresh = rusqlite::Connection::open(path.path()).unwrap();
+        let fresh_answer = |device_id: &str| -> bool {
+            let count: i64 = fresh
+                .query_row(
+                    "SELECT COUNT(*) FROM devices WHERE device_id = ?1 AND revoked_at IS NULL",
+                    params![device_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            count == 1
+        };
+        store
+            .insert_device(
+                "d-phone",
+                "Phone",
+                "hash-phone",
+                "2026-01-01T00:00:00Z",
+                None,
+            )
+            .unwrap();
+        let mut states = Vec::new();
+        let ask = |state: &str, states: &mut Vec<(String, bool, bool)>| {
+            for device_id in ["d-phone", "d-never"] {
+                for _ in 0..2 * READERS {
+                    states.push((
+                        format!("{state} {device_id}"),
+                        store.device_is_active(device_id).unwrap(),
+                        fresh_answer(device_id),
+                    ));
+                }
+            }
+        };
+        ask("active", &mut states);
+        store
+            .revoke_device("d-phone", "2026-01-02T00:00:00Z")
+            .unwrap();
+        ask("revoked", &mut states);
+        assert_eq!(store.unblock_device("d-phone").unwrap(), 1);
+        ask("let back in", &mut states);
+        for (state, kept, fresh) in &states {
+            assert_eq!(kept, fresh, "{state}");
+        }
+        let seen = |state: &str| states.iter().find(|(s, ..)| s == state).unwrap().1;
+        assert!(seen("active d-phone") && !seen("revoked d-phone") && seen("let back in d-phone"));
+        assert!(
+            !seen("active d-never") && !seen("revoked d-never") && !seen("let back in d-never")
+        );
+        for reader in &store.readers {
+            let reader = reader.lock().unwrap();
+            let statement = reader.prepare_cached(DEVICE_IS_ACTIVE_SQL).unwrap();
+            // Kept from the asks above: a new statement would have run none and compiled nothing again.
+            assert_eq!(statement.get_status(rusqlite::StatementStatus::Run), 12);
+            assert_eq!(
+                statement.get_status(rusqlite::StatementStatus::RePrepare),
+                0
+            );
+        }
     }
 
     /// **Whether a run relaunches is asked with a statement prepared once**: asked again for other runs, the kept
