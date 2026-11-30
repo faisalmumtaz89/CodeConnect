@@ -92,8 +92,9 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     private var shownArrived = 0
     /// Where the timeline ended at the last `show`.
     private var end: TimelineEnd?
-    /// At the last `show`: each folded call's run, by the call's place, and every item's place, folded or not.
-    private var runOf: [String: String] = [:]
+    /// The runs folded at the last `show`, and which the reader has open (`ConversationRows.Folding`); every item's
+    /// place then, folded or not.
+    private var folding = ConversationRows.Folding()
     private var itemPlaces: [String] = []
     /// The last `show`, made again when the reader opens or closes a run.
     private var refold: () -> Void = {}
@@ -245,43 +246,22 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         if let end, !layout.following { arrived += TimelineEnd.rowsAfter(end, in: items) }
         end = TimelineEnd(items, drawnThrough: drawnThrough)
         let places = TimelineItem.places(drawn)
-        let gapAfter = gap.flatMap { drawn.isEmpty ? nil : $0.index(in: drawn) }
-        let breaks: Set<Int> = gapAfter.map { [$0] } ?? []
-        // Each run's row: the same row as before when its first call changed (a page landed above it), and the row its
-        // calls stand on as while it is closed, a call drawn alone until now among them; a run that takes in a call the
-        // reader opened opens with it.
-        var renamed: [String: String] = [:], nextRunOf: [String: String] = [:]
-        for run in ConversationRows.runs(drawn, breaks: breaks) {
-            let members = Array(places[run])
-            let place = ConversationRows.place(ofRunFrom: members[0])
-            if let was = members.lazy.compactMap({ self.runOf[$0] }).first(where: { $0 != place }) {
-                renamed[was] = place
-                if openings[place] == nil { openings[place] = openings[was] }
-            }
-            for member in members {
-                nextRunOf[member] = place
-                renamed[member] = place
-                if runOf[member] == nil, openings[member]?.tool == true { opening(place).tool = true }
-            }
-        }
-        let open = Set(nextRunOf.values.filter { openings[$0]?.tool == true })
-        let undrawn = Set(drawn.map(\.id)).subtracting(items.map(\.id))
-        var timeline: [Entry] = ConversationRows.folded(drawn, places: places, breaks: breaks, open: open).compactMap {
+        let folded = folding.fold(
+            drawn, places: places, gapAfter: gap.flatMap { drawn.isEmpty ? nil : $0.index(in: drawn) },
+            hidden: Set(drawn.map(\.id)).subtracting(items.map(\.id)),
+            callOpen: { [openings] in openings[$0]?.tool == true })
+        var timeline: [Entry] = folded.rows.map {
             switch $0 {
             case .looked(let run): return Entry(place: run.place, item: nil, run: run)
-            case .item(let item, let place):
-                return undrawn.contains(item.id) ? nil : Entry(place: place, item: item, inRun: nextRunOf[place] != nil)
+            case .item(let item, let place): return Entry(place: place, item: item, inRun: folding.runOf[place] != nil)
             }
         }
-        if let gap, let gapAfter {
-            // After the row that draws the item the notice follows: the item's own, or its run's.
-            let row = (0...gapAfter).reversed().lazy.compactMap { index in
-                timeline.lastIndex { $0.place == places[index] || $0.place == nextRunOf[places[index]] }
-            }.first
-            timeline.insert(Entry(place: Self.gap, item: nil, notice: gap), at: (row ?? -1) + 1)
+        if let gap, let after = folded.gapAfter {
+            timeline.insert(Entry(place: Self.gap, item: nil, notice: gap), at: after + 1)
         }
+        let renamed = folded.renamed
         // A page of earlier items, read on the items, whatever folded: the column then asks for the next one.
-        let paged = !itemPlaces.isEmpty && places.count > itemPlaces.count && Array(places.suffix(itemPlaces.count)) == itemPlaces
+        let paged = ConversationRows.Folding.paged(from: itemPlaces, to: places)
         let next =
             [Entry(place: Self.earlier, item: nil)] + timeline + [Entry(place: Self.end, item: nil, working: working)]
         var was: [String: Entry] = [:], heights: [String: CGFloat] = [:]
@@ -300,10 +280,9 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
             if was[entry.place] != nil { changed.append(entry.place) }
             return .init(place: entry.place, height: height(of: entry, fresh: !entries.isEmpty), isTimeline: entry.isTimeline)
         }
-        runOf = nextRunOf
         itemPlaces = places
-        // What the reader opened is kept by every item's own place, folded or not, and by each run's.
-        let held = Set(places).union(nextRunOf.values)
+        // What the reader opened in a call's own row is kept by its place, folded or not.
+        let held = Set(places)
         openings = openings.filter { held.contains($0.key) }
         guard rows != layout.rows || changed.count > 0 || entries.isEmpty else { return }
         for place in changed { if let entry = next.first(where: { $0.place == place }) { cells[place]?.show(view(entry)) } }
@@ -347,20 +326,11 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         measureNearScreen()
     }
 
-    /// What the reader opened in the row at `place`, made when first asked for.
-    private func opening(_ place: String) -> RowOpenings {
-        if let opened = openings[place] { return opened }
-        let opened = RowOpenings()
-        openings[place] = opened
-        return opened
-    }
-
     /// The reader opened or closed a run: opening is choosing to read, so the follow hears first, as it does for a
     /// call's own row; then the rows are folded again.
     private func toggle(run place: String) {
-        let opened = opening(place)
-        if !opened.tool { tail.leave() }
-        opened.tool.toggle()
+        if !folding.open.contains(place) { tail.leave() }
+        folding.toggle(place)
         refold()
     }
 

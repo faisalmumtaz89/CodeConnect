@@ -197,12 +197,16 @@ private struct Composer: View {
             if !new.isEmpty, case .failed = running?.phase { running = nil }
             if !new.isEmpty, case .neutral = running?.phase { running = nil }
         }
-        // A send a live Stop cancelled hands its words back here, but only into an empty reply, so a draft being typed
-        // is never overwritten; offered while no box showed the run, they are taken as one appears. Taken or not, Kit's
-        // offer is consumed, so the words are offered once.
+        // A send a live Stop cancelled hands its words back here, but only into an empty reply, or under words a Stop
+        // handed back that it still holds as they came (`ComposerRestore`), so a draft being typed is never touched;
+        // offered while no box showed the run, they are taken as one appears. Taken or not, Kit's offer is consumed, so
+        // the words are offered once.
         .onChange(of: model.composerRestore[key], initial: true) { _, restore in
             guard let restore else { return }
-            if kept.reply.isEmpty { kept.reply = restore }
+            if let taken = ComposerRestore.take(restore, into: kept.reply, restored: kept.restored) {
+                kept.reply = taken
+                kept.restored = taken
+            }
             model.consumeComposerRestore(for: key)
         }
         // A new handshake is the link back, and so is the box coming back, from another tab or another run: the

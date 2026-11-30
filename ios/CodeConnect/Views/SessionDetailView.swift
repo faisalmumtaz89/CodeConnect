@@ -959,6 +959,11 @@ struct SessionDetailView: View {
         get { model.drafts(for: key)?.reply ?? "" }
         nonmutating set { model.drafts(for: key)?.reply = newValue }
     }
+    /// The words a Stop handed back that the reply holds as they came (`RunDrafts.restored`).
+    private var restoredText: String? {
+        get { model.drafts(for: key)?.restored }
+        nonmutating set { model.drafts(for: key)?.restored = newValue }
+    }
     @State private var askingAgain = false
     @State private var showHostedSettingsSheet = false
     @State private var showUsageSheet = false
@@ -1084,12 +1089,16 @@ struct SessionDetailView: View {
             }
             .onChange(of: model.composerRestore[key], initial: true) { _, restore in
                 // A send a live Stop cancelled hands its text back here — but only into an EMPTY
-                // composer, so a draft the person is typing now is never overwritten. Consumed
+                // composer, or under text a Stop handed back that it still holds as it came
+                // (`ComposerRestore`), so a draft the person is typing now is never overwritten. Consumed
                 // either way, so the words are offered once; the dropped identity (C2) makes the
                 // resend fresh. The row keeps reading "Not sent: stopped" regardless. Offered while no
                 // composer showed the run, they are taken as one appears.
                 guard let restore else { return }
-                if composeText.isEmpty { composeText = restore }
+                if let taken = ComposerRestore.take(restore, into: composeText, restored: restoredText) {
+                    composeText = taken
+                    restoredText = taken
+                }
                 model.consumeComposerRestore(for: key)
             }
         }

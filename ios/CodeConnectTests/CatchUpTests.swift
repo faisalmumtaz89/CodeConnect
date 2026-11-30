@@ -770,6 +770,18 @@ final class CatchUpTests: XCTestCase {
         XCTAssertEqual(model.composerRestore[a], "and the docs\nand the tests")
     }
 
+    /// **A reply box takes the second message a Stop hands back under the first**, when it took the first before the
+    /// second arrived; never into words the person typed or changed (`ComposerRestore`).
+    func testAReplyBoxTakesTheSecondStoppedMessageUnderTheFirst() {
+        var box = "", restored: String?
+        for restore in ["and the docs", "and the tests"] {
+            if let taken = ComposerRestore.take(restore, into: box, restored: restored) { box = taken; restored = taken }
+        }
+        XCTAssertEqual(box, "and the docs\nand the tests")
+        XCTAssertNil(ComposerRestore.take("and the tests", into: "and the docs, please", restored: "and the docs"))
+        XCTAssertNil(ComposerRestore.take("and the tests", into: "my own words", restored: nil))
+    }
+
     /// **The replay gate.** A reopened session replays its history — the person's send and the
     /// Stop's notice among it — and must NOT refill the composer from that old stopped row.
     /// Must-fail: without the gate, the replayed notice refills the composer.

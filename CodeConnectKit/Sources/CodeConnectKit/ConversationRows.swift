@@ -89,4 +89,75 @@ public enum ConversationRows {
         }
         return rows
     }
+
+    /// **What a column keeps from one fold to the next**, so a run stays the same row to the reader while its calls
+    /// change: which run each folded call was in, and which runs the reader has open. Both apps hold one per run.
+    public struct Folding: Sendable {
+        public private(set) var runOf: [String: String] = [:]
+        public private(set) var open: Set<String> = []
+
+        public init() {}
+
+        public struct Folded: Equatable, Sendable {
+            public let rows: [Row]
+            /// Rows that stand on as a row of another place, new place by old (`MacColumnLayout.Change.renamed`): a run
+            /// whose first call changed or that took in another run, and each run's calls, which its row stands for
+            /// while it is closed.
+            public let renamed: [String: String]
+            /// The index in `rows` the missed-events notice follows: the row that draws the item it follows, the
+            /// item's own or its run's. Nil with no notice, or -1 for the top.
+            public let gapAfter: Int?
+        }
+
+        /// Folds `items` (every drawn item, `places` theirs). `gapAfter`: the index of the item the missed-events
+        /// notice follows, which a run may not pass. `hidden`: ids of items not drawn though they end a run (the
+        /// requests a Mac column says once). `callOpen`: whether the reader opened a call's own row.
+        ///
+        /// A run is open when the reader opened it; when it took in a run that was open; and when it took in a call
+        /// whose own row the reader had open while it stood alone, so what they were reading stays on screen.
+        public mutating func fold(
+            _ items: [TimelineItem], places: [String], gapAfter: Int? = nil, hidden: Set<String> = [],
+            callOpen: (String) -> Bool = { _ in false }
+        ) -> Folded {
+            let breaks: Set<Int> = gapAfter.map { [$0] } ?? []
+            var renamed: [String: String] = [:], nextRunOf: [String: String] = [:], nextOpen: Set<String> = []
+            for run in ConversationRows.runs(items, breaks: breaks) {
+                let members = Array(places[run])
+                let place = ConversationRows.place(ofRunFrom: members[0])
+                var isOpen = open.contains(place)
+                for was in Set(members.compactMap { runOf[$0] }) where was != place {
+                    renamed[was] = place
+                    if open.contains(was) { isOpen = true }
+                }
+                for member in members {
+                    nextRunOf[member] = place
+                    renamed[member] = place
+                    if runOf[member] == nil, callOpen(member) { isOpen = true }
+                }
+                if isOpen { nextOpen.insert(place) }
+            }
+            runOf = nextRunOf
+            open = nextOpen
+            let rows = ConversationRows.folded(items, places: places, breaks: breaks, open: nextOpen).filter {
+                if case .item(let item, _) = $0 { return !hidden.contains(item.id) }
+                return true
+            }
+            let gapRow = gapAfter.map { after in
+                (0...after).reversed().lazy.compactMap { index in
+                    rows.lastIndex { $0.place == places[index] || $0.place == nextRunOf[places[index]] }
+                }.first ?? -1
+            }
+            return Folded(rows: rows, renamed: renamed, gapAfter: gapRow)
+        }
+
+        /// The reader opened or closed the run at `place`.
+        public mutating func toggle(_ place: String) {
+            if open.remove(place) == nil { open.insert(place) }
+        }
+
+        /// Whether `new` is `old` with earlier items in front: a page of history landed, whatever it folded.
+        public static func paged(from old: [String], to new: [String]) -> Bool {
+            !old.isEmpty && new.count > old.count && Array(new.suffix(old.count)) == old
+        }
+    }
 }

@@ -5,9 +5,10 @@ import Foundation
 /// (`FleetStatusRule`), so it is gone once the turn ends, while a card waits on the person, and while the run stops or
 /// has ended; also while a Stop the person pressed is on its way.
 ///
-/// Its clock counts from what started the turn: the person's message that the running turn follows (the newest drawn
-/// message with no turn's end after it), or, while the run is still starting, the run's own start. With neither, or
-/// with the run's link down, the line reads "Working…" alone: no clock is better than a wrong one.
+/// Its clock counts from what started the turn: the first of the person's messages since the last turn ended (one sent
+/// while the turn works joins it, and does not set the clock back), or, while the run is still starting, the run's own
+/// start. With neither, or with the run's link down, the line reads "Working…" alone: no clock is better than a wrong
+/// one.
 public struct WorkingLine: Equatable, Sendable {
     /// When the clock started; nil draws no clock.
     public let since: Date?
@@ -22,16 +23,17 @@ public struct WorkingLine: Equatable, Sendable {
         return WorkingLine(since: turnStart(shown?.timeline ?? []))
     }
 
-    /// The date of the person's message the running turn follows: the newest one, unless a turn ended after it.
+    /// The date of the first of the person's messages since the last turn ended; nil with none.
     static func turnStart(_ timeline: [TimelineItem]) -> Date? {
+        var start: Date?
         for item in timeline.reversed() {
             switch item.content {
-            case .userMessage(_, isCommand: false): return item.date
+            case .userMessage(_, isCommand: false): start = item.date
             case .notice(let notice) where [.turnComplete, .turnInterrupted, .sessionEnded].contains(notice.kind):
-                return nil
+                return start
             default: continue
             }
         }
-        return nil
+        return start
     }
 }

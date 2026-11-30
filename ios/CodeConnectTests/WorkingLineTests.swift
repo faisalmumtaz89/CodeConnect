@@ -62,6 +62,23 @@ final class WorkingLineTests: XCTestCase {
         XCTAssertEqual(SessionWords.working(since: nil, now: t0), "Working…")
     }
 
+    /// Several turns: the clock is the running turn's, from its first message; a message sent while it works joins it,
+    /// and a command typed does not start it.
+    func testTheClockIsTheRunningTurnsFromItsFirstMessage() throws {
+        let command = TimelineItem.Content.userMessage("/compact", isCommand: true)
+        let followUp = TimelineItem.Content.userMessage("also the docs")
+        for (contents, start, why) in [
+            ([asked, reading, notice(.turnComplete), command, asked, reading], 4.0, "after a finished turn"),
+            ([asked, notice(.turnInterrupted), asked, reading], 2.0, "after an interrupted turn"),
+            ([asked, notice(.sessionEnded), asked, reading], 2.0, "after the session ended"),
+            ([asked, reading, followUp, reading], 0.0, "a message sent while it works"),
+        ] as [([TimelineItem.Content], Double, String)] {
+            XCTAssertEqual(
+                WorkingLine.of(summary: try summary(), shown: shown(contents), stopping: false),
+                WorkingLine(since: t0.addingTimeInterval(start)), why)
+        }
+    }
+
     func testAStartingRunCountsFromItsStart() throws {
         let line = WorkingLine.of(summary: try summary(lifecycle: "starting"), shown: nil, stopping: false)
         XCTAssertEqual(line?.since, ISO8601.parse("2027-01-15T08:00:00.000Z"))

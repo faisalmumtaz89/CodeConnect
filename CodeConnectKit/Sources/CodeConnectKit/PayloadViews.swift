@@ -547,8 +547,9 @@ public enum ToolSummary {
         switch tool {
         case "Bash", "BashOutput":
             return input.firstString("command")
+        // Antigravity's file tools name the file `Path` (its read_file, its write_file), which ccd files as it comes.
         case "Read", "Write", "Edit", "NotebookEdit", "NotebookRead":
-            return input.firstString("file_path", "notebook_path")
+            return input.firstString("file_path", "notebook_path", "Path")
         case "Glob", "Grep":
             let pattern = input.firstString("pattern") ?? ""
             if let path = input.firstString("path") { return "\(pattern)  in \(path)" }

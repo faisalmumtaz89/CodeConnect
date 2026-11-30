@@ -38,17 +38,36 @@ final class LookedRunTests: XCTestCase {
         XCTAssertEqual(looked(events), [.read, .search, .search, .list, .read, nil])
     }
 
+    /// As ccd files agy's calls: the call carries the kind agy gave it, and a completion that does not repeat it is
+    /// filed as `other`.
     func testAnAntigravityCallLooksOnlyByTheKindItsAgentGaveIt() throws {
         let events = [
-            try event(1, "tool_call", "acp", #"{"tool_use_id":"c1","tool_name":"Read","tool_input":{}}"#),
+            try event(1, "tool_call", "acp", #"{"tool_use_id":"c1","tool_name":"Read","kind":"read","tool_input":{}}"#),
             try event(2, "tool_result", "acp",
-                #"{"tool_use_id":"c1","tool":"read","status":"completed","aggregated_output":"text"}"#),
+                #"{"tool_use_id":"c1","tool":"other","status":"completed","aggregated_output":"text"}"#),
             // A call of no known kind is named by its title, which may well say "Read": it never folds.
             try event(3, "tool_call", "acp", #"{"tool_use_id":"c2","tool_name":"Read","tool_input":{}}"#),
             try event(4, "tool_result", "acp",
                 #"{"tool_use_id":"c2","tool":"other","status":"completed","aggregated_output":"text"}"#),
         ]
         XCTAssertEqual(looked(events), [.read, nil])
+    }
+
+    /// agy's read as it really comes (Kit G's read capture, 2026-11-30): its input names the file as `Path`, and the
+    /// row names the file.
+    func testAnAntigravityReadNamesItsFile() throws {
+        let events = [
+            try event(1, "tool_call", "acp", #"{"tool_use_id":"c1","tool_name":"Read","kind":"read","tool_input":{"EndLine":5,"Path":"/w/proj/NOTE.txt","StartLine":1}}"#),
+            try event(2, "tool_result", "acp",
+                #"{"tool_use_id":"c1","tool":"read","status":"completed","aggregated_output":"1: first line"}"#),
+        ]
+        let tools = TimelineBuilder.build(events).compactMap { item -> ToolItem? in
+            if case .tool(let tool) = item.content { return tool }
+            return nil
+        }
+        XCTAssertEqual(tools.map(\.argument), ["/w/proj/NOTE.txt"])
+        XCTAssertEqual(tools.map(\.status), [.succeeded])
+        XCTAssertEqual(tools.map(\.looked), [.read])
     }
 
     func testACodexCommandNeverLooksEvenWhenItsAgentCallsItARead() throws {
@@ -149,5 +168,87 @@ final class LookedRunTests: XCTestCase {
         XCTAssertEqual(make([(.search, "x"), (.search, "y")]), "Searched 2 times")
         XCTAssertEqual(make([(.list, "/w"), (.read, "/w/a")]), "Read 1 file, listed 1 folder")
         XCTAssertEqual(make([(.list, nil), (.list, "/w")]), "Listed 2 times")
+    }
+
+    // MARK: What a column keeps from one fold to the next (`ConversationRows.Folding`)
+
+    private func fold(_ folding: inout ConversationRows.Folding, _ contents: [TimelineItem.Content],
+        gapAfter: Int? = nil, hidden: Set<String> = [], open calls: Set<String> = []) -> ConversationRows.Folding.Folded
+    {
+        let items = items(contents)
+        return folding.fold(items, places: TimelineItem.places(items), gapAfter: gapAfter, hidden: hidden,
+            callOpen: { calls.contains($0) })
+    }
+
+    func testARunThatTakesInACallTheReaderOpenedOpensAndClosesWhenTheyCloseIt() {
+        var folding = ConversationRows.Folding()
+        _ = fold(&folding, [tool("a", .read, "/w/a")], open: ["tool.a"])
+        let taken = fold(&folding, [tool("a", .read, "/w/a"), tool("b", .read, "/w/b")], open: ["tool.a"])
+        XCTAssertEqual(taken.rows.map(\.place), ["fold.tool.a", "tool.a", "tool.b"], "the read call stays on screen")
+        XCTAssertEqual(taken.renamed["tool.a"], "fold.tool.a")
+        folding.toggle("fold.tool.a")
+        XCTAssertEqual(
+            fold(&folding, [tool("a", .read, "/w/a"), tool("b", .read, "/w/b")], open: ["tool.a"]).rows.map(\.place),
+            ["fold.tool.a"], "closed, it stays closed though its call's own row is open")
+    }
+
+    func testARunThatTakesInAnOpenRunIsOpen() {
+        var folding = ConversationRows.Folding()
+        let split: [TimelineItem.Content] = [
+            tool("a", .read, "/w/a"), tool("b", .read, "/w/b"), tool("c", .read, "/w/c", .running),
+            tool("d", .read, "/w/d"), tool("e", .read, "/w/e"),
+        ]
+        _ = fold(&folding, split)
+        folding.toggle("fold.tool.d")
+        var merged = split
+        merged[2] = tool("c", .read, "/w/c")
+        let folded = fold(&folding, merged)
+        XCTAssertEqual(folded.rows.first?.place, "fold.tool.a")
+        XCTAssertEqual(folding.open, ["fold.tool.a"])
+        XCTAssertEqual(folded.renamed["fold.tool.d"], "fold.tool.a")
+    }
+
+    func testARunSplitInTwoKeepsBothOpenAndEachClosesAlone() {
+        var folding = ConversationRows.Folding()
+        let whole: [TimelineItem.Content] = [
+            tool("a", .read, "/w/a"), tool("b", .read, "/w/b"), tool("c", .read, "/w/c"), tool("d", .read, "/w/d"),
+        ]
+        _ = fold(&folding, whole)
+        folding.toggle("fold.tool.a")
+        _ = fold(&folding, Array(whole[0..<2]) + [.agentMessage("so far")] + Array(whole[2...]))
+        XCTAssertEqual(folding.open, ["fold.tool.a", "fold.tool.c"])
+        folding.toggle("fold.tool.c")
+        XCTAssertEqual(folding.open, ["fold.tool.a"])
+    }
+
+    func testARunWhoseFirstCallChangesIsTheSameRowUnderItsNewPlace() {
+        var folding = ConversationRows.Folding()
+        _ = fold(&folding, [tool("b", .read, "/w/b"), tool("c", .read, "/w/c")])
+        folding.toggle("fold.tool.b")
+        let paged = fold(&folding, [tool("a", .read, "/w/a"), tool("b", .read, "/w/b"), tool("c", .read, "/w/c")])
+        XCTAssertEqual(paged.renamed["fold.tool.b"], "fold.tool.a")
+        XCTAssertEqual(folding.open, ["fold.tool.a"])
+        XCTAssertTrue(ConversationRows.Folding.paged(from: ["x", "y"], to: ["w", "x", "y"]))
+        XCTAssertFalse(ConversationRows.Folding.paged(from: ["x", "y"], to: ["x", "y", "z"]), "rows below are no page")
+        XCTAssertFalse(ConversationRows.Folding.paged(from: [], to: ["x"]), "the first rows are no page")
+    }
+
+    func testARowLeftUndrawnStillEndsARun() {
+        var folding = ConversationRows.Folding()
+        let folded = fold(&folding,
+            [tool("a", .read, "/w/a"), tool("b", .read, "/w/b"), .userMessage("waiting"), tool("c", .read, "/w/c"),
+             tool("d", .read, "/w/d")],
+            hidden: ["e2"])
+        XCTAssertEqual(folded.rows.map(\.place), ["fold.tool.a", "fold.tool.c"])
+    }
+
+    func testTheMissedEventsNoticeFollowsTheRowThatDrawsItsItem() {
+        var folding = ConversationRows.Folding()
+        let contents: [TimelineItem.Content] = [tool("a", .read, "/w/a"), tool("b", .read, "/w/b"), .agentMessage("ok")]
+        XCTAssertEqual(fold(&folding, contents, gapAfter: 1).gapAfter, 0, "after the closed run's row")
+        folding.toggle("fold.tool.a")
+        XCTAssertEqual(fold(&folding, contents, gapAfter: 1).gapAfter, 2, "after its last call's own row, open")
+        XCTAssertEqual(fold(&folding, contents, gapAfter: 2).gapAfter, 3)
+        XCTAssertNil(fold(&folding, contents).gapAfter)
     }
 }
