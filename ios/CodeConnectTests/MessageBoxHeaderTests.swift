@@ -1,0 +1,32 @@
+import SwiftUI
+import XCTest
+
+@testable import CodeConnect
+
+/// A report box's header keeps its short title whole: when "From “T”" and how the turn ended and when don't fit one
+/// line, the ending goes under the title, so the box grows a line instead of cutting the title a second time.
+@MainActor
+final class MessageBoxHeaderTests: XCTestCase {
+
+    /// A box's width in an iPhone 17 Pro's conversation (the real run's report box, 0.19.38).
+    private let width: CGFloat = 369
+    private let time = Date(timeIntervalSince1970: 1_780_000_000)
+
+    private func height(_ header: String) -> CGFloat {
+        let box = MessageBox(
+            header: header, opens: "s", place: nil, text: "Done.", id: "m", time: time, outcome: "finished")
+            .environment(\.dynamicTypeSize, .large)
+        return UIHostingController(rootView: box)
+            .sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+    }
+
+    func testAHeaderThatCantShareItsLineMovesTheEndingUnderIt() {
+        let short = height("From “alpha”")
+        let long = height("From “Claude: parse…”")
+        XCTAssertGreaterThan(long, short + 10, "the ending goes under a title that can't share its line")
+    }
+
+    func testAHeaderThatFitsKeepsOneLine() {
+        XCTAssertEqual(height("From “Devices pane”"), height("From “alpha”"), accuracy: 0.5)
+    }
+}

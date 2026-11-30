@@ -22,7 +22,8 @@ struct MessagePlace: Equatable {
 
 /// A message between sessions in its box (Release 4; FIX-RULES P2, boards fix-p-report, -started, -read-card):
 /// outlined, never filled, since a filled block only ever means your own words. Its first line: an envelope, "From “T”",
-/// then how a report's turn ended and when, small and to the right, and a chevron when the phone lists that session;
+/// then how a report's turn ended and when, small and to the right (under the title when one line can't hold
+/// both), and a chevron when the phone lists that session;
 /// under it, indented to the title, where that session is and then the text, folded when long in the conversation.
 struct MessageBox: View {
     /// "From “T”", the sender by its short title (`StartAskWords.shortTitle`, as the Mac's brief box names it), or
@@ -83,6 +84,19 @@ struct MessageBox: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    private var title: some View {
+        Text(verbatim: header)
+            .ccType(CC.type.readingHeading)
+            .foregroundStyle(CC.text.primary)
+            .lineLimit(1)
+    }
+
+    private func afterText(_ after: String) -> some View {
+        Text(verbatim: after)
+            .ccType(CC.type.footnote)
+            .foregroundStyle(CC.text.tertiary)
+    }
+
     @ViewBuilder private var headerRow: some View {
         let label = HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
             Image(systemName: "envelope")
@@ -90,18 +104,18 @@ struct MessageBox: View {
                 .foregroundStyle(CC.text.secondary)
                 .frame(width: Self.indent - CC.space.sm, alignment: .leading)
                 .accessibilityHidden(true)
-            // A long title shortens; how it ended and when stay whole.
-            Text(verbatim: header)
-                .ccType(CC.type.readingHeading)
-                .foregroundStyle(CC.text.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: CC.space.xs)
-            if let after {
-                Text(verbatim: after)
-                    .ccType(CC.type.footnote)
-                    .foregroundStyle(CC.text.tertiary)
-                    .fixedSize()
+            // The title stays whole: how it ended and when go under it when one line can't hold both.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
+                    title.fixedSize()
+                    Spacer(minLength: CC.space.xs)
+                    if let after { afterText(after).fixedSize() }
+                }
+                VStack(alignment: .leading, spacing: CC.space.xxs) {
+                    title.truncationMode(.tail)
+                    if let after { afterText(after) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             if opens != nil {
                 CCIcon("caret-right", size: 10, weight: .semibold)
