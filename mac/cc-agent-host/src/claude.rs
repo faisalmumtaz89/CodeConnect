@@ -320,10 +320,10 @@ fn build_claude_args(options: &StartOptions) -> Vec<String> {
     if let Some(resume) = &options.resume {
         args.push(format!("--resume={resume}"));
     }
+    // In a trusted folder listing sessions runs without a card: it shows no other session's words. Reading and
+    // sending a message ask as the run's mode and the person's own rules say.
     if options.trust == Trust::Trusted {
-        args.push(
-            "--allowedTools=mcp__codeconnect__msg_sessions,mcp__codeconnect__msg_read".to_string(),
-        );
+        args.push("--allowedTools=mcp__codeconnect__msg_sessions".to_string());
     }
     let mcp_json = serde_json::to_string(&json!({
         "mcpServers": {
@@ -1469,9 +1469,9 @@ mod tests {
             additional_directories: vec!["/tmp/uploads".into()],
         };
         let trusted = build_claude_args(&base);
-        assert!(trusted.iter().any(
-            |a| a == "--allowedTools=mcp__codeconnect__msg_sessions,mcp__codeconnect__msg_read"
-        ));
+        assert!(trusted
+            .iter()
+            .any(|a| a == "--allowedTools=mcp__codeconnect__msg_sessions"));
         assert!(!trusted.iter().any(|a| a == "--strict-mcp-config"));
         assert!(trusted.iter().any(|a| a == "--add-dir=/tmp/uploads"));
 

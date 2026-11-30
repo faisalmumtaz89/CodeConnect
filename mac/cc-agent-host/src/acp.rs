@@ -19,7 +19,8 @@ use crate::link::Outgoing;
 use crate::{one_line, signal_name, HostState};
 
 const PROTOCOL_VERSION: i64 = 1;
-const READING_TOOLS: &[&str] = &["mcp_codeconnect_msg_read", "mcp_codeconnect_msg_sessions"];
+/// CodeConnect's listing tool as agy names it, answered Allow without a card. Reading and sending a message ask.
+const READING_TOOLS: &[&str] = &["mcp_codeconnect_msg_sessions"];
 const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 fn effort_rank(level: &str) -> usize {
