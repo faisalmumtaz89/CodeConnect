@@ -392,16 +392,7 @@ async fn attach(
         .await
         .map_err(|err| format!("could not record the agent host: {err:#}"))?;
 
-    let stream = connect(&dir.join("host.sock"), FRESH_POLL, || {
-        crate::start_session::give_up_if_ended(
-            dir,
-            since,
-            child,
-            deadline,
-            "the agent host did not listen",
-        )
-    })
-    .await?;
+    let stream = host_socket(dir, since, child, deadline).await?;
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     send(&mut write, &ToHost::Attach { after: 0 }).await?;
@@ -571,6 +562,26 @@ async fn host_record(
         )?;
         tokio::time::sleep(FRESH_POLL).await;
     }
+}
+
+/// The socket of a host just spawned in `dir`, connected once it listens, tried every [`FRESH_POLL`] until the host
+/// ends or `deadline` passes.
+async fn host_socket(
+    dir: &Path,
+    since: u64,
+    child: &mut tokio::process::Child,
+    deadline: Instant,
+) -> Result<UnixStream, String> {
+    connect(&dir.join("host.sock"), FRESH_POLL, || {
+        crate::start_session::give_up_if_ended(
+            dir,
+            since,
+            child,
+            deadline,
+            "the agent host did not listen",
+        )
+    })
+    .await
 }
 
 /// Connect to a host's socket, waiting `pause` between tries while it is not yet there or
@@ -4697,75 +4708,50 @@ mod tests {
         );
     }
 
-    /// A host just spawned is connected within a few ms of listening: the test listens 15 ms
-    /// after the host is recorded, so ccd's first connect, made just after that, has missed.
-    /// One that never listens fails the start at its deadline with today's words.
-    #[tokio::test]
-    async fn a_new_hosts_socket_is_connected_soon_after_it_listens() {
+    /// A host just spawned is connected within 5 ms of listening: its socket, bound 15 ms in, is connected by 20 ms;
+    /// with none, the wait ends at the deadline with today's words. On a paused clock, so the times are exact.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_hosts_socket_is_connected_within_5_ms_of_listening() {
         let rig = rig();
-        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
-        let cwd = rig.root.to_str().unwrap().to_string();
-        let (_, (dir, waited)) = tokio::join!(
-            start_within(
-                &rig.daemon,
-                run(&rig, "req-1", &cwd, &host),
-                Duration::from_secs(5)
-            ),
-            async {
-                let store = rusqlite::Connection::open(rig.root.join("events.db")).unwrap();
-                let uid = loop {
-                    let recorded = store
-                        .query_row(
-                            "SELECT session_uid FROM run_hosts WHERE host_pid IS NOT NULL",
-                            [],
-                            |row| row.get::<_, String>(0),
-                        )
-                        .ok();
-                    if let Some(uid) = recorded {
-                        break uid;
-                    }
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                };
-                tokio::time::sleep(Duration::from_millis(15)).await;
-                let dir = run_dir(&rig.root, &uid);
-                let listener = UnixListener::bind(dir.join("host.sock")).unwrap();
-                let bound = std::time::Instant::now();
-                let accepted =
-                    tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
-                let waited = bound.elapsed();
-                drop(accepted.expect("ccd connected").unwrap());
-                (dir, waited)
-            }
-        );
+        let dir = rig.root.join("run");
+        std::fs::create_dir(&dir).unwrap();
+        let mut child = tokio::process::Command::new("/bin/sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let socket = dir.join("host.sock");
+        let begun = Instant::now();
+        let listening = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            let listener = UnixListener::bind(socket).unwrap();
+            let bound = Instant::now();
+            let (stream, _) = listener.accept().await.unwrap();
+            (bound, stream)
+        });
+        let connected = host_socket(&dir, 0, &mut child, begun + Duration::from_secs(80)).await;
+        let at = Instant::now();
+        let (bound, _accepted) = listening.await.unwrap();
+        assert!(connected.is_ok());
         assert!(
-            waited < Duration::from_millis(20),
-            "connected after {waited:?}"
+            at - bound <= Duration::from_millis(5),
+            "connected {:?} after it listened",
+            at - bound
         );
-        stop(&dir);
 
-        let rig = self::rig();
-        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
-        let cwd = rig.root.to_str().unwrap().to_string();
-        let begun = std::time::Instant::now();
-        let result = start_within(
-            &rig.daemon,
-            run(&rig, "req-1", &cwd, &host),
-            Duration::from_millis(300),
-        )
-        .await;
-        let waited = begun.elapsed();
+        std::fs::remove_file(dir.join("host.sock")).unwrap();
+        let begun = Instant::now();
+        let deadline = begun + Duration::from_millis(300);
+        let gave_up = host_socket(&dir, 0, &mut child, deadline).await;
         assert_eq!(
-            result,
-            failed("the agent host did not listen within 80 s".into())
+            gave_up.err(),
+            Some("the agent host did not listen within 80 s".to_string())
         );
+        let waited = begun.elapsed();
         assert!(
-            waited < Duration::from_millis(330),
+            waited >= Duration::from_millis(300) && waited <= Duration::from_millis(305),
             "gave up after {waited:?}"
         );
-        let dir = runs(&rig).pop().unwrap();
-        let uid = dir.file_name().unwrap().to_str().unwrap().to_string();
-        assert_eq!(kept(&rig, &uid).0, "failed");
-        stop(&dir);
     }
 
     /// Once `start` is sent, claude may be running, so a run whose outcome is not
