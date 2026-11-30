@@ -232,6 +232,8 @@ pub(crate) async fn push_accounts(daemon: &Arc<Daemon>) {
         let _ = daemon
             .accounts_tx
             .send(daemon.account_facts.told(daemon.sign_ins.marked(listing)));
+        // The connections are let write it before the caller goes on, perhaps to start shells that hold this worker.
+        tokio::task::yield_now().await;
     }
 }
 
@@ -1707,6 +1709,8 @@ pub(crate) async fn list_projects(
     if known.is_none() {
         return;
     }
+    // The connection is let write the answer before the check starts its shells, whose starts hold this worker.
+    tokio::task::yield_now().await;
     let checked = check_and_keep(daemon, &accounts).await;
     if checked != agents {
         let _ = replies.send(ServerMessage::Projects {
