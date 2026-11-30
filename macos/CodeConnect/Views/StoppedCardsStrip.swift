@@ -71,6 +71,7 @@ struct StoppedCardsStrip: View {
         .frame(height: 28)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
+        .accessibilityIdentifier("session.stopped.heading")
     }
 
     @ViewBuilder private func row(_ card: StoppedCards.Card) -> some View {
@@ -83,6 +84,7 @@ struct StoppedCardsStrip: View {
                     Text(card.text).font(Theme.reading(13)).foregroundStyle(Theme.text)
                         .lineLimit(1).truncationMode(.tail).help(card.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("session.stopped.words.\(id)")
                     icon("arrow.up", help: "Send", id: "session.stopped.send.\(id)") { send(card, words: nil) }
                     icon("pencil", help: "Edit", id: "session.stopped.edit.\(id)") {
                         words = card.text
