@@ -2889,8 +2889,13 @@ fn interrupt_uuid(uid: &str, request_id: &str) -> String {
 }
 
 /// How long an app's Stop waits for its host's outcome, the stopped turn's end, as a Codex
-/// Stop waits for its own.
-const STOP_WAIT: Duration = Duration::from_secs(15);
+/// Stop waits for its own. A test's stand-in host answers when its test runs, which on a loaded machine can be
+/// later than any person would wait, and no test waits this out.
+const STOP_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(120)
+} else {
+    Duration::from_secs(15)
+};
 
 /// An app's Stop of the turn `turn_id` of the hosted run `uid`, whose lifecycle is
 /// `lifecycle`, once the ledger holds no settled record of it ([`Daemon::interrupt`]). Only
@@ -3721,6 +3726,10 @@ mod tests {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
+    /// How long a test waits for ccd to connect to the host it plays: a bound on a test that would otherwise hang,
+    /// not a time the test measures, so long enough for a loaded machine.
+    const HOST_WAIT: Duration = Duration::from_secs(60);
+
     /// The test's side of the run's socket: it waits for the start to write host.json,
     /// listens where the host would, and takes ccd's connection.
     async fn play_host(dir: &Path) -> (Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf, HostFile) {
@@ -3731,7 +3740,7 @@ mod tests {
             tokio::time::sleep(POLL).await;
         };
         let listener = UnixListener::bind(dir.join("host.sock")).unwrap();
-        let (stream, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
+        let (stream, _) = tokio::time::timeout(HOST_WAIT, listener.accept())
             .await
             .expect("ccd connected")
             .unwrap();
@@ -5430,7 +5439,7 @@ mod tests {
         let listener = UnixListener::bind(dir.join("host.sock")).unwrap();
         restarted.recover().await;
         restarted.recover_hosted_runs(&rig.root).await;
-        let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        let (stream, _) = tokio::time::timeout(HOST_WAIT, listener.accept())
             .await
             .expect("the restarted daemon attached the run's host")
             .unwrap();
@@ -5671,7 +5680,7 @@ mod tests {
         // The host listens only now, after the restarted ccd first tried its socket.
         tokio::time::sleep(Duration::from_millis(300)).await;
         let listener = UnixListener::bind(dir.join("host.sock")).unwrap();
-        let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+        let accepted = tokio::time::timeout(HOST_WAIT, listener.accept()).await;
         stop(&dir);
         let _ = stub.wait();
         let (stream, _) = accepted
@@ -14382,7 +14391,7 @@ mod tests {
         };
         let _ = std::fs::remove_file(dir.join("host.sock"));
         let listener = UnixListener::bind(dir.join("host.sock")).unwrap();
-        let (stream, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
+        let (stream, _) = tokio::time::timeout(HOST_WAIT, listener.accept())
             .await
             .expect("ccd connected")
             .unwrap();
