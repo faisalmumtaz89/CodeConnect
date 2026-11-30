@@ -668,8 +668,7 @@ fn live_codex_run_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<LiveCodexRun
 fn relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<LiveCodexRun>> {
     let (table, _) = session_tables_for(&AgentKind::Codex);
     Ok(conn
-        .query_row(
-            &format!(
+        .prepare_cached(&format!(
                 "SELECT h.session_uid, s.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
                         h.boot_sec, h.boot_usec, s.cwd, s.codex_thread_id, h.start
                    FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
@@ -681,7 +680,8 @@ fn relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<LiveCo
                                                 WHERE session_uid = ?1 AND kind = ?3
                                                 ORDER BY seq DESC LIMIT 1)
                                  WHERE reason = ?4 OR reason GLOB ?5)"
-            ),
+        ))?
+        .query_row(
             params![
                 session_uid,
                 lifecycle_str(Lifecycle::Exited),
@@ -715,8 +715,7 @@ pub struct ClaudeRelaunch {
 fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<ClaudeRelaunch>> {
     let (table, _) = session_tables_for(&AgentKind::Claude);
     Ok(conn
-        .query_row(
-            &format!(
+        .prepare_cached(&format!(
                 "SELECT h.start, s.claude_session_id, s.cwd
                    FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
                   WHERE h.session_uid = ?1 AND s.lifecycle = ?2 AND h.start IS NOT NULL
@@ -726,7 +725,8 @@ fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option
                                                 WHERE session_uid = ?1 AND kind = ?3
                                                 ORDER BY seq DESC LIMIT 1)
                                  WHERE reason = ?4 OR reason GLOB ?5)"
-            ),
+        ))?
+        .query_row(
             params![
                 session_uid,
                 lifecycle_str(Lifecycle::Exited),
@@ -11457,6 +11457,71 @@ mod tests {
         transcript.source = Source::Transcript;
         assert!(store.append_event(&hook).unwrap().is_some());
         assert!(store.append_event(&transcript).unwrap().is_some());
+    }
+
+    /// **Whether a run relaunches is read afresh every time, by every reader**: a Claude run and a
+    /// Codex run, each ended by End run, then by its process, then archived. Each state is read
+    /// eight times, so each of the four readers answers it twice, the second time with the query
+    /// it has kept.
+    #[test]
+    fn whether_a_run_relaunches_is_read_afresh_by_every_reader() {
+        let (store, _path) = temp_store();
+        for session in [key("CR", "cc-1"), key("CX", "cx-1")] {
+            let codex = session.name == "cx-1";
+            let mut row = if codex {
+                codex_session_row(&session)
+            } else {
+                let mut row = session_row(&session);
+                row.claude_session_id = Some("claude-1".into());
+                row
+            };
+            row.lifecycle = Lifecycle::Starting;
+            assert_eq!(
+                store
+                    .begin_run(&row, &session.uid, Some("{}"), None)
+                    .unwrap(),
+                None
+            );
+            store.record_host(&session.uid, &HOST, None).unwrap();
+            if codex {
+                assert!(store
+                    .record_hosted_thread(&session.uid, "thread-1")
+                    .unwrap());
+            }
+            store
+                .set_lifecycle(&session.uid, Lifecycle::Exited)
+                .unwrap();
+            let file = |payload: serde_json::Value, kind: EventKind| {
+                let mut event = pending(&session, kind, None);
+                event.payload = payload;
+                store.append_event(&event).unwrap();
+            };
+            let read = |relaunches: bool, state: &str| {
+                for _ in 0..8 {
+                    assert_eq!(
+                        store.relaunchable(&session.uid).unwrap(),
+                        relaunches,
+                        "{}: {state}",
+                        session.name
+                    );
+                }
+            };
+            file(
+                serde_json::json!({"exit_code": 0, "reason": "Stopped"}),
+                EventKind::SessionEnd,
+            );
+            read(false, "ended by End run");
+            file(
+                serde_json::json!({"exit_code": 1, "reason": crate::claude_host::PROCESS_ENDED}),
+                EventKind::SessionEnd,
+            );
+            read(true, "ended by its process");
+            file(
+                serde_json::json!({"notification_type": protocol::event::notice::ARCHIVED}),
+                EventKind::Notification,
+            );
+            read(false, "archived");
+        }
     }
 
     /// **The effort ends with the run's process, read back after a restart** (decision 210):
