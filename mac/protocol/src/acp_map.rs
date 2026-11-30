@@ -60,14 +60,19 @@ pub fn read(
                 }
             }
             Some("tool_call") => {
+                let mut payload = json!({
+                    "tool_use_id": call,
+                    "tool_name": tool_name(update).unwrap_or("tool"),
+                    "tool_input": update.get("rawInput").cloned().unwrap_or_else(|| json!({})),
+                });
+                // What the call does, as agy named it: its completion need not say it again.
+                if let Some(kind) = text("kind") {
+                    payload["kind"] = kind.into();
+                }
                 let mut events = vec![event(
                     EventKind::ToolCall,
                     format!("{run}/tool_call/{call}"),
-                    json!({
-                        "tool_use_id": call,
-                        "tool_name": tool_name(update).unwrap_or("tool"),
-                        "tool_input": update.get("rawInput").cloned().unwrap_or_else(|| json!({})),
-                    }),
+                    payload,
                 )];
                 events.extend(result(update, call).map(|payload| {
                     event(
@@ -326,7 +331,7 @@ mod tests {
         assert_eq!(filed[0].kind, EventKind::ToolCall);
         assert_eq!(
             filed[0].payload,
-            json!({"tool_use_id": "call_1", "tool_name": "Read",
+            json!({"tool_use_id": "call_1", "tool_name": "Read", "kind": "read",
                    "tool_input": {"command": "cat NOTE.txt"}})
         );
         assert_eq!(
@@ -353,6 +358,35 @@ mod tests {
             filed[0].source_event_id.as_deref(),
             Some("c-start/tool_result/call_1")
         );
+    }
+
+    /// agy's own read, as a real run sent it (Kit G's read capture, 2026-11-30, its rig paths cut): its call carries
+    /// the kind and the file as `Path`, which reach the app as they came.
+    #[test]
+    fn an_agy_read_reaches_the_app_with_its_kind_and_its_file() {
+        let call = update(
+            json!({"args": {"EndLine": 5, "Path": "<rig>/NOTE.txt", "StartLine": 1}, "kind": "read",
+            "locations": [{"path": "<rig>/NOTE.txt"}], "name": "read_file",
+            "rawInput": {"EndLine": 5, "Path": "<rig>/NOTE.txt", "StartLine": 1}, "sessionUpdate": "tool_call",
+            "status": "in_progress", "title": "File NOTE.txt", "toolCallId": "call_18324918747697730891"}),
+        );
+        let filed = events(read(&session(), "c-start", 5, None, &call));
+        assert_eq!(filed.len(), 1);
+        assert_eq!(filed[0].payload["kind"], "read");
+        assert_eq!(filed[0].payload["tool_name"], "Read");
+        assert_eq!(filed[0].payload["tool_input"]["Path"], "<rig>/NOTE.txt");
+        let done = update(
+            json!({"args": {"EndLine": 5, "Path": "<rig>/NOTE.txt", "StartLine": 1},
+            "content": [{"content": {"text": "1: first line of the note", "type": "text"}, "type": "content"}],
+            "kind": "read", "locations": [{"path": "<rig>/NOTE.txt"}], "name": "read_file",
+            "rawInput": {"EndLine": 5, "Path": "<rig>/NOTE.txt", "StartLine": 1},
+            "rawOutput": "1: first line of the note", "sessionUpdate": "tool_call_update", "status": "completed",
+            "title": "File NOTE.txt", "toolCallId": "call_18324918747697730891"}),
+        );
+        let filed = events(read(&session(), "c-start", 6, None, &done));
+        assert_eq!(filed[0].kind, EventKind::ToolResult);
+        assert_eq!(filed[0].payload["tool"], "read");
+        assert_eq!(filed[0].payload["status"], "completed");
     }
 
     #[test]
