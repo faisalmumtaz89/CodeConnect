@@ -16,7 +16,6 @@ out="${1:?usage: build.sh <out-dir> [<target>...]}"
 shift
 here="$(cd "$(dirname "$0")" && pwd)"
 mac_dir="$(cd "$here/.." && pwd)"
-repo_root="$(cd "$mac_dir/.." && pwd)"
 
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) native=darwin-arm64 ;;
@@ -97,30 +96,9 @@ for path in ${macos[@]+"${macos[@]}"}; do
     codesign --force --options runtime --entitlements "$here/entitlements.plist" --sign - "$path"
 done
 
-# Deterministic cross-platform notices (byte-for-byte identical across macOS and Linux builds).
-{
-    echo "CodeConnect's native Rust agent host (cc-agent-host) is built from mac/cc-agent-host"
-    echo "using workspace crate versions pinned in mac/Cargo.lock."
-    echo
-    if [ -f "$repo_root/LICENSE" ]; then
-        echo "== CodeConnect"
-        echo
-        cat "$repo_root/LICENSE"
-        echo
-    fi
-    echo "== Direct Rust dependencies (see mac/Cargo.lock)"
-    echo
-    awk '
-        /^\[\[package\]\]/ { name=""; ver="" }
-        /^name = "/ { sub(/^name = "/, ""); sub(/"$/, ""); name=$0 }
-        /^version = "/ {
-            sub(/^version = "/, ""); sub(/"$/, ""); ver=$0
-            if (name == "cc-agent-host" || name == "protocol" || name == "libc" || name == "serde" || name == "serde_json" || name == "tokio") {
-                print name " " ver
-            }
-        }
-    ' "$mac_dir/Cargo.lock" | sort -u
-} > "$out/AGENT_HOST_NOTICES"
+# Every crate the executable links, with the licence texts it ships: the same bytes for every target.
+python3 "$here/notices.py" "$mac_dir" > "$work/AGENT_HOST_NOTICES"
+cp "$work/AGENT_HOST_NOTICES" "$out/AGENT_HOST_NOTICES"
 
 for target in "$@"; do $sha256 "$out/cc-agent-host-$target"; done
 [ ! -e "$out/cc-agent-host" ] || $sha256 "$out/cc-agent-host"
