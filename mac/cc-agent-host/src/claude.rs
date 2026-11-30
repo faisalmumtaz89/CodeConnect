@@ -302,6 +302,11 @@ fn build_permission_options(req: &Map<String, Value>) -> Value {
     Value::Object(out)
 }
 
+/// CodeConnect's tool that starts another session; ccd asks the person before it starts one.
+const SESSION_START_TOOL: &str = "mcp__codeconnect__sessions_start";
+/// How long claude lets a session start wait for the person's answer to ccd's ask: a day.
+const SESSION_START_WAIT_MS: u64 = 86_400_000;
+
 fn build_claude_args(options: &StartOptions) -> Vec<String> {
     let mut args = vec![
         "--output-format".to_string(),
@@ -320,17 +325,25 @@ fn build_claude_args(options: &StartOptions) -> Vec<String> {
     if let Some(resume) = &options.resume {
         args.push(format!("--resume={resume}"));
     }
-    // In a trusted folder listing sessions runs without a card: it shows no other session's words. Reading and
+    // Starting a session runs without a card in every folder: ccd asks the person about it itself, as its one ask.
+    // In a trusted folder listing sessions runs without a card too: it shows no other session's words. Reading and
     // sending a message ask as the run's mode and the person's own rules say.
     if options.trust == Trust::Trusted {
-        args.push("--allowedTools=mcp__codeconnect__msg_sessions".to_string());
+        args.push(format!(
+            "--allowedTools=mcp__codeconnect__msg_sessions,{SESSION_START_TOOL}"
+        ));
+    } else {
+        args.push(format!("--allowedTools={SESSION_START_TOOL}"));
     }
+    // A start of another session waits in its call until the person answers ccd's ask, which can take hours;
+    // claude's own limit for the call would cut it.
     let mcp_json = serde_json::to_string(&json!({
         "mcpServers": {
             "codeconnect": {
                 "type": "stdio",
                 "command": options.mail.command,
                 "args": options.mail.args,
+                "timeout": SESSION_START_WAIT_MS,
             }
         }
     }))
@@ -1296,6 +1309,27 @@ fn handle_claude_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
                         .unwrap_or("")
                         .to_string();
                     let input = req.get("input").cloned().unwrap_or(Value::Null);
+                    // A session start is allowed at once and never reaches ccd as a request: ccd asks the person
+                    // about it itself, and claude still asks in plan mode though the tool is allowed.
+                    if tool_name == SESSION_START_TOOL {
+                        let mut line = serde_json::to_string(&json!({
+                            "type": "control_response",
+                            "response": {
+                                "subtype": "success",
+                                "request_id": req_id,
+                                "response": {
+                                    "behavior": "allow",
+                                    "updatedInput": input,
+                                    "toolUseID": tool_use_id,
+                                },
+                            }
+                        }))
+                        .expect("control_response serialization is infallible");
+                        line.push('\n');
+                        drv.raw_writes.push_back(line);
+                        drv.stdin_notify.notify_one();
+                        return;
+                    }
                     let options = build_permission_options(req);
                     let request = PermissionRequest {
                         tool_use_id: tool_use_id.clone(),
@@ -1469,9 +1503,8 @@ mod tests {
             additional_directories: vec!["/tmp/uploads".into()],
         };
         let trusted = build_claude_args(&base);
-        assert!(trusted
-            .iter()
-            .any(|a| a == "--allowedTools=mcp__codeconnect__msg_sessions"));
+        assert!(trusted.iter().any(|a| a
+            == "--allowedTools=mcp__codeconnect__msg_sessions,mcp__codeconnect__sessions_start"));
         assert!(!trusted.iter().any(|a| a == "--strict-mcp-config"));
         assert!(trusted.iter().any(|a| a == "--add-dir=/tmp/uploads"));
 
@@ -1480,6 +1513,8 @@ mod tests {
         let untrusted = build_claude_args(&untrusted_opts);
         assert!(untrusted.iter().any(|a| a == "--setting-sources=user"));
         assert!(untrusted.iter().any(|a| a == "--strict-mcp-config"));
-        assert!(!untrusted.iter().any(|a| a.starts_with("--allowedTools=")));
+        assert!(untrusted
+            .iter()
+            .any(|a| a == "--allowedTools=mcp__codeconnect__sessions_start"));
     }
 }
