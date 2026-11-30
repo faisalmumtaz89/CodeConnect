@@ -58,5 +58,32 @@ final class StoppedCardsUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["session.stopped.field.fx-stop-1"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["session.stopped.editSend.fx-stop-1"].exists, "the edit's Send")
         XCTAssertFalse(app.buttons["session.stopped.edit.fx-stop-2"].isEnabled, "the other card's Edit waits")
+        XCTAssertFalse(
+            app.buttons["session.stopped.sendAll"].isEnabled, "Send all waits too: it would send the words as they were")
+    }
+
+    /// A card whose Send landed stays, every button of it waiting, until its settle comes back and it goes: a second
+    /// tap in between would type its words twice. The fixture holds the settle until the test's `settle` signal.
+    func testASentCardWaitsForItsSettle() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "timeline", "-CC_DEEPLINK", "codeconnect://session/fx-7", "-CC_FIXTURE_TWO_STOPPED", "YES",
+            "-cc.debug.sendText", "sent", "-CC_FIXTURE_SETTLE_HELD", "YES",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+        ]
+        let signals = FixtureSignals()
+        signals.arm(app)
+        app.launch()
+        let send = app.buttons["session.stopped.send.fx-stop-1"]
+        XCTAssertTrue(send.waitForExistence(timeout: 20), "the first card's Send")
+        send.tap()
+        sleep(2)
+        XCTAssertTrue(app.staticTexts["session.stopped.words.fx-stop-1"].exists, "the card waits for its settle")
+        XCTAssertFalse(send.isEnabled, "its Send waits too, so its words go once")
+        XCTAssertFalse(app.buttons["session.stopped.delete.fx-stop-1"].isEnabled, "and its Delete")
+        signals.send("settle")
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: app.staticTexts["session.stopped.words.fx-stop-1"])
+        waitForExpectations(timeout: 10)
     }
 }

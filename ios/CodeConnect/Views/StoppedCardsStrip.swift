@@ -12,7 +12,8 @@ struct StoppedCardsStrip: View {
     /// The card being edited, by request id, and its words as edited.
     @State private var editing: String?
     @State private var draft = ""
-    /// Cards whose send is on its way, and why one that went did not land.
+    /// Cards whose send is on its way, and why one that went did not land. One sent or deleted and not yet settled is
+    /// the Kit's to say (`AppModel.isSettling`).
     @State private var busy: Set<String> = []
     @State private var reasons: [String: String] = [:]
     @FocusState private var fieldFocused: Bool
@@ -38,6 +39,8 @@ struct StoppedCardsStrip: View {
                 .fixedSize(horizontal: false, vertical: cards.count <= 3)
             }
             .background { CCBoxSurface() }
+            // While the phone catches up its cards may be ones another device already settled: they wait.
+            .disabled(model.isCatchingUp)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("session.stopped")
             .onChange(of: cards.map(\.requestID)) { _, ids in
@@ -68,7 +71,8 @@ struct StoppedCardsStrip: View {
                     .frame(minHeight: CC.size.hitTarget)
                     .contentShape(Rectangle())
                     .buttonStyle(.plain)
-                    .disabled(!busy.isEmpty)
+                    // An open edit would be lost: Send all sends every card's words as they were.
+                    .disabled(!busy.isEmpty || editing != nil)
                     .accessibilityIdentifier("session.stopped.sendAll")
             }
         }
@@ -131,7 +135,6 @@ struct StoppedCardsStrip: View {
                 CCAdaptiveSpacer(minLength: CC.space.xs)
                 HStack(spacing: CC.space.xxs) {
                     iconButton("arrow-up", label: "Send", id: "session.stopped.send.\(id)") { send(card, text: nil) }
-                        .disabled(busy.contains(id))
                     // One card is edited at a time.
                     iconButton("pencil-simple", label: "Edit", id: "session.stopped.edit.\(id)") {
                         draft = card.text
@@ -142,6 +145,8 @@ struct StoppedCardsStrip: View {
                         Task { await model.deleteStopped(card, from: key) }
                     }
                 }
+                // A card being sent, or sent or deleted and not yet settled, waits, every button of it.
+                .disabled(waits(card))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, typeSize.isAccessibilitySize ? CC.space.sm : 0)
@@ -150,13 +155,21 @@ struct StoppedCardsStrip: View {
             .frame(minHeight: Self.rowHeight)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("session.stopped.card.\(id)")
-            .accessibilityAction(named: "Send") { send(card, text: nil) }
+            .accessibilityAction(named: "Send") { if !waits(card) { send(card, text: nil) } }
             .accessibilityAction(named: "Edit") {
+                guard editing == nil, !waits(card) else { return }
                 draft = card.text
                 editing = id
             }
-            .accessibilityAction(named: "Delete") { Task { await model.deleteStopped(card, from: key) } }
+            .accessibilityAction(named: "Delete") {
+                guard !waits(card) else { return }
+                Task { await model.deleteStopped(card, from: key) }
+            }
         }
+    }
+
+    private func waits(_ card: StoppedCards.Card) -> Bool {
+        busy.contains(card.requestID) || model.isSettling(card)
     }
 
     private func iconButton(_ icon: String, label: String, id: String, action: @escaping () -> Void) -> some View {

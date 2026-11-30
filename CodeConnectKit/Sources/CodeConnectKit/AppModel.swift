@@ -4316,14 +4316,21 @@ public final class AppModel {
     private func settle(_ cards: [StoppedCards.Card], _ how: NotSentSettled, _ key: String) async {
         settlingCards.formUnion(cards.map(\.requestID))
         #if DEBUG
-            // A fixture has no computer to file the settle, so it files it here, as the computer would.
-            if fixturesActive, let last = states[key]?.events.last {
-                for (index, card) in cards.enumerated() {
-                    if let frame = Fixtures.settledEvent(
-                        session: last.sessionID, seq: last.seq + 1 + UInt64(index), requestID: card.requestID,
-                        how: how)
-                    {
-                        connection.injectForTesting(frame)
+            // A fixture has no computer to file the settle, so it files it here, as the computer would: its event
+            // comes back after the settle has gone, as a computer's does, and with `-CC_FIXTURE_SETTLE_HELD YES` only
+            // once the test's `settle` signal comes (`FixtureSignal`), so a UI test sees a card between its send
+            // landing and its settle coming back.
+            if fixturesActive {
+                Task { @MainActor [weak self] in
+                    if UserDefaults.standard.bool(forKey: "CC_FIXTURE_SETTLE_HELD") { await FixtureSignal.wait("settle") }
+                    guard let self, let last = self.states[key]?.events.last else { return }
+                    for (index, card) in cards.enumerated() {
+                        if let frame = Fixtures.settledEvent(
+                            session: last.sessionID, seq: last.seq + 1 + UInt64(index), requestID: card.requestID,
+                            how: how)
+                        {
+                            self.connection.injectForTesting(frame)
+                        }
                     }
                 }
                 return
