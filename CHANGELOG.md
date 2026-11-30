@@ -13,12 +13,19 @@ User-facing changes, newest first. Mac releases are cut per
   0.61 MB on disk instead of 190 MB, and on the Mac it is signed with no entitlements. On Linux a source install builds it
   with cargo instead of downloading Bun.
 - A session started from the app starts about 18% sooner, and a change with 200 files opens its diff about 29% sooner.
-- On the Mac, a run of calls that only read, search or list folds into one row, such as "Read 16 files, searched 2
-  times", closed until it is opened; the iPhone's next build follows.
+- On the Mac, a run of tool calls folds into one row that says what it did in one sentence, such as "Read 3 files and
+  ran 2 commands", with the mark of its kind, how many failed, and a check when all went well. While it runs it reads
+  in the present ("Reading 3 files"); open it to see each call. The iPhone's next build follows.
 - On the Mac, while a turn works, the foot of its conversation reads "Working… 0:45", so a long think that draws
   nothing still shows the run is busy; the iPhone's next build follows.
-- On the Mac, when a Stop cancels messages you queued, they come back to the empty reply box in the order you sent
-  them; the iPhone's next build follows.
+- On the Mac, the messages a Stop kept from the agent wait above the reply box as cards, each with its words, in the
+  order you sent them: Send, Edit or Delete each one, or Send all of them as one message. The iPhone's next build
+  follows.
+- On the Mac, a turn you stopped ends in one "Stopped" row, for every agent, and the session's row in the list shows a
+  stop mark that reads Stopped; the iPhone's next build follows.
+- On the Mac, a message typed while a turn runs gets Send beside a quiet Stop, so it goes without stopping the turn.
+- A Claude Code session that fails to start says why in Claude's own words, after CodeConnect's, such as "Claude Code
+  process exited with code 1: No conversation found with session ID: …".
 - An Antigravity read names its file, and a tool result too large to keep still shows its call and whether it failed,
   for every agent.
 
