@@ -1430,8 +1430,10 @@ enum Fixtures {
             // `-CC_FIXTURE_PLAIN_CONVERSATION YES`: `fx-7` ends on its last finished turn, without the stopped
             // follow-up, for the website's picture of a conversation.
             if UserDefaults.standard.bool(forKey: "CC_FIXTURE_PLAIN_CONVERSATION") { return Array(events.dropLast(2)) }
-            // `-CC_FIXTURE_TWO_STOPPED YES`: two follow-ups, then one Stop that cancelled both, its notices in the
-            // order they were sent: two cards above the reply box.
+            // `-CC_FIXTURE_TWO_STOPPED YES`: a turn the person stopped, as Claude files one: it read a file, ran a
+            // command that failed and one still running, took two follow-ups, then ended aborted; a Stop's notices for
+            // both follow-ups in the order they were sent. Its calls fold into one run ("· 1 failed"), its end reads
+            // Stopped, its row on the list says so, and the follow-ups are two cards above the reply box.
             if UserDefaults.standard.bool(forKey: "CC_FIXTURE_TWO_STOPPED") {
                 func follow(_ seq: Int, _ ago: Double, _ id: String, _ text: String) -> String {
                     event("fx-7", seq, ago, "user_message", "hook",
@@ -1444,9 +1446,22 @@ enum Fixtures {
                               + "\"reason\":\"stopped\",\"message\":\"Not sent: stopped\"}")
                 }
                 return Array(events.dropLast(2)) + [
-                    follow(16, 31, "fx-stop-1", "and update the changelog"),
-                    follow(17, 30, "fx-stop-2", "then bump the version"),
-                    stopped(18, 29, "fx-stop-1"), stopped(19, 29, "fx-stop-2"),
+                    event("fx-7", 16, 60, "user_message", "transcript", said("Build the docs for the new parser.")),
+                    event("fx-7", 17, 58, "tool_call", "hook",
+                          call("toolu_tl_5", "Read", "{\"file_path\":\"\(cwd(7))/docs/parser.md\"}")),
+                    event("fx-7", 18, 57, "tool_result", "transcript", result("toolu_tl_5", "# Parser")),
+                    event("fx-7", 19, 56, "tool_call", "hook",
+                          call("toolu_tl_6", "Bash", "{\"command\":\"npm run docs:build\"}")),
+                    event("fx-7", 20, 50, "tool_result", "transcript",
+                          "{\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_tl_6\","
+                              + "\"is_error\":true,\"content\":\"docs:build: missing script\"}]}}"),
+                    event("fx-7", 21, 48, "tool_call", "hook",
+                          call("toolu_tl_7", "Bash", "{\"command\":\"npx typedoc src\"}")),
+                    follow(22, 31, "fx-stop-1", "and update the changelog"),
+                    follow(23, 30, "fx-stop-2", "then bump the version"),
+                    event("fx-7", 24, 29, "turn_complete", "sdk",
+                          "{\"subtype\":\"error_during_execution\",\"terminal_reason\":\"aborted_tools\"}"),
+                    stopped(25, 29, "fx-stop-1"), stopped(26, 29, "fx-stop-2"),
                 ]
             }
         #endif
