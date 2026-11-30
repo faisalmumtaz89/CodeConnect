@@ -1,8 +1,8 @@
 # Claude Code sessions
 
 A Claude Code session is started from the CodeConnect app: choose this computer, the project and
-Claude Code. The daemon runs it through CodeConnect's agent host, which drives Claude Code with
-the Agent SDK, through your login shell.
+Claude Code. The daemon runs it through CodeConnect's agent host, which drives Claude Code over
+its stream-json control protocol, through your login shell.
 
 ## Accounts
 

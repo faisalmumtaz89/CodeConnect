@@ -8,7 +8,7 @@ An agent's terminal output tells you what it *has done*. It does not reliably te
 
 That single fact determines the design. Anything that detects approvals by reading terminal text is inferring a signal from its absence, and it breaks the first time the rendering changes. So the system is split in two:
 
-- **The control plane** — where an agent asks a question and *blocks*. For Claude Code, the agent host it runs under, which holds each request as the Agent SDK's `canUseTool` request; for Antigravity, the same host, which holds agy's `session/request_permission`; for Codex, its own JSON-RPC app server. It is the only place an approval is created or answered.
+- **The control plane** — where an agent asks a question and *blocks*. For Claude Code, the agent host it runs under, which holds each request as Claude Code's `can_use_tool` control request; for Antigravity, the same host, which holds agy's `session/request_permission`; for Codex, its own JSON-RPC app server. It is the only place an approval is created or answered.
 - **The observation plane** — where an agent narrates what already happened. The messages its host or app server relays. Useful for showing a timeline and a diff. Never used to decide anything: the daemon acts on the control plane alone.
 
 ## The pieces
@@ -25,7 +25,7 @@ That single fact determines the design. Anything that detects approvals by readi
                                 │      ┌──────┴───────┐            │
                                 │      │cc-agent-host │            │
                                 │      └──────▲───────┘            │
-                                │             │ Agent SDK          │
+                                │             │ stream-json        │
                                 │   ┌─────────┴──────────┐         │
                                 │   │       claude       │         │
                                 │   └────────────────────┘         │
@@ -36,7 +36,7 @@ That single fact determines the design. Anything that detects approvals by readi
 
 **`codeconnect`** is the command line: it installs and runs the daemon, pairs phones, serves the CodeConnect Messages tools a session calls (`mcp`) and installs updates. Agents are started from the apps.
 
-**`cc-agent-host`** runs Claude Code for each run started from an app, through the Agent SDK, and Antigravity's `agy`, through the Agent Client Protocol: it relays what the agent says to the daemon, and the daemon's answers back.
+**`cc-agent-host`** runs Claude Code for each run started from an app, over Claude Code's stream-json control protocol, and Antigravity's `agy`, through the Agent Client Protocol: it relays what the agent says to the daemon, and the daemon's answers back.
 
 **The phone** is a client of the event log, never a source of truth. It renders what the log says, and shows the age of every fact.
 
@@ -48,13 +48,13 @@ Every answer to a Claude card goes back through the agent host Claude runs under
 
 Every answer carries the request ID and the hash of the card text the phone checked before drawing it; a mismatch is refused. The intent to answer is recorded durably before the host is handed anything, and resolved after: an answer whose outcome has not come is never sent again.
 
-The agent host holds each request as the SDK's `canUseTool` request, and there is no dialog at the Mac. A session start's is the one exception: the host allows it at once (claude still asks for it in plan mode, though the tool is allowed), because `ccd` asks the person about it itself. The card is answered through the host, joined to its call by the SDK's own `tool_use_id`, with the same request ID and hash check. It offers Allow, Deny and Deny with a reason, and "Allow for this session" when Claude's request carries Claude's own allow rule: that rule goes back to Claude with the session as its destination, never to a settings file, and no mode or folder Claude suggested with it is sent. The host says when the answer is written into Claude's input, so the answer is recorded as taken, not as only sent. The card stays answerable for as long as Claude waits, across a daemon restart, and closes with nobody having answered when Claude stops waiting.
+The agent host holds each request as Claude Code's `can_use_tool` control request, and there is no dialog at the Mac. A session start's is the one exception: the host allows it at once (claude still asks for it in plan mode, though the tool is allowed), because `ccd` asks the person about it itself. The card is answered through the host, joined to its call by the SDK's own `tool_use_id`, with the same request ID and hash check. It offers Allow, Deny and Deny with a reason, and "Allow for this session" when Claude's request carries Claude's own allow rule: that rule goes back to Claude with the session as its destination, never to a settings file, and no mode or folder Claude suggested with it is sent. The host says when the answer is written into Claude's input, so the answer is recorded as taken, not as only sent. The card stays answerable for as long as Claude waits, across a daemon restart, and closes with nobody having answered when Claude stops waiting.
 
 ## Claude's own questions
 
 Claude Code asks every `AskUserQuestion` as a permission request, but it is a question to you, not a permission. The daemon recognises it by tool name and answers it only through the agent host, with the question's own answers.
 
-The agent host holds each question as the SDK's `canUseTool` request, and there is no terminal dialog. Nothing about how a terminal would draw the question's text keeps it from the phone: there is no keyboard answer to match. The answer goes back through the host as the call's input, and a decline is a deny with "Declined from iPhone" or "Declined from Mac", with an interrupt for the main conversation's question and none for a background agent's. The host says when the answer is written into Claude's input, so an answer or a decline is recorded as taken, not unconfirmed. The card stays answerable for as long as Claude waits, across a daemon restart, and closes with nobody having answered when Claude stops waiting.
+The agent host holds each question as Claude Code's `can_use_tool` control request, and there is no terminal dialog. Nothing about how a terminal would draw the question's text keeps it from the phone: there is no keyboard answer to match. The answer goes back through the host as the call's input, and a decline is a deny with "Declined from iPhone" or "Declined from Mac", with an interrupt for the main conversation's question and none for a background agent's. The host says when the answer is written into Claude's input, so an answer or a decline is recorded as taken, not unconfirmed. The card stays answerable for as long as Claude waits, across a daemon restart, and closes with nobody having answered when Claude stops waiting.
 
 - **The answer is built by the daemon.** The phone sends, per question, which options were picked (in the order picked), any "Other" text, and notes on a preview. The daemon builds Claude's answer from the question it stored — the same strings, joins and preview notes Claude's own dialog produces from the same choices at the keyboard — and refuses an incomplete answer or one that names an option the question does not have. The phone draws every string of a question with NUL, U+061C and the bidi embeddings, overrides and isolates as �. Past the daemon's payload limit (`max_payload_bytes`, 512 KiB) the phone gets no card to answer. A preview longer than 2,000 UTF-16 units is not annotated: Claude's dialog does not show it, and the answer leaves it out of the preview notes, as the keyboard's does. A single choice with previews has no "Other" at the Mac, so the phone offers none and the daemon refuses one.
 - **A decision meant for an approval is refused.** `allow`, `option` and `text` on a question are refused before anything is claimed; `deny` declines it.

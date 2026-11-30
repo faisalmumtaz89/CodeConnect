@@ -53,7 +53,7 @@ Install [CodeConnect Remote](https://apps.apple.com/app/codeconnect-remote/id679
 
 - At least one agent installed and signed in: [Claude Code](https://code.claude.com/docs/en/setup) 2.1.268 or later, [Codex](https://github.com/openai/codex) or Antigravity.
 - [Tailscale](https://tailscale.com/download) on your computers and your iPhone. A computer that doesn't appear by itself pairs with a code. Your local network also works, without encryption.
-- On Linux: x86_64 or arm64 with OpenSSL 3. Claude Code and Antigravity started from the app need glibc.
+- On Linux: x86_64 or arm64 with OpenSSL 3. Sessions started from the app are tested on Ubuntu; Claude Code and Antigravity must themselves run there.
 
 ## Use
 

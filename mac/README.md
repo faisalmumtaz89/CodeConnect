@@ -30,7 +30,7 @@ A Codex session is started from the app: ccd runs Codex's own JSON-RPC app serve
 it, through the login shell, and talks to it over that server's socket.
 
 Both kinds of session get one MCP server of CodeConnect's own, `codeconnect`
-(the Agent SDK's `mcpServers` option for Claude Code; `mcp_servers.codeconnect` in the
+(claude's `--mcp-config` for Claude Code; `mcp_servers.codeconnect` in the
 config of a Codex run's thread), with which an agent lists the other running sessions, sends one a
 message, and reads its own. `ccd` keeps a message until the receiving session reads it, on
 this computer or, carried over Tailscale to that computer's `ccd`, on another of the same
@@ -89,7 +89,7 @@ Both ride every `event` and every entry in `sessions`. A client on
 ## Card identity
 
 A Claude approval card is answered only through the agent host's return to its
-call's `canUseTool` request, never by typing into the prompt on screen — see
+call's `can_use_tool` control request, never by typing into the prompt on screen — see
 [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#approving-something-safely).
 `ApprovalCard.question_hold` says whether the phone can answer it now, and
 `identity_bound` is true exactly on a held approval, for phones that predate the
@@ -302,7 +302,8 @@ keeps filling, and nothing says so.
 The same two binaries, built static (musl) for x86_64 and aarch64, so one archive runs on any
 distribution; checked on Debian 12, Ubuntu 22.04 to 26.04, Fedora 44 and Alpine 3.22. The agent
 host beside them, which runs Claude Code and Antigravity for the app, is built the same way,
-static (musl), and run and tested on Ubuntu.
+static (musl), and run and tested on Ubuntu. Whether Claude Code or Antigravity runs on a given
+system is up to that agent.
 
 **Install.** The installer at codeconnect.sh downloads the release's
 `codeconnect-<version>-linux-<arch>.tar.gz`, its `.sha256`, and `.sha256.sig` — an Ed25519
@@ -1581,7 +1582,7 @@ iPhone, Mac app ──wss:// tailnet (ws:// fallback)──► ccd ──► SQL
      cc-agent-host <run folder>                        codex app-server --listen unix://…/as.sock
      ◄── host.sock ──► ccd                             ◄── as.sock ──► ccd
                  │                                                               │
-     claude, through the Agent SDK                                         codex's thread
+     claude, over stream-json                                              codex's thread
 ```
 
 `ccd` is never an agent's parent: each run's agent host or app-server starts in a
