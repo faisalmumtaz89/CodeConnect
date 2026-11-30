@@ -171,10 +171,25 @@ fn kept_usage(answer: &Value) -> KeptUsage {
     }
 }
 
+/// The Claude Agent SDK wire level this host implements (the version of `@anthropic-ai/claude-agent-sdk` whose
+/// stream-json and control requests it speaks), told to claude as `CLAUDE_AGENT_SDK_VERSION`, as the SDK tells it.
+/// It moves when the wire this host speaks moves.
+const SDK_WIRE_VERSION: &str = "0.3.322";
+
+/// claude's environment as the SDK gives it: its entrypoint and wire version unless already set, the SDK's
+/// session-state flag unless any casing of it is set, and no NODE_OPTIONS or DEBUG (DEBUG only for the SDK's own
+/// debug switch).
 pub fn configure_claude_env(cmd: &mut Command) {
-    let entrypoint_set = std::env::var_os("CLAUDE_CODE_ENTRYPOINT").is_some_and(|v| !v.is_empty());
-    if !entrypoint_set {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if !set("CLAUDE_CODE_ENTRYPOINT") {
         cmd.env("CLAUDE_CODE_ENTRYPOINT", "sdk-ts");
+    }
+    if !set("CLAUDE_AGENT_SDK_VERSION") {
+        cmd.env("CLAUDE_AGENT_SDK_VERSION", SDK_WIRE_VERSION);
+    }
+    let reads_state = "CLAUDE_CODE_SDK_READS_SESSION_STATE";
+    if !std::env::vars_os().any(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(reads_state)) {
+        cmd.env(reads_state, "1");
     }
     cmd.env_remove("NODE_OPTIONS");
     let debug_sdk = std::env::var("DEBUG_CLAUDE_AGENT_SDK")
