@@ -52,6 +52,14 @@ final class PhoneFoldTests: XCTestCase {
         XCTAssertEqual(paged.count, 1 + 7, "open, each call follows as its own row")
     }
 
+    func testTheListedRowsAreOnePerRowARunAsItsFirstCall() throws {
+        let items = TimelineBuilder.build(try reads(0, 4))
+        let closed = PhoneRows.listed(items, gap: nil, openCalls: [])
+        XCTAssertEqual(closed.map(\.id), [items[0].id])
+        let open = PhoneRows.listed(items, gap: nil, openCalls: [TimelineItem.places(items)[0]])
+        XCTAssertEqual(open.map(\.id), [items[0].id] + items.map(\.id))
+    }
+
     func testTheNoticeGoesUnderAClosedRunAndUnderItsLastCallWhenOpen() throws {
         let items = TimelineBuilder.build(try reads(0, 3))
         let places = TimelineItem.places(items)

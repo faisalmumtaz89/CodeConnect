@@ -435,6 +435,7 @@ struct ToolRow: View {
     @State private var didAutoExpand: Bool
 
     @Environment(\.tailWatch) private var tailWatch
+    @Environment(\.lookedCallOpened) private var lookedCallOpened
 
     init(tool: ToolItem) {
         self.tool = tool
@@ -453,6 +454,7 @@ struct ToolRow: View {
                 guard hasDetail else { return }
                 if !expanded { tailWatch?.open() }
                 withAnimation(CC.motion.small) { expanded.toggle() }
+                if tool.looked != nil { lookedCallOpened?(expanded) }
             } label: {
                 summaryLine
             }
@@ -592,7 +594,7 @@ struct ToolRow: View {
     }
 }
 
-/// A folded run of calls that only looked (`ConversationRows`), drawn as a tool row is: its first call's mark, "Read" in
+/// A folded run of calls that only looked (`ConversationRows`), drawn as a tool row is: its verb's mark, "Read" in
 /// a tool name's words and "16 files, searched 2 times" in a command's, and a caret that turns down while it is open.
 /// The whole row opens and closes it; open, its calls follow as their own rows, set in under its words.
 struct LookedRunRow: View {
@@ -602,10 +604,13 @@ struct LookedRunRow: View {
     var body: some View {
         let words = run.words
         let verb = String(words.prefix { $0 != " " })
+        // The mark of the verb the words start with: reads first, then searches, then lists, as the words go.
+        let has = { (kind: ToolItem.Looking) in run.tools.contains { $0.looked == kind } }
+        let mark = has(.read) ? "Read" : has(.search) ? "Grep" : "LS"
         Button(action: toggle) {
             HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
                 CCIcon(
-                    ToolSummary.symbol(tool: run.tools[0].name), size: TimelineSpine.mark, weight: .medium,
+                    ToolSummary.symbol(tool: mark), size: TimelineSpine.mark, weight: .medium,
                     maxSize: CCColumn.markMaxSize)
                     .foregroundStyle(CC.text.tertiary)
                     .ccGutterMark()
@@ -614,6 +619,7 @@ struct LookedRunRow: View {
                     Text(verb)
                         .ccType(CC.type.reading.weight(.medium))
                         .foregroundStyle(CC.text.primary)
+                        .fixedSize()
                     Text(words.dropFirst(verb.count + 1))
                         .ccType(CC.type.readingMono)
                         .foregroundStyle(CC.text.secondary)

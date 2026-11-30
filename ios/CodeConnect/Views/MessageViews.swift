@@ -7,7 +7,15 @@ struct OpenSessionAction {
     func callAsFunction(_ key: String) { open(key) }
 }
 
+/// The calls of the runs the reader opened, and of calls that only looked the reader opened on their own, by place
+/// (`PhoneRows.folded`): read by the list and by `PageAnchor`, which reads the list's rows.
+@Observable final class OpenRuns {
+    var calls: Set<String> = []
+}
+
 extension EnvironmentValues {
+    /// A call that only looked tells the list it was opened or closed on its own, so a run it joins opens with it.
+    @Entry var lookedCallOpened: ((Bool) -> Void)? = nil
     @Entry var openSession = OpenSessionAction { _ in }
 }
 
@@ -373,6 +381,23 @@ enum PhoneRows {
             .filter { places[$0].contains(where: openCalls.contains) }
             .map { ConversationRows.place(ofRunFrom: places[$0.lowerBound]) }
         return ConversationRows.folded(items, places: places, breaks: breaks, open: Set(open))
+    }
+
+    /// Where the missed-events notice stands among the drawn items (`GapNotice.index(in:)`), or nil for none.
+    static func gapIndex(_ gap: GapNotice?, in items: [TimelineItem]) -> Int? {
+        items.isEmpty ? nil : gap?.index(in: items)
+    }
+
+    /// The list's timeline rows as items, one per row, for what reads the list by position (`PageAnchor`): an item
+    /// as itself, a run as its first call.
+    static func listed(_ items: [TimelineItem], gap: GapNotice?, openCalls: Set<String>) -> [TimelineItem] {
+        let places = TimelineItem.places(items)
+        return folded(items, places: places, gap: gapIndex(gap, in: items), openCalls: openCalls).compactMap { row in
+            switch row {
+            case .item(let item, _): return item
+            case .looked(let run): return places.firstIndex(of: run.memberPlaces[0]).map { items[$0] }
+            }
+        }
     }
 
     /// Whether the missed-events notice, following the drawn item at `place`, goes under `row`: that item's own row,

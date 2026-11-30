@@ -1693,12 +1693,18 @@ private struct SessionTimeline: View {
     /// starts on the same edge. See `CCToolColumn`.
     @State private var toolLabelWidths: Set<CGFloat> = []
     @State private var pageAnchor = PageAnchor()
-    /// The calls of the runs the reader opened, by place (`PhoneRows.folded`).
-    @State private var openCalls: Set<String> = []
+    @State private var openRuns = OpenRuns()
 
     /// What is on screen for this run, read here so a publication re-runs this
     /// body and not the screen around it.
     private var state: SessionState.Shown { model.shown(for: key) ?? .empty }
+
+    /// "Working… 0:45" at the list's foot while the run works (`WorkingLine`).
+    private var working: WorkingLine? {
+        model.shownSummary(for: key).flatMap {
+            WorkingLine.of(summary: $0, shown: state, stopping: model.codexStop(for: key) == .inFlight)
+        }
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -1756,8 +1762,8 @@ private struct SessionTimeline: View {
                     // kept by its place, which a page bringing a call doesn't change.
                     let drawn = PhoneRows.drawn(state.timeline, agent: model.shownSummary(for: key)?.agent)
                     let places = TimelineItem.places(drawn)
-                    let gap = drawn.isEmpty ? nil : state.gap.map { $0.index(in: drawn) }
-                    let rows = PhoneRows.folded(drawn, places: places, gap: gap, openCalls: openCalls)
+                    let gap = PhoneRows.gapIndex(state.gap, in: drawn)
+                    let rows = PhoneRows.folded(drawn, places: places, gap: gap, openCalls: openRuns.calls)
                     let inOpenRun = Set(rows.flatMap { row -> [String] in
                         if case .looked(let run) = row, run.isOpen { return run.memberPlaces }
                         return []
@@ -1796,6 +1802,9 @@ private struct SessionTimeline: View {
                                 ) { approval in
                                     openApproval = approval
                                 }
+                                .environment(\.lookedCallOpened) { [openRuns] open in
+                                    if open { openRuns.calls.insert(place) } else { openRuns.calls.remove(place) }
+                                }
                                 // 8pt inside a turn, 20pt between turns. One rule, and it
                                 // does more for readability than any amount of styling.
                                 .padding(.top, topSpacing(at: index, in: rows))
@@ -1831,11 +1840,7 @@ private struct SessionTimeline: View {
                     // "Working… 0:45" stands in this row while the run works, above the probe, so the latest is
                     // still the row's foot.
                     VStack(alignment: .leading, spacing: 0) {
-                        if let working = model.shownSummary(for: key).flatMap({
-                            WorkingLine.of(summary: $0, shown: state, stopping: model.codexStop(for: key) == .inFlight)
-                        }) {
-                            WorkingFoot(line: working)
-                        }
+                        if let working { WorkingFoot(line: working) }
                         Color.clear
                             .frame(height: 1)
                             .background(TailObserver(watch: tailWatch, anchor: pageAnchor))
@@ -1891,6 +1896,12 @@ private struct SessionTimeline: View {
             .onChange(of: model.isReadyToPage(key)) { _, ready in
                 if ready { pageAnchor.wake() }
             }
+            // "Working…" can come with no new row (a card answered, the run's summary landing): a reader at the
+            // latest is kept at it, the line in view.
+            .onChange(of: working != nil) { _, shows in
+                guard shows, !tailWatch.isAway else { return }
+                proxy.scrollTo(Self.tailAnchor, anchor: .bottom)
+            }
             // The follow trigger is the tail *item*, not the count: the
             // builder merges some events into the row they belong to, so the
             // last row can grow with no append — count would sit still while
@@ -1917,19 +1928,23 @@ private struct SessionTimeline: View {
             .onAppear {
                 proxy.scrollTo(Self.tailAnchor, anchor: .bottom)
                 // The anchor maps list rows to items, so it is handed the rows the
-                // list draws (`TimelineBuilder.drawn`), never the items behind them.
+                // list draws (`TimelineBuilder.drawn`, folded: `PhoneRows.listed`), never the items behind them.
                 // A session's agent never changes, so the rows below are drawn for the one it has now.
                 let agent = model.shownSummary(for: key)?.agent
-                pageAnchor.timeline = { [weak model, key] in
-                    PhoneRows.drawn(model?.shown(for: key)?.timeline ?? [], agent: agent)
+                pageAnchor.timeline = { [weak model, key, openRuns] in
+                    let shown = model?.shown(for: key)
+                    return PhoneRows.listed(
+                        PhoneRows.drawn(shown?.timeline ?? [], agent: agent), gap: shown?.gap, openCalls: openRuns.calls)
                 }
                 pageAnchor.pageBackOnItsOwn = { [weak model, key] in
                     model?.pageBackOnItsOwn(key: key)
                 }
-                model.onWindowChange(of: key) { [weak anchor = pageAnchor] shown, next, change in
-                    anchor?.willChange(
-                        shown: PhoneRows.drawn(shown, agent: agent), next: PhoneRows.drawn(next, agent: agent),
-                        change: change)
+                model.onWindowChange(of: key) { [weak anchor = pageAnchor, weak model, key, openRuns] shown, next, change in
+                    let gap = model?.shown(for: key)?.gap
+                    func listed(_ items: [TimelineItem]) -> [TimelineItem] {
+                        PhoneRows.listed(PhoneRows.drawn(items, agent: agent), gap: gap, openCalls: openRuns.calls)
+                    }
+                    anchor?.willChange(shown: listed(shown), next: listed(next), change: change)
                 }
                 model.onCatchUpLanding(of: key) { [weak anchor = pageAnchor] shown, next in
                     anchor?.catchUpWillLand(
@@ -1983,10 +1998,10 @@ private struct SessionTimeline: View {
     /// Opening a run is choosing to read history, so the follow lets go first, as a tool row's own does.
     private func toggle(_ run: ConversationRows.LookedRun) {
         if run.isOpen {
-            openCalls.subtract(run.memberPlaces)
+            openRuns.calls.subtract(run.memberPlaces)
         } else {
             tailWatch.open()
-            openCalls.formUnion(run.memberPlaces)
+            openRuns.calls.formUnion(run.memberPlaces)
         }
     }
 

@@ -32,4 +32,23 @@ final class LookedRunUITests: XCTestCase {
         XCTAssertTrue(member.waitForNonExistence(timeout: 5), "closed again")
         XCTAssertEqual(run.value as? String, "closed")
     }
+
+    /// A reader at the latest stays there as the keyboard rises, with a closed run among the rows: the list keeps
+    /// its tail by its rows, which a run folds 18 calls into one of.
+    func testTheLatestStaysInViewAsTheKeyboardRisesOverAFoldedRun() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "deck", "-CC_FIXTURE_READS", "16", "-CC_OPEN", "fx-2",
+            "-CC_DEEPLINK", "codeconnect://session/fx-2",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXL",
+        ]
+        app.launch()
+        let reply = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Router.swift")).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 25), "the latest reply")
+        let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        sleep(2)
+        XCTAssertTrue(reply.exists && reply.frame.maxY <= field.frame.minY, "the latest reply stays above the reply box")
+    }
 }
