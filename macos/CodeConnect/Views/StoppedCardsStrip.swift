@@ -97,8 +97,8 @@ struct StoppedCardsStrip: View {
                     .disabled(editing != nil)
                     icon("xmark", help: "Delete", id: "session.stopped.delete.\(id)") { delete(card) }
                 }
-                .disabled(busy.contains(id))
-                .opacity(busy.contains(id) ? Theme.disabledOpacity : 1)
+                .disabled(busy.contains(id) || model.isSettling(card))
+                .opacity(busy.contains(id) || model.isSettling(card) ? Theme.disabledOpacity : 1)
                 if let note = notes[id] {
                     Text(note).font(Theme.ui(11.5)).foregroundStyle(Theme.amber).padding(.leading, 21)
                 }

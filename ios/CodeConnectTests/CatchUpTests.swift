@@ -821,6 +821,23 @@ final class CatchUpTests: XCTestCase {
         XCTAssertEqual(wire.settles, cards.map { "\($0.requestID) sent" })
     }
 
+    /// **A card sent once is sent once** (attack-karpathy-r1 F3): between a landed send and its settled event the card
+    /// still stands; a second tap then must not type the words again.
+    func testASecondTapBeforeTheSettleArrivesSendsNothing() async throws {
+        let (model, wire, cards) = try await twoStopped()
+        let texts = Texts()
+        model.connection.sendTextStub = { _, text in
+            await MainActor.run { texts.all.append(text) }
+            return .sent(matched: "cc-1")
+        }
+        _ = await model.sendStopped(cards[0], to: a)
+        XCTAssertEqual(model.stoppedCards(for: a).map(\.requestID), cards.map(\.requestID), "its event not yet in")
+        _ = await model.sendStopped(cards[0], to: a)
+        await model.deleteStopped(cards[0], from: a)
+        XCTAssertEqual(texts.all, ["and the docs"], "the words were typed once")
+        XCTAssertEqual(wire.settles, ["\(cards[0].requestID) sent"], "settled once")
+    }
+
     /// **A device coming back shows no card until its catch-up has landed** (attack-codex-r1, 2): another device
     /// deleted the card while this one was away. Back, the stopped send and its notice replay before the delete does;
     /// until the delete lands no card stands, and none can be sent.

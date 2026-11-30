@@ -4266,6 +4266,7 @@ public final class AppModel {
     /// reached the run, the card is settled `sent` for every device. A send that did not land settles nothing, so
     /// the card stays.
     public func sendStopped(_ card: StoppedCards.Card, text: String? = nil, to key: String) async -> ComposeAttempt {
+        guard !isSettling(card) else { return .refused(Self.settlingSentence) }
         let attempt = await sendCards([card], text: text ?? card.text, to: key)
         if attempt.landed { await settle([card], .sent, key) }
         return attempt
@@ -4274,7 +4275,7 @@ public final class AppModel {
     /// Every card's words as one message, in their order, a blank line between them; once they reached the run, every
     /// card is settled `sent`. Nil with no cards.
     public func sendAllStopped(to key: String) async -> ComposeAttempt? {
-        let cards = stoppedCards(for: key)
+        let cards = stoppedCards(for: key).filter { !isSettling($0) }
         guard !cards.isEmpty else { return nil }
         let attempt = await sendCards(cards, text: cards.map(\.text).joined(separator: "\n\n"), to: key)
         if attempt.landed { await settle(cards, .sent, key) }
@@ -4296,13 +4297,24 @@ public final class AppModel {
 
     /// The card goes for every device, its words not sent.
     public func deleteStopped(_ card: StoppedCards.Card, from key: String) async {
-        guard !isCatchingUp else { return }
+        guard !isCatchingUp, !isSettling(card) else { return }
         await settle([card], .deleted, key)
     }
+
+    /// The card was sent or deleted and its settled event is not in yet: it still stands, and nothing on it acts, so its
+    /// words never go twice. A settle that never reached the computer leaves the card so (an accepted miss).
+    public func isSettling(_ card: StoppedCards.Card) -> Bool { settlingCards.contains(card.requestID) }
+
+    /// The cards `settle` has asked the computer to settle, by request id. Ids are never reused, so one whose event came
+    /// back simply stands for a card no longer shown.
+    private(set) var settlingCards: Set<String> = []
+
+    private static let settlingSentence = "Already sent; it goes once the computer says so."
 
     /// The card goes when the daemon's `send_not_sent_settled` event comes back; one lost on a dropped link leaves the
     /// card standing, where it can be settled again.
     private func settle(_ cards: [StoppedCards.Card], _ how: NotSentSettled, _ key: String) async {
+        settlingCards.formUnion(cards.map(\.requestID))
         #if DEBUG
             // A fixture has no computer to file the settle, so it files it here, as the computer would.
             if fixturesActive, let last = states[key]?.events.last {
