@@ -1257,7 +1257,8 @@ impl Daemon {
     /// content is a bare string, it is replaced like any payload. A tool's
     /// result is still replaced: the phone says its output was too large, where
     /// a result cut to its blocks' names would read as a tool that printed
-    /// nothing.
+    /// nothing. The replacement keeps the `tool_use_id` it had, so the result
+    /// still answers its call.
     fn truncate_payload(&self, pending: &mut PendingEvent) {
         let encoded = pending.payload.to_string();
         // Measured before the cut, not after: the whole point of recording it is
@@ -1276,12 +1277,21 @@ impl Daemon {
                 }
             }
         }
+        let call = pending
+            .payload
+            .get("tool_use_id")
+            .filter(|id| id.is_string())
+            .cloned();
         let replacement = |preview: &str| {
-            serde_json::json!({
+            let mut replaced = serde_json::json!({
                 "_codeconnect_truncated": true,
                 "_original_bytes": original_bytes,
                 "_preview": preview,
-            })
+            });
+            if let Some(call) = &call {
+                replaced["tool_use_id"] = call.clone();
+            }
+            replaced
         };
         // `encoded` is JSON, which holds no raw control character: written again
         // inside the replacement, a quote or a backslash takes two bytes and
@@ -19612,6 +19622,28 @@ mod tests {
             Some(&started),
         )
         .expect("a worst-case file change is still readable")
+    }
+
+    /// A tool's result too large to keep is replaced by its preview, still naming its call, so the call it answers
+    /// draws it as cut short rather than drawing a second row.
+    #[tokio::test]
+    async fn a_tool_result_too_large_to_keep_still_names_its_call() {
+        let (store, _db) = shared_store_on_disk();
+        let config = Config {
+            max_payload_bytes: 512,
+            ..Config::default()
+        };
+        let daemon = daemon_on(Arc::clone(&store), config);
+        let mut result = PendingEvent::new(
+            &SessionKey::new(TEST_UID, "cc-1"),
+            EventKind::ToolResult,
+            serde_json::json!({"tool_use_id": "toolu_1", "tool_response": "x".repeat(4096)}),
+            Source::Acp,
+        );
+        daemon.truncate_payload(&mut result);
+        assert_eq!(result.payload["_codeconnect_truncated"], true);
+        assert_eq!(result.payload["tool_use_id"], "toolu_1");
+        assert!(result.payload.to_string().len() <= 512);
     }
 
     /// **A worst-case card survives the daemon's own truncation, intact.**
