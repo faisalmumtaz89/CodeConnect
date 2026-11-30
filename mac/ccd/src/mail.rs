@@ -1092,8 +1092,14 @@ impl Daemon {
         let _moving = gate.lock().await;
         let claude = match self.db.get_session(run_uid.to_string()).await {
             Ok(Some(row)) => match row.agent {
-                // A hosted run: its agent host takes the wake.
-                AgentKind::Claude | AgentKind::Antigravity => true,
+                // A hosted run: its agent host takes the wake (when the provider supports the MCP bridge).
+                AgentKind::Claude => true,
+                AgentKind::Acp(p) => {
+                    if !p.spec().capabilities.supports_mcp_bridge {
+                        return;
+                    }
+                    true
+                }
                 AgentKind::Codex => false,
                 AgentKind::Unsupported(_) => return,
             },
@@ -1417,12 +1423,7 @@ fn refusal_sentence(refusal: Refusal, computer: &str) -> String {
 }
 
 fn agent_name(agent: &AgentKind) -> &str {
-    match agent {
-        AgentKind::Claude => "Claude",
-        AgentKind::Codex => "Codex",
-        AgentKind::Antigravity => "Antigravity",
-        AgentKind::Unsupported(name) => name,
-    }
+    agent.display_name()
 }
 
 #[cfg(test)]

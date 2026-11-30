@@ -29,6 +29,7 @@ pub enum Driver {
     None,
     Claude(ClaudeDriver),
     Acp(AcpDriver),
+    Ended,
 }
 
 pub struct HostState {
@@ -40,7 +41,7 @@ pub struct HostState {
 impl HostState {
     fn pending(&self) -> Vec<protocol::host::PermissionRequest> {
         match &self.driver {
-            Driver::None => Vec::new(),
+            Driver::None | Driver::Ended => Vec::new(),
             Driver::Claude(drv) => drv.pending(),
             Driver::Acp(drv) => drv.pending(),
         }
@@ -331,6 +332,7 @@ fn apply_line(
             options,
             prompt,
         } => {
+            let mut finish_now = false;
             let should_spawn = {
                 let mut st = state_rc.borrow_mut();
                 if !matches!(st.driver, Driver::None) {
@@ -339,17 +341,36 @@ fn apply_line(
                     if let Some(tx) = cancel_no_start.borrow_mut().take() {
                         let _ = tx.send(());
                     }
-                    st.facts = start_facts(&options);
-                    let is_acp = options.agent == AgentKind::Antigravity;
-                    if is_acp {
-                        st.driver = Driver::Acp(AcpDriver::new(uuid, prompt, options));
-                        Some(true)
-                    } else {
-                        st.driver = Driver::Claude(ClaudeDriver::new(uuid, prompt, options));
-                        Some(false)
+                    match options.agent {
+                        AgentKind::Claude => {
+                            st.facts = start_facts(&options);
+                            st.driver = Driver::Claude(ClaudeDriver::new(uuid, prompt, options));
+                            Some(false)
+                        }
+                        AgentKind::Acp(_) => {
+                            st.facts = start_facts(&options);
+                            st.driver = Driver::Acp(AcpDriver::new(uuid, prompt, options));
+                            Some(true)
+                        }
+                        ref other => {
+                            st.driver = Driver::Ended;
+                            st.link.send(Outgoing::outcome_refused(
+                                uuid,
+                                format!("agent host cannot run {}", other.display_name()),
+                            ));
+                            st.link.send(Outgoing::Exited {
+                                code: Some(1),
+                                signal: None,
+                            });
+                            finish_now = st.link.finish();
+                            None
+                        }
                     }
                 }
             };
+            if finish_now {
+                std::process::exit(0);
+            }
             match should_spawn {
                 Some(true) => spawn_acp(Rc::clone(state_rc)),
                 Some(false) => spawn_claude(Rc::clone(state_rc)),
@@ -360,7 +381,7 @@ fn apply_line(
             let mut st = state_rc.borrow_mut();
             let HostState { link, driver, .. } = &mut *st;
             match driver {
-                Driver::None => {
+                Driver::None | Driver::Ended => {
                     link.send(Outgoing::outcome_refused(
                         uuid,
                         "the session is not taking messages",
@@ -374,7 +395,7 @@ fn apply_line(
             let mut st = state_rc.borrow_mut();
             let HostState { link, driver, .. } = &mut *st;
             match driver {
-                Driver::None => {
+                Driver::None | Driver::Ended => {
                     link.send(Outgoing::outcome_refused(
                         uuid,
                         "the session is not taking messages",
@@ -392,7 +413,7 @@ fn apply_line(
             let mut st = state_rc.borrow_mut();
             let HostState { link, driver, .. } = &mut *st;
             match driver {
-                Driver::None => {
+                Driver::None | Driver::Ended => {
                     link.send(Outgoing::outcome_refused(
                         uuid,
                         "the request is no longer open",
@@ -410,7 +431,7 @@ fn apply_line(
             let mut st = state_rc.borrow_mut();
             let HostState { link, driver, .. } = &mut *st;
             match driver {
-                Driver::None => {
+                Driver::None | Driver::Ended => {
                     link.send(Outgoing::outcome_refused(
                         uuid,
                         "the session has not started",
@@ -438,7 +459,7 @@ fn apply_line(
             let mut st = state_rc.borrow_mut();
             let HostState { link, driver, .. } = &mut *st;
             match driver {
-                Driver::None => {
+                Driver::None | Driver::Ended => {
                     link.send(Outgoing::outcome_refused(
                         uuid,
                         "the session has not started",
@@ -452,7 +473,7 @@ fn apply_line(
             let mut st = state_rc.borrow_mut();
             let HostState { link, driver, .. } = &mut *st;
             match driver {
-                Driver::None => {
+                Driver::None | Driver::Ended => {
                     link.send(Outgoing::outcome_refused(uuid, "that turn is not running"));
                 }
                 Driver::Claude(drv) => drv.interrupt(link, uuid, turn_id),
@@ -463,10 +484,86 @@ fn apply_line(
             let mut st = state_rc.borrow_mut();
             let HostState { link, driver, .. } = &mut *st;
             match driver {
-                Driver::None => {}
+                Driver::None | Driver::Ended => {}
                 Driver::Claude(drv) => drv.stop(state_rc, link),
                 Driver::Acp(drv) => drv.stop(link),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::host::{McpCommand, StartOptions, Trust};
+
+    fn start_opts(agent: AgentKind) -> StartOptions {
+        StartOptions {
+            agent,
+            cwd: "/tmp".into(),
+            claude_path: "/usr/bin/true".into(),
+            permission_mode: None,
+            trust: Trust::Trusted,
+            resume: None,
+            model: None,
+            effort: None,
+            worktree: None,
+            additional_directories: Vec::new(),
+            mail: McpCommand {
+                command: "/usr/bin/true".into(),
+                args: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn unsupported_agent_start_finishes_link_and_blocks_subsequent_start() {
+        let state = Rc::new(RefCell::new(HostState {
+            link: Link::new(),
+            facts: Facts::default(),
+            driver: Driver::None,
+        }));
+        let (conn, _r1, _r2) = ConnHandle::new(1);
+        let (tx, _rx) = oneshot::channel();
+        let cancel_no_start = Rc::new(RefCell::new(Some(tx)));
+
+        let start_codex = serde_json::to_string(&ToHost::Start {
+            uuid: "u-codex".into(),
+            options: start_opts(AgentKind::Codex),
+            prompt: "hi".into(),
+        })
+        .unwrap();
+        apply_line(&state, &conn, &cancel_no_start, &start_codex);
+
+        assert!(matches!(state.borrow().driver, Driver::Ended));
+        // Second Start after Exited must be ignored (cannot spawn Claude after Exited).
+        let start_claude = serde_json::to_string(&ToHost::Start {
+            uuid: "u-claude".into(),
+            options: start_opts(AgentKind::Claude),
+            prompt: "hi".into(),
+        })
+        .unwrap();
+        apply_line(&state, &conn, &cancel_no_start, &start_claude);
+        assert!(matches!(state.borrow().driver, Driver::Ended));
+
+        // Verify exact frames emitted: outcome(refused) then exited(code=1).
+        let frames = state.borrow().link.kept_frames();
+        assert_eq!(frames.len(), 2);
+        assert!(matches!(
+            &frames[0],
+            protocol::host::FromHost::Outcome {
+                uuid,
+                status: protocol::host::OutcomeStatus::Refused,
+                ..
+            } if uuid == "u-codex"
+        ));
+        assert!(matches!(
+            &frames[1],
+            protocol::host::FromHost::Exited { code: Some(1), signal: None, .. }
+        ));
+
+        // Link was marked finished so acknowledging both emitted frames drains cleanly.
+        assert!(!state.borrow_mut().link.ack(1));
+        assert!(state.borrow_mut().link.ack(2));
     }
 }

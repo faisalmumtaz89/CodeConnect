@@ -31,6 +31,9 @@ const PREVIEW_SHOWN_MAX: usize = 2000;
 struct Question<'a> {
     text: &'a str,
     multi: bool,
+    /// Whether this question accepts free-text `"Other"` answers (`allowOther` defaults to `true`
+    /// when omitted, preserving Claude Code's AskUserQuestion behavior).
+    allow_other: bool,
     /// Each option's label as the dialog shows it, and its preview if any.
     options: Vec<(String, Option<&'a str>)>,
 }
@@ -72,7 +75,7 @@ pub fn host_updated_input(tool_input: &Value, answers: &[QuestionAnswer]) -> Res
             items.push(label.clone());
         }
         if let Some(other) = &answer.other {
-            if question.takes_notes() {
+            if question.takes_notes() || !question.allow_other {
                 return Err(format!(
                     "question {number} has no \"Other\" at the computer, so it takes none here"
                 ));
@@ -161,6 +164,10 @@ fn questions(tool_input: &Value) -> Result<Vec<Question<'_>>, String> {
                 .get("multiSelect")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let allow_other = question
+                .get("allowOther")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             let options = question
                 .get("options")
                 .and_then(Value::as_array)
@@ -196,6 +203,7 @@ fn questions(tool_input: &Value) -> Result<Vec<Question<'_>>, String> {
             Ok(Question {
                 text,
                 multi,
+                allow_other,
                 options: shown,
             })
         })
@@ -529,5 +537,53 @@ mod tests {
             Value::Null,
             "nothing left, no notes"
         );
+    }
+
+    #[test]
+    fn allow_other_false_rejects_free_text_answers_while_omitted_keeps_claude_default() {
+        let disallowed = json!({
+            "questions": [{
+                "question": "Pick one",
+                "multiSelect": false,
+                "allowOther": false,
+                "options": [{"label": "A"}, {"label": "B"}]
+            }]
+        });
+        let err = host_updated_input(
+            &disallowed,
+            &[QuestionAnswer {
+                selected: vec![],
+                notes: None,
+                other: Some("custom".into()),
+            }],
+        )
+        .unwrap_err();
+        assert!(err.contains("\"Other\""), "{err}");
+        assert!(host_updated_input(
+            &disallowed,
+            &[QuestionAnswer {
+                selected: vec![0],
+                notes: None,
+                other: None,
+            }],
+        )
+        .is_ok());
+
+        let claude_default = json!({
+            "questions": [{
+                "question": "Pick one",
+                "multiSelect": false,
+                "options": [{"label": "A"}, {"label": "B"}]
+            }]
+        });
+        assert!(host_updated_input(
+            &claude_default,
+            &[QuestionAnswer {
+                selected: vec![],
+                notes: None,
+                other: Some("custom".into()),
+            }],
+        )
+        .is_ok());
     }
 }

@@ -514,6 +514,7 @@ impl ClaudeDriver {
             Decision::Allow {
                 updated_input,
                 updated_permissions,
+                ..
             } => {
                 let mut m = Map::new();
                 m.insert("behavior".into(), Value::String("allow".into()));

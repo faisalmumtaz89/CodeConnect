@@ -767,7 +767,7 @@ fn hosted_run_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostedRun> {
 /// in `sessions`: the hosts this ccd attaches again are read from there, and every path
 /// over `codex_sessions` takes a recorded host as a Codex app-server.
 fn session_tables_for(agent: &AgentKind) -> (&'static str, &'static str) {
-    if matches!(agent, AgentKind::Claude | AgentKind::Antigravity) {
+    if agent.runs_in_agent_host() {
         ("sessions", "codex_sessions")
     } else {
         ("codex_sessions", "sessions")
@@ -2795,7 +2795,10 @@ impl Store {
         if waiting {
             return Ok(false);
         }
-        if agent.as_deref() == Some(AgentKind::Antigravity.as_str()) {
+        if agent
+            .as_deref()
+            .is_some_and(|a| AgentKind::from_str_lossy(a).is_acp())
+        {
             return acp_quiet(&conn, session_uid);
         }
         // What its process has filed: everything since the run's newest end, whose process this one followed.
@@ -15237,7 +15240,7 @@ mod tests {
             let (store, _path) = temp_store();
             let session = key("AG", "ag-1");
             let mut row = session_row(&session);
-            row.agent = AgentKind::Antigravity;
+            row.agent = AgentKind::ANTIGRAVITY;
             assert_eq!(
                 store.begin_run(&row, &session.uid, None, None).unwrap(),
                 None

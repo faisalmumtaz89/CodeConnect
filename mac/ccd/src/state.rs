@@ -597,11 +597,17 @@ impl Daemon {
     /// this list and no longer is, precisely so that admitting the agent and
     /// splitting those four tables stay separate decisions.
     pub fn supported_agents(&self) -> Vec<protocol::agent::AgentKind> {
-        vec![
+        let mut out = vec![
             protocol::agent::AgentKind::Claude,
             protocol::agent::AgentKind::Codex,
-            protocol::agent::AgentKind::Antigravity,
-        ]
+        ];
+        out.extend(
+            protocol::acp::AcpProvider::ALL
+                .iter()
+                .copied()
+                .map(protocol::agent::AgentKind::Acp),
+        );
+        out
     }
 
     /// Whether a run hosted by `agent` may put a row in the tables that are
@@ -659,14 +665,11 @@ impl Daemon {
     /// `answer` five awaits later. A run's agent is filed once, when the run
     /// begins, and nothing writes it again.
     ///
-    /// An Antigravity run is admitted: it is a hosted run as a Claude run is, its row in
+    /// An ACP run is admitted: it is a hosted run as a Claude run is, its row in
     /// `sessions` beside theirs (`store::session_tables_for`), so a v0.6.0 daemon that sweeps
     /// its texts and answers already sweeps the row they belong to.
     fn shared_ledgers_admit(&self, agent: &protocol::agent::AgentKind) -> bool {
-        matches!(
-            agent,
-            protocol::agent::AgentKind::Claude | protocol::agent::AgentKind::Antigravity
-        )
+        agent.runs_in_agent_host()
     }
 
     /// Re-derive from the database everything a restart would otherwise lose.
@@ -2580,7 +2583,7 @@ impl Daemon {
             // A Claude or Antigravity run CodeConnect started is stopped through its agent
             // host. Any other has no interrupt on this wire: its stop control is the keyboard
             // at the Mac, and saying so is more useful than a bare refusal.
-            protocol::agent::AgentKind::Claude | protocol::agent::AgentKind::Antigravity => {
+            protocol::agent::AgentKind::Claude | protocol::agent::AgentKind::Acp(_) => {
                 match self.db.hosted_link(row.session_uid.clone()).await {
                     Ok(Some(linked)) => hosted = Some(linked.lifecycle),
                     _ => {
@@ -2847,10 +2850,10 @@ impl Daemon {
             protocol::agent::AgentKind::Claude => {
                 return refuse(crate::codex_refusals::compose_on_claude(&row.session_uid))
             }
-            protocol::agent::AgentKind::Antigravity => {
+            protocol::agent::AgentKind::Acp(provider) => {
                 return refuse(crate::codex_refusals::compose_on_unsupported(
                     &row.session_uid,
-                    "Antigravity",
+                    provider.spec().display_name,
                 ))
             }
             protocol::agent::AgentKind::Unsupported(ref name) => {
@@ -3335,11 +3338,22 @@ impl Daemon {
                      does not offer for it",
                     row.session_uid
                 )),
-                protocol::agent::AgentKind::Antigravity => ClaudeOnly::WrongAgent(format!(
-                    "{} is an Antigravity session, and {what} is something this daemon \
-                     can only do for Claude",
-                    row.session_uid
-                )),
+                protocol::agent::AgentKind::Acp(provider) => {
+                    let name = provider.spec().display_name;
+                    let article = if matches!(
+                        name.as_bytes().first(),
+                        Some(b'A' | b'E' | b'I' | b'O' | b'U' | b'a' | b'e' | b'i' | b'o' | b'u')
+                    ) {
+                        "an"
+                    } else {
+                        "a"
+                    };
+                    ClaudeOnly::WrongAgent(format!(
+                        "{} is {article} {name} session, and {what} is something this daemon \
+                         can only do for Claude",
+                        row.session_uid
+                    ))
+                }
                 protocol::agent::AgentKind::Unsupported(ref name) => {
                     ClaudeOnly::WrongAgent(format!(
                         "{} is a {name} session, and {what} is something this daemon \
@@ -3417,9 +3431,7 @@ impl Daemon {
         let codex = match self.db.get_session(session_uid.clone()).await {
             Ok(Some(row)) => match row.agent {
                 // A hosted run: its agent host holds the request.
-                protocol::agent::AgentKind::Claude | protocol::agent::AgentKind::Antigravity => {
-                    None
-                }
+                protocol::agent::AgentKind::Claude | protocol::agent::AgentKind::Acp(_) => None,
                 protocol::agent::AgentKind::Codex => Some(row),
                 protocol::agent::AgentKind::Unsupported(ref name) => {
                     return AnswerResult::Rejected {
@@ -3920,9 +3932,9 @@ impl Daemon {
                     codex_ended.push((row.session_uid.clone(), crate::codex_host::menus(&models)));
                 }
                 // agy's model families and modes, its model fact a family as its menu names it, as Codex's is.
-                protocol::agent::AgentKind::Antigravity => {
+                protocol::agent::AgentKind::Acp(provider) => {
                     let modes = self.db.hosted_modes(row.session_uid.clone()).await?;
-                    let menu = crate::claude_host::acp_menus(&models, &modes);
+                    let menu = crate::claude_host::acp_menus(provider, &models, &modes);
                     if live {
                         menus.insert(row.session_uid.clone(), menu);
                         codex_menus.push(row.session_uid.clone());
@@ -4836,6 +4848,12 @@ impl Daemon {
         request: protocol::host::PermissionRequest,
     ) -> Result<bool> {
         let session = SessionKey::new(uid, uid);
+        let agent = self
+            .db
+            .get_session(uid.to_string())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("session {uid} not found"))?
+            .agent;
         let request_id = request.tool_use_id;
         let option = |key: &str| request.options.get(key).filter(|value| !value.is_null());
         let suggestions = (option("suppressAlwaysAllowRule")
@@ -4904,7 +4922,7 @@ impl Daemon {
                         card: card.clone(),
                         session: session.clone(),
                         project_label: label,
-                        agent: protocol::agent::AgentKind::Claude,
+                        agent,
                         raise: 0,
                         claimed: false,
                         tool_ran: false,
@@ -7232,10 +7250,12 @@ fn host_decision(
     if entry.question {
         return match decision {
             AnswerDecision::Answers { answers } => {
+                let structured_answers = entry.agent.is_acp().then(|| answers.clone());
                 crate::question::host_updated_input(&entry.card.tool_input, answers)
                     .map(|input| protocol::host::Decision::Allow {
                         updated_input: Some(input),
                         updated_permissions: None,
+                        structured_answers,
                     })
                     .map_err(|reason| format!("{reason}. Nothing was sent."))
             }
@@ -7257,6 +7277,7 @@ fn host_decision(
             Ok(protocol::host::Decision::Allow {
                 updated_input: None,
                 updated_permissions: None,
+                structured_answers: None,
             })
         }
         // Decided from the stored card's suggestions, never from the app's word: a card
@@ -7267,6 +7288,7 @@ fn host_decision(
             Ok(protocol::host::Decision::Allow {
                 updated_input: None,
                 updated_permissions: session_rules(entry.card.permission_suggestions.as_ref()),
+                structured_answers: None,
             })
         }
         AnswerDecision::Deny => Ok(protocol::host::Decision::Deny {
@@ -9732,7 +9754,7 @@ mod tests {
             let dir = run_in_a_repository_as(
                 &daemon,
                 uid,
-                protocol::agent::AgentKind::Antigravity,
+                protocol::agent::AgentKind::ANTIGRAVITY,
                 lifecycle,
             );
             std::fs::write(dir.join("a.txt"), "a\n").unwrap();
@@ -20559,5 +20581,90 @@ mod tests {
             );
             writer.execute_batch("COMMIT").unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn acp_question_decision_sets_structured_answers_and_host_card_asked_fails_closed() {
+        let (store, _db) = shared_store_on_disk();
+        let daemon = daemon_on(store, Config::default());
+        let host = protocol::proc_identity::current_identity().unwrap();
+        let req = protocol::host::PermissionRequest {
+            tool_use_id: "start/1".into(),
+            tool_name: protocol::host::ASK_USER_QUESTION.into(),
+            input: json!({
+                "questions": [{
+                    "question": "Pick one",
+                    "multiSelect": false,
+                    "allowOther": false,
+                    "options": [{"label": "A"}, {"label": "B"}]
+                }]
+            }),
+            options: json!({}),
+        };
+        // Missing session row MUST fail closed (Err), never fall back to AgentKind::Claude.
+        assert!(
+            daemon
+                .host_card_asked("01NONEXISTENT0000000000000", host, 1, req.clone())
+                .await
+                .is_err()
+        );
+
+        let answers = vec![protocol::ws::QuestionAnswer {
+            selected: vec![0],
+            other: None,
+            notes: None,
+        }];
+        let mut entry = pending_card("01ACP000000000000000000000", "proj");
+        entry.question = true;
+        entry.card.tool_name = protocol::host::ASK_USER_QUESTION.into();
+        entry.card.tool_input = req.input.clone();
+
+        // Claude question card keeps structured_answers: None.
+        entry.agent = protocol::agent::AgentKind::Claude;
+        let claude_dec = host_decision(
+            &entry,
+            &AnswerDecision::Answers {
+                answers: answers.clone(),
+            },
+            AnsweredOn::Iphone,
+        )
+        .unwrap();
+        assert!(matches!(
+            claude_dec,
+            protocol::host::Decision::Allow {
+                structured_answers: None,
+                ..
+            }
+        ));
+
+        // ACP question card carries structured_answers: Some(answers).
+        entry.agent = protocol::agent::AgentKind::ANTIGRAVITY;
+        let acp_dec = host_decision(
+            &entry,
+            &AnswerDecision::Answers {
+                answers: answers.clone(),
+            },
+            AnsweredOn::Iphone,
+        )
+        .unwrap();
+        assert!(matches!(
+            acp_dec,
+            protocol::host::Decision::Allow {
+                structured_answers: Some(ref got),
+                ..
+            } if got == &answers
+        ));
+
+        // Decision 214 fail-closed on ACP menus: unknown modes require confirmation.
+        let menu = crate::claude_host::acp_menus(
+            protocol::acp::AcpProvider::Antigravity,
+            &[],
+            &[
+                json!({ "value": "default", "label": "Default" }),
+                json!({ "value": "yolo-future", "label": "YOLO" }),
+            ],
+        );
+        assert!(!menu.modes[0].confirm);
+        assert!(menu.modes[1].confirm);
     }
 }
