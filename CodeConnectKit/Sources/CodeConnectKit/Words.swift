@@ -181,6 +181,18 @@ public enum FolderWords {
 /// conversation says about itself.
 public enum SessionWords {
     public static func replyPrompt(_ agent: String) -> String { "Reply to \(agent)…" }
+    /// A session's start (`NoticeItem` of kind `.sessionStart`) on one line, as the composer names its agent and model
+    /// (51): "Session started · Claude Code · Opus 5.5". The model is the one the agent started on, named by the entry
+    /// that runs it (`RunSettings.modelName`), else by the label ccd names it by while it is still the session's, else as
+    /// the agent reported it.
+    public static func started(_ notice: NoticeItem, summary: SessionSummary) -> String {
+        let model = notice.detail.map {
+            RunSettings.modelName(
+                confirmed: $0, menus: summary.menus, label: summary.model?.value == $0 ? summary.modelLabel : nil
+            ).text
+        }
+        return ([notice.title, summary.agent.productName] + [model].compactMap { $0 }).joined(separator: " · ")
+    }
     public static let interrupted = "Interrupted"
     public static let interruptedSpoken = "Interrupted: this reply was cut short"
     public static let loadingEarlier = "Loading earlier history…"

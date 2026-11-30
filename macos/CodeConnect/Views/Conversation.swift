@@ -352,17 +352,10 @@ struct NoticeLine: View {
         detail = notice.detail
     }
 
-    /// A session's start on one line, as the composer names its agent and model (51): "Session started · Claude Code ·
-    /// Opus 5.5". The model is the one the agent started on, named by the entry that runs it, else by the label ccd
-    /// names it by while it is still the session's, else as the agent reported it.
+    /// A session's start on one line, as the composer names its agent and model (`SessionWords.started`).
     init(start notice: NoticeItem, summary: SessionSummary) {
-        let model = notice.detail.map {
-            RunSettings.modelName(
-                confirmed: $0, menus: summary.menus, label: summary.model?.value == $0 ? summary.modelLabel : nil
-            ).text
-        }
         severity = notice.severity
-        title = ([notice.title, summary.agent.productName] + [model].compactMap { $0 }).joined(separator: " · ")
+        title = SessionWords.started(notice, summary: summary)
         detail = nil
     }
 
