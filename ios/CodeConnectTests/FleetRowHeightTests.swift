@@ -219,6 +219,11 @@ final class FleetRowHeightTests: XCTestCase {
         XCTAssertEqual(row(stopped: false).line, "Finished the change and ran the tests.")
         XCTAssertEqual(row(stopped: false).statusWord, FleetStatus.done.label)
         XCTAssertFalse(try picture(stopped) == picture(row(stopped: false)), "the row draws the stopped line")
+        // A turn that started since (a scheduled prompt, before its row is drawn) is not a stopped run any more.
+        var running = stopped
+        running.status = .running
+        XCTAssertEqual(running.line, "Finished the change and ran the tests.")
+        XCTAssertEqual(running.statusWord, FleetStatus.running.label)
     }
 
     /// The run as a card draws it, at one pixel a point, from the dot's column

@@ -172,10 +172,13 @@ public struct FleetRow: Sendable, Identifiable, Hashable {
     /// one says done. Its status is unchanged.
     public var wasStopped = false
     /// The row's status as VoiceOver says it: "Stopped" for a run the person stopped, its status's word otherwise.
-    public var statusWord: String { wasStopped ? SessionWords.stopped : status.label }
+    /// The person stopped the run's last turn and nothing has run since: its done state reads "Stopped". A turn that
+    /// started since (a scheduled prompt, before its row is drawn) is not stopped, whatever the last row says.
+    public var showsStopped: Bool { wasStopped && (status == .done || status == .doneUnreviewed) }
+    public var statusWord: String { showsStopped ? SessionWords.stopped : status.label }
     /// The row's line where no tool names what the run is doing: "Stopped" in place of its last sentence for a run the
     /// person stopped.
-    public var line: String { wasStopped ? SessionWords.stopped : subtitle }
+    public var line: String { showsStopped ? SessionWords.stopped : subtitle }
 
     /// What the run is called on its row and in its header: its title, the first line of the first message the person
     /// sent it (`SessionSummary.title`), else its label.

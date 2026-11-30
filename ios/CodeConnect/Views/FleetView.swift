@@ -2669,7 +2669,7 @@ struct FleetRowView: View {
     /// first line is blank is no argument, not an empty clause (`Bash, ,`).
     private var spokenActivity: String {
         // A stopped run's line says only "Stopped", which its status word already said.
-        guard let activity else { return row.wasStopped ? "" : row.line }
+        guard let activity else { return row.showsStopped ? "" : row.line }
         return [activity.tool, activity.argument].compactMap { $0 }.filter { !$0.isEmpty }
             .joined(separator: ", ")
     }
