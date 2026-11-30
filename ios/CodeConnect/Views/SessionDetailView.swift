@@ -2193,6 +2193,7 @@ private struct SessionComposeBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CC.space.xs) {
+            StoppedCardsStrip(model: model, key: key)
             // The reason goes *above* the composer and is visible text, not
             // an accessibility hint — that rule made concrete in the app's
             // highest-traffic control.

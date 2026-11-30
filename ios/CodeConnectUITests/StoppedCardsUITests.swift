@@ -1,0 +1,45 @@
+import XCTest
+
+/// The messages a Stop kept from the agent stand as cards above the reply box (`StoppedCardsStrip`), in the order they
+/// were sent, and never in the reply box. `fx-7` under `-CC_FIXTURE_TWO_STOPPED YES`: two follow-ups, one Stop that
+/// cancelled both; the fixture's computer settles a card as a real one would.
+final class StoppedCardsUITests: XCTestCase {
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    func testTwoStoppedMessagesAreTwoCardsInOrderAndDeleteRemovesOne() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "timeline", "-CC_DEEPLINK", "codeconnect://session/fx-7", "-CC_FIXTURE_TWO_STOPPED", "YES",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+        ]
+        app.launch()
+        let strip = app.descendants(matching: .any)["session.stopped"]
+        XCTAssertTrue(strip.waitForExistence(timeout: 20), "the stopped messages stand above the reply box")
+        XCTAssertEqual(
+            app.descendants(matching: .any)["session.stopped.heading"].label, "Not sent: stopped, 2 messages")
+
+        let first = app.staticTexts["session.stopped.words.fx-stop-1"]
+        let second = app.staticTexts["session.stopped.words.fx-stop-2"]
+        XCTAssertEqual(first.label, "and update the changelog")
+        XCTAssertEqual(second.label, "then bump the version")
+        XCTAssertLessThan(first.frame.minY, second.frame.minY, "in the order they were sent")
+        XCTAssertLessThan(
+            strip.frame.maxY, app.buttons["session.composer.send"].firstMatch.frame.minY + 1,
+            "above the reply box")
+        XCTAssertTrue(app.buttons["session.stopped.sendAll"].exists, "two cards offer Send all")
+        let field = app.textFields.firstMatch
+        let held = (field.value as? String) ?? ""
+        XCTAssertFalse(held.contains("changelog") || held.contains("version"), "the reply box is not filled: \(held)")
+
+        app.buttons["session.stopped.delete.fx-stop-1"].tap()
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: first)
+        waitForExpectations(timeout: 10)
+        XCTAssertTrue(second.exists, "the other card stays")
+        XCTAssertEqual(app.descendants(matching: .any)["session.stopped.heading"].label, "Not sent: stopped")
+        XCTAssertFalse(app.buttons["session.stopped.sendAll"].exists, "one card offers no Send all")
+    }
+}

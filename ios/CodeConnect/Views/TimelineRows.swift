@@ -158,7 +158,7 @@ struct UserMessageRow: View {
     /// position in a command is load-bearing.
     var isCommand: Bool = false
     /// The daemon told us a Stop cancelled this send: the row reads "Not sent:
-    /// stopped" and its words are handed back to the composer.
+    /// stopped", and its words stand as a card above the reply box (`StoppedCardsStrip`).
     var notSent: Bool = false
 
     var body: some View {
