@@ -641,16 +641,16 @@ struct LookedRunRow: View {
     }
 }
 
-/// The conversation's foot while the run works (`WorkingLine`): "Working… 0:45" in a notice's quiet words. Its clock
-/// ticks here alone, each second, so nothing else in the list is measured for it; VoiceOver hears "Working" once, not
-/// each digit.
+/// The conversation's foot while the run works (`WorkingLine`): "Working… 0:45" in a notice's quiet words, marked as
+/// the session list marks a running session. Its clock ticks here alone, each second, so nothing else in the list is
+/// measured for it; VoiceOver hears "Working" once, not each digit.
 struct WorkingFoot: View {
     let line: WorkingLine
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
-            CCIcon("circle-dashed", size: TimelineSpine.mark, weight: .medium, maxSize: CCColumn.markMaxSize)
-                .foregroundStyle(CC.text.tertiary)
+            // The session list's mark for a running session, as the Mac's line takes its sidebar's.
+            CCStatusDot(color: FleetStatus.running.ccDotColor)
                 .ccGutterMark()
                 .ccMark(beside: CC.type.reading)
             TimelineView(.periodic(from: .now, by: 1)) { context in
