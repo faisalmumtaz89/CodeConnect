@@ -1879,33 +1879,51 @@ async fn collect_inner(
     // Headroom for the untracked-file list and the truncation marker appended
     // below, so the assembled string still lands inside `max_bytes`.
     let diff_cap = max_bytes.saturating_add(1024);
-    let tracked = run(&git, cwd, &diff_args(against.as_deref()), timeout, diff_cap).await?;
+    let tracked_args = diff_args(against.as_deref());
+    // The untracked names and the file list are read while the diff is. Each answer is taken in
+    // the order of the reads that need it, so a failure is answered once the reads before it
+    // have answered, and the reads still running are dropped with their git children.
+    let tracked = run(&git, cwd, &tracked_args, timeout, diff_cap);
+    let rest = async {
+        futures_util::future::try_join(
+            run(
+                &git,
+                cwd,
+                &[
+                    "-c",
+                    "core.fsmonitor=false",
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                    "--",
+                    ".",
+                    CLAUDE_WORKTREES,
+                ],
+                timeout,
+                // A name list, not file contents. Capped well below the diff so a
+                // directory of a million generated files cannot dominate the reply.
+                UNTRACKED_CAP,
+            ),
+            async { Ok(files(&git, cwd, against.as_deref(), timeout).await) },
+        )
+        .await
+    };
+    tokio::pin!(tracked, rest);
+    let (tracked, read) = tokio::select! {
+        tracked = &mut tracked => (tracked, None),
+        read = &mut rest => (tracked.await, Some(read)),
+    };
+    let tracked = tracked?;
     if !tracked.ok {
         return Ok(note_only(format!(
             "git diff failed: {}",
             tracked.stderr.trim()
         )));
     }
-
-    let untracked = run(
-        &git,
-        cwd,
-        &[
-            "-c",
-            "core.fsmonitor=false",
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "--",
-            ".",
-            CLAUDE_WORKTREES,
-        ],
-        timeout,
-        // A name list, not file contents. Capped well below the diff so a
-        // directory of a million generated files cannot dominate the reply.
-        UNTRACKED_CAP,
-    )
-    .await?;
+    let (untracked, listed) = match read {
+        Some(read) => read,
+        None => rest.await,
+    }?;
 
     let mut unified = tracked.stdout;
     if untracked.ok {
@@ -1945,7 +1963,6 @@ async fn collect_inner(
         unified.push_str("\n… diff truncated by CodeConnect\n");
     }
 
-    let listed = files(&git, cwd, against.as_deref(), timeout).await;
     let files_truncated = listed.as_ref().is_some_and(|listed| {
         listed.truncated || listed.files.len() > protocol::ws::MAX_DIFF_FILES
     });
@@ -2343,6 +2360,78 @@ mod tests {
             Duration::from_secs(30),
         )
         .await
+    }
+
+    /// **A read that fails is answered once the reads before it have answered**, not after the
+    /// reads made beside it. A wrapper slows those other reads. A diff that exits non-zero is answered at once with
+    /// its words, the others reading for 5 s. Untracked names that time out at 2 s are answered
+    /// then, while the file list, its first read taking 1 s, still has its second to time out.
+    #[tokio::test]
+    async fn a_failed_read_is_answered_without_waiting_for_the_others() {
+        let dir = temp_dir("fail-fast");
+        git_sync(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git_sync(&dir, &["add", "a.txt"]);
+        git_sync(&dir, &["commit", "-q", "-m", "a"]);
+        std::fs::write(dir.join("a.txt"), "b\n").unwrap();
+        let bin = temp_dir("fail-fast-bin");
+        let git = git_bin(None).unwrap();
+        for (case, slow, timeout, within) in [
+            (
+                "diff fails",
+                r#"*" --numstat "*|*" ls-files "*) exec sleep 5 ;;
+  *" diff "*) echo broken >&2; exit 1 ;;"#,
+                Duration::from_secs(30),
+                Duration::from_secs(1),
+            ),
+            (
+                "untracked times out",
+                r#"*" --numstat "*) sleep 1 ;;
+  *" ls-files "*) exec sleep 5 ;;"#,
+                Duration::from_secs(2),
+                Duration::from_millis(2600),
+            ),
+        ] {
+            let wrapper = bin.join(case.replace(' ', "-"));
+            std::fs::write(
+                &wrapper,
+                format!(
+                    "#!/bin/sh\ncase \" $* \" in\n  {slow}\nesac\nexec '{}' \"$@\"\n",
+                    git.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(
+                &wrapper,
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            )
+            .unwrap();
+            let begun = std::time::Instant::now();
+            let diff = collect(
+                dir.to_str().unwrap(),
+                wrapper.to_str(),
+                false,
+                None,
+                512 * 1024,
+                timeout,
+            )
+            .await;
+            let took = begun.elapsed();
+            let note = diff.note.unwrap_or_default();
+            if case == "diff fails" {
+                assert_eq!(note, "git diff failed: broken", "{case}");
+            } else {
+                assert!(
+                    note.starts_with(
+                        "could not read the diff: git -c core.fsmonitor=false ls-files --others"
+                    ) && note.ends_with("timed out"),
+                    "{case}: {note}"
+                );
+            }
+            assert!(took < within, "{case}: answered after {took:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bin);
     }
 
     #[tokio::test]
