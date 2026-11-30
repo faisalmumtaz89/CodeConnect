@@ -5937,8 +5937,9 @@ mod tests {
     async fn a_dead_hosts_group_is_stopped_and_its_run_ends() {
         let rig = rig();
         let host = stub_host_with_child(&rig);
+        // A decoy that outlives any run of this test, so only a signal can end it.
         let mut decoy = std::process::Command::new("/bin/sleep")
-            .arg("60")
+            .arg("3600")
             .spawn()
             .unwrap();
         let Played {
@@ -5959,7 +5960,8 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let child_ran = running(child);
-        let decoy_ran = running(decoy.id() as i32);
+        // How the decoy ended, if it has: reaped here, so a signal shows as one.
+        let decoy_ended = decoy.try_wait().unwrap();
         let _ = decoy.kill();
         let _ = decoy.wait();
         if child_ran {
@@ -5967,7 +5969,10 @@ mod tests {
             unsafe { libc::kill(child, libc::SIGKILL) };
         }
         assert!(!child_ran, "the host's group outlived it");
-        assert!(decoy_ran, "a process outside the group was signalled");
+        assert_eq!(
+            decoy_ended, None,
+            "a process outside the group was signalled"
+        );
         assert_eq!(kept(&rig, &uid).0, "exited");
         let ends: Vec<serde_json::Value> = stored(&rig, &uid)
             .into_iter()
