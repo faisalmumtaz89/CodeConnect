@@ -463,11 +463,14 @@ struct NoticeLine: View {
     let title: String
     let detail: String?
     var dismiss: (() -> Void)? = nil
+    /// A turn the person stopped: its row takes the stopped call's own mark, as the iPhone's does.
+    var stopped = false
 
     init(notice: NoticeItem) {
         severity = notice.severity
         title = notice.title
         detail = notice.detail
+        stopped = notice.kind == .turnInterrupted
     }
 
     /// A session's start on one line, as the composer names its agent and model (`SessionWords.started`).
@@ -486,7 +489,9 @@ struct NoticeLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
-            Image(systemName: severity == .failure || severity == .warning ? "exclamationmark.circle" : "info.circle")
+            Image(
+                systemName: stopped
+                    ? "stop.circle" : severity == .failure || severity == .warning ? "exclamationmark.circle" : "info.circle")
                 .font(.system(size: 11))
                 .foregroundStyle(severity == .failure ? Theme.red : severity == .warning ? Theme.amber : Theme.text3)
                 // The tool line's mark width: a notice's words and a tool's name start on one edge.
