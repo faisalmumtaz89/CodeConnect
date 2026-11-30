@@ -1703,7 +1703,9 @@ private struct SessionTimeline: View {
     /// "Working… 0:45" at the list's foot while the run works (`WorkingLine`).
     private var working: WorkingLine? {
         model.shownSummary(for: key).flatMap {
-            WorkingLine.of(summary: $0, shown: state, stopping: model.codexStop(for: key) == .inFlight)
+            WorkingLine.of(
+                summary: $0, shown: state, stopping: model.codexStop(for: key) == .inFlight,
+                connected: model.connection.phase.isConnected)
         }
     }
 
