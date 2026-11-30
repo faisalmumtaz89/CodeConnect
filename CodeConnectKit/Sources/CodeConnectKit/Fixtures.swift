@@ -1422,6 +1422,25 @@ enum Fixtures {
             // `-CC_FIXTURE_PLAIN_CONVERSATION YES`: `fx-7` ends on its last finished turn, without the stopped
             // follow-up, for the website's picture of a conversation.
             if UserDefaults.standard.bool(forKey: "CC_FIXTURE_PLAIN_CONVERSATION") { return Array(events.dropLast(2)) }
+            // `-CC_FIXTURE_TWO_STOPPED YES`: two follow-ups, then one Stop that cancelled both, its notices in the
+            // order they were sent; with `-CC_FIXTURE_LATE_EVENTS 4` they land live and come back to the reply box.
+            if UserDefaults.standard.bool(forKey: "CC_FIXTURE_TWO_STOPPED") {
+                func follow(_ seq: Int, _ ago: Double, _ id: String, _ text: String) -> String {
+                    event("fx-7", seq, ago, "user_message", "hook",
+                          "{\"type\":\"user\",\"request_id\":\"\(id)\","
+                              + "\"message\":{\"role\":\"user\",\"content\":\(quoted(text))}}")
+                }
+                func stopped(_ seq: Int, _ ago: Double, _ id: String) -> String {
+                    event("fx-7", seq, ago, "notification", "daemon",
+                          "{\"notification_type\":\"send_not_sent\",\"request_id\":\"\(id)\","
+                              + "\"reason\":\"stopped\",\"message\":\"Not sent: stopped\"}")
+                }
+                return Array(events.dropLast(2)) + [
+                    follow(16, 31, "fx-stop-1", "and update the changelog"),
+                    follow(17, 30, "fx-stop-2", "then bump the version"),
+                    stopped(18, 29, "fx-stop-1"), stopped(19, 29, "fx-stop-2"),
+                ]
+            }
         #endif
         return events
     }
