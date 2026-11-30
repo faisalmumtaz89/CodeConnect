@@ -327,6 +327,7 @@ pub fn parse_canonical_ack(line: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn canonical_ack_parses_strict_json_only() {
@@ -370,6 +371,80 @@ mod tests {
         assert!(!link.ack(3));
         assert!(link.ack(4));
         assert!(link.is_drained());
+    }
+
+    fn seqs(chunk: &[u8]) -> Vec<u64> {
+        std::str::from_utf8(chunk)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<Value>(l).unwrap()["seq"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_ack_drops_what_it_commits_and_keeps_the_tail_a_stale_one_drops_nothing() {
+        let mut link = Link::new();
+        let (c1, _w, _r) = ConnHandle::new(1);
+        link.attach(Rc::clone(&c1), 0, &Facts::default(), vec![]);
+        for n in 0..4 {
+            link.send(Outgoing::outcome_done(format!("u{n}")));
+        }
+        assert!(!link.ack(3));
+        assert_eq!(seqs(&link.next_chunk(1, 0).unwrap().0), vec![4, 5]);
+        assert!(!link.ack(2));
+        assert_eq!(seqs(&link.next_chunk(1, 0).unwrap().0), vec![4, 5]);
+        assert!(!link.ack(99));
+        assert!(link.next_chunk(1, 0).is_none());
+        assert!(link.finish());
+    }
+
+    #[test]
+    fn a_frame_over_the_chunk_size_goes_whole_and_alone_and_the_rest_follow_in_order() {
+        let mut link = Link::new();
+        let (c1, _w, _r) = ConnHandle::new(1);
+        link.attach(Rc::clone(&c1), 0, &Facts::default(), vec![]);
+        link.send(Outgoing::Sdk {
+            message: json!({ "big": "x".repeat(REPLAY_CHUNK_BYTES * 2) }),
+        });
+        for n in 0..3 {
+            link.send(Outgoing::outcome_done(format!("u{n}")));
+        }
+        let (first, end) = link.next_chunk(1, 0).unwrap();
+        assert_eq!(seqs(&first)[0], 1);
+        let (big, end) = link.next_chunk(1, end).unwrap();
+        assert!(big.len() > REPLAY_CHUNK_BYTES);
+        assert_eq!(seqs(&big), vec![2]);
+        let (rest, end) = link.next_chunk(1, end).unwrap();
+        assert_eq!(seqs(&rest), vec![3, 4, 5]);
+        assert!(link.next_chunk(1, end).is_none());
+    }
+
+    #[test]
+    fn a_message_sent_while_a_replay_is_part_written_follows_it_in_order() {
+        let mut link = Link::new();
+        for n in 0..3 {
+            link.send(Outgoing::outcome_done(format!("u{n}")));
+        }
+        let (c1, _w, _r) = ConnHandle::new(1);
+        link.attach(Rc::clone(&c1), 0, &Facts::default(), vec![]);
+        assert_eq!(seqs(&link.next_chunk(1, 0).unwrap().0), vec![1, 2, 3, 4]);
+        link.send(Outgoing::outcome_done("live".into()));
+        // A writer that got only 1 and 2 out goes on with 3 and 4, then the live message.
+        assert_eq!(seqs(&link.next_chunk(1, 2).unwrap().0), vec![3, 4, 5]);
+    }
+
+    #[test]
+    fn an_ack_ccd_writes_with_its_keys_in_another_order_is_read_as_an_ack() {
+        let line = r#"{"seq":3,"type":"ack"}"#;
+        assert_eq!(parse_canonical_ack(line), None);
+        assert!(matches!(
+            serde_json::from_str::<protocol::host::ToHost>(line),
+            Ok(protocol::host::ToHost::Ack { seq: 3 })
+        ));
     }
 
     #[test]

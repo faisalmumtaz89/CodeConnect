@@ -458,6 +458,47 @@ test('a request still open when the run is stopped is withdrawn, and a later ans
   expect(answersRead(stub(), 'req-toolu_w1')).toStrictEqual([]);
 }, 10_000);
 
+test("a request still open when claude ends by itself is withdrawn before claude's end", async () => {
+  const { ccd } = await run(trustedStart, { after_user: [ask('toolu_x1')], exit_on_user: 0 });
+  const withdrawn = await ccd.line('the request withdrawn', (line) => line.type === 'withdrawn');
+  const exited = await ccd.line("claude's end", (line) => line.type === 'exited');
+  expect(withdrawn.tool_use_id).toBe('toolu_x1');
+  expect(withdrawn.seq).toBeLessThan(exited.seq);
+}, 10_000);
+
+test('a second answer to one request is refused, and claude reads only the first', async () => {
+  const { ccd, stub } = await run(trustedStart, { after_user: [ask('toolu_d1')] });
+  await ccd.line('the permission', (line) => line.type === 'permission');
+  ccd.send({ type: 'answer', uuid: 'c-first', tool_use_id: 'toolu_d1', decision: { behavior: 'allow' } });
+  ccd.send({ type: 'answer', uuid: 'c-second', tool_use_id: 'toolu_d1', decision: { behavior: 'deny', message: 'no' } });
+  expect((await ccd.line('the first answer', (line) => line.type === 'outcome' && line.uuid === 'c-first')).status).toBe('done');
+  const second = await ccd.line('the second answer', (line) => line.type === 'outcome' && line.uuid === 'c-second');
+  expect(second).toMatchObject({ status: 'refused', detail: 'the request is no longer open' });
+  await waitFor('claude to read the answer', () => answersRead(stub(), 'req-toolu_d1').length === 1);
+  expect(answersRead(stub(), 'req-toolu_d1')[0].response.response.behavior).toBe('allow');
+}, 10_000);
+
+test("a request claude makes before it answers initialize reaches ccd after the start's outcome, and can be answered", async () => {
+  const { ccd, stub } = await run(trustedStart, { before_init: [ask('toolu_e1')] });
+  const permission = await ccd.line('the permission', (line) => line.type === 'permission');
+  const outcome = ccd.lines.find((line) => line.type === 'outcome');
+  expect(outcome?.status).toBe('done');
+  expect(outcome.seq).toBeLessThan(permission.seq);
+  ccd.send({ type: 'answer', uuid: 'c-early', tool_use_id: 'toolu_e1', decision: { behavior: 'allow' } });
+  expect((await ccd.line('the answer', (line) => line.type === 'outcome' && line.uuid === 'c-early')).status).toBe('done');
+  await waitFor('claude to read the answer', () => answersRead(stub(), 'req-toolu_e1').length === 1);
+}, 10_000);
+
+test('a large answer is answered done and reaches claude whole', async () => {
+  const { ccd, stub } = await run(trustedStart, { after_user: [ask('toolu_l1')] });
+  await ccd.line('the permission', (line) => line.type === 'permission');
+  const big = { command: 'x'.repeat(1 << 20) };
+  ccd.send({ type: 'answer', uuid: 'c-large', tool_use_id: 'toolu_l1', decision: { behavior: 'allow', updated_input: big } });
+  expect((await ccd.line('the large answer', (line) => line.type === 'outcome' && line.uuid === 'c-large')).status).toBe('done');
+  await waitFor('claude to read the answer', () => answersRead(stub(), 'req-toolu_l1').length === 1);
+  expect(answersRead(stub(), 'req-toolu_l1')[0].response.response.updatedInput).toStrictEqual(big);
+}, 20_000);
+
 test('an allow and a stop read together: the answer never reaches claude, so it is refused, never done', async () => {
   const { ccd, stub } = await run(trustedStart, { after_user: [ask('toolu_r1')] });
   await ccd.line('the permission', (line) => line.type === 'permission');
