@@ -352,7 +352,7 @@ private struct ToolLine: View {
 /// running turn its words are in the present tense, at the text's full colour and pulsing (not under Reduce Motion),
 /// with the latest call named after them. No duration: each call keeps its own, under it.
 struct ToolRunLine: View {
-    let run: ConversationRows.ToolRun
+    let toolRun: ConversationRows.ToolRun
     let toggle: () -> Void
     /// How far a run's calls are set in under it: their marks stand under its words.
     static let inset: CGFloat = 21
@@ -360,47 +360,47 @@ struct ToolRunLine: View {
     @State private var dim = false
 
     var body: some View {
-        let words = run.words
+        let words = toolRun.words
         Button(action: toggle) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Image(systemName: Self.mark(run.tools)).font(.system(size: 11)).foregroundStyle(Theme.text3)
+                Image(systemName: Self.mark(toolRun.tools)).font(.system(size: 11)).foregroundStyle(Theme.text3)
                     .frame(width: 14).accessibilityHidden(true)
-                Text(words).font(Theme.ui(12.5)).foregroundStyle(run.isLive ? Theme.text : Theme.text3).lineLimit(2)
-                    .opacity(run.isLive && dim ? 0.5 : 1)
+                Text(words).font(Theme.ui(12.5)).foregroundStyle(toolRun.isLive ? Theme.text : Theme.text3).lineLimit(2)
+                    .opacity(toolRun.isLive && dim ? 0.5 : 1)
                     .layoutPriority(1)
                 if let marks {
                     Text("· " + marks).font(Theme.ui(11)).monospacedDigit().foregroundStyle(Theme.text3).fixedSize()
                 }
-                if !run.isLive, run.succeeded {
+                if !toolRun.isLive, toolRun.succeeded {
                     Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.text3)
                         .accessibilityHidden(true)
                 }
-                if run.isLive, let latest {
+                if toolRun.isLive, let latest {
                     Text(latest).font(Theme.ui(11)).foregroundStyle(Theme.text3).lineLimit(1).truncationMode(.tail)
                 }
-                Image(systemName: run.isOpen ? "chevron.down" : "chevron.right")
+                Image(systemName: toolRun.isOpen ? "chevron.down" : "chevron.right")
                     .font(.system(size: 8.5, weight: .semibold)).foregroundStyle(Theme.text3).accessibilityHidden(true)
                 Spacer(minLength: 0)
             }
         }
-        .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "session.run.\(run.place)"))
+        .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "session.run.\(toolRun.place)"))
         .accessibilityLabel([words, marks].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityIdentifier("session.run.\(run.place)")
-        .accessibilityValue(run.isOpen ? "open" : "closed")
-        .onAppear { pulse(run.isLive) }
-        .onChange(of: run.isLive) { _, live in pulse(live) }
+        .accessibilityIdentifier("session.run.\(toolRun.place)")
+        .accessibilityValue(toolRun.isOpen ? "open" : "closed")
+        .onAppear { pulse(toolRun.isLive) }
+        .onChange(of: toolRun.isLive) { _, live in pulse(live) }
     }
 
     /// "1 failed, 1 interrupted", or nil when nothing did.
     private var marks: String? {
-        let parts = [run.failed > 0 ? "\(run.failed) failed" : nil, run.interrupted > 0 ? "\(run.interrupted) interrupted" : nil]
+        let parts = [toolRun.failed > 0 ? "\(toolRun.failed) failed" : nil, toolRun.interrupted > 0 ? "\(toolRun.interrupted) interrupted" : nil]
             .compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     /// The call the run is on, as its own row names it.
     private var latest: String? {
-        guard let last = run.tools.last else { return nil }
+        guard let last = toolRun.tools.last else { return nil }
         return [last.name, last.argument].compactMap { $0 }.joined(separator: " ")
     }
 

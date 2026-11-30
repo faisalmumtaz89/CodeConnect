@@ -345,7 +345,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private func content(_ entry: Entry) -> AnyView {
         if let run = entry.run {
-            return AnyView(ToolRunLine(run: run) { [weak self] in self?.toggle(run: run.place) }.padding(Self.insets))
+            return AnyView(ToolRunLine(toolRun: run) { [weak self] in self?.toggle(run: run.place) }.padding(Self.insets))
         }
         guard let item = entry.item else {
             if entry.place == Self.earlier { return AnyView(Earlier(model: model, key: key).padding(Self.insets)) }
