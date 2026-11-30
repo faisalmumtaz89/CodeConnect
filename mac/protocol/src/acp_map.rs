@@ -161,6 +161,42 @@ pub fn usage_of(message: &Value) -> Option<(u64, u64)> {
         .flatten()
 }
 
+/// The slash commands an `available_commands_update` reports, normalized to the `{name, description, argumentHint}`
+/// shape `run_hosts.commands` stores for Claude runs. None for any other message.
+pub fn commands_of(message: &Value) -> Option<Vec<Value>> {
+    let update = &message["params"]["update"];
+    if update["sessionUpdate"] != "available_commands_update" {
+        return None;
+    }
+    let items = update["availableCommands"].as_array()?;
+    let mut commands = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(name) = item.get("name").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let mut entry = serde_json::Map::new();
+        entry.insert("name".into(), Value::String(name.to_string()));
+        if let Some(description) = item.get("description").and_then(Value::as_str) {
+            entry.insert("description".into(), Value::String(description.to_string()));
+        }
+        if let Some(hint) = item
+            .get("input")
+            .and_then(|input| input.get("hint"))
+            .and_then(Value::as_str)
+            .or_else(|| item.get("argumentHint").and_then(Value::as_str))
+        {
+            if !hint.is_empty() {
+                entry.insert("argumentHint".into(), Value::String(hint.to_string()));
+            }
+        }
+        commands.push(Value::Object(entry));
+    }
+    Some(commands)
+}
+
 /// The `usage` event of the turn that ends at the line `seq` of the host started as `run`: its newest context, in the
 /// keys a Claude or Codex turn's usage has (`last.totalTokens`, `modelContextWindow`), filed once at the turn's end.
 pub fn usage(
@@ -511,5 +547,29 @@ mod tests {
         let image = update(json!({"sessionUpdate": "agent_message_chunk",
                                   "content": {"type": "image", "data": "", "mimeType": "image/png"}}));
         assert!(events(read(&session(), "c-start", 13, None, &image)).is_empty());
+    }
+
+    #[test]
+    fn commands_of_reads_available_commands_update() {
+        let message = update(json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [
+                {"name": "review", "description": "Review changes", "input": {"hint": "<path>"}},
+                {"name": "  ", "description": "ignored empty"},
+                {"name": "compact", "description": "Compact context"}
+            ]
+        }));
+        assert!(events(read(&session(), "c-start", 14, None, &message)).is_empty());
+        assert_eq!(
+            commands_of(&message),
+            Some(vec![
+                json!({"name": "review", "description": "Review changes", "argumentHint": "<path>"}),
+                json!({"name": "compact", "description": "Compact context"}),
+            ])
+        );
+        assert_eq!(
+            commands_of(&update(json!({"sessionUpdate": "usage_update"}))),
+            None
+        );
     }
 }

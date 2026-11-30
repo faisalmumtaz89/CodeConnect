@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Settings' sections, in the list's order, under their group headings.
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, computers, devices, folders, accounts
+    case general, computers, devices, folders, skills, accounts
 
     var id: String { "settings.section.\(rawValue)" }
 
@@ -14,6 +14,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .computers: "Computers"
         case .devices: DeviceGroup.tabTitle
         case .folders: FolderWords.paneTitle
+        case .skills: SkillWords.paneTitle
         case .accounts: "Accounts"
         }
     }
@@ -24,6 +25,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .computers: "desktopcomputer"
         case .devices: "iphone"
         case .folders: "folder"
+        case .skills: "bolt"
         case .accounts: "person.crop.circle"
         }
     }
@@ -32,7 +34,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var group: String? {
         switch self {
         case .general: nil
-        case .computers, .devices, .folders: "Your computers"
+        case .computers, .devices, .folders, .skills: "Your computers"
         case .accounts: "Agents"
         }
     }
@@ -145,6 +147,7 @@ struct SettingsPage: View {
                 case .computers: titled(section.title) { ComputerSettings(add: add, pairAgain: pairAgain) }
                 case .devices: DevicesPane()
                 case .folders: FoldersPane()
+                case .skills: SkillsPane()
                 case .accounts: titled(section.title) { AccountSettings() }
                 }
             }

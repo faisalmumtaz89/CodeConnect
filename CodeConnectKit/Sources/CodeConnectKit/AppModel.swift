@@ -412,6 +412,7 @@ public final class AppModel {
             // fixture's values happen to stop both downstream, but a system
             // permission prompt held back by a data file is not a guarantee.
             guard let self, !self.fixturesActive else { return }
+            self.skillCatalogs = [:]
             // Held first, so what the old link's end changes — a page or a card
             // it will never answer — waits for the release with the rest.
             self.openCatchUp(onNewLink: true)
@@ -1270,6 +1271,32 @@ public final class AppModel {
             guard accountBook != oldValue else { return }
             for state in states.values { state.accountNamesChanged() }
         }
+    }
+
+    /// Cached skill catalogs keyed by session uid (or `""` for computer-wide personal skills).
+    /// Populated lazily when a session composer or Skills sheet opens and updated after save/delete.
+    public private(set) var skillCatalogs: [String: SkillCatalog] = [:]
+
+    /// The discovered skills available for run `key`, falling back to the computer-wide catalog.
+    public func skills(for key: String) -> [SkillSummary] {
+        skillCatalogs[key]?.skills ?? skillCatalogs[""]?.skills ?? []
+    }
+
+    /// Refreshes the discovered skill catalog for run `key` (or computer-wide when `key == nil`).
+    public func refreshSkills(for key: String? = nil) async {
+        guard connection.capabilities?.skills == true else { return }
+        do {
+            let catalog = try await connection.listSkills(sessionUID: key)
+            skillCatalogs[key ?? ""] = catalog
+        } catch {
+            // Keep any prior catalog on transient disconnects; sheets surface errors explicitly.
+        }
+    }
+
+    /// Stores a refreshed catalog returned by `saveSkill` or `deleteSkill`, clearing sibling
+    /// session caches so edits to personal or shared skills never leave stale slash palettes.
+    public func storeSkillCatalog(_ catalog: SkillCatalog, for key: String? = nil) {
+        skillCatalogs = [key ?? "": catalog]
     }
 
     /// What run `key`'s reply box shows beside its send button (`ReplyBar`), from what this app holds; nil for a run it
@@ -2537,9 +2564,9 @@ public final class AppModel {
         case .accounts(nil, let book):
             // Pushed when the list changes on the computer (from any device, or a sign-in's end): the latest is kept.
             accountBook = book
-        case .folderTrust, .accounts, .accountsRefused:
+        case .folderTrust, .accounts, .accountsRefused, .skillsList, .skillDetail, .skillRefused:
             // The same again: `listFolderTrust`, `setFolderTrust` and
-            // `forgetFolderTrust`, and the accounts requests (answered or refused), each await
+            // `forgetFolderTrust`, the accounts requests, and the skills requests each await
             // their reply by id.
             break
         case .projects(let projects, let agents):
@@ -4234,6 +4261,10 @@ public final class AppModel {
             return .refused("Type /compact in the reply box to compact the context.")
         case .nativeClear:
             return .refused("/clear has its own confirmation in the app.")
+        case .nativeSkill:
+            return .refused("Type /skill in the reply box to browse or edit skills.")
+        case .insertSkill:
+            break
         case .blocked(_, let reason):
             return .refused(reason)
         case .passThrough:

@@ -131,22 +131,29 @@ private struct Composer: View {
     @State private var slashHeight: CGFloat = 0
     /// The pointer is on the usage figures, and their card shows over the bar.
     @State private var usageHovered = false
+    /// The `/skill` modal sheet is open.
+    @State private var showingSkills = false
+    @Environment(\.sheetRoom) private var sheetRoom
 
     private typealias Running = CommandWatch
 
     private var summary: SessionSummary? { model.shownSummary(for: key) }
     private var isCodex: Bool { summary?.isCodex == true }
+    private var skillsEnabled: Bool { model.connection.capabilities?.skills == true }
     private var blocked: String? { model.sendBlockedReason(for: key, draft: kept.reply) }
     /// Why the run cannot be talked to now: what blocks a send, except the files, which hold back only the message.
     private var runBlocked: String? { blocked == model.filesBlockedReason(for: key) ? nil : blocked }
     private var computer: String { HostDevice.current.computer("the computer", named: model.machineName) }
     private var busy: Bool { sending || running?.phase.busy == true }
 
-    /// The slash palette, on a Claude or Antigravity run while the box has the keyboard and no settings panel is open (Kit's
-    /// `SlashPalette`: the commands this app answers itself, as the iPhone offers them). A Codex run has no slash
-    /// vocabulary.
+    /// The slash palette while the box has the keyboard and no settings panel is open (Kit's `SlashPalette`).
     private var slash: SlashPalette.Content? {
-        slashLatch.content(for: kept.reply, agent: summary?.agent, focused: fieldFocused && panel == nil)
+        slashLatch.content(
+            for: kept.reply,
+            agent: summary?.agent,
+            focused: fieldFocused && panel == nil,
+            skillsEnabled: skillsEnabled,
+            skills: model.skills(for: key))
     }
 
     /// A palette row, as the typed command would go: the same `route`, then the palette stays closed.
@@ -224,11 +231,31 @@ private struct Composer: View {
         }
         // Return in the run list asks for the reply box.
         .onChange(of: replyFocusRequest) { takeKeyboardBack() }
-        // Back from Settings, the box has the keyboard again.
-        .onChange(of: agentsShown) { _, shown in if shown { takeKeyboardBack() } }
+        // Back from Settings, the box has the keyboard again (and refreshes skills if Settings changed them).
+        .onChange(of: agentsShown) { _, shown in
+            if shown {
+                takeKeyboardBack()
+                if skillsEnabled { Task { await model.refreshSkills(for: key) } }
+            }
+        }
         // Esc closes the open settings panel, then leaves the field, before the window's Esc closes the run. Published
         // to the whole window, not only along the focus: a panel opened by a click leaves nothing in the box focused.
-        .focusedSceneValue(\.composerHoldsEscape, panel != nil || fieldFocused)
+        .focusedSceneValue(\.composerHoldsEscape, panel != nil || fieldFocused || showingSkills)
+        .focusedSceneValue(\.modalSheetOpen, showingSkills ? true : nil)
+        .task(id: "\(key)-\(skillsEnabled)-\(model.connection.generation)") {
+            if skillsEnabled { await model.refreshSkills(for: key) }
+        }
+        .sheet(isPresented: $showingSkills, onDismiss: { takeKeyboardBack() }) {
+            SkillsSheet(
+                model: model,
+                sessionKey: key,
+                onUse: { skill in
+                    kept.reply = "/\(skill.name) "
+                    slashLatch.close()
+                },
+                onClose: { showingSkills = false })
+            .environment(\.sheetRoom, sheetRoom)
+        }
         // A request that arrives is answered above the box: no settings panel may cover its answers.
         .onChange(of: model.shown(for: key)?.pendingApprovals.first?.id) { _, now in if now != nil { panel = nil } }
         // Claude Code's receipt settles a compact; on Antigravity, the turn agy runs `/compact` in ending does.
@@ -555,6 +582,13 @@ private struct Composer: View {
         case .nativeClear:
             opener = draft
             clearing = true
+        case .nativeSkill:
+            kept.reply = ""
+            showingSkills = true
+        case .insertSkill(let name):
+            kept.reply = "/\(name) "
+            slashLatch.close()
+            takeKeyboardBack()
         case .nativeDiff:
             // The run's own changes panel, as the iPhone opens its Changes: nothing reaches the computer, and the words
             // that asked for it leave the box, typed whole or a part with the row chosen.

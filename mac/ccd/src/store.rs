@@ -569,10 +569,26 @@ pub struct HostedLink {
     pub cursor: u64,
     /// The run's `start` line, as ccd sent or would send it.
     pub start: Option<String>,
+    /// The human-facing display prompt for the start line when its wire prompt was expanded
+    /// (for example by cross-provider skill bridging).
+    pub start_display: Option<String>,
+    /// The resolved skill/command name for the start line, if any.
+    pub start_command: Option<String>,
     /// The uuid of the run's last SDK init, which its turn's later events carry.
     pub turn: Option<String>,
     /// The account its newest relaunch was launched on (inside, `None` for Default); `None` when not recorded.
     pub launched: Option<Option<String>>,
+}
+
+/// Result of reading the `Trust` recorded when a hosted run started ([`Store::hosted_start_trust`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostedStartTrust {
+    /// Session has no hosted `start` row (for example an externally attached session).
+    None,
+    /// Hosted `start` recorded an explicit `Trust` answer.
+    Recorded(protocol::host::Trust),
+    /// Hosted `start` was present but could not be parsed (callers fail closed).
+    Unparseable,
 }
 
 /// What one host message tells a hosted run's row besides its events
@@ -2249,6 +2265,20 @@ impl Store {
         start: Option<&str>,
         account: Option<&str>,
     ) -> Result<Option<HostedRun>> {
+        self.begin_run_with_display(row, request_id, start, account, None, None)
+    }
+
+    /// Atomic [`Store::begin_run`] that also records the human-facing display prompt and resolved
+    /// skill/command name in the same transaction so restarts never expose bridged skill bodies.
+    pub fn begin_run_with_display(
+        &self,
+        row: &SessionRow,
+        request_id: &str,
+        start: Option<&str>,
+        account: Option<&str>,
+        start_display: Option<&str>,
+        start_command: Option<&str>,
+    ) -> Result<Option<HostedRun>> {
         let (table, _) = session_tables_for(&row.agent);
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -2285,8 +2315,16 @@ impl Store {
             ],
         )?;
         tx.execute(
-            "INSERT INTO run_hosts(session_uid, request_id, start, account_id) VALUES (?1, ?2, ?3, ?4)",
-            params![row.session_uid, request_id, start, account],
+            "INSERT INTO run_hosts(session_uid, request_id, start, account_id, start_display, start_command)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                row.session_uid,
+                request_id,
+                start,
+                account,
+                start_display,
+                start_command
+            ],
         )?;
         tx.execute(
             &format!("{RECORD_PROJECTS} VALUES (?1, ?2, ?3) {RECORD_PROJECTS_NEWEST}"),
@@ -2380,8 +2418,22 @@ impl Store {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let changed = tx.execute(
             "UPDATE run_hosts SET cursor = ?5, initialize = ?6,
-                    commands = json_extract(?6, '$.commands'),
-                    commands_at = CASE WHEN ?6 IS NULL THEN NULL ELSE ?7 END
+                    commands = CASE
+                        WHEN ?6 IS NULL THEN NULL
+                        WHEN COALESCE(json_array_length(json_extract(?6, '$.commands')), 0) > 0
+                            THEN json_extract(?6, '$.commands')
+                        WHEN commands IS NOT NULL AND COALESCE(json_array_length(commands), 0) > 0
+                            THEN commands
+                        ELSE json_extract(?6, '$.commands')
+                    END,
+                    commands_at = CASE
+                        WHEN ?6 IS NULL THEN NULL
+                        WHEN COALESCE(json_array_length(json_extract(?6, '$.commands')), 0) > 0
+                            THEN ?7
+                        WHEN commands IS NOT NULL AND COALESCE(json_array_length(commands), 0) > 0
+                            THEN COALESCE(commands_at, ?7)
+                        ELSE ?7
+                    END
               WHERE session_uid = ?1 AND host_pid = ?2
                 AND host_start_sec = ?3 AND host_start_usec = ?4 AND cursor < ?5",
             params![
@@ -3204,11 +3256,25 @@ impl Store {
     /// becomes `start`, which a restarted ccd sends again, with `account`, the account it is launched on (`None` its
     /// Default), which a restarted ccd records once it goes live ([`HostedLink::launched`]). Whether it moved: `false`,
     /// with nothing written, when it is no longer one to relaunch (a second message met it `starting`).
+    #[cfg(test)]
     pub fn begin_claude_relaunch(
         &self,
         session_uid: &str,
         start: &str,
         account: Option<&str>,
+    ) -> Result<bool> {
+        self.begin_claude_relaunch_with_display(session_uid, start, account, None, None)
+    }
+
+    /// Atomic [`Store::begin_claude_relaunch`] that also sets `start_display` and `start_command`
+    /// (clearing any prior turn's values when `None`) in the same transaction.
+    pub fn begin_claude_relaunch_with_display(
+        &self,
+        session_uid: &str,
+        start: &str,
+        account: Option<&str>,
+        start_display: Option<&str>,
+        start_command: Option<&str>,
     ) -> Result<bool> {
         let (table, _) = session_tables_for(&AgentKind::Claude);
         let mut conn = self.write();
@@ -3231,9 +3297,15 @@ impl Store {
         tx.execute(
             "UPDATE run_hosts SET host_pid = NULL, host_start_sec = NULL, host_start_usec = NULL,
                                   boot_sec = NULL, boot_usec = NULL, cursor = 0, start = ?2,
-                                  launch_account = ?3
+                                  launch_account = ?3, start_display = ?4, start_command = ?5
               WHERE session_uid = ?1",
-            params![session_uid, start, serde_json::json!(account).to_string()],
+            params![
+                session_uid,
+                start,
+                serde_json::json!(account).to_string(),
+                start_display,
+                start_command
+            ],
         )?;
         tx.commit()?;
         Ok(true)
@@ -3387,9 +3459,9 @@ impl Store {
     /// init stamped on its `SessionStart`. `None` when the run has no `run_hosts` row.
     pub fn hosted_link(&self, session_uid: &str) -> Result<Option<HostedLink>> {
         let conn = self.read();
-        let Some((lifecycle, cursor, start, launched)) = conn
+        let Some((lifecycle, cursor, start, start_display, start_command, launched)) = conn
             .query_row(
-                "SELECT s.lifecycle, h.cursor, h.start, h.launch_account
+                "SELECT s.lifecycle, h.cursor, h.start, h.start_display, h.start_command, h.launch_account
                    FROM run_hosts AS h JOIN all_sessions AS s USING(session_uid)
                   WHERE h.session_uid = ?1",
                 params![session_uid],
@@ -3399,6 +3471,8 @@ impl Store {
                         row.get::<_, i64>(1)?,
                         row.get::<_, Option<String>>(2)?,
                         row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
                     ))
                 },
             )
@@ -3424,9 +3498,175 @@ impl Store {
             lifecycle,
             cursor: cursor as u64,
             start,
+            start_display,
+            start_command,
             turn,
             launched: launched.and_then(|json| serde_json::from_str(&json).ok()),
         }))
+    }
+
+    /// The `Trust` recorded in the hosted run's `start` frame, distinguishing absent hosted rows
+    /// from unparseable ones so callers fail closed.
+    pub fn hosted_start_trust(&self, session_uid: &str) -> Result<HostedStartTrust> {
+        let row = self
+            .read()
+            .query_row(
+                "SELECT start FROM run_hosts WHERE session_uid = ?1",
+                params![session_uid],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        let Some(Some(start)) = row else {
+            return Ok(HostedStartTrust::None);
+        };
+        match crate::skills::start_trust_from_json(&start) {
+            Some(trust) => Ok(HostedStartTrust::Recorded(trust)),
+            None => Ok(HostedStartTrust::Unparseable),
+        }
+    }
+
+    /// Records the human-facing prompt and resolved skill/command name for a hosted run's active
+    /// `start` frame so restarts and Codex echoes never expose bridged skill bodies.
+    pub fn set_run_start_display(
+        &self,
+        session_uid: &str,
+        display: Option<&str>,
+        command: Option<&str>,
+    ) -> Result<()> {
+        self.write().execute(
+            "UPDATE run_hosts SET start_display = ?2, start_command = ?3 WHERE session_uid = ?1",
+            params![session_uid, display, command],
+        )?;
+        Ok(())
+    }
+
+    /// Persists the human-facing display text and optional resolved skill/command name for a
+    /// claimed Claude/Antigravity `send_text` turn so restarts preserve canonical display and tag.
+    pub fn set_text_mutation_display(
+        &self,
+        session_uid: &str,
+        request_id: &str,
+        display: &str,
+        command: Option<&str>,
+    ) -> Result<()> {
+        self.write().execute(
+            "UPDATE text_mutations SET display_text = ?3, display_command = ?4
+              WHERE session_uid = ?1 AND request_id = ?2",
+            params![session_uid, request_id, display, command],
+        )?;
+        Ok(())
+    }
+
+    /// Looks up persisted `(display_text, display_command)` for a Claude/Antigravity `send_text`.
+    pub fn text_mutation_display(
+        &self,
+        session_uid: &str,
+        request_id: &str,
+    ) -> Result<Option<(Option<String>, Option<String>)>> {
+        self.read()
+            .query_row(
+                "SELECT display_text, display_command FROM text_mutations
+                  WHERE session_uid = ?1 AND request_id = ?2",
+                params![session_uid, request_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Persists the human-facing display text and optional resolved skill/command name for a
+    /// claimed Codex compose turn keyed by its `clientUserMessageId` so timeout/drop echoes never
+    /// leak bridged skill bodies or fabricate command tags.
+    pub fn set_compose_display(
+        &self,
+        session_uid: &str,
+        request_id: &str,
+        client_uuid: &str,
+        display: &str,
+        command: Option<&str>,
+    ) -> Result<()> {
+        self.write().execute(
+            "UPDATE mutation_ledger
+                SET client_uuid = ?4, display_text = ?5, display_command = ?6
+              WHERE operation_kind = ?1 AND session_uid = ?2 AND client_request_id = ?3",
+            params![
+                OPERATION_COMPOSE,
+                session_uid,
+                request_id,
+                client_uuid,
+                display,
+                command
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Looks up persisted `(display_text, display_command)` for a Codex `clientUserMessageId`
+    /// (checking both later compose turns and the first turn's `run_hosts.start_display`).
+    pub fn compose_display_for_uuid(
+        &self,
+        session_uid: &str,
+        client_uuid: &str,
+    ) -> Result<Option<(String, Option<String>)>> {
+        let conn = self.read();
+        let composed = conn
+            .query_row(
+                "SELECT display_text, display_command FROM mutation_ledger
+                  WHERE operation_kind = ?1 AND session_uid = ?2 AND client_uuid = ?3
+                    AND display_text IS NOT NULL
+                  LIMIT 1",
+                params![OPERATION_COMPOSE, session_uid, client_uuid],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?;
+        if composed.is_some() {
+            return Ok(composed);
+        }
+        // Turn 1 of a hosted Codex run stores `start_display` prefixed with `codex:<start_uuid>\n`
+        // and its resolved skill/command name in `start_command`.
+        let first = conn
+            .query_row(
+                "SELECT start_display, start_command FROM run_hosts WHERE session_uid = ?1",
+                params![session_uid],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((Some(raw), command)) = first {
+            if let Some(rest) = raw.strip_prefix(&format!("codex:{client_uuid}\n")) {
+                return Ok(Some((rest.to_string(), command)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether a daemon-authored `UserMessage` (`person_row`) is already filed for `turn_id`
+    /// (used to deduplicate Codex user-message echoes that lack `clientId`).
+    pub fn has_daemon_user_message_for_turn(
+        &self,
+        session_uid: &str,
+        turn_id: &str,
+    ) -> Result<bool> {
+        let found: Option<i64> = self
+            .read()
+            .query_row(
+                "SELECT 1 FROM events
+                  WHERE session_uid = ?1 AND source = ?2 AND kind = ?3 AND turn_id = ?4
+                  LIMIT 1",
+                params![
+                    session_uid,
+                    protocol::event::Source::Daemon.as_str(),
+                    protocol::event::EventKind::UserMessage.as_str(),
+                    turn_id
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
     }
 
     /// The answer kept for the folder whose real path is `path`.
@@ -3457,11 +3697,29 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets the folder's answer; whether there was one.
+    /// Forgets the folder's answer; whether there was one. Deletes the exact path AND any stored
+    /// row whose canonical path matches `canonicalize(path)` so symlink aliases cannot leave a
+    /// trusted row active after revocation.
     pub fn forget_folder_trust(&self, path: &str) -> Result<bool> {
-        let removed = self
-            .write()
-            .execute("DELETE FROM folder_trust WHERE path = ?1", params![path])?;
+        let conn = self.write();
+        let mut removed =
+            conn.execute("DELETE FROM folder_trust WHERE path = ?1", params![path])?;
+        if let Ok(target_canon) = std::fs::canonicalize(path) {
+            let mut stmt = conn.prepare("SELECT path FROM folder_trust")?;
+            let remaining: Vec<String> = stmt
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+            for stored in remaining {
+                if std::fs::canonicalize(&stored)
+                    .ok()
+                    .is_some_and(|c| c == target_canon)
+                {
+                    removed +=
+                        conn.execute("DELETE FROM folder_trust WHERE path = ?1", params![stored])?;
+                }
+            }
+        }
         Ok(removed > 0)
     }
 
@@ -6910,9 +7168,11 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             payload_hash TEXT NOT NULL,
             -- applying | sent | indeterminate
             status       TEXT NOT NULL,
-            matched      TEXT,
-            started_at   TEXT NOT NULL,
-            settled_at   TEXT,
+            matched         TEXT,
+            display_text    TEXT,
+            display_command TEXT,
+            started_at      TEXT NOT NULL,
+            settled_at      TEXT,
             PRIMARY KEY(session_uid, request_id)
         );
 
@@ -7026,6 +7286,9 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             -- An answer to a Codex question card, kept whole: the app's `Answers`
             -- or `Decline` as JSON. NULL for every other claim.
             question_decision TEXT,
+            client_uuid       TEXT,
+            display_text      TEXT,
+            display_command   TEXT,
             PRIMARY KEY(operation_kind, session_uid, client_request_id)
         );
 
@@ -7090,6 +7353,8 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             boot_sec        INTEGER,
             boot_usec       INTEGER,
             start           TEXT,
+            start_display   TEXT,
+            start_command   TEXT,
             commands        TEXT,
             commands_at     TEXT,
             screen_only     TEXT,
@@ -7332,6 +7597,14 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     ("mail_sent", "noticed", "TEXT"),
     // The kind of device, by the app its hello names (minor 68).
     ("devices", "kind", "TEXT"),
+    // Human-facing display prompts and resolved skill/command tags (minor 75).
+    ("run_hosts", "start_display", "TEXT"),
+    ("run_hosts", "start_command", "TEXT"),
+    ("text_mutations", "display_text", "TEXT"),
+    ("text_mutations", "display_command", "TEXT"),
+    ("mutation_ledger", "client_uuid", "TEXT"),
+    ("mutation_ledger", "display_text", "TEXT"),
+    ("mutation_ledger", "display_command", "TEXT"),
 ];
 
 /// Repair push tuples a rollback or a pre-tuple build could have left incoherent.
@@ -15284,5 +15557,153 @@ mod tests {
         for (case, steps) in busy {
             assert!(!filed(&steps), "{case}: not quiet");
         }
+    }
+
+    #[test]
+    fn store_skills_trust_display_and_forget_aliases() {
+        let store = Store::open_temp("store-skills");
+        let dir = std::env::temp_dir().join(format!(
+            "cc-store-skills-{}",
+            &protocol::uid::new().unwrap()[18..]
+        ));
+        let real_dir = dir.join("real");
+        let link_dir = dir.join("link");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+        let real_canon = std::fs::canonicalize(&real_dir)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let link_str = link_dir.to_string_lossy().into_owned();
+
+        // Forget by canonical path must also remove symlink-alias Trusted rows.
+        store.set_folder_trust(&link_str, &Trust::Trusted).unwrap();
+        assert!(store.forget_folder_trust(&real_canon).unwrap());
+        assert!(store.folder_trusts().unwrap().is_empty());
+
+        // Codex bare Trust JSON parses as HostedStartTrust::Recorded(Trust::NotTrusted).
+        let codex_uid = protocol::uid::new().unwrap();
+        let codex_row = SessionRow {
+            session_uid: codex_uid.clone(),
+            session_id: codex_uid.clone(),
+            cwd: real_canon.clone(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Live,
+            created_at: "2026-11-30T00:00:00Z".into(),
+            updated_at: "2026-11-30T00:00:00Z".into(),
+            agent: AgentKind::Codex,
+            codex_thread_id: Some("thr-1".into()),
+        };
+        let codex_start = serde_json::to_string(&Trust::NotTrusted).unwrap();
+        store
+            .begin_run(&codex_row, "req-codex", Some(&codex_start), None)
+            .unwrap();
+        assert_eq!(
+            store.hosted_start_trust(&codex_uid).unwrap(),
+            HostedStartTrust::Recorded(Trust::NotTrusted)
+        );
+
+        // Turn 1 Codex display & command lookup.
+        store
+            .set_run_start_display(
+                &codex_uid,
+                Some("codex:u-first\n/audit auth.rs"),
+                Some("audit"),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .compose_display_for_uuid(&codex_uid, "u-first")
+                .unwrap(),
+            Some(("/audit auth.rs".into(), Some("audit".into())))
+        );
+
+        // Atomic Claude begin_run_with_display + relaunch clearing stale display/command.
+        let claude_uid = protocol::uid::new().unwrap();
+        let claude_row = SessionRow {
+            session_uid: claude_uid.clone(),
+            session_id: claude_uid.clone(),
+            cwd: real_canon,
+            claude_session_id: Some("cs-1".into()),
+            transcript_path: None,
+            lifecycle: Lifecycle::Exited,
+            created_at: "2026-11-30T00:00:00Z".into(),
+            updated_at: "2026-11-30T00:00:00Z".into(),
+            agent: AgentKind::Claude,
+            codex_thread_id: None,
+        };
+        let claude_start = serde_json::to_string(&protocol::host::ToHost::Start {
+            uuid: "u-start".into(),
+            prompt: "Use the skill ...".into(),
+            options: protocol::host::StartOptions {
+                agent: AgentKind::Claude,
+                cwd: "/tmp".into(),
+                claude_path: "/usr/local/bin/claude".into(),
+                permission_mode: None,
+                trust: Trust::Trusted,
+                resume: None,
+                model: None,
+                effort: None,
+                worktree: None,
+                additional_directories: Vec::new(),
+                mail: protocol::host::McpCommand {
+                    command: "codeconnect".into(),
+                    args: vec!["mcp".into()],
+                },
+            },
+        })
+        .unwrap();
+        store
+            .begin_run_with_display(
+                &claude_row,
+                "req-claude",
+                Some(&claude_start),
+                None,
+                Some("/review"),
+                Some("review"),
+            )
+            .unwrap();
+        assert_eq!(
+            store.hosted_start_trust(&claude_uid).unwrap(),
+            HostedStartTrust::Recorded(Trust::Trusted)
+        );
+        let link1 = store.hosted_link(&claude_uid).unwrap().unwrap();
+        assert_eq!(link1.start_display.as_deref(), Some("/review"));
+        assert_eq!(link1.start_command.as_deref(), Some("review"));
+
+        // Relaunch with ordinary prose clears stale Turn-1 display & command atomically.
+        let end_key = SessionKey::new(claude_uid.clone(), claude_uid.clone());
+        store
+            .append_batch(&[PendingEvent::new(
+                &end_key,
+                EventKind::SessionEnd,
+                serde_json::json!({"reason": crate::claude_host::PROCESS_ENDED}),
+                Source::Daemon,
+            )])
+            .unwrap();
+        assert!(store
+            .begin_claude_relaunch_with_display(&claude_uid, &claude_start, None, None, None)
+            .unwrap());
+        let link2 = store.hosted_link(&claude_uid).unwrap().unwrap();
+        assert_eq!(link2.start_display, None);
+        assert_eq!(link2.start_command, None);
+
+        // Unparseable start JSON returns HostedStartTrust::Unparseable (fail-closed).
+        let bad_uid = protocol::uid::new().unwrap();
+        let bad_row = SessionRow {
+            session_uid: bad_uid.clone(),
+            session_id: bad_uid.clone(),
+            ..codex_row
+        };
+        store
+            .begin_run(&bad_row, "req-bad", Some("{not valid"), None)
+            .unwrap();
+        assert_eq!(
+            store.hosted_start_trust(&bad_uid).unwrap(),
+            HostedStartTrust::Unparseable
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

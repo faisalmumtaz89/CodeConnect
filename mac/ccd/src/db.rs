@@ -255,6 +255,28 @@ impl Db {
         .await
     }
 
+    pub async fn begin_run_with_display(
+        &self,
+        row: SessionRow,
+        request_id: String,
+        start: Option<String>,
+        account: Option<String>,
+        start_display: Option<String>,
+        start_command: Option<String>,
+    ) -> Result<Option<crate::store::HostedRun>> {
+        self.run(move |store| {
+            store.begin_run_with_display(
+                &row,
+                &request_id,
+                start.as_deref(),
+                account.as_deref(),
+                start_display.as_deref(),
+                start_command.as_deref(),
+            )
+        })
+        .await
+    }
+
     pub async fn record_host(
         &self,
         session_uid: String,
@@ -349,14 +371,24 @@ impl Db {
             .await
     }
 
-    pub async fn begin_claude_relaunch(
+    pub async fn begin_claude_relaunch_with_display(
         &self,
         session_uid: String,
         start: String,
         account: Option<String>,
+        start_display: Option<String>,
+        start_command: Option<String>,
     ) -> Result<bool> {
-        self.run(move |store| store.begin_claude_relaunch(&session_uid, &start, account.as_deref()))
-            .await
+        self.run(move |store| {
+            store.begin_claude_relaunch_with_display(
+                &session_uid,
+                &start,
+                account.as_deref(),
+                start_display.as_deref(),
+                start_command.as_deref(),
+            )
+        })
+        .await
     }
 
     pub async fn fail_hosted_start(
@@ -427,6 +459,86 @@ impl Db {
         session_uid: String,
     ) -> Result<Option<crate::store::HostedCommands>> {
         self.run(move |store| store.hosted_commands(&session_uid))
+            .await
+    }
+
+    pub async fn hosted_start_trust(
+        &self,
+        session_uid: String,
+    ) -> Result<crate::store::HostedStartTrust> {
+        self.run(move |store| store.hosted_start_trust(&session_uid))
+            .await
+    }
+
+    pub async fn set_run_start_display(
+        &self,
+        session_uid: String,
+        display: Option<String>,
+        command: Option<String>,
+    ) -> Result<()> {
+        self.run(move |store| {
+            store.set_run_start_display(&session_uid, display.as_deref(), command.as_deref())
+        })
+        .await
+    }
+
+    pub async fn set_text_mutation_display(
+        &self,
+        session_uid: String,
+        request_id: String,
+        display: String,
+        command: Option<String>,
+    ) -> Result<()> {
+        self.run(move |store| {
+            store.set_text_mutation_display(&session_uid, &request_id, &display, command.as_deref())
+        })
+        .await
+    }
+
+    pub async fn text_mutation_display(
+        &self,
+        session_uid: String,
+        request_id: String,
+    ) -> Result<Option<(Option<String>, Option<String>)>> {
+        self.run(move |store| store.text_mutation_display(&session_uid, &request_id))
+            .await
+    }
+
+    pub async fn set_compose_display(
+        &self,
+        session_uid: String,
+        request_id: String,
+        client_uuid: String,
+        display: String,
+        command: Option<String>,
+    ) -> Result<()> {
+        self.run(move |store| {
+            store.set_compose_display(
+                &session_uid,
+                &request_id,
+                &client_uuid,
+                &display,
+                command.as_deref(),
+            )
+        })
+        .await
+    }
+
+    pub async fn compose_display_for_uuid(
+        &self,
+        session_uid: String,
+        client_uuid: String,
+    ) -> Result<Option<(String, Option<String>)>> {
+        self.run(move |store| store.compose_display_for_uuid(&session_uid, &client_uuid))
+            .await
+    }
+
+    pub async fn has_daemon_user_message_for_turn(
+        &self,
+        session_uid: String,
+        turn_id: String,
+    ) -> Result<bool> {
+        self.run(move |store| store.has_daemon_user_message_for_turn(&session_uid, &turn_id))
             .await
     }
 

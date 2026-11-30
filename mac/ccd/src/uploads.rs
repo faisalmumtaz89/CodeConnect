@@ -90,6 +90,38 @@ pub fn attached(text: String, paths: &[PathBuf]) -> String {
     }
 }
 
+/// Inverse of [`attached`]: separates trailing `Attached:\n/path/...` upload lines from the typed
+/// words, matching `CodeConnectKit`'s `AttachedFiles.split`.
+pub fn split_attached(text: &str) -> (&str, Vec<&str>) {
+    const MARKER: &str = "Attached:\n";
+    let (prefix_end, paths_start) = if let Some(rest) = text.strip_prefix(MARKER) {
+        (0, text.len() - rest.len())
+    } else if let Some(pos) = text.rfind("\n\nAttached:\n") {
+        (pos, pos + "\n\nAttached:\n".len())
+    } else {
+        return (text, Vec::new());
+    };
+    let paths: Vec<&str> = text[paths_start..]
+        .split('\n')
+        .filter(|line| !line.is_empty())
+        .collect();
+    if paths.is_empty() || !paths.iter().all(|path| is_upload_path(path)) {
+        return (text, Vec::new());
+    }
+    (&text[..prefix_end], paths)
+}
+
+/// An absolute path whose last four components are `uploads`, `<run>`, `<upload>`, `<name>`.
+fn is_upload_path(path: &str) -> bool {
+    if !path.starts_with('/') {
+        return false;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.len() >= 5
+        && parts[parts.len() - 4] == "uploads"
+        && parts[parts.len() - 3..].iter().all(|part| !part.is_empty())
+}
+
 /// One path component a person's device chose: not empty, not starting with a dot, no
 /// separator, no control character (a name is a line of the agent's message), at most
 /// [`MAX_NAME_BYTES`].
@@ -627,6 +659,35 @@ mod tests {
         assert_eq!(
             attached(String::new(), &[path.clone(), path]),
             "Attached:\n/h/.codeconnect/uploads/r/u1/a.png\n/h/.codeconnect/uploads/r/u1/a.png"
+        );
+    }
+
+    #[test]
+    fn split_attached_inverts_attached_and_ignores_plain_text() {
+        let p1 = PathBuf::from("/h/.codeconnect/uploads/r1/u1/a.png");
+        let p2 = PathBuf::from("/h/.codeconnect/uploads/r1/u2/b.txt");
+        let with_words = attached("/review auth.rs".into(), &[p1.clone(), p2.clone()]);
+        assert_eq!(
+            split_attached(&with_words),
+            (
+                "/review auth.rs",
+                vec![
+                    "/h/.codeconnect/uploads/r1/u1/a.png",
+                    "/h/.codeconnect/uploads/r1/u2/b.txt",
+                ]
+            )
+        );
+        let files_only = attached(String::new(), std::slice::from_ref(&p1));
+        assert_eq!(
+            split_attached(&files_only),
+            ("", vec!["/h/.codeconnect/uploads/r1/u1/a.png"])
+        );
+        // Plain text mentioning `Attached:` with non-upload paths stays untouched.
+        let prose = "See note.\n\nAttached:\n/etc/hosts";
+        assert_eq!(split_attached(prose), (prose, Vec::<&str>::new()));
+        assert_eq!(
+            split_attached("plain message"),
+            ("plain message", Vec::<&str>::new())
         );
     }
 }

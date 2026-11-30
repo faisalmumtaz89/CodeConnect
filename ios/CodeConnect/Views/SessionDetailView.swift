@@ -961,6 +961,8 @@ struct SessionDetailView: View {
     @State private var showHostedSettingsSheet = false
     @State private var showUsageSheet = false
     @State private var showCompactSheet = false
+    @State private var showSkillsSheet = false
+    @State private var focusAfterSkills = false
     @State private var compactSheetPrefill = ""
     @State private var showClearConfirm = false
     @State private var composeResultClearTask: Task<Void, Never>?
@@ -1101,6 +1103,25 @@ struct SessionDetailView: View {
             CompactSheet(sessionKey: key, prefill: compactSheetPrefill, onLanded: consumeDraft)
                 .environment(model)
                 .ccFittedSheet()
+        }
+        .sheet(isPresented: $showSkillsSheet, onDismiss: {
+            if focusAfterSkills {
+                focusAfterSkills = false
+                composerFocused = true
+            }
+        }) {
+            IOSSkillsSheet(sessionKey: key) { skill in
+                composeText = "/\(skill.name) "
+                focusAfterSkills = true
+            }
+            .environment(model)
+            .ccConfirmationHost()
+            .ccResizableSheet()
+        }
+        .task(id: "\(key)-\(model.connection.capabilities?.skills == true)-\(model.connection.generation)") {
+            if model.connection.capabilities?.skills == true {
+                await model.refreshSkills(for: key)
+            }
         }
         .ccConfirmation(isPresented: $showClearConfirm) {
             CCConfirmation(
@@ -1423,17 +1444,14 @@ struct SessionDetailView: View {
     /// palette shows nothing).
     private var paletteContent: SlashPalette.Content? {
         guard composerFocused else { return nil }
-        // **Claude Code's slash vocabulary, on a Claude session only.**
-        //
-        // `/model`, `/effort`, `/compact`, `/clear`, `/cost` are that binary's
-        // built-ins. Offered on a Codex session they are wrong in both
-        // directions: the palette would open a Claude sheet for a command that
-        // session has never heard of, and the injection behind it is a
-        // `send_text` the Mac refuses by name. A leading `/` on a Codex session
-        // is just a message that happens to start with a slash, and it goes
-        // through `compose` like any other.
-        guard summary?.isCodex != true else { return nil }
-        return SlashPalette.content(for: composeText, agent: summary?.agent ?? .claude)
+        let skillsEnabled = model.connection.capabilities?.skills == true
+        let agent = summary?.agent ?? .claude
+        if agent == .codex && !skillsEnabled { return nil }
+        return SlashPalette.content(
+            for: composeText,
+            agent: agent,
+            skillsEnabled: skillsEnabled,
+            skills: model.skills(for: key))
     }
 
     /// One place to show a compose outcome that did not go through `send()` —
@@ -1475,6 +1493,12 @@ struct SessionDetailView: View {
             showCompactSheet = true
         case .nativeClear:
             showClearConfirm = true
+        case .nativeSkill:
+            composeText = ""
+            showSkillsSheet = true
+        case .insertSkill(let name):
+            composeText = "/\(name) "
+            composerFocused = true
         case .blocked(_, let reason):
             noteComposeResult(.refused(reason))
         case .passThrough:

@@ -847,6 +847,29 @@ where
                     continue;
                 }
 
+                // Provider-agnostic skills: paired devices only, off the WS loop (filesystem + git trust).
+                if matches!(
+                    parsed,
+                    ClientMessage::ListSkills { .. }
+                        | ClientMessage::GetSkill { .. }
+                        | ClientMessage::SaveSkill { .. }
+                        | ClientMessage::DeleteSkill { .. }
+                ) {
+                    if device_id.is_none() {
+                        send(&mut sink, &ServerMessage::Error {
+                            code: "not_authorised".into(),
+                            message: "only a paired device may read or edit skills".into(),
+                        }).await?;
+                        continue;
+                    }
+                    let daemon = daemon.clone();
+                    let replies = replies_tx.clone();
+                    tokio::spawn(async move {
+                        let _ = replies.send(crate::skills::answer(&daemon, parsed).await);
+                    });
+                    continue;
+                }
+
                 handle_message(
                     &daemon,
                     &mut sink,
@@ -1237,7 +1260,11 @@ where
         | ClientMessage::SignInAgent { .. }
         | ClientMessage::SignOutAgent { .. }
         | ClientMessage::RemoveAccount { .. }
-        | ClientMessage::GetMachineStats => {}
+        | ClientMessage::GetMachineStats
+        | ClientMessage::ListSkills { .. }
+        | ClientMessage::GetSkill { .. }
+        | ClientMessage::SaveSkill { .. }
+        | ClientMessage::DeleteSkill { .. } => {}
         ClientMessage::RegisterPush {
             token,
             environment,
@@ -2459,6 +2486,8 @@ pub(crate) fn capabilities(
         },
         // A run's conflicts with its base, read for a paired device, as its repository is.
         conflicts: paired,
+        // Provider-agnostic skills discovery, editing and dispatch, to paired devices only.
+        skills: paired,
     }
 }
 
@@ -8370,5 +8399,289 @@ mod tests {
             1,
             "Default keeps the account: {default}"
         );
+    }
+
+    #[tokio::test]
+    async fn skills_are_listed_read_saved_and_deleted_by_a_paired_device() {
+        use protocol::host::Trust;
+        use protocol::ws::SkillScope;
+
+        let _env = crate::ProcessEnvRead::take();
+        let (server, _) = live_server(protocol::config::Config::default()).await;
+        let project = std::env::temp_dir().join(format!(
+            "ccw-skills-{}",
+            &protocol::uid::new().unwrap()[18..]
+        ));
+        std::fs::create_dir_all(&project).unwrap();
+        let project_str = std::fs::canonicalize(&project)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        let frame =
+            |message: ClientMessage| Message::Text(serde_json::to_string(&message).unwrap());
+
+        // Unpaired bootstrap connection must not see `capabilities.skills` and is refused all 4 RPCs.
+        let (mut bootstrap, ack) = server.hello(protocol::PROTOCOL_VERSION, None).await;
+        assert_eq!(
+            ack["capabilities"].get("skills").and_then(|v| v.as_bool()),
+            None,
+            "{ack}"
+        );
+        for refused in [
+            frame(ClientMessage::ListSkills {
+                request_id: "b1".into(),
+                session_uid: None,
+                project_path: Some(project_str.clone()),
+            }),
+            frame(ClientMessage::GetSkill {
+                request_id: "b2".into(),
+                id: "project:agents:smoke".into(),
+                session_uid: None,
+                project_path: Some(project_str.clone()),
+            }),
+            frame(ClientMessage::SaveSkill {
+                request_id: "b3".into(),
+                id: None,
+                scope: SkillScope::Project,
+                name: "smoke".into(),
+                description: "Smoke test".into(),
+                argument_hint: None,
+                instructions: "Run smoke.".into(),
+                expected_sha256: None,
+                session_uid: None,
+                project_path: Some(project_str.clone()),
+            }),
+            frame(ClientMessage::DeleteSkill {
+                request_id: "b4".into(),
+                id: "project:agents:smoke".into(),
+                expected_sha256: "deadbeef".into(),
+                session_uid: None,
+                project_path: Some(project_str.clone()),
+            }),
+        ] {
+            bootstrap.send(refused).await.unwrap();
+            let reply = next_json(&mut bootstrap).await.unwrap();
+            assert_eq!(reply["code"], "not_authorised", "{reply}");
+        }
+
+        // Paired device sees `capabilities.skills == true`.
+        let (mut phone, ack) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        assert_eq!(ack["capabilities"]["skills"], true, "{ack}");
+
+        async fn ask(
+            phone: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+            message: Message,
+            request_id: &str,
+        ) -> serde_json::Value {
+            phone.send(message).await.unwrap();
+            loop {
+                let reply = next_json(phone).await.expect("a reply");
+                if reply.get("request_id").and_then(|v| v.as_str()) == Some(request_id) {
+                    break reply;
+                }
+            }
+        }
+
+        // Untrusted project refuses project-scoped skill writes.
+        let untrusted = ask(
+            &mut phone,
+            frame(ClientMessage::SaveSkill {
+                request_id: "s1".into(),
+                id: None,
+                scope: SkillScope::Project,
+                name: "ws-smoke".into(),
+                description: "Smoke".into(),
+                argument_hint: None,
+                instructions: "Run smoke.".into(),
+                expected_sha256: None,
+                session_uid: None,
+                project_path: Some(project_str.clone()),
+            }),
+            "s1",
+        )
+        .await;
+        assert_eq!(untrusted["type"], "skill_refused", "{untrusted}");
+        assert_eq!(untrusted["code"], "untrusted_folder", "{untrusted}");
+
+        // Trust the project folder, then create -> read -> conflict -> tune -> list -> delete.
+        let trusted = ask(
+            &mut phone,
+            frame(ClientMessage::SetFolderTrust {
+                request_id: "s2".into(),
+                path: project_str.clone(),
+                trust: Trust::Trusted,
+            }),
+            "s2",
+        )
+        .await;
+        assert_eq!(trusted["type"], "folder_trust", "{trusted}");
+
+        let created = ask(
+            &mut phone,
+            frame(ClientMessage::SaveSkill {
+                request_id: "s3".into(),
+                id: None,
+                scope: SkillScope::Project,
+                name: "ws-smoke".into(),
+                description: "Verify build".into(),
+                argument_hint: Some("[target]".into()),
+                instructions: "Check $ARGUMENTS.".into(),
+                expected_sha256: None,
+                session_uid: None,
+                project_path: Some(project_str.clone()),
+            }),
+            "s3",
+        )
+        .await;
+        assert_eq!(created["type"], "skills_list", "{created}");
+        let skill_id = "project:agents:ws-smoke".to_string();
+        assert!(
+            created["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == skill_id && s["name"] == "ws-smoke"),
+            "{created}"
+        );
+
+        let fetched = ask(
+            &mut phone,
+            frame(ClientMessage::GetSkill {
+                request_id: "s4".into(),
+                id: skill_id.clone(),
+                session_uid: None,
+                project_path: Some(project_str.clone()),
+            }),
+            "s4",
+        )
+        .await;
+        assert_eq!(fetched["type"], "skill_detail", "{fetched}");
+        assert_eq!(
+            fetched["skill"]["summary"]["description"], "Verify build",
+            "{fetched}"
+        );
+        assert_eq!(
+            fetched["skill"]["summary"]["argument_hint"], "[target]",
+            "{fetched}"
+        );
+        let sha1 = fetched["skill"]["sha256"].as_str().unwrap().to_string();
+        assert!(!sha1.is_empty(), "{fetched}");
+
+        // Stale hash returns conflict with the current document attached.
+        let conflict = ask(
+            &mut phone,
+            frame(ClientMessage::SaveSkill {
+                request_id: "s5".into(),
+                id: Some(skill_id.clone()),
+                scope: SkillScope::Project,
+                name: "ws-smoke".into(),
+                description: "Stale".into(),
+                argument_hint: None,
+                instructions: "Stale.".into(),
+                expected_sha256: Some("0000".into()),
+                session_uid: None,
+                project_path: Some(project_str.clone()),
+            }),
+            "s5",
+        )
+        .await;
+        assert_eq!(conflict["type"], "skill_refused", "{conflict}");
+        assert_eq!(conflict["code"], "conflict", "{conflict}");
+        assert_eq!(conflict["current"]["sha256"], sha1, "{conflict}");
+
+        // Tuning with matching sha256 updates in place.
+        let tuned = ask(
+            &mut phone,
+            frame(ClientMessage::SaveSkill {
+                request_id: "s6".into(),
+                id: Some(skill_id.clone()),
+                scope: SkillScope::Project,
+                name: "ws-smoke".into(),
+                description: "Verify release build".into(),
+                argument_hint: None,
+                instructions: "Inspect release artifacts.".into(),
+                expected_sha256: Some(sha1.clone()),
+                session_uid: None,
+                project_path: Some(project_str.clone()),
+            }),
+            "s6",
+        )
+        .await;
+        assert_eq!(tuned["type"], "skills_list", "{tuned}");
+        assert!(
+            tuned["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == skill_id && s["description"] == "Verify release build"),
+            "{tuned}"
+        );
+
+        let refetched = ask(
+            &mut phone,
+            frame(ClientMessage::GetSkill {
+                request_id: "s6b".into(),
+                id: skill_id.clone(),
+                session_uid: None,
+                project_path: Some(project_str.clone()),
+            }),
+            "s6b",
+        )
+        .await;
+        assert_eq!(refetched["type"], "skill_detail", "{refetched}");
+        let sha2 = refetched["skill"]["sha256"].as_str().unwrap().to_string();
+        assert_ne!(sha1, sha2, "{refetched}");
+        assert_eq!(
+            refetched["skill"]["instructions"], "Inspect release artifacts.\n",
+            "{refetched}"
+        );
+
+        let listed = ask(
+            &mut phone,
+            frame(ClientMessage::ListSkills {
+                request_id: "s7".into(),
+                session_uid: None,
+                project_path: Some(project_str.clone()),
+            }),
+            "s7",
+        )
+        .await;
+        assert_eq!(listed["type"], "skills_list", "{listed}");
+        assert_eq!(listed["project_trusted"], true, "{listed}");
+        assert!(
+            listed["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == skill_id && s["name"] == "ws-smoke"),
+            "{listed}"
+        );
+
+        let deleted = ask(
+            &mut phone,
+            frame(ClientMessage::DeleteSkill {
+                request_id: "s8".into(),
+                id: skill_id.clone(),
+                expected_sha256: sha2,
+                session_uid: None,
+                project_path: Some(project_str.clone()),
+            }),
+            "s8",
+        )
+        .await;
+        assert_eq!(deleted["type"], "skills_list", "{deleted}");
+        assert!(
+            !deleted["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == skill_id),
+            "{deleted}"
+        );
+
+        let _ = std::fs::remove_dir_all(&project);
     }
 }

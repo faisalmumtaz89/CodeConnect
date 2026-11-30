@@ -27,6 +27,8 @@ extension FocusedValues {
     @Entry var settingsShown: Bool?
     /// An ask or a sheet (Add, Set Up) covers the main window.
     @Entry var windowCovered: Bool?
+    /// True while a modal sheet presented from a child view (such as Skills) covers the window.
+    @Entry var modalSheetOpen: Bool?
 }
 
 /// One pane's toggle at the window's top edge, as a Mac toolbar's pane toggles are drawn: the icon alone, the hover

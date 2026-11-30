@@ -805,6 +805,9 @@ async fn link(
         .map(|owed| (owed.thread.clone(), owed.turn.clone()));
     let mut stops: Vec<WaitingStop> = Vec::new();
     let mut sends: Vec<WaitingSend> = Vec::new();
+    // Open `userMessage` items from `item/started` keyed by `(turn_id, item_id)` so an
+    // interrupted or failed `turn/completed` synthesis still resolves `clientId` in `unfiled()`.
+    let mut open_user_items: Vec<(String, String, Value)> = Vec::new();
     // Its account's limits as Codex last said them on this connection, which name the limit a turn stops at.
     let mut limits = serde_json::Value::Null;
     let host = daemon
@@ -832,6 +835,20 @@ async fn link(
                     frame["params"]["threadId"].as_str(),
                     frame["params"]["turn"]["id"].as_str(),
                 );
+                if frame["method"] == "item/started"
+                    && frame["params"]["item"]["type"] == "userMessage"
+                {
+                    if let (Some(turn_id), Some(item_id)) = (
+                        frame["params"]["turnId"].as_str(),
+                        frame["params"]["item"]["id"].as_str(),
+                    ) {
+                        open_user_items.push((
+                            turn_id.to_string(),
+                            item_id.to_string(),
+                            frame["params"]["item"].clone(),
+                        ));
+                    }
+                }
                 match (frame["method"].as_str(), thread, turn) {
                     (Some("turn/started"), Some(thread), Some(turn)) => {
                         running = Some((thread.to_string(), turn.to_string()));
@@ -874,8 +891,30 @@ async fn link(
                     .then(|| frame["params"]["turn"]["id"].as_str().map(str::to_string))
                     .flatten();
                 let events = adapter.ingest(&frame);
-                let filed =
-                    file(&daemon, &uid, unfiled(&daemon, &uid, &[&frame["params"]["item"]], events).await).await;
+                let mut unfiled_items: Vec<&Value> = vec![&frame["params"]["item"]];
+                if let Some(ended_turn) = ended.as_deref() {
+                    for (t, _, item) in &open_user_items {
+                        if t == ended_turn {
+                            unfiled_items.push(item);
+                        }
+                    }
+                }
+                let filed = file(
+                    &daemon,
+                    &uid,
+                    unfiled(&daemon, &uid, &unfiled_items, events).await,
+                )
+                .await;
+                if frame["method"] == "item/completed" {
+                    if let (Some(t), Some(id)) = (
+                        frame["params"]["turnId"].as_str(),
+                        frame["params"]["item"]["id"].as_str(),
+                    ) {
+                        open_user_items.retain(|(ot, oid, _)| !(ot == t && oid == id));
+                    }
+                } else if let Some(ended_turn) = ended.as_deref() {
+                    open_user_items.retain(|(ot, _, _)| ot != ended_turn);
+                }
                 // A live turn's end is an occasion to ring the phone again about the decisions
                 // still open ([`Daemon::push_turn_complete`]), as a hosted Claude run's is: only a
                 // turn that completed, and only as it is filed, so an end a resume already
@@ -1620,9 +1659,37 @@ async fn compose(
         }
     }
     let uuid = crate::claude_host::send_uuid(uid, &ask.request_id);
+    let dispatched = crate::skills::resolve_invocation(
+        daemon,
+        Some(uid),
+        None,
+        protocol::agent::AgentKind::Codex,
+        None,
+        &ask.text,
+    )
+    .await;
+    let (display_text, base_wire, skill_slug) = match dispatched {
+        Some(skill) => (skill.display_text, skill.wire_text, Some(skill.slug)),
+        None => (ask.text.clone(), ask.text.clone(), None),
+    };
     // Codex has no commands of its own: every message tells the agent of the commits made from
     // the panel since it was last told. The person's row keeps their words.
-    let (said, told) = daemon.with_commit_note(uid, &ask.text).await;
+    let (said, told) = daemon.with_commit_note(uid, &base_wire).await;
+    if display_text != said {
+        if let Err(err) = daemon
+            .db
+            .set_compose_display(
+                uid.to_string(),
+                ask.request_id.clone(),
+                uuid.clone(),
+                display_text.clone(),
+                skill_slug.clone(),
+            )
+            .await
+        {
+            crate::log_error!("{uid}: could not persist skill display text: {err:#}");
+        }
+    }
     let params = json!({
         "threadId": thread,
         "input": [{"type": "text", "text": said}],
@@ -1681,8 +1748,14 @@ async fn compose(
         crate::store::COMPOSE_ROUTE_START
     };
     daemon.commits_told(uid, &ask.request_id, told).await;
-    let words = crate::claude_host::person_row(uid, &uuid, &ask.text, Some(&ask.request_id), None)
-        .with_turn_id(Some(turn.to_string()));
+    let words = crate::claude_host::person_row(
+        uid,
+        &uuid,
+        &display_text,
+        Some(&ask.request_id),
+        skill_slug.as_deref(),
+    )
+    .with_turn_id(Some(turn.to_string()));
     file(daemon, uid, vec![words]).await;
     let send = WaitingSend {
         request_id: ask.request_id.clone(),
@@ -1957,6 +2030,8 @@ async fn unfiled(
     events: Vec<PendingEvent>,
 ) -> Vec<PendingEvent> {
     let mut said = Vec::new();
+    let mut displays: std::collections::HashMap<&str, (String, Option<String>)> =
+        std::collections::HashMap::new();
     for item in items {
         let (Some(id), Some(client_id)) = (item["id"].as_str(), item["clientId"].as_str()) else {
             continue;
@@ -1970,18 +2045,47 @@ async fn unfiled(
             .await;
         if matches!(row, Ok(Some(_))) {
             said.push(id);
+        } else if let Ok(Some(display)) = daemon
+            .db
+            .compose_display_for_uuid(uid.to_string(), client_id.to_string())
+            .await
+        {
+            displays.insert(id, display);
         }
     }
-    events
-        .into_iter()
-        .filter(|event| {
-            event.kind != EventKind::UserMessage
-                || !event
-                    .item_id
-                    .as_deref()
-                    .is_some_and(|id| said.contains(&id))
-        })
-        .collect()
+    let mut out = Vec::with_capacity(events.len());
+    for mut event in events {
+        if event.kind == EventKind::UserMessage {
+            if let Some(id) = event.item_id.as_deref() {
+                if said.contains(&id) {
+                    continue;
+                }
+                if let Some((display, command)) = displays.get(id) {
+                    event.payload["text"] = Value::String(display.clone());
+                    if let Some(slug) = command {
+                        event.payload["command"] = Value::String(slug.clone());
+                    }
+                    out.push(event);
+                    continue;
+                }
+            }
+            // Fallback for older Codex builds (e.g. 0.153) that omit `clientId` on `userMessage`:
+            // drop the duplicate when a daemon-authored `person_row` is already filed for this turn.
+            if let Some(turn_id) = event.turn_id.as_deref() {
+                if matches!(
+                    daemon
+                        .db
+                        .has_daemon_user_message_for_turn(uid.to_string(), turn_id.to_string())
+                        .await,
+                    Ok(true)
+                ) {
+                    continue;
+                }
+            }
+        }
+        out.push(event);
+    }
+    out
 }
 
 /// A `thread/resume` answer's facts filed, then the adapter told what was filed, and the run
@@ -2750,7 +2854,7 @@ async fn standing_cards(
 /// message when the start has one: each call's error, or a run ended meanwhile, stops it.
 /// The run's thread, and `thread/start`'s answer, which names the settings it runs with.
 async fn send_first(
-    daemon: &Daemon,
+    daemon: &Arc<Daemon>,
     client: &Client,
     send: &FirstSend,
 ) -> Result<(String, Value), String> {
@@ -2801,17 +2905,58 @@ async fn send_first(
         }
     }
     if !send.prompt.is_empty() {
-        client
+        let dispatched = crate::skills::resolve_invocation(
+            daemon,
+            Some(&send.uid),
+            None,
+            protocol::agent::AgentKind::Codex,
+            Some(send.trust),
+            &send.prompt,
+        )
+        .await;
+        let (display_text, wire_text, skill_slug) = match dispatched {
+            Some(skill) => (skill.display_text, skill.wire_text, Some(skill.slug)),
+            None => (send.prompt.clone(), send.prompt.clone(), None),
+        };
+        if display_text != wire_text {
+            let marker = format!("codex:{}\n{display_text}", send.start_uuid);
+            if let Err(err) = daemon
+                .db
+                .set_run_start_display(send.uid.clone(), Some(marker), skill_slug.clone())
+                .await
+            {
+                crate::log_error!(
+                    "{}: could not persist start display text: {err:#}",
+                    send.uid
+                );
+            }
+        }
+        let turn_answer = client
             .call(
                 "turn/start",
                 json!({
                     "threadId": thread,
-                    "input": [{"type": "text", "text": send.prompt}],
+                    "input": [{"type": "text", "text": wire_text}],
                     "clientUserMessageId": send.start_uuid,
                 }),
             )
             .await
             .map_err(|err| format!("Codex did not take the first message: {err}"))?;
+        if display_text != send.prompt || skill_slug.is_some() {
+            let turn_id = turn_answer["turn"]["id"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .map(str::to_string);
+            let words = crate::claude_host::person_row(
+                &send.uid,
+                &send.start_uuid,
+                &display_text,
+                None,
+                skill_slug.as_deref(),
+            )
+            .with_turn_id(turn_id);
+            file(daemon, &send.uid, vec![words]).await;
+        }
     }
     Ok((thread.to_string(), started))
 }
@@ -12149,5 +12294,128 @@ mod tests {
         assert_eq!(rung(&capture, &hold, 0).await, 0, "the resume's end");
         drop(ws);
         end_run(&rig, &uid).await;
+    }
+
+    #[tokio::test]
+    async fn codex_unfiled_handles_interrupted_synthesis_and_non_skill_commit_notes() {
+        let rig = rig();
+        let uid = protocol::uid::new().unwrap();
+        let row = SessionRow {
+            session_uid: uid.clone(),
+            session_id: uid.clone(),
+            cwd: rig.project.clone(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Live,
+            created_at: "2026-11-30T00:00:00Z".into(),
+            updated_at: "2026-11-30T00:00:00Z".into(),
+            agent: AgentKind::Codex,
+            codex_thread_id: Some("thr-unfiled".into()),
+        };
+        rig.daemon
+            .store
+            .begin_run(&row, "req-u", None, None)
+            .unwrap();
+        let key = protocol::event::SessionKey::new(uid.clone(), uid.clone());
+        let claim = |req: &str, hash: &str| {
+            rig.daemon
+                .store
+                .claim_mutation(
+                    crate::store::OPERATION_COMPOSE,
+                    &uid,
+                    req,
+                    &crate::store::ClaimedMaterial {
+                        thread_id: "thr-unfiled".into(),
+                        generation: 0,
+                        route: crate::store::COMPOSE_ROUTE_START.into(),
+                        target_turn_id: None,
+                        claimed_hash: hash.into(),
+                        question_decision: None,
+                    },
+                    "2026-11-30T00:00:00Z",
+                )
+                .unwrap();
+        };
+
+        // Case 1: Compose timed out after writing a bridged skill; `unfiled` replaces the wire
+        // body with canonical display text and attaches exact skill command.
+        claim("req-skill", "hash-1");
+        rig.daemon
+            .store
+            .set_compose_display(
+                &uid,
+                "req-skill",
+                "cid-skill",
+                "/audit auth.rs",
+                Some("audit"),
+            )
+            .unwrap();
+        let skill_item = json!({
+            "id": "item-skill",
+            "type": "userMessage",
+            "clientId": "cid-skill"
+        });
+        let skill_ev = PendingEvent::new(
+            &key,
+            EventKind::UserMessage,
+            json!({"text": "Use the skill \"audit\" ...\n\nFULL SKILL BODY"}),
+            Source::Codex,
+        )
+        .with_item_id(Some("item-skill".into()))
+        .with_turn_id(Some("turn-1".into()));
+        let filtered = unfiled(&rig.daemon, &uid, &[&skill_item], vec![skill_ev]).await;
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].payload["text"], "/audit auth.rs");
+        assert_eq!(filtered[0].payload["command"], "audit");
+
+        // Case 2: Non-skill slash message with commit note persisted `display_command = None`;
+        // `unfiled` restores display text WITHOUT fabricating a `command` field.
+        claim("req-plain", "hash-2");
+        rig.daemon
+            .store
+            .set_compose_display(&uid, "req-plain", "cid-plain", "/not-a-skill hi", None)
+            .unwrap();
+        let plain_item = json!({
+            "id": "item-plain",
+            "type": "userMessage",
+            "clientId": "cid-plain"
+        });
+        let plain_ev = PendingEvent::new(
+            &key,
+            EventKind::UserMessage,
+            json!({"text": "Commits made since...\n\n/not-a-skill hi"}),
+            Source::Codex,
+        )
+        .with_item_id(Some("item-plain".into()))
+        .with_turn_id(Some("turn-2".into()));
+        let filtered = unfiled(&rig.daemon, &uid, &[&plain_item], vec![plain_ev]).await;
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].payload["text"], "/not-a-skill hi");
+        assert!(filtered[0].payload.get("command").is_none());
+
+        // Case 3: Daemon already filed `person_row` for `turn-3`, and an older Codex echoes
+        // `userMessage` without `clientId` (or an interrupted turn synthesizes it): dropped!
+        let filed_person = crate::claude_host::person_row(
+            &uid,
+            "cid-t3",
+            "/audit main.rs",
+            Some("req-t3"),
+            Some("audit"),
+        )
+        .with_turn_id(Some("turn-3".into()));
+        file(&rig.daemon, &uid, vec![filed_person]).await;
+        let dup_no_cid = PendingEvent::new(
+            &key,
+            EventKind::UserMessage,
+            json!({"text": "Use the skill \"audit\" ..."}),
+            Source::Codex,
+        )
+        .with_item_id(Some("item-t3".into()))
+        .with_turn_id(Some("turn-3".into()));
+        let filtered = unfiled(&rig.daemon, &uid, &[&Value::Null], vec![dup_no_cid]).await;
+        assert!(
+            filtered.is_empty(),
+            "duplicate must be dropped: {filtered:?}"
+        );
     }
 }

@@ -517,6 +517,21 @@ where
             )
             .await?
         }
+        ClientMessage::ListSkills { request_id, .. }
+        | ClientMessage::GetSkill { request_id, .. }
+        | ClientMessage::SaveSkill { request_id, .. }
+        | ClientMessage::DeleteSkill { request_id, .. } => {
+            send(
+                sink,
+                &ServerMessage::SkillRefused {
+                    request_id,
+                    code: "unsupported".into(),
+                    message: "the review demo has no local skills".into(),
+                    current: None,
+                },
+            )
+            .await?
+        }
     }
     Ok(())
 }
@@ -578,6 +593,7 @@ fn capabilities() -> Capabilities {
         changes: false,
         git_actions: Vec::new(),
         conflicts: false,
+        skills: false,
     }
 }
 
@@ -1420,6 +1436,46 @@ mod tests {
             assert_eq!(end["type"], "history_end", "{end}");
             assert_eq!(end["request_id"], request_id);
             assert!(end["error"].is_string(), "{request_id}: {end}");
+        }
+    }
+
+    #[tokio::test]
+    async fn skills_are_refused_as_unsupported_by_demo_daemon() {
+        let (_fleet, addr) = start().await;
+        let mut ws = paired(addr).await;
+
+        for (req_id, frame) in [
+            ("s1", json!({"type": "list_skills", "request_id": "s1"})),
+            (
+                "s2",
+                json!({"type": "get_skill", "request_id": "s2", "id": "personal:agents:review"}),
+            ),
+            (
+                "s3",
+                json!({
+                    "type": "save_skill",
+                    "request_id": "s3",
+                    "scope": "personal",
+                    "name": "review",
+                    "description": "d",
+                    "instructions": "body"
+                }),
+            ),
+            (
+                "s4",
+                json!({
+                    "type": "delete_skill",
+                    "request_id": "s4",
+                    "id": "personal:agents:review",
+                    "expected_sha256": "abc"
+                }),
+            ),
+        ] {
+            say(&mut ws, frame).await;
+            let reply = hear(&mut ws).await;
+            assert_eq!(reply["type"], "skill_refused", "{reply}");
+            assert_eq!(reply["request_id"], req_id, "{reply}");
+            assert_eq!(reply["code"], "unsupported", "{reply}");
         }
     }
 }

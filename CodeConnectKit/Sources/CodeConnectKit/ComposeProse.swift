@@ -118,6 +118,11 @@ extension AppModel {
     /// `ClaudeCommandPolicy` first: native commands open their controls, and everything else — prose, Claude's other
     /// commands, custom skills — is typed as written.
     public func submission(of draft: String, to key: String) -> Submission {
+        if connection.capabilities?.skills == true,
+            let skillAction = SkillCommand.nativeAction(for: draft)
+        {
+            return .command(skillAction)
+        }
         if shownSummary(for: key)?.isCodex == true { return .codex }
         let action = ClaudeCommandPolicy.action(for: draft)
         // An Antigravity run takes the words as they are, through its agent host, but for `/compact`, which opens

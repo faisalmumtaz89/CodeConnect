@@ -673,6 +673,60 @@ pub enum ClientMessage {
     /// `machine_stats`), answered with one [`ServerMessage::MachineStats`].
     GetMachineStats,
 
+    /// **The skills available on this computer** (minor 75, `skills`), to paired devices only.
+    /// Answered with [`ServerMessage::SkillsList`] or [`ServerMessage::SkillRefused`].
+    /// When `session_uid` or a trusted `project_path` is supplied, project skills from that
+    /// folder are included alongside personal skills.
+    ListSkills {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_uid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_path: Option<String>,
+    },
+    /// **One skill's full instructions and metadata** (minor 75, `skills`), to paired devices
+    /// only. Answered with [`ServerMessage::SkillDetail`] or [`ServerMessage::SkillRefused`].
+    GetSkill {
+        request_id: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_uid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_path: Option<String>,
+    },
+    /// **Create a new skill or tune an existing skill** (minor 75, `skills`), to paired devices
+    /// only. Answered with the refreshed [`ServerMessage::SkillsList`] or
+    /// [`ServerMessage::SkillRefused`] (carrying `current` on an optimistic-concurrency conflict).
+    SaveSkill {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        scope: SkillScope,
+        name: String,
+        description: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        argument_hint: Option<String>,
+        instructions: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_sha256: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_uid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_path: Option<String>,
+    },
+    /// **Remove an editable skill directory** (minor 75, `skills`), to paired devices only.
+    /// Answered with the refreshed [`ServerMessage::SkillsList`] or
+    /// [`ServerMessage::SkillRefused`].
+    DeleteSkill {
+        request_id: String,
+        id: String,
+        expected_sha256: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_uid: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_path: Option<String>,
+    },
+
     Ping,
 }
 
@@ -1039,7 +1093,80 @@ pub enum ServerMessage {
         computers: Vec<PeerComputer>,
     },
 
+    /// **The computer's discovered skills** (minor 75), answering [`ClientMessage::ListSkills`],
+    /// [`ClientMessage::SaveSkill`] or [`ClientMessage::DeleteSkill`].
+    SkillsList {
+        request_id: String,
+        skills: Vec<SkillSummary>,
+        /// Whether project skills were eligible for the requested session or folder.
+        project_trusted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_path: Option<String>,
+        scanned_at: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
+    /// **One skill's full instructions and metadata** (minor 75), answering
+    /// [`ClientMessage::GetSkill`].
+    SkillDetail {
+        request_id: String,
+        skill: SkillDocument,
+    },
+    /// **A skill request could not be applied** (minor 75), answering any skill request.
+    /// When `code` is `"conflict"`, `current` carries the skill as it currently stands on disk.
+    SkillRefused {
+        request_id: String,
+        code: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        current: Option<SkillDocument>,
+    },
+
     Pong,
+}
+
+/// Where a skill lives (minor 75).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillScope {
+    Personal,
+    Project,
+    Runtime,
+}
+
+/// One skill in [`ServerMessage::SkillsList`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillSummary {
+    /// Opaque server identifier (`personal:<root>:<slug>`, `project:<root>:<slug>`, or
+    /// `runtime:<provider>:<name>`). Clients never supply raw filesystem paths.
+    pub id: String,
+    /// Slash command name without leading `/` (e.g. `review` or `plugin:skill`).
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+    pub scope: SkillScope,
+    /// True when backed by a writable `SKILL.md` that can be tuned or removed.
+    pub editable: bool,
+    /// True when the skill directory contains companion files (`scripts/`, `references/`, etc.).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_companions: bool,
+    /// Frontmatter keys preserved on disk that affect tool or hook authority (`allowed-tools`,
+    /// `hooks`, `permission-mode`, `context`, `agent`), surfaced so readers can see them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub privileged_fields: Vec<String>,
+}
+
+/// Full editable/inspectable representation of a skill in [`ServerMessage::SkillDetail`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillDocument {
+    pub summary: SkillSummary,
+    pub instructions: String,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companion_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_reason: Option<String>,
 }
 
 /// Tailscale on this computer, as [`ServerMessage::Peers`] reports it.
@@ -2057,6 +2184,12 @@ pub struct Capabilities {
     /// `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conflicts: bool,
+    /// **This daemon discovers, creates, tunes and runs skills across agents**
+    /// ([`ClientMessage::ListSkills`], [`ClientMessage::GetSkill`],
+    /// [`ClientMessage::SaveSkill`], [`ClientMessage::DeleteSkill`], minor 75), to paired
+    /// devices only. Absent decodes `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skills: bool,
 }
 
 /// The most events one [`ClientMessage::History`] page carries, whatever its
@@ -3154,9 +3287,150 @@ mod tests {
             crate::PROTOCOL_MINOR >= 74,
             "messages as each side's mode asks (`mail` on a read card, the mail notices) are minor 74"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 75,
+            "provider-agnostic skills (`skills` capability, list/get/save/delete_skill) are minor 75"
+        );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 74);
+        assert_eq!(crate::PROTOCOL_MINOR, 75);
+    }
+
+    #[test]
+    fn skill_wire_shapes_round_trip() {
+        let req = serde_json::to_value(ClientMessage::SaveSkill {
+            request_id: "r1".into(),
+            id: None,
+            scope: SkillScope::Personal,
+            name: "review".into(),
+            description: "Review diffs".into(),
+            argument_hint: Some("[path]".into()),
+            instructions: "Inspect changes carefully.".into(),
+            expected_sha256: None,
+            session_uid: Some("u1".into()),
+            project_path: None,
+        })
+        .unwrap();
+        assert_eq!(req["type"], "save_skill");
+        assert_eq!(req["scope"], "personal");
+        assert_eq!(req["name"], "review");
+        assert!(req.get("id").is_none());
+
+        let summary = SkillSummary {
+            id: "personal:agents:review".into(),
+            name: "review".into(),
+            description: "Review diffs".into(),
+            argument_hint: Some("[path]".into()),
+            scope: SkillScope::Personal,
+            editable: true,
+            has_companions: false,
+            privileged_fields: vec!["allowed-tools".into()],
+        };
+        let list = serde_json::to_value(ServerMessage::SkillsList {
+            request_id: "r1".into(),
+            skills: vec![summary.clone()],
+            project_trusted: true,
+            project_path: Some("/repo".into()),
+            scanned_at: "2026-11-30T00:00:00Z".into(),
+            truncated: false,
+        })
+        .unwrap();
+        assert_eq!(list["type"], "skills_list");
+        assert_eq!(list["skills"][0]["id"], "personal:agents:review");
+        assert!(list.get("truncated").is_none());
+
+        let detail = ServerMessage::SkillDetail {
+            request_id: "r2".into(),
+            skill: SkillDocument {
+                summary: summary.clone(),
+                instructions: "Inspect changes.".into(),
+                sha256: "abc".into(),
+                companion_files: vec!["scripts/check.sh".into()],
+                read_only_reason: Some("read only".into()),
+            },
+        };
+        let decoded: ServerMessage =
+            serde_json::from_value(serde_json::to_value(&detail).unwrap()).unwrap();
+        match decoded {
+            ServerMessage::SkillDetail { request_id, skill } => {
+                assert_eq!(request_id, "r2");
+                assert_eq!(skill.companion_files, vec!["scripts/check.sh"]);
+                assert_eq!(skill.read_only_reason.as_deref(), Some("read only"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        for msg in [
+            ClientMessage::ListSkills {
+                request_id: "l1".into(),
+                session_uid: Some("u1".into()),
+                project_path: None,
+            },
+            ClientMessage::GetSkill {
+                request_id: "g1".into(),
+                id: "project:agents:review".into(),
+                session_uid: None,
+                project_path: Some("/repo".into()),
+            },
+            ClientMessage::DeleteSkill {
+                request_id: "d1".into(),
+                id: "personal:agents:review".into(),
+                expected_sha256: "abc".into(),
+                session_uid: None,
+                project_path: None,
+            },
+        ] {
+            let v = serde_json::to_value(&msg).unwrap();
+            let back: ClientMessage = serde_json::from_value(v).unwrap();
+            assert_eq!(
+                serde_json::to_value(&back).unwrap(),
+                serde_json::to_value(&msg).unwrap()
+            );
+        }
+
+        let refused_plain = serde_json::to_value(ServerMessage::SkillRefused {
+            request_id: "x1".into(),
+            code: "untrusted_folder".into(),
+            message: "Trust this folder.".into(),
+            current: None,
+        })
+        .unwrap();
+        assert_eq!(refused_plain["type"], "skill_refused");
+        assert!(refused_plain.get("current").is_none());
+
+        let refused_conflict = serde_json::to_value(ServerMessage::SkillRefused {
+            request_id: "x2".into(),
+            code: "conflict".into(),
+            message: "Changed.".into(),
+            current: Some(SkillDocument {
+                summary: SkillSummary {
+                    scope: SkillScope::Project,
+                    has_companions: true,
+                    ..summary
+                },
+                instructions: "Latest".into(),
+                sha256: "def".into(),
+                companion_files: Vec::new(),
+                read_only_reason: None,
+            }),
+        })
+        .unwrap();
+        assert_eq!(refused_conflict["current"]["sha256"], "def");
+        assert_eq!(refused_conflict["current"]["summary"]["scope"], "project");
+        assert_eq!(
+            serde_json::to_value(SkillScope::Runtime).unwrap(),
+            serde_json::json!("runtime")
+        );
+
+        let mut caps = capabilities_fixture();
+        caps.skills = false;
+        let v_false = serde_json::to_value(&caps).unwrap();
+        assert!(v_false.get("skills").is_none());
+        let decoded_caps: Capabilities = serde_json::from_value(v_false).unwrap();
+        assert!(!decoded_caps.skills);
+        caps.skills = true;
+        let v_true = serde_json::to_value(&caps).unwrap();
+        assert_eq!(v_true["skills"], true);
     }
 
     /// **The tags, pinned on this side too.**
@@ -3877,6 +4151,7 @@ mod tests {
                 "archive".into(),
             ],
             conflicts: true,
+            skills: true,
         }
     }
 

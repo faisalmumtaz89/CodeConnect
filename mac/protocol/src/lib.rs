@@ -1064,7 +1064,15 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     says what it sent and read: the notices `mail_sent`, `mail_state` and `mail_received`, with the states of
 ///     [`event::MailLabel`]; a started run's `report` notice names its message with `message_id`. A daemon below 74
 ///     sends none of these.
-pub const PROTOCOL_MINOR: u32 = 74;
+///   * `75` — **Provider-agnostic skills (`/skill`).**
+///
+///     [`ws::Capabilities::skills`], to paired devices only. [`ws::ClientMessage::ListSkills`],
+///     [`ws::ClientMessage::GetSkill`], [`ws::ClientMessage::SaveSkill`] and [`ws::ClientMessage::DeleteSkill`],
+///     answered with [`ws::ServerMessage::SkillsList`], [`ws::ServerMessage::SkillDetail`] or
+///     [`ws::ServerMessage::SkillRefused`]. Skills are discovered across Claude Code, Codex, Antigravity and
+///     `.agents/skills` directories, created or tuned in place, and invoked seamlessly across agents via `/skill` or
+///     `/<name>`. A daemon below 75 advertises `skills: false` and answers these frames with `bad_request`.
+pub const PROTOCOL_MINOR: u32 = 75;
 
 #[cfg(test)]
 mod ledger_tests {

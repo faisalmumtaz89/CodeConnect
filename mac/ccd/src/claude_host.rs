@@ -200,14 +200,32 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
         Ok(paths) => crate::uploads::attached(run.prompt.to_string(), &paths),
         Err(why) => return failed(why),
     };
+    let dispatched = if prompt.is_empty() {
+        None
+    } else {
+        crate::skills::resolve_invocation(
+            daemon,
+            None,
+            Some(run.cwd),
+            run.agent.clone(),
+            Some(run.trust),
+            &prompt,
+        )
+        .await
+    };
+    let (display_prompt, wire_prompt, start_command) = match dispatched {
+        Some(skill) => (skill.display_text, skill.wire_text, Some(skill.slug)),
+        None => (prompt.clone(), prompt, None),
+    };
+    let start_display = (display_prompt != wire_prompt).then(|| display_prompt.clone());
     let run = Run {
-        prompt: &prompt,
+        prompt: &display_prompt,
         ..run
     };
     let start = ToHost::Start {
         uuid: start_uuid.clone(),
         options: start_options(&uid, &run),
-        prompt: run.prompt.to_string(),
+        prompt: wire_prompt,
     };
     let line = match serde_json::to_string(&start) {
         Ok(line) => line,
@@ -228,11 +246,13 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
     };
     match daemon
         .db
-        .begin_run(
+        .begin_run_with_display(
             row,
             run.request_id.to_string(),
             Some(line),
             run.account.map(|a| a.id().to_string()),
+            start_display,
+            start_command.clone(),
         )
         .await
     {
@@ -242,7 +262,18 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
         Err(err) => return failed(format!("could not record the session: {err:#}")),
     }
     let deadline = Instant::now() + timeout;
-    let begun = match bring_up(daemon, &uid, &start_uuid, &start, &run, deadline, false).await {
+    let begun = match bring_up(
+        daemon,
+        &uid,
+        &start_uuid,
+        start_command,
+        &start,
+        &run,
+        deadline,
+        false,
+    )
+    .await
+    {
         Ok(begun) => begun,
         // Before `start` no claude can exist (the host exits by itself at 30 s), so the
         // run has failed.
@@ -286,10 +317,12 @@ fn failed(detail: String) -> StartSessionResult {
 /// `deadline`: then what the link will commit of the start's outcome. A relaunch launches
 /// into the run's existing folder: the dead host's `host.json` removed, since a host makes
 /// its own exclusively (it removes a stale `host.sock` itself), and `host.log` appended to.
+#[allow(clippy::too_many_arguments)]
 async fn bring_up(
     daemon: &Arc<Daemon>,
     uid: &str,
     start_uuid: &str,
+    start_command: Option<String>,
     start: &ToHost,
     run: &Run<'_>,
     deadline: Instant,
@@ -334,6 +367,7 @@ async fn bring_up(
         uid,
         start_uuid,
         run.prompt,
+        start_command,
         start,
         &dir,
         since,
@@ -353,6 +387,7 @@ async fn attach(
     uid: &str,
     start_uuid: &str,
     start_prompt: &str,
+    start_command: Option<String>,
     start: &ToHost,
     dir: &Path,
     since: u64,
@@ -433,6 +468,7 @@ async fn attach(
         Linked {
             start_uuid: start_uuid.to_string(),
             start_prompt: start_prompt.to_string(),
+            start_command,
             lifecycle: Lifecycle::Starting,
             turn: None,
             resend: None,
@@ -510,7 +546,13 @@ pub(crate) async fn attach_run(
         .as_deref()
         .and_then(|line| serde_json::from_str::<ToHost>(line).ok());
     let (start_uuid, start_prompt) = match &start {
-        Some(ToHost::Start { uuid, prompt, .. }) => (uuid.clone(), prompt.clone()),
+        Some(ToHost::Start { uuid, prompt, .. }) => (
+            uuid.clone(),
+            linked
+                .start_display
+                .clone()
+                .unwrap_or_else(|| prompt.clone()),
+        ),
         _ => (String::new(), String::new()),
     };
     let effort = start_effort(start.as_ref());
@@ -538,6 +580,7 @@ pub(crate) async fn attach_run(
         Linked {
             start_uuid,
             start_prompt,
+            start_command: linked.start_command,
             lifecycle: linked.lifecycle,
             turn: linked.turn,
             resend,
@@ -934,6 +977,8 @@ struct Linked {
     start_uuid: String,
     /// The start's prompt, the person's first words, filed when the run goes live.
     start_prompt: String,
+    /// The resolved skill/command name for the start prompt, if any.
+    start_command: Option<String>,
     lifecycle: Lifecycle,
     /// The uuid of the run's last SDK init, which its turn's later events carry.
     turn: Option<String>,
@@ -1022,6 +1067,7 @@ async fn link(
     let Linked {
         start_uuid,
         start_prompt,
+        start_command,
         lifecycle,
         turn,
         mut resend,
@@ -1181,10 +1227,13 @@ async fn link(
                         Err(detail.unwrap_or_else(|| "the agent host refused the start".into())),
                     ),
                 };
-                // A relaunch's message names the command it is to claude, as any message does.
-                let command = relaunched.as_ref().and_then(|_| {
-                    let answer = initialize.as_ref()?;
-                    sent_command(&start_prompt, &answer.commands).map(str::to_string)
+                // A relaunch's message names the command it is to claude, as any message does;
+                // resolved skill invocations carry their persisted command name directly.
+                let command = start_command.clone().or_else(|| {
+                    relaunched.as_ref().and_then(|_| {
+                        let answer = initialize.as_ref()?;
+                        sent_command(&start_prompt, &answer.commands).map(str::to_string)
+                    })
                 });
                 // agy refusing a start as signed out (signed out outside CodeConnect, or Google ended it): what is kept
                 // of the sign-in it was launched on, the Default's or an account's, is old, and is read again, the
@@ -1360,8 +1409,10 @@ async fn link(
                     tokio::spawn(async move { crate::start_session::refresh_facts(&daemon).await });
                 }
                 let session = acp_session(&message);
+                let commands = protocol::acp_map::commands_of(&message);
                 if let Err(why) = apply_acp(
-                    &daemon, &uid, host, seq, turn, session, events, &mut turns, &mut write,
+                    &daemon, &uid, host, seq, turn, session, commands, events, &mut turns,
+                    &mut write,
                 )
                 .await
                 {
@@ -1510,6 +1561,7 @@ async fn file_joined(
         open.last,
         open.turn,
         open.session,
+        None,
         vec![event],
         turns,
         write,
@@ -1531,12 +1583,14 @@ async fn apply_acp(
     seq: u64,
     turn: Option<String>,
     session: Option<String>,
+    commands: Option<Vec<serde_json::Value>>,
     events: Vec<PendingEvent>,
     turns: &mut Turns,
     write: &mut OwnedWriteHalf,
 ) -> Result<(), String> {
     let notes = RunNotes {
         session_id: session,
+        commands,
         ..RunNotes::default()
     };
     let ended = events.iter().any(|event| {
@@ -2427,13 +2481,37 @@ pub(crate) async fn send_text(
         return refuse("This session isn’t running, so nothing was sent.");
     }
     let uuid = send_uuid(uid, &request_id);
-    // Claude's own commands (`/compact`, `/clear`, a custom one) go as typed; any other message
-    // tells the agent of the commits made from the panel since it was last told. The person's
-    // row keeps their words.
-    let (said, told) = if text.trim_start().starts_with('/') {
-        (text.clone(), None)
-    } else {
-        daemon.with_commit_note(uid, &text).await
+    let dispatched = match daemon.db.get_session(uid.to_string()).await.ok().flatten() {
+        Some(row) => {
+            crate::skills::resolve_invocation(daemon, Some(uid), None, row.agent, None, &text).await
+        }
+        None => None,
+    };
+    // Claude's own commands (`/compact`, `/clear`, a native custom one) go as typed; bridged
+    // skills and ordinary messages tell the agent of commits made from the panel since it was
+    // last told. The person's row keeps canonical display words and resolved command tag.
+    let (said, told) = match dispatched {
+        Some(skill) => {
+            if let Err(err) = daemon
+                .db
+                .set_text_mutation_display(
+                    uid.to_string(),
+                    request_id.clone(),
+                    skill.display_text,
+                    Some(skill.slug),
+                )
+                .await
+            {
+                crate::log_error!("{uid}: could not persist skill display text: {err:#}");
+            }
+            if skill.bridged {
+                daemon.with_commit_note(uid, &skill.wire_text).await
+            } else {
+                (skill.wire_text, None)
+            }
+        }
+        None if text.trim_start().starts_with('/') => (text.clone(), None),
+        None => daemon.with_commit_note(uid, &text).await,
     };
     let taken = daemon.await_host_send(uid, &uuid).await;
     let say = ToHost::Say {
@@ -2674,12 +2752,26 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, reason).await;
         }
     };
+    let dispatched = crate::skills::resolve_invocation(
+        daemon,
+        Some(uid),
+        None,
+        kept.agent.clone(),
+        Some(trust),
+        text,
+    )
+    .await;
+    let (display_prompt, wire_prompt, start_command) = match dispatched {
+        Some(skill) => (skill.display_text, skill.wire_text, Some(skill.slug)),
+        None => (text.to_string(), text.to_string(), None),
+    };
+    let start_display = (display_prompt != wire_prompt).then(|| display_prompt.clone());
     let run = Run {
         agent: kept.agent.clone(),
         root,
         request_id,
         cwd: &ended.cwd,
-        prompt: text,
+        prompt: &display_prompt,
         model: model.as_deref(),
         worktree: None,
         trust,
@@ -2702,14 +2794,20 @@ async fn relaunch(
     let start = ToHost::Start {
         uuid: uuid.clone(),
         options,
-        prompt: text.to_string(),
+        prompt: wire_prompt,
     };
     let swapped = match serde_json::to_string(&start) {
         Ok(line) => {
             let launched = account.as_ref().map(|account| account.id().to_string());
             daemon
                 .db
-                .begin_claude_relaunch(uid.to_string(), line, launched)
+                .begin_claude_relaunch_with_display(
+                    uid.to_string(),
+                    line,
+                    launched,
+                    start_display,
+                    start_command.clone(),
+                )
                 .await
         }
         Err(err) => Err(err.into()),
@@ -2740,7 +2838,18 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, &reason).await;
         }
     }
-    let begun = match bring_up(daemon, uid, &uuid, &start, &run, deadline, true).await {
+    let begun = match bring_up(
+        daemon,
+        uid,
+        &uuid,
+        start_command,
+        &start,
+        &run,
+        deadline,
+        true,
+    )
+    .await
+    {
         Ok(begun) => begun,
         Err(why) => {
             // Nothing was sent. Any host now recorded is this launch's own.
@@ -3221,6 +3330,14 @@ async fn apply_send_outcome(
     {
         Some((request_id, text)) => {
             let row = if taken {
+                let (display_override, skill_command) = daemon
+                    .db
+                    .text_mutation_display(uid.to_string(), request_id.clone())
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or((None, None));
+                let display_text = display_override.as_deref().unwrap_or(&text);
                 let commands = daemon
                     .db
                     .hosted_commands(uid.to_string())
@@ -3228,8 +3345,15 @@ async fn apply_send_outcome(
                     .map_err(|err| format!("{err:#}"))?
                     .and_then(|kept| kept.commands)
                     .unwrap_or_default();
-                let command = sent_command(&text, &commands);
-                Some(person_row(uid, uuid, &text, Some(&request_id), command))
+                let command = skill_command
+                    .or_else(|| sent_command(display_text, &commands).map(str::to_string));
+                Some(person_row(
+                    uid,
+                    uuid,
+                    display_text,
+                    Some(&request_id),
+                    command.as_deref(),
+                ))
             } else {
                 None
             };

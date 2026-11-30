@@ -668,7 +668,7 @@ gate then refuses.
 `codex_compose`, `question_card`, `hook_only_approvals`, `history_pages`, `supported_agents`,
 `can_approve_reliably`, `command_catalog`, `private_transport`, `start_session`,
 `start_worktree`, `browse_folders`, `machine_stats`, `stop_run`, `uploads`, `run_terminal` (a run's
-shell, to a paired device on a private transport only; see [`SECURITY.md`](../SECURITY.md)), `changes`, `git_actions` and `conflicts` so the app disables
+shell, to a paired device on a private transport only; see [`SECURITY.md`](../SECURITY.md)), `changes`, `git_actions`, `conflicts` and `skills` so the app disables
 affordances it does not see advertised instead of failing at tap time. `push`
 and `push_relay` are one-hot: `push` means this Mac holds an Apple key and talks
 to Apple itself, `push_relay` means it sends through the CodeConnect relay and a
@@ -1846,6 +1846,20 @@ shared `/tmp` is not yours to change.
   the turn, the call withdrawn) leaves them not delivered: expired, their senders told, never
   waking the run again. The card's messages outlive a restart of ccd with the card; a card too
   large to show gives them back.
+* **Provider-agnostic skills** (`>= 75`, `skills`, paired devices only): `list_skills`,
+  `get_skill`, `save_skill` and `delete_skill` discover, read, create, tune and delete
+  `SKILL.md` skills across Claude Code (`~/.claude/skills`, `<project>/.claude/skills`),
+  Codex (`~/.codex/skills`, `<project>/.codex/skills`), Antigravity
+  (`~/.gemini/antigravity/skills`, `~/.gemini/skills`, `<project>/.gemini/skills`) and the
+  shared convention (`~/.agents/skills`, `<project>/.agents/skills`) under a single `/skill` and `/<name>`
+  interface. Project-scope skills are disclosed and writable only for a trusted folder (never
+  for a run started untrusted, an Antigravity run, or an unconfirmed folder). New skills write
+  to the shared `.agents/skills/<slug>/SKILL.md` root; edits write back in place with SHA-256
+  optimistic concurrency (`expected_sha256`), preserving untouched YAML frontmatter keys. Skills
+  carrying privileged frontmatter keys (`allowed-tools`, `hooks`, `permission-mode`, `context`,
+  `agent`) or non-editable YAML are surfaced read-only over the wire. When the running agent
+  offers a skill natively, `/<name>` passes through unchanged; otherwise `ccd` bridges the
+  instructions on the wire while keeping the person's `/<name>` prompt in the timeline.
 * **On a Codex run started from an app, Codex asks before each `msg_send` and each
   `msg_read`** until its card is answered "Allow for this session"; `msg_sessions`, marked
   as only reading, runs without a card (codex 0.170.0).

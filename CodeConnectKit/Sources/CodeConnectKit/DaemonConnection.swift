@@ -323,6 +323,8 @@ public final class DaemonConnection {
     private var testPushWaiters: [String: [Waiter<TestPushResult>]] = [:]
     private var folderTrustWaiters: [String: [Waiter<[FolderAnswer]>]] = [:]
     private var accountsWaiters: [String: [Waiter<AccountBook>]] = [:]
+    private var skillListWaiters: [String: [Waiter<SkillCatalog>]] = [:]
+    private var skillDetailWaiters: [String: [Waiter<SkillDocument>]] = [:]
     private var diffWaiters: [String: [Waiter<SessionDiff>]] = [:]
     private var runGitWaiters: [String: [Waiter<RunGitReply>]] = [:]
     private var conflictsWaiters: [String: [Waiter<ConflictsReply>]] = [:]
@@ -1149,6 +1151,84 @@ public final class DaemonConnection {
             send: .forgetFolderTrust(requestID: requestID, path: path))
     }
 
+    /// Discovered skills on this computer (minor 75), optionally scoped to a session or trusted project folder.
+    public func listSkills(sessionUID: String? = nil, projectPath: String? = nil) async throws -> SkillCatalog {
+        guard capabilities?.skills == true else {
+            throw ConnectionError.incompatible("This computer’s CodeConnect doesn’t support skills yet.")
+        }
+        let requestID = "sk-" + UUID().uuidString
+        return try await request(
+            key: requestID,
+            store: \.skillListWaiters,
+            send: .listSkills(requestID: requestID, sessionUID: sessionUID, projectPath: projectPath))
+    }
+
+    /// Full instructions and metadata for one skill (minor 75).
+    public func getSkill(id: String, sessionUID: String? = nil, projectPath: String? = nil) async throws -> SkillDocument {
+        guard capabilities?.skills == true else {
+            throw ConnectionError.incompatible("This computer’s CodeConnect doesn’t support skills yet.")
+        }
+        let requestID = "sk-" + UUID().uuidString
+        return try await request(
+            key: requestID,
+            store: \.skillDetailWaiters,
+            send: .getSkill(requestID: requestID, id: id, sessionUID: sessionUID, projectPath: projectPath))
+    }
+
+    /// Create a new skill (`id == nil`) or tune an existing skill (`id != nil`), returning the refreshed list.
+    public func saveSkill(
+        id: String? = nil,
+        scope: SkillScope,
+        name: String,
+        description: String,
+        argumentHint: String? = nil,
+        instructions: String,
+        expectedSHA256: String? = nil,
+        sessionUID: String? = nil,
+        projectPath: String? = nil
+    ) async throws -> SkillCatalog {
+        guard capabilities?.skills == true else {
+            throw ConnectionError.incompatible("This computer’s CodeConnect doesn’t support skills yet.")
+        }
+        let requestID = "sk-" + UUID().uuidString
+        return try await request(
+            key: requestID,
+            store: \.skillListWaiters,
+            send: .saveSkill(
+                requestID: requestID,
+                id: id,
+                scope: scope,
+                name: name,
+                description: description,
+                argumentHint: argumentHint,
+                instructions: instructions,
+                expectedSHA256: expectedSHA256,
+                sessionUID: sessionUID,
+                projectPath: projectPath))
+    }
+
+    /// Delete an editable skill directory, returning the refreshed list.
+    public func deleteSkill(
+        id: String,
+        expectedSHA256: String,
+        sessionUID: String? = nil,
+        projectPath: String? = nil
+    ) async throws -> SkillCatalog {
+        guard capabilities?.skills == true else {
+            throw ConnectionError.incompatible("This computer’s CodeConnect doesn’t support skills yet.")
+        }
+        let requestID = "sk-" + UUID().uuidString
+        return try await request(
+            key: requestID,
+            store: \.skillListWaiters,
+            send: .deleteSkill(
+                requestID: requestID,
+                id: id,
+                expectedSHA256: expectedSHA256,
+                sessionUID: sessionUID,
+                projectPath: projectPath))
+    }
+
     /// Each agent's accounts on the computer and the one its starts use (minor 48).
     public func listAccounts() async throws -> AccountBook {
         try await accountsRequest { .listAccounts(requestID: $0) }
@@ -1579,6 +1659,14 @@ public final class DaemonConnection {
         accountsWaiters = [:]
         for queue in accounts.values { for w in queue { w.continuation?.resume(throwing: error) } }
 
+        let skillLists = skillListWaiters
+        skillListWaiters = [:]
+        for queue in skillLists.values { for w in queue { w.continuation?.resume(throwing: error) } }
+
+        let skillDetails = skillDetailWaiters
+        skillDetailWaiters = [:]
+        for queue in skillDetails.values { for w in queue { w.continuation?.resume(throwing: error) } }
+
         let interrupts = interruptWaiters
         interruptWaiters = [:]
         for queue in interrupts.values { for w in queue { w.continuation?.resume(throwing: error) } }
@@ -1704,6 +1792,21 @@ public final class DaemonConnection {
             abandon(
                 store: \.accountsWaiters, key: requestID, ticket: waiter.ticket, with: AccountsRefusal(message: message),
                 keepTombstone: false)
+        case .skillsList(let requestID, let catalog):
+            deliver(store: \.skillListWaiters, key: requestID, value: catalog)
+        case .skillDetail(let requestID, let skill):
+            deliver(store: \.skillDetailWaiters, key: requestID, value: skill)
+        case .skillRefused(let requestID, let code, let message, let current):
+            let refusal = SkillRefusal(code: code, message: message, current: current)
+            if let waiter = skillListWaiters[requestID]?.first(where: { $0.continuation != nil }) {
+                abandon(
+                    store: \.skillListWaiters, key: requestID, ticket: waiter.ticket, with: refusal,
+                    keepTombstone: false)
+            } else if let waiter = skillDetailWaiters[requestID]?.first(where: { $0.continuation != nil }) {
+                abandon(
+                    store: \.skillDetailWaiters, key: requestID, ticket: waiter.ticket, with: refusal,
+                    keepTombstone: false)
+            }
         case .diff(let diff):
             deliver(store: \.diffWaiters, key: diff.sessionID, value: diff)
         case .runGit(let reply):

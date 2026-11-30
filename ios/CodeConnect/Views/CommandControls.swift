@@ -20,14 +20,15 @@ struct CommandPalette: View {
     let content: SlashPalette.Content
     let onAction: (CommandAction) -> Void
 
-    /// Each native command's mark in this app's icon set.
+    /// Each command or skill's mark in this app's icon set.
     static func icon(for command: String) -> String {
         switch command {
         case "model": "cpu"
         case "effort": "gauge"
         case "compact": "arrows-in"
         case "clear": "eraser"
-        default: "plus-minus"
+        case "diff": "plus-minus"
+        default: "lightning"
         }
     }
 
@@ -50,7 +51,14 @@ struct CommandPalette: View {
                             CCIcon(Self.icon(for: row.command), size: 16, weight: .regular, relativeTo: .body)
                                 .foregroundStyle(CC.text.tertiary)
                         } trailing: {
-                            EmptyView()
+                            if let scope = row.scope {
+                                Text(scope.label)
+                                    .ccType(CC.type.micro)
+                                    .foregroundStyle(CC.text.tertiary)
+                                    .fixedSize()
+                            } else {
+                                EmptyView()
+                            }
                         }
                     }
                     // **Inside the scroll, deliberately.** Pinned below it, the

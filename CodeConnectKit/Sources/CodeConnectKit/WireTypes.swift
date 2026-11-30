@@ -1234,6 +1234,9 @@ public struct Capabilities: Codable, Sendable, Hashable {
     /// This daemon answers `get_conflicts` and `get_conflict` (minor 66) for this paired device. An older one answers
     /// them with `bad_request`, so nothing is sent unless this is set.
     public var readsConflicts: Bool { advertises(["conflicts"]) }
+    /// This daemon discovers, creates, tunes and runs skills across agents (`list_skills`, `get_skill`,
+    /// `save_skill`, `delete_skill`, minor 75) for this paired device. Absent decodes `false`.
+    public var skills: Bool { advertises(["skills"]) }
     /// This daemon commits a run's changes from its Changes panel for this paired device (`git_actions` naming
     /// `commit`, minor 59). An older one answers `git_action` with `bad_request`, so nothing is sent unless this is set.
     public var commitsChanges: Bool {
@@ -2794,6 +2797,19 @@ public enum ClientMessage: Sendable {
     /// One sample of the computer's CPU, memory and disk. Minor 31, sent only
     /// when `Capabilities.reportsMachineStats`.
     case getMachineStats
+    /// List available personal, trusted-project, and runtime skills. Minor 75.
+    case listSkills(requestID: String, sessionUID: String?, projectPath: String?)
+    /// Load one skill's instructions and metadata. Minor 75.
+    case getSkill(requestID: String, id: String, sessionUID: String?, projectPath: String?)
+    /// Create a new skill or tune an existing skill. Minor 75.
+    case saveSkill(
+        requestID: String, id: String?, scope: SkillScope, name: String, description: String,
+        argumentHint: String?, instructions: String, expectedSHA256: String?,
+        sessionUID: String?, projectPath: String?)
+    /// Delete an editable skill directory. Minor 75.
+    case deleteSkill(
+        requestID: String, id: String, expectedSHA256: String,
+        sessionUID: String?, projectPath: String?)
     case ping
 }
 
@@ -2849,6 +2865,13 @@ extension ClientMessage: Encodable {
         case headOID = "head_oid"
         case fromBase = "from_base"
         case baseOID = "base_oid"
+        case id
+        case scope
+        case description
+        case argumentHint = "argument_hint"
+        case instructions
+        case expectedSHA256 = "expected_sha256"
+        case projectPath = "project_path"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3110,6 +3133,39 @@ extension ClientMessage: Encodable {
             try c.encode(name, forKey: .name)
         case .getMachineStats:
             try c.encode("get_machine_stats", forKey: .type)
+        case .listSkills(let requestID, let sessionUID, let projectPath):
+            try c.encode("list_skills", forKey: .type)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encodeIfPresent(sessionUID, forKey: .sessionUID)
+            try c.encodeIfPresent(projectPath, forKey: .projectPath)
+        case .getSkill(let requestID, let id, let sessionUID, let projectPath):
+            try c.encode("get_skill", forKey: .type)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encode(id, forKey: .id)
+            try c.encodeIfPresent(sessionUID, forKey: .sessionUID)
+            try c.encodeIfPresent(projectPath, forKey: .projectPath)
+        case .saveSkill(
+            let requestID, let id, let scope, let name, let description,
+            let argumentHint, let instructions, let expectedSHA256,
+            let sessionUID, let projectPath):
+            try c.encode("save_skill", forKey: .type)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encodeIfPresent(id, forKey: .id)
+            try c.encode(scope, forKey: .scope)
+            try c.encode(name, forKey: .name)
+            try c.encode(description, forKey: .description)
+            try c.encodeIfPresent(argumentHint, forKey: .argumentHint)
+            try c.encode(instructions, forKey: .instructions)
+            try c.encodeIfPresent(expectedSHA256, forKey: .expectedSHA256)
+            try c.encodeIfPresent(sessionUID, forKey: .sessionUID)
+            try c.encodeIfPresent(projectPath, forKey: .projectPath)
+        case .deleteSkill(let requestID, let id, let expectedSHA256, let sessionUID, let projectPath):
+            try c.encode("delete_skill", forKey: .type)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encode(id, forKey: .id)
+            try c.encode(expectedSHA256, forKey: .expectedSHA256)
+            try c.encodeIfPresent(sessionUID, forKey: .sessionUID)
+            try c.encodeIfPresent(projectPath, forKey: .projectPath)
         case .ping:
             try c.encode("ping", forKey: .type)
         }
@@ -3409,6 +3465,12 @@ public enum ServerMessage: Sendable {
     /// The daemon's list of the owner's other computers, after `hello_ack` and
     /// whenever it changes.
     case peers(PeerDirectory)
+    /// The computer's discovered skills (minor 75), answering `list_skills`, `save_skill` or `delete_skill`.
+    case skillsList(requestID: String, catalog: SkillCatalog)
+    /// One skill's full instructions and metadata (minor 75), answering `get_skill`.
+    case skillDetail(requestID: String, skill: SkillDocument)
+    /// A skill request was refused (minor 75); `current` carries the current version on `"conflict"`.
+    case skillRefused(requestID: String, code: String, message: String, current: SkillDocument?)
     case error(code: String, message: String)
     case pong
     /// A message type this build does not know. Kept rather than thrown away so
@@ -3467,6 +3529,12 @@ extension ServerMessage: Decodable {
         case conflicts
         case hunks
         case hunksComplete = "hunks_complete"
+        case skills
+        case projectTrusted = "project_trusted"
+        case projectPath = "project_path"
+        case scannedAt = "scanned_at"
+        case skill
+        case current
     }
 
     public init(from decoder: Decoder) throws {
@@ -3647,6 +3715,25 @@ extension ServerMessage: Decodable {
             self = .machineStats(try MachineStats(from: decoder))
         case "peers":
             self = .peers(try PeerDirectory(from: decoder))
+        case "skills_list":
+            self = .skillsList(
+                requestID: try c.decode(String.self, forKey: .requestID),
+                catalog: SkillCatalog(
+                    skills: try c.decode([SkillSummary].self, forKey: .skills),
+                    projectTrusted: try c.decodeIfPresent(Bool.self, forKey: .projectTrusted) ?? false,
+                    projectPath: try c.decodeIfPresent(String.self, forKey: .projectPath),
+                    scannedAt: try c.decode(String.self, forKey: .scannedAt),
+                    truncated: try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false))
+        case "skill_detail":
+            self = .skillDetail(
+                requestID: try c.decode(String.self, forKey: .requestID),
+                skill: try c.decode(SkillDocument.self, forKey: .skill))
+        case "skill_refused":
+            self = .skillRefused(
+                requestID: try c.decode(String.self, forKey: .requestID),
+                code: try c.decode(String.self, forKey: .code),
+                message: try c.decode(String.self, forKey: .message),
+                current: try c.decodeIfPresent(SkillDocument.self, forKey: .current))
         case "pong":
             self = .pong
         case let other:

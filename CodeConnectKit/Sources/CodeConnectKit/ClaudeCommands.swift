@@ -18,6 +18,10 @@ public enum CommandAction: Equatable, Sendable {
     case nativeCompact(prefillInstructions: String)
     /// Bare `/clear` — the destructive confirmation, no intermediate sheet.
     case nativeClear
+    /// Bare `/skill` — the unified Skills browser/creator/tuner sheet.
+    case nativeSkill
+    /// Choosing a discovered skill from the palette inserts `/<name> ` into the composer.
+    case insertSkill(name: String)
     /// A command this app will not send as typed, with the sentence why.
     case blocked(command: String, reason: String)
     /// Ordinary prose — or a custom skill, which expands into a normal
@@ -81,8 +85,8 @@ public enum ClaudeCommandPolicy {
         guard trimmed.hasPrefix("/") else { return nil }
         let name = trimmed.dropFirst().prefix { !$0.isWhitespace }
         guard !name.isEmpty else { return nil }
-        // A path like /tmp/x is not a command; commands are word-shaped.
-        guard name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else {
+        // A path like /tmp/x is not a command; commands and namespaced plugin skills are word-shaped.
+        guard name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ":" }) else {
             return nil
         }
         return String(name).lowercased()
@@ -233,13 +237,22 @@ public struct SlashRow: Equatable, Identifiable, Sendable {
     public let command: String
     public let subtitle: String
     public let action: CommandAction
+    /// Set for discovered skill rows so the palette can show a subtle scope badge.
+    public let scope: SkillScope?
+
+    public init(command: String, subtitle: String, action: CommandAction, scope: SkillScope? = nil) {
+        self.command = command
+        self.subtitle = subtitle
+        self.action = action
+        self.scope = scope
+    }
 
     public var id: String { command }
     public var title: String { "/\(command)" }
 }
 
-/// What the slash palette shows above a Claude run's reply box while the box holds a bare `/` or a prefix of a command
-/// this app answers itself. Anything else (arguments, unknown fragments) shows no palette; typing simply continues.
+/// What the slash palette shows above a run's reply box while the box holds a bare `/` or a prefix of a command
+/// or skill this app offers. Anything else (arguments, unknown fragments) shows no palette; typing simply continues.
 public enum SlashPalette {
     /// The rows for one text, and the discovery caption that goes under them, if any.
     public struct Content: Equatable, Sendable {
@@ -261,25 +274,70 @@ public enum SlashPalette {
         SlashRow(command: "diff", subtitle: "Review working-tree changes", action: .nativeDiff),
     ]
 
-    /// The rows `agent` takes: all five for Claude Code; Antigravity has no `/clear`, so not that one.
-    public static func rows(for agent: AgentKind) -> [SlashRow] {
-        agent == .antigravity ? allRows.filter { $0.command != "clear" } : allRows
+    /// The `/skill` row offered on any agent when the computer advertises `capabilities.skills`.
+    public static let skillRow = SlashRow(
+        command: "skill", subtitle: SkillWords.slashSubtitle, action: .nativeSkill)
+
+    /// The rows `agent` takes: native commands (all five for Claude Code, four for Antigravity, none for Codex),
+    /// plus `/skill` and discovered skills when `skillsEnabled` is true.
+    public static func rows(
+        for agent: AgentKind,
+        skillsEnabled: Bool = false,
+        skills: [SkillSummary] = []
+    ) -> [SlashRow] {
+        var offered: [SlashRow]
+        switch agent {
+        case .claude:
+            offered = allRows
+        case .antigravity:
+            offered = allRows.filter { $0.command != "clear" }
+        case .codex:
+            offered = []
+        case .unsupported:
+            return []
+        }
+        guard skillsEnabled else { return offered }
+        offered.append(skillRow)
+        var taken = Set(offered.map { $0.command.lowercased() })
+        for skill in skills {
+            let key = skill.name.lowercased()
+            guard taken.insert(key).inserted else { continue }
+            let subtitle = skill.description.isEmpty
+                ? (skill.argumentHint ?? "Run skill")
+                : skill.description
+            offered.append(
+                SlashRow(
+                    command: skill.name,
+                    subtitle: subtitle,
+                    action: .insertSkill(name: skill.name),
+                    scope: skill.scope))
+        }
+        return offered
     }
 
     /// The palette for one text on `agent`'s run, or nil for none. Bare `/` is the discovery moment: every row and the
     /// caption. A fragment filters case-insensitively. Whitespace after the fragment means arguments are coming, and
     /// arguments are typing, not browsing.
-    public static func content(for typed: String, agent: AgentKind = .claude) -> Content? {
+    public static func content(
+        for typed: String,
+        agent: AgentKind = .claude,
+        skillsEnabled: Bool = false,
+        skills: [SkillSummary] = []
+    ) -> Content? {
         let afterLeading = typed.drop(while: \.isWhitespace)
         guard afterLeading.hasPrefix("/") else { return nil }
         let fragment = afterLeading.dropFirst()
-        let offered = rows(for: agent)
+        let offered = rows(for: agent, skillsEnabled: skillsEnabled, skills: skills)
+        guard !offered.isEmpty else { return nil }
         if fragment.isEmpty {
-            return Content(rows: offered, caption: caption(for: agent))
+            let footer = agent == .codex
+                ? "Type /skill to create or tune skills across any agent"
+                : caption(for: agent)
+            return Content(rows: offered, caption: footer)
         }
         guard !fragment.contains(where: \.isWhitespace) else { return nil }
         let needle = fragment.lowercased()
-        let matches = offered.filter { $0.command.hasPrefix(needle) }
+        let matches = offered.filter { $0.command.lowercased().hasPrefix(needle) }
         return matches.isEmpty ? nil : Content(rows: matches, caption: nil)
     }
 
@@ -296,11 +354,19 @@ public enum SlashPalette {
         /// The draft changed.
         public mutating func edited() { closed = false }
 
-        /// The palette for `draft` on a Claude or Antigravity run (`agent`) whose reply box has the keyboard, unless it
-        /// is closed; a Codex run has no slash vocabulary.
-        public func content(for draft: String, agent: AgentKind?, focused: Bool) -> Content? {
-            guard let agent, agent == .claude || agent == .antigravity, focused, !closed else { return nil }
-            return SlashPalette.content(for: draft, agent: agent)
+        /// The palette for `draft` on `agent`'s run whose reply box has the keyboard, unless it is closed.
+        /// Codex shows the palette only when `skillsEnabled` is true (never `/compact` or `/clear`).
+        public func content(
+            for draft: String,
+            agent: AgentKind?,
+            focused: Bool,
+            skillsEnabled: Bool = false,
+            skills: [SkillSummary] = []
+        ) -> Content? {
+            guard let agent, focused, !closed else { return nil }
+            if agent == .codex && !skillsEnabled { return nil }
+            return SlashPalette.content(
+                for: draft, agent: agent, skillsEnabled: skillsEnabled, skills: skills)
         }
     }
 

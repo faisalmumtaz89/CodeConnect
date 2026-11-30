@@ -34,6 +34,7 @@ struct PairingView: View {
     @State private var openMachineID: String?
     @State private var pairingStartedAt: Date?
     @State private var showFolders = false
+    @State private var showSkills = false
 
     var body: some View {
         Group {
@@ -425,6 +426,7 @@ struct PairingView: View {
                 }
             }
             .navigationDestination(isPresented: $showFolders) { FoldersView().ccBackButton(to: "Settings") }
+            .navigationDestination(isPresented: $showSkills) { SkillsView().ccBackButton(to: "Settings") }
             .sheet(isPresented: $showManualEntry) {
                 repairSheet
             }
@@ -542,8 +544,13 @@ struct PairingView: View {
                 CCRow(
                     "Folders",
                     subtitle: "Which folders agents may load scripts, tools and instructions from.",
-                    separator: false,
+                    separator: true,
                     action: { showFolders = true })
+                CCRow(
+                    SkillWords.paneTitle,
+                    subtitle: "Reusable instructions shared across Claude Code, Codex and Antigravity.",
+                    separator: false,
+                    action: { showSkills = true })
             }
         }
     }
