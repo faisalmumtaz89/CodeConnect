@@ -31,7 +31,11 @@ struct Conversation: View {
                 TimelineBuilder.withoutStartCalls(
                     TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(shown?.timeline ?? [], keepingMail: true))),
                 agent: model.shownSummary(for: key)?.agent),
-            drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest, machines: machines,
+            drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap,
+            working: model.shownSummary(for: key).flatMap {
+                WorkingLine.of(summary: $0, shown: shown, stopping: model.codexStop(for: key) == .inFlight)
+            },
+            tail: tail, latest: latest, machines: machines,
             openSession: openSession, rowMenu: rowMenu,
             metricsVersion: store.metricsVersion, agentsShown: agentsShown,
             isDark: store.activeIsDark, increasedContrast: store.effectiveIncreasedContrast)
@@ -340,6 +344,27 @@ private struct ToolLine: View {
 /// Something the run reported about itself, quiet unless it went wrong; and the run's missed-events notice, where the
 /// Kit places it (`GapNotice.index(in:)`), as a warning whose Dismiss at the trailing edge lets it go
 /// (`AppModel.dismissGap`), as the iPhone's marker does.
+/// The column's foot while the run works: "Working… 0:45" in a notice's quiet words, its mark the running tool's. Its
+/// clock ticks here alone, each second, so nothing else on screen is measured or moved for it; VoiceOver hears
+/// "Working" once, not each digit.
+struct WorkingFoot: View {
+    let line: WorkingLine
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: "circle.dotted").font(.system(size: 11)).foregroundStyle(Theme.text3).frame(width: 14)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text(SessionWords.working(since: line.since, now: context.date))
+                    .font(Theme.ui(12.5)).foregroundStyle(Theme.text2).monospacedDigit()
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(SessionWords.workingSpoken)
+        .accessibilityIdentifier("conversation.working")
+    }
+}
+
 struct NoticeLine: View {
     let severity: NoticeSeverity
     let title: String

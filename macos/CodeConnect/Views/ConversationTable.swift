@@ -18,6 +18,8 @@ struct ConversationTable: NSViewRepresentable {
     let drawnThrough: UInt64
     /// The run's missed-events notice, drawn among the items where `GapNotice.index(in:)` places it.
     let gap: GapNotice?
+    /// "Working… 0:45" in the column's tail while the run works, or nil.
+    let working: WorkingLine?
     let tail: Tail
     let latest: Latest
     /// What a row reads beyond its run, which a row's own hosting view does not inherit: the fleet (a started session's
@@ -44,8 +46,8 @@ struct ConversationTable: NSViewRepresentable {
         context.coordinator.syncAppearance(isDark: isDark, increasedContrast: increasedContrast)
         context.coordinator.syncTypography(metricsVersion: metricsVersion, agentsShown: agentsShown)
         context.coordinator.show(
-            items, drawnThrough: drawnThrough, gap: gap, model: model, machines: machines, openSession: openSession,
-            rowMenu: rowMenu)
+            items, drawnThrough: drawnThrough, gap: gap, working: working, model: model, machines: machines,
+            openSession: openSession, rowMenu: rowMenu)
     }
 
     static func dismantleNSView(_ view: NSScrollView, coordinator: ConversationColumn) { coordinator.detach() }
@@ -58,6 +60,8 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         let item: TimelineItem?
         /// The missed-events notice, on its own entry.
         var notice: GapNotice? = nil
+        /// The tail's "Working…" line. Its clock ticks in its own view, so a tick changes no entry.
+        var working: WorkingLine? = nil
     }
 
     private static let earlier = "column.earlier", gap = "column.gap", end = "column.tail"
@@ -211,7 +215,8 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     /// whose item or notice changed are measured (once the column has a width), the rest keep their heights; then one
     /// `apply`: a page above, rows below, rows changed in place, or the rows set afresh.
     func show(
-        _ items: [TimelineItem], drawnThrough: UInt64, gap: GapNotice?, model: AppModel, machines: Machines,
+        _ items: [TimelineItem], drawnThrough: UInt64, gap: GapNotice?, working: WorkingLine?, model: AppModel,
+        machines: Machines,
         openSession: OpenSession, rowMenu: RowMenu
     ) {
         self.model = model
@@ -225,13 +230,16 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         let places = TimelineItem.places(items)
         var timeline = zip(places, items).map { Entry(place: $0, item: $1) }
         if let gap, !items.isEmpty { timeline.insert(Entry(place: Self.gap, item: nil, notice: gap), at: gap.index(in: items) + 1) }
-        let next = [Entry(place: Self.earlier, item: nil)] + timeline + [Entry(place: Self.end, item: nil)]
-        var was: [String: (item: TimelineItem?, notice: GapNotice?, height: CGFloat)] = [:]
-        for (entry, row) in zip(entries, layout.rows) { was[entry.place] = (entry.item, entry.notice, row.height) }
+        let next =
+            [Entry(place: Self.earlier, item: nil)] + timeline + [Entry(place: Self.end, item: nil, working: working)]
+        var was: [String: (item: TimelineItem?, notice: GapNotice?, working: WorkingLine?, height: CGFloat)] = [:]
+        for (entry, row) in zip(entries, layout.rows) {
+            was[entry.place] = (entry.item, entry.notice, entry.working, row.height)
+        }
         var changed: [String] = []
         let rows = next.map { entry -> MacColumnLayout.Row in
             let kept = was[entry.place]
-            if let kept, kept.item == entry.item, kept.notice == entry.notice {
+            if let kept, kept.item == entry.item, kept.notice == entry.notice, kept.working == entry.working {
                 return .init(place: entry.place, height: kept.height, isTimeline: entry.item != nil)
             }
             if kept != nil { changed.append(entry.place) }
@@ -297,6 +305,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
                         .accessibilityIdentifier("conversation.gap")
                         .padding(Self.insets))
             }
+            if let working = entry.working { return AnyView(WorkingFoot(line: working).padding(Self.insets)) }
             return AnyView(Color.clear.frame(height: 1))
         }
         let opened = openings[entry.place] ?? RowOpenings()

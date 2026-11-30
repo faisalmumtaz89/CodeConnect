@@ -180,6 +180,18 @@ public enum FolderWords {
 /// A run's own screen: its reply box, its turn control and what its
 /// conversation says about itself.
 public enum SessionWords {
+    /// The foot of a run's conversation while its agent works (`WorkingLine`): "Working… 0:45", "Working… 1:02:03", or
+    /// "Working…" with no clock.
+    public static func working(since: Date?, now: Date) -> String {
+        guard let since else { return "Working…" }
+        let seconds = max(0, Int(now.timeIntervalSince(since)))
+        let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60)
+        let clock = h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+        return "Working… \(clock)"
+    }
+    /// What VoiceOver says of that line, once: the ticking digits are not read.
+    public static let workingSpoken = "Working"
+
     public static func replyPrompt(_ agent: String) -> String { "Reply to \(agent)…" }
     /// A session's start (`NoticeItem` of kind `.sessionStart`) on one line, as the composer names its agent and model
     /// (51): "Session started · Claude Code · Opus 5.5". The model is the one the agent started on, named by the entry

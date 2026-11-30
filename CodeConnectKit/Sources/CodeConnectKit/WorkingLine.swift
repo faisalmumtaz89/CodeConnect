@@ -1,0 +1,37 @@
+import Foundation
+
+/// The line at the foot of a run's conversation while its agent works: "Working… 0:45", for every agent, so a long
+/// think that draws no row still shows the run is busy. Drawn exactly while the fleet reads the run as running
+/// (`FleetStatusRule`), so it is gone once the turn ends, while a card waits on the person, and while the run stops or
+/// has ended; also while a Stop the person pressed is on its way.
+///
+/// Its clock counts from what started the turn: the person's message that the running turn follows (the newest drawn
+/// message with no turn's end after it), or, while the run is still starting, the run's own start. With neither, or
+/// with the run's link down, the line reads "Working…" alone: no clock is better than a wrong one.
+public struct WorkingLine: Equatable, Sendable {
+    /// When the clock started; nil draws no clock.
+    public let since: Date?
+
+    @MainActor
+    public static func of(summary: SessionSummary, shown: SessionState.Shown?, stopping: Bool) -> WorkingLine? {
+        guard !stopping, FleetStatusRule.status(summary: summary, shown: shown, reviewedSeq: 0) == .running else {
+            return nil
+        }
+        guard summary.link == .attached else { return WorkingLine(since: nil) }
+        if summary.lifecycle == .starting { return WorkingLine(since: ISO8601.parse(summary.createdAt)) }
+        return WorkingLine(since: turnStart(shown?.timeline ?? []))
+    }
+
+    /// The date of the person's message the running turn follows: the newest one, unless a turn ended after it.
+    static func turnStart(_ timeline: [TimelineItem]) -> Date? {
+        for item in timeline.reversed() {
+            switch item.content {
+            case .userMessage(_, isCommand: false): return item.date
+            case .notice(let notice) where [.turnComplete, .turnInterrupted, .sessionEnded].contains(notice.kind):
+                return nil
+            default: continue
+            }
+        }
+        return nil
+    }
+}
