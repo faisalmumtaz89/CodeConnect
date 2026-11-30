@@ -7,15 +7,17 @@ struct OpenSessionAction {
     func callAsFunction(_ key: String) { open(key) }
 }
 
-/// The calls of the runs the reader opened, and of calls the reader opened on their own, by place
-/// (`PhoneRows.folded`): read by the list and by `PageAnchor`, which reads the list's rows.
-@Observable final class OpenRuns {
-    var calls: Set<String> = []
+/// What the list keeps from one fold to the next (`ConversationRows.Folding`: which run each call was in, which runs
+/// the reader opened) and the calls the reader opened on their own, by place. Not observed: folding while the list
+/// draws must not draw it again; an open or close redraws it on its own.
+final class PhoneFolding {
+    var folding = ConversationRows.Folding()
+    var openCalls: Set<String> = []
 }
 
 extension EnvironmentValues {
     /// A call tells the list it was opened or closed on its own, so a run it joins opens with it.
-    @Entry var lookedCallOpened: ((Bool) -> Void)? = nil
+    @Entry var callOpened: ((Bool) -> Void)? = nil
     @Entry var openSession = OpenSessionAction { _ in }
 }
 
@@ -369,18 +371,16 @@ enum PhoneRows {
             agent: agent)
     }
 
-    /// The drawn rows with each run of calls folded under one row (`ConversationRows`). A run is open
-    /// while any of its calls is in `openCalls` (calls' places), so it stays open as it grows and when a page brings
-    /// earlier calls in front of it. `places`: the items' (`TimelineItem.places`); `gap`: the index of the drawn item
-    /// the missed-events notice follows, which ends a run.
+    /// The drawn rows with each run of calls folded under one row, as the Mac folds them (`ConversationRows.Folding`),
+    /// the reader's open runs kept as runs grow and pages land. `gap`: the missed-events notice, which a run may not
+    /// pass; `turnRunning`: the run is at work, so a run at the end is live.
     static func folded(
-        _ items: [TimelineItem], places: [String], gap: Int?, openCalls: Set<String>
-    ) -> [ConversationRows.Row] {
-        let breaks: Set<Int> = gap.map { [$0] } ?? []
-        let open = ConversationRows.runs(items, breaks: breaks)
-            .filter { places[$0].contains(where: openCalls.contains) }
-            .map { ConversationRows.place(ofRunFrom: places[$0.lowerBound]) }
-        return ConversationRows.folded(items, places: places, breaks: breaks, open: Set(open))
+        _ items: [TimelineItem], gap: GapNotice?, turnRunning: Bool, folding: inout ConversationRows.Folding,
+        openCalls: Set<String>
+    ) -> ConversationRows.Folding.Folded {
+        folding.fold(
+            items, places: TimelineItem.places(items), gapAfter: gapIndex(gap, in: items), turnRunning: turnRunning,
+            callOpen: openCalls.contains)
     }
 
     /// Where the missed-events notice stands among the drawn items (`GapNotice.index(in:)`), or nil for none.
@@ -391,9 +391,9 @@ enum PhoneRows {
     /// The list's timeline rows as items, one per row, for what reads the list by position (`PageAnchor`): an item
     /// as itself, a run as its first call under the run's own place. An open run's row has no call of its own, since
     /// its first call has its own row; a closed run's stands for its first call, which it folds.
-    static func listed(_ items: [TimelineItem], gap: GapNotice?, openCalls: Set<String>) -> [TimelineItem] {
+    static func listed(_ rows: [ConversationRows.Row], items: [TimelineItem]) -> [TimelineItem] {
         let places = TimelineItem.places(items)
-        return folded(items, places: places, gap: gapIndex(gap, in: items), openCalls: openCalls).compactMap { row in
+        return rows.compactMap { row in
             switch row {
             case .item(let item, _): return item
             case .run(let run):
@@ -405,12 +405,5 @@ enum PhoneRows {
                 }
             }
         }
-    }
-
-    /// Whether the missed-events notice, following the drawn item at `place`, goes under `row`: that item's own row,
-    /// or its run's while the run is closed.
-    static func gapFollows(_ row: ConversationRows.Row, place: String) -> Bool {
-        if case .run(let run) = row { return !run.isOpen && run.memberPlaces.last == place }
-        return row.place == place
     }
 }

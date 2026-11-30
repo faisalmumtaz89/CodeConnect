@@ -1,8 +1,8 @@
 import XCTest
 
-/// A run of calls that only looked draws as one row, "Read 16 files, searched 2 times", closed until tapped; open, each
+/// A run of calls draws as one row, "Read 16 files and searched 2 times", closed until tapped; open, each
 /// call follows as its own row. `fx-2` under `-CC_FIXTURE_READS 16`: 16 Reads and 2 Greps, each finished well.
-final class LookedRunUITests: XCTestCase {
+final class ToolRunUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -19,7 +19,7 @@ final class LookedRunUITests: XCTestCase {
         let run = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "session.run.")).firstMatch
         XCTAssertTrue(run.waitForExistence(timeout: 25), "the run's row")
-        XCTAssertEqual(run.label, "Read 16 files, searched 2 times")
+        XCTAssertEqual(run.label, "Read 16 files and searched 2 times")
         XCTAssertEqual(run.value as? String, "closed")
         let member = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Route7.swift")).firstMatch
         XCTAssertFalse(member.exists, "a closed run draws none of its calls")

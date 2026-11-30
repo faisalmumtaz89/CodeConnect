@@ -1672,7 +1672,9 @@ private struct SessionTimeline: View {
     /// starts on the same edge. See `CCToolColumn`.
     @State private var toolLabelWidths: Set<CGFloat> = []
     @State private var pageAnchor = PageAnchor()
-    @State private var openRuns = OpenRuns()
+    @State private var phoneFolding = PhoneFolding()
+    /// Bumped when the reader opens or closes a run or a call, which `phoneFolding` (not observed) cannot say.
+    @State private var foldChoices = 0
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// What is on screen for this run, read here so a publication re-runs this
@@ -1743,9 +1745,10 @@ private struct SessionTimeline: View {
                     // Each run of calls is one row, its calls under it while open; every row is
                     // kept by its place, which a page bringing a call doesn't change.
                     let drawn = PhoneRows.drawn(state.timeline, agent: model.shownSummary(for: key)?.agent)
-                    let places = TimelineItem.places(drawn)
-                    let gap = PhoneRows.gapIndex(state.gap, in: drawn)
-                    let rows = PhoneRows.folded(drawn, places: places, gap: gap, openCalls: openRuns.calls)
+                    let folded = { _ = foldChoices; return PhoneRows.folded(
+                        drawn, gap: state.gap, turnRunning: working != nil, folding: &phoneFolding.folding,
+                        openCalls: phoneFolding.openCalls) }()
+                    let rows = folded.rows
                     let inOpenRun = Set(rows.flatMap { row -> [String] in
                         if case .run(let run) = row, run.isOpen { return run.memberPlaces }
                         return []
@@ -1754,7 +1757,7 @@ private struct SessionTimeline: View {
                         VStack(alignment: .leading, spacing: 0) {
                             switch row {
                             case .run(let run):
-                                LookedRunRow(run: run) { toggle(run) }
+                                RunRow(run: run) { toggle(run) }
                                     .padding(.top, topSpacing(at: index, in: rows))
                             case .item(let item, let place):
                                 TimelineRow(
@@ -1785,11 +1788,11 @@ private struct SessionTimeline: View {
                                     openApproval = approval
                                 }
                                 // Closing a call's own details inside an open run leaves the run open.
-                                .environment(\.lookedCallOpened) { [openRuns] open in
+                                .environment(\.callOpened) { [phoneFolding] open in
                                     if open {
-                                        openRuns.calls.insert(place)
-                                    } else if !inOpenRun.contains(place) {
-                                        openRuns.calls.remove(place)
+                                        phoneFolding.openCalls.insert(place)
+                                    } else {
+                                        phoneFolding.openCalls.remove(place)
                                     }
                                 }
                                 // 8pt inside a turn, 20pt between turns. One rule, and it
@@ -1802,7 +1805,7 @@ private struct SessionTimeline: View {
                                     inOpenRun.contains(place) && !typeSize.isAccessibilitySize ? TimelineSpine.content : 0)
                             }
 
-                            if let notice = state.gap, let gap, PhoneRows.gapFollows(row, place: places[gap]) {
+                            if let notice = state.gap, folded.gapAfter == index {
                                 CCGapMarker(
                                     label: notice.message,
                                     actionLabel: "Dismiss this notice",
@@ -1921,20 +1924,28 @@ private struct SessionTimeline: View {
                 // list draws (`TimelineBuilder.drawn`, folded: `PhoneRows.listed`), never the items behind them.
                 // A session's agent never changes, so the rows below are drawn for the one it has now.
                 let agent = model.shownSummary(for: key)?.agent
-                pageAnchor.timeline = { [weak model, key, openRuns] in
-                    let shown = model?.shown(for: key)
+                // Folded on a copy of the list's folding, so reading the rows changes nothing the list keeps.
+                func listed(_ items: [TimelineItem], gap: GapNotice?, running: Bool) -> [TimelineItem] {
+                    let drawn = PhoneRows.drawn(items, agent: agent)
+                    var folding = phoneFolding.folding
                     return PhoneRows.listed(
-                        PhoneRows.drawn(shown?.timeline ?? [], agent: agent), gap: shown?.gap, openCalls: openRuns.calls)
+                        PhoneRows.folded(
+                            drawn, gap: gap, turnRunning: running, folding: &folding, openCalls: phoneFolding.openCalls
+                        ).rows,
+                        items: drawn)
+                }
+                pageAnchor.timeline = { [weak model, key] in
+                    let shown = model?.shown(for: key)
+                    return listed(shown?.timeline ?? [], gap: shown?.gap, running: false)
                 }
                 pageAnchor.pageBackOnItsOwn = { [weak model, key] in
                     model?.pageBackOnItsOwn(key: key)
                 }
-                model.onWindowChange(of: key) { [weak anchor = pageAnchor, weak model, key, openRuns] shown, next, change in
+                model.onWindowChange(of: key) { [weak anchor = pageAnchor, weak model, key] shown, next, change in
                     let gap = model?.shown(for: key)?.gap
-                    func listed(_ items: [TimelineItem]) -> [TimelineItem] {
-                        PhoneRows.listed(PhoneRows.drawn(items, agent: agent), gap: gap, openCalls: openRuns.calls)
-                    }
-                    anchor?.willChange(shown: listed(shown), next: listed(next), change: change)
+                    anchor?.willChange(
+                        shown: listed(shown, gap: gap, running: false), next: listed(next, gap: gap, running: false),
+                        change: change)
                 }
                 model.onCatchUpLanding(of: key) { [weak anchor = pageAnchor] shown, next in
                     anchor?.catchUpWillLand(
@@ -1987,12 +1998,9 @@ private struct SessionTimeline: View {
 
     /// Opening a run is choosing to read history, so the follow lets go first, as a tool row's own does.
     private func toggle(_ run: ConversationRows.ToolRun) {
-        if run.isOpen {
-            openRuns.calls.subtract(run.memberPlaces)
-        } else {
-            tailWatch.open()
-            openRuns.calls.formUnion(run.memberPlaces)
-        }
+        if !run.isOpen { tailWatch.open() }
+        phoneFolding.folding.toggle(run.place)
+        foldChoices += 1
     }
 
     private var emptyTimeline: some View {

@@ -435,7 +435,7 @@ struct ToolRow: View {
     @State private var didAutoExpand: Bool
 
     @Environment(\.tailWatch) private var tailWatch
-    @Environment(\.lookedCallOpened) private var lookedCallOpened
+    @Environment(\.callOpened) private var callOpened
 
     init(tool: ToolItem) {
         self.tool = tool
@@ -454,7 +454,7 @@ struct ToolRow: View {
                 guard hasDetail else { return }
                 if !expanded { tailWatch?.open() }
                 withAnimation(CC.motion.small) { expanded.toggle() }
-                lookedCallOpened?(expanded)
+                callOpened?(expanded)
             } label: {
                 summaryLine
             }
@@ -594,37 +594,75 @@ struct ToolRow: View {
     }
 }
 
-/// A folded run of calls (`ConversationRows`), drawn as a tool row is: its first call's mark, "Read" in
-/// a tool name's words and "16 files, searched 2 times" in a command's, and a caret that turns down while it is open.
-/// The whole row opens and closes it; open, its calls follow as their own rows, set in under its words.
-struct LookedRunRow: View {
+/// A folded run of calls (`ConversationRows`), drawn as Orca's phone draws one (design 7.2): the mark of its calls' kind,
+/// the run's sentence, the calls that failed or were interrupted counted after it, and a caret that turns down while it
+/// is open. Live, the sentence is in the present tense and pulses, the latest call under it. The whole row opens and
+/// closes it; open, its calls follow as their own rows, set in under its words.
+struct RunRow: View {
     let run: ConversationRows.ToolRun
     let toggle: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dim = false
+
+    /// One kind for the whole run, or the wrench when its calls are of more than one.
+    private var mark: String {
+        let kinds = Set(run.tools.map(\.category))
+        switch kinds.count == 1 ? kinds.first : nil {
+        case .read: return "file-text"
+        case .search: return "magnifying-glass"
+        case .command: return "terminal-window"
+        case .edit: return "pencil-line"
+        case .web: return "globe"
+        case .agent: return "users"
+        case .plan: return "list-checks"
+        default: return "wrench"
+        }
+    }
+
+    private var counts: String? {
+        let parts = [
+            run.failed > 0 ? "\(run.failed) failed" : nil,
+            run.interrupted > 0 ? "\(run.interrupted) interrupted" : nil,
+        ].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    private var latest: String? {
+        guard run.isLive, let last = run.tools.last else { return nil }
+        return [last.name, last.argument].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// The run's words, then its counts in their own quieter type.
+    private var sentence: Text {
+        let words = Text(run.words).foregroundStyle(run.isLive ? CC.text.primary : CC.text.secondary)
+        guard let counts else { return words }
+        let tail = Text(" · \(counts)").font(.system(CC.type.monoSmall.relativeTo, design: CC.type.monoSmall.design)).foregroundStyle(CC.text.tertiary)
+        return words + tail
+    }
 
     var body: some View {
-        let words = run.words
-        let verb = String(words.prefix { $0 != " " })
-        // The mark of the call the words start with.
-        let mark = run.tools[0].name
         Button(action: toggle) {
             HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
-                CCIcon(
-                    ToolSummary.symbol(tool: mark), size: TimelineSpine.mark, weight: .medium,
-                    maxSize: CCColumn.markMaxSize)
+                CCIcon(mark, size: TimelineSpine.mark, weight: .medium, maxSize: CCColumn.markMaxSize)
                     .foregroundStyle(CC.text.tertiary)
                     .ccGutterMark()
                     .ccMark(beside: CC.type.reading)
-                HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
-                    Text(verb)
-                        .ccType(CC.type.reading.weight(.medium))
-                        .foregroundStyle(CC.text.primary)
-                        .fixedSize()
-                    Text(words.dropFirst(verb.count + 1))
-                        .ccType(CC.type.readingMono)
-                        .foregroundStyle(CC.text.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    CCIcon(run.isOpen ? "caret-down" : "caret-right", size: 12, weight: .semibold)
-                        .foregroundStyle(CC.text.tertiary)
+                VStack(alignment: .leading, spacing: CC.space.xxs) {
+                    HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
+                        sentence
+                            .ccType(CC.type.reading)
+                            .lineLimit(2)
+                            .opacity(run.isLive && dim ? 0.5 : 1)
+                        CCIcon(run.isOpen ? "caret-down" : "caret-right", size: 12, weight: .semibold)
+                            .foregroundStyle(CC.text.tertiary)
+                    }
+                    if let latest {
+                        Text(latest)
+                            .ccType(CC.type.micro)
+                            .foregroundStyle(CC.text.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
                 Spacer(minLength: CC.space.xxs)
             }
@@ -633,10 +671,21 @@ struct LookedRunRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(CCToolRowStyle())
-        .accessibilityLabel(words)
+        .onAppear { pulse() }
+        .onChange(of: run.isLive) { _, _ in pulse() }
+        .accessibilityLabel([run.words, counts].compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(run.isOpen ? "open" : "closed")
         .accessibilityHint("Double tap to \(run.isOpen ? "hide" : "show") the \(run.tools.count) calls")
         .accessibilityIdentifier("session.run.\(run.place)")
+    }
+
+    /// Orca's live pulse, opacity 1 to 0.5 over 2 s; none under Reduce Motion, and none once the run settles.
+    private func pulse() {
+        guard run.isLive, !reduceMotion else {
+            dim = false
+            return
+        }
+        withAnimation(.easeInOut(duration: 2).repeatForever(autoreverses: true)) { dim = true }
     }
 }
 
