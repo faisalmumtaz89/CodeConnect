@@ -40,6 +40,18 @@ final class MacColumnLayoutTests: XCTestCase {
         check(c, m, origin: 220, height: 651, dy: 120, grown: 120)
     }
 
+    /// Calls folded into one row (`ConversationRows`) as a page lands: the reader's row stands on as the run's row,
+    /// held where its top was, never sent to the end.
+    func test1eARowFoldedIntoARunKeepsTheReaderAtIt() throws {
+        var c = fixture(at: 0, pane: 40)
+        let r3 = try XCTUnwrap(c.minY(of: "r3"))
+        c.scrolled(to: r3)
+        let rows = [earlier] + page + [row("fold.r1", 50)] + rs(4...10) + [tail]
+        c.apply(.init(rows: rows, renamed: ["r3": "fold.r1"]))
+        XCTAssertEqual(c.origin, try XCTUnwrap(c.minY(of: "fold.r1")))
+        XCTAssertFalse(c.following)
+    }
+
     func test1bEarlierOnScreenIsNeverTheAnchor() {
         var c = fixture(at: 0)
         let m = c.apply(.init(rows: [earlier] + page + rs(1...10) + [tail]))

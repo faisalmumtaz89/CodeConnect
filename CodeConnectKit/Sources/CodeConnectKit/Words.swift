@@ -191,6 +191,23 @@ public enum SessionWords {
     }
     /// What VoiceOver says of that line, once: the ticking digits are not read.
     public static let workingSpoken = "Working"
+    /// A folded run of calls that only looked (`ConversationRows`): "Read 16 files", "Read 12 files, searched 3 times",
+    /// "Searched 2 times". Files and folders are counted by name when every call names one, else calls are counted.
+    public static func looked(_ tools: [ToolItem]) -> String {
+        func count(_ kind: ToolItem.Looking) -> (calls: Int, named: Int?) {
+            let calls = tools.filter { $0.looked == kind }
+            let names = calls.compactMap(\.argument)
+            return (calls.count, names.count == calls.count ? Set(names).count : nil)
+        }
+        func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+        let (reads, files) = count(.read), (searches, _) = count(.search), (lists, folders) = count(.list)
+        var clauses: [String] = []
+        if reads > 0 { clauses.append("read " + (files.map { plural($0, "file") } ?? plural(reads, "time"))) }
+        if searches > 0 { clauses.append("searched " + plural(searches, "time")) }
+        if lists > 0 { clauses.append("listed " + (folders.map { plural($0, "folder") } ?? plural(lists, "time"))) }
+        let words = clauses.joined(separator: ", ")
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
 
     public static func replyPrompt(_ agent: String) -> String { "Reply to \(agent)…" }
     /// A session's start (`NoticeItem` of kind `.sessionStart`) on one line, as the composer names its agent and model

@@ -11,6 +11,34 @@ public struct ToolItem: Sendable, Hashable {
     public var input: JSONValue?
     public var output: String?
     public var isTruncated: Bool
+    /// What the call did if all it did was look (`Looking`); nil for any other call, for a call its agent does not
+    /// name as one that looks, and for one whose result the computer cut short. Runs of these fold into one row
+    /// (`ConversationRows`).
+    public var looked: Looking? = nil
+
+    /// A call that only looks: it reads a file, searches, or lists a folder.
+    public enum Looking: Sendable, Hashable {
+        case read, search, list
+
+        /// Claude's tools by name; an Antigravity call only by the kind its agent gave it (`acpKind`), never by a
+        /// name, which for a call of no known kind is only its title. A Codex command never: its agent's reading of
+        /// a shell command can call one that deletes files a search.
+        static func of(name: String, source: EventSource, acpKind: String?) -> Looking? {
+            if source == .acp {
+                switch acpKind {
+                case "read": return .read
+                case "search": return .search
+                default: return nil
+                }
+            }
+            switch name {
+            case "Read", "NotebookRead": return .read
+            case "Glob", "Grep": return .search
+            case "LS": return .list
+            default: return nil
+            }
+        }
+    }
 }
 
 public struct ApprovalItem: Sendable, Hashable, Identifiable {
@@ -551,7 +579,9 @@ public enum TimelineBuilder {
                         durationMS: outcome?.durationMS,
                         input: use.input,
                         output: outcome?.text,
-                        isTruncated: event.isTruncated)
+                        isTruncated: event.isTruncated,
+                        looked: outcome?.truncated == true
+                            ? nil : ToolItem.Looking.of(name: use.name, source: event.source, acpKind: nil))
                     // One assistant turn can announce several tool uses, so the
                     // event id alone would not be unique.
                     items.append(event.item(.tool(tool), suffix: "#\(use.id)"))
@@ -577,7 +607,12 @@ public enum TimelineBuilder {
                                 durationMS: outcome?.durationMS,
                                 input: event.toolInput,
                                 output: outcome?.text,
-                                isTruncated: event.isTruncated))))
+                                isTruncated: event.isTruncated,
+                                looked: outcome?.truncated == true
+                                    ? nil
+                                    : ToolItem.Looking.of(
+                                        name: name, source: event.source,
+                                        acpKind: event.payload["kind"]?.stringValue ?? outcome?.kind)))))
 
             case .toolResult:
                 // Folded into its call above, the hook's or the transcript's,
@@ -600,7 +635,9 @@ public enum TimelineBuilder {
                                 // What the result says its call was given, never the outcome as if it were the input.
                                 input: event.callInput,
                                 output: outcome?.text,
-                                isTruncated: event.isTruncated))))
+                                isTruncated: event.isTruncated,
+                                looked: outcome?.truncated == true
+                                    ? nil : ToolItem.Looking.of(name: name, source: event.source, acpKind: outcome?.kind)))))
 
             case .other("codex_mcpToolCall"):
                 // A Codex MCP call (msg_read/msg_send) is call+result in one event, filed as
@@ -795,6 +832,10 @@ public enum TimelineBuilder {
         var status: ToolStatus
         var durationMS: Int?
         var text: String?
+        /// The computer cut the result short: the call never folds into a run (`ToolItem.looked`).
+        var truncated = false
+        /// An Antigravity result's ACP kind (`tool`), which names what its call did.
+        var kind: String?
     }
 
     /// Merges the PostToolUse hook and the transcript `tool_result` for one
@@ -828,7 +869,11 @@ public enum TimelineBuilder {
             if transcript.isError { outcome.status = .failed }
             if outcome.text == nil { outcome.text = transcript.text }
         }
-        if event.isTruncated { outcome.text = "(output too large; \(HostDevice.current.computer("the computer")) cut it short)" }
+        if event.isTruncated {
+            outcome.text = "(output too large; \(HostDevice.current.computer("the computer")) cut it short)"
+            outcome.truncated = true
+        }
+        if event.source == .acp, let kind = event.payload["tool"]?.stringValue { outcome.kind = kind }
 
         table[id] = outcome
     }

@@ -344,6 +344,36 @@ private struct ToolLine: View {
 /// Something the run reported about itself, quiet unless it went wrong; and the run's missed-events notice, where the
 /// Kit places it (`GapNotice.index(in:)`), as a warning whose Dismiss at the trailing edge lets it go
 /// (`AppModel.dismissGap`), as the iPhone's marker does.
+/// A folded run of calls that only looked (`ConversationRows`), drawn as a call's own row is: its mark, "Read" in the
+/// tool's words and "16 files" in its detail's, and the chevron that turns down when it is open. No duration: each
+/// call keeps its own, under it.
+struct LookedRunLine: View {
+    let looked: ConversationRows.LookedRun
+    let toggle: () -> Void
+    /// How far a run's calls are set in under it: their marks stand under its words.
+    static let inset: CGFloat = 21
+
+    var body: some View {
+        let words = looked.words
+        let verb = words.prefix { $0 != " " }
+        Button(action: toggle) {
+            HStack(spacing: 7) {
+                Image(systemName: "checkmark.circle").font(.system(size: 11)).foregroundStyle(Theme.text3).frame(width: 14)
+                    .accessibilityHidden(true)
+                Text(verb).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
+                Text(words.dropFirst(verb.count + 1)).font(Theme.mono(11.5)).foregroundStyle(Theme.text3).lineLimit(1)
+                Image(systemName: looked.isOpen ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 8.5, weight: .semibold)).foregroundStyle(Theme.text3).accessibilityHidden(true)
+                Spacer(minLength: 0)
+            }
+        }
+        .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "session.looked.\(looked.place)"))
+        .accessibilityLabel(words)
+        .accessibilityIdentifier("session.looked.\(looked.place)")
+        .accessibilityValue(looked.isOpen ? "open" : "closed")
+    }
+}
+
 /// The column's foot while the run works: "Working… 0:45" in a notice's quiet words, its mark the running tool's. Its
 /// clock ticks here alone, each second, so nothing else on screen is measured or moved for it; VoiceOver hears
 /// "Working" once, not each digit.

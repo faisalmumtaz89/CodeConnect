@@ -547,7 +547,7 @@ public enum ToolSummary {
         switch tool {
         case "Bash", "BashOutput":
             return input.firstString("command")
-        case "Read", "Write", "Edit", "NotebookEdit":
+        case "Read", "Write", "Edit", "NotebookEdit", "NotebookRead":
             return input.firstString("file_path", "notebook_path")
         case "Glob", "Grep":
             let pattern = input.firstString("pattern") ?? ""

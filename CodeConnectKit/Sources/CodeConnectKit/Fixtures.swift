@@ -452,6 +452,36 @@ enum Fixtures {
                     }
                 }
             }
+            // `-CC_FIXTURE_READS <n>`: `fx-2` holds one finished turn that read n files and searched twice before its
+            // reply, each call with its result, in the shapes Claude Code's hooks and transcript file them; after its
+            // card's seq (3), so the two never share one.
+            let reads = UserDefaults.standard.integer(forKey: "CC_FIXTURE_READS")
+            if reads > 0 {
+                let stamp = rfc3339(now.addingTimeInterval(-30))
+                var lines: [(String, String, String)] = [
+                    ("user_message", "transcript", "{\"message\":{\"content\":\"Find where the router builds its routes.\"}}")
+                ]
+                let calls = (1...reads).map { ("Read", "{\"file_path\":\"/Users/dev/app/Sources/Route\($0).swift\"}") }
+                    + [("Grep", "{\"pattern\":\"func route\"}"), ("Grep", "{\"pattern\":\"Router(\"}")]
+                for (index, (tool, input)) in calls.enumerated() {
+                    lines.append(("tool_call", "hook",
+                        "{\"tool_use_id\":\"toolu_read_\(index)\",\"tool_name\":\"\(tool)\",\"tool_input\":\(input)}"))
+                    lines.append(("tool_result", "transcript",
+                        "{\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_read_\(index)\","
+                            + "\"is_error\":false,\"content\":\"ok\"}]}}"))
+                }
+                lines.append(("agent_message", "transcript",
+                    "{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"The routes are built in Router.swift.\"}]}}"))
+                lines.append(("turn_complete", "hook", "{\"hook_event_name\":\"Stop\"}"))
+                for (index, (kind, source, payload)) in lines.enumerated() {
+                    if let event = decode(
+                        "{\"type\":\"event\",\"event\":{\"seq\":\(index + 4),\"session_id\":\"fx-2\",\"ts\":\"\(stamp)\","
+                            + "\"kind\":\"\(kind)\",\"source\":\"\(source)\",\"payload\":\(payload)}}")
+                    {
+                        messages.append(event)
+                    }
+                }
+            }
         #endif
         if let card = variant.heldCard, let event = decode(approvalEventJSON(card, seq: 25, now: now)) {
             messages.append(event)

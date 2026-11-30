@@ -23,16 +23,21 @@ public struct MacColumnLayout: Sendable, Equatable {
     }
 
     /// A change to the column: its rows set anew (inserted, removed, reordered), rows' new heights by place, or the
-    /// pane's new height. A row the change brings takes the height it carries.
+    /// pane's new height. A row the change brings takes the height it carries. `renamed`: rows that stand on as a row
+    /// of another place (a folded run whose first call changed, a call folded into a run), new place by old.
     public struct Change: Sendable {
         public var rows: [Row]?
         public var heights: [String: CGFloat]
         public var pane: CGFloat?
+        public var renamed: [String: String]
 
-        public init(rows: [Row]? = nil, heights: [String: CGFloat] = [:], pane: CGFloat? = nil) {
+        public init(
+            rows: [Row]? = nil, heights: [String: CGFloat] = [:], pane: CGFloat? = nil, renamed: [String: String] = [:]
+        ) {
             self.rows = rows
             self.heights = heights
             self.pane = pane
+            self.renamed = renamed
         }
     }
 
@@ -102,7 +107,8 @@ public struct MacColumnLayout: Sendable, Equatable {
     @discardableResult
     public mutating func apply(_ change: Change) -> Moved {
         let before = (origin: origin, height: height)
-        let anchor = following ? nil : firstOnScreen(keptBy: change.rows.map { Set($0.map(\.place)) })
+        let anchor = following
+            ? nil : firstOnScreen(keptBy: change.rows.map { Set($0.map(\.place)) }, renamed: change.renamed)
         var next = change.rows ?? rows
         if !change.heights.isEmpty {
             next = next.map { row in
@@ -121,15 +127,17 @@ public struct MacColumnLayout: Sendable, Equatable {
     }
 
     /// The first timeline row on screen (its foot below the pane's top, its top above the pane's foot) whose place
-    /// `kept` keeps; any, when the change keeps every row.
-    private func firstOnScreen(keptBy kept: Set<String>?) -> (place: String, minY: CGFloat)? {
+    /// `kept` keeps; any, when the change keeps every row. With none kept, the first renamed one, by its new place.
+    private func firstOnScreen(keptBy kept: Set<String>?, renamed: [String: String] = [:]) -> (place: String, minY: CGFloat)? {
         var y: CGFloat = 0
+        var moved: (place: String, minY: CGFloat)?
         for row in rows {
             defer { y += row.height }
             guard row.isTimeline, y + row.height > origin, y < origin + pane else { continue }
             if kept?.contains(row.place) ?? true { return (row.place, y) }
+            if moved == nil, let place = renamed[row.place], kept?.contains(place) ?? true { moved = (place, y) }
         }
-        return nil
+        return moved
     }
 
     private func clamped(_ y: CGFloat) -> CGFloat {
