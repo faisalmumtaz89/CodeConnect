@@ -63,8 +63,14 @@ use crate::store::{
 /// The agent host's file name, beside ccd's own executable.
 const HOST_BIN: &str = "cc-agent-host";
 
-/// How often the start looks for `host.json` and the socket.
+/// How often ccd looks again while it waits on a host, but for a new host's `host.json` and
+/// socket ([`FRESH_POLL`]).
 const POLL: Duration = Duration::from_millis(50);
+
+/// How often a start looks for the `host.json` and the socket of the host it has just spawned,
+/// which come up within a few hundred ms: each look reads `host.json` or tries the socket, and
+/// asks whether the host has ended; a host ready between two is noticed within this.
+const FRESH_POLL: Duration = Duration::from_millis(5);
 
 /// How long a dead host may stay an unreaped zombie while ccd waits to signal its group. On
 /// macOS a zombie's birth cannot be read, so its group is warranted only once its pid is free;
@@ -361,19 +367,7 @@ async fn attach(
     deadline: Instant,
     account: Option<Option<String>>,
 ) -> Result<oneshot::Receiver<Begun>, String> {
-    let record = loop {
-        if let Some(record) = read_host_file(&dir.join("host.json")) {
-            break record;
-        }
-        crate::start_session::give_up_if_ended(
-            dir,
-            since,
-            child,
-            deadline,
-            "the agent host did not write host.json",
-        )?;
-        tokio::time::sleep(POLL).await;
-    };
+    let record = host_record(dir, since, child, deadline).await?;
     if record.protocol_version != HOST_PROTOCOL_VERSION {
         return Err(format!(
             "the agent host speaks version {} of its protocol, and this CodeConnect speaks {}",
@@ -398,7 +392,7 @@ async fn attach(
         .await
         .map_err(|err| format!("could not record the agent host: {err:#}"))?;
 
-    let stream = connect(&dir.join("host.sock"), || {
+    let stream = connect(&dir.join("host.sock"), FRESH_POLL, || {
         crate::start_session::give_up_if_ended(
             dir,
             since,
@@ -470,7 +464,7 @@ pub(crate) async fn attach_run(
         }
     };
     let deadline = Instant::now() + crate::start_session::START_TIMEOUT;
-    let connected = connect(&run_dir(&root, &uid).join("host.sock"), || {
+    let connected = connect(&run_dir(&root, &uid).join("host.sock"), POLL, || {
         if liveness(&host) != Liveness::Alive {
             return Err("the agent host is no longer running".into());
         }
@@ -556,10 +550,34 @@ pub(crate) async fn attach_run(
     .await;
 }
 
-/// Connect to a host's socket, waiting while it is not yet there or not yet listening,
-/// until `give_up` says why not to wait any longer.
+/// The `host.json` a host just spawned in `dir` writes, waited for until the host ends or
+/// `deadline` passes.
+async fn host_record(
+    dir: &Path,
+    since: u64,
+    child: &mut tokio::process::Child,
+    deadline: Instant,
+) -> Result<HostFile, String> {
+    loop {
+        if let Some(record) = read_host_file(&dir.join("host.json")) {
+            return Ok(record);
+        }
+        crate::start_session::give_up_if_ended(
+            dir,
+            since,
+            child,
+            deadline,
+            "the agent host did not write host.json",
+        )?;
+        tokio::time::sleep(FRESH_POLL).await;
+    }
+}
+
+/// Connect to a host's socket, waiting `pause` between tries while it is not yet there or
+/// not yet listening, until `give_up` says why not to wait any longer.
 async fn connect(
     socket: &Path,
+    pause: Duration,
     mut give_up: impl FnMut() -> Result<(), String>,
 ) -> Result<UnixStream, String> {
     loop {
@@ -572,7 +590,7 @@ async fn connect(
                 ) =>
             {
                 give_up()?;
-                tokio::time::sleep(POLL).await;
+                tokio::time::sleep(pause).await;
             }
             Err(err) => return Err(format!("could not reach the agent host: {err}")),
         }
@@ -4633,6 +4651,121 @@ mod tests {
         assert_eq!(kept(&rig, &played.uid), ("failed".to_string(), None));
         assert_eq!(cursor(&rig, &played.uid), 3);
         stop(&played.dir);
+    }
+
+    /// A host just spawned is checked for every 5 ms: its `host.json`, written 1 ms in, is
+    /// read by 5 ms; with none, the wait ends at the deadline with today's words. On a paused
+    /// clock, so the times are exact.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_hosts_record_is_read_within_5_ms() {
+        let rig = rig();
+        let dir = rig.root.join("run");
+        std::fs::create_dir(&dir).unwrap();
+        let mut child = tokio::process::Command::new("/bin/sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let path = dir.join("host.json");
+        let begun = Instant::now();
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let record = format!(r#"{{"protocol_version":{HOST_PROTOCOL_VERSION},"host_pid":1}}"#);
+            std::fs::write(path, record).unwrap();
+        });
+        let found = host_record(&dir, 0, &mut child, begun + Duration::from_secs(80)).await;
+        writer.await.unwrap();
+        assert_eq!(found.map(|record| record.host_pid), Ok(1));
+        assert!(
+            begun.elapsed() <= Duration::from_millis(5),
+            "read after {:?}",
+            begun.elapsed()
+        );
+
+        std::fs::remove_file(dir.join("host.json")).unwrap();
+        let begun = Instant::now();
+        let deadline = begun + Duration::from_millis(300);
+        let found = host_record(&dir, 0, &mut child, deadline).await;
+        assert_eq!(
+            found.map(|record| record.host_pid),
+            Err("the agent host did not write host.json within 80 s".to_string())
+        );
+        let waited = begun.elapsed();
+        assert!(
+            waited >= Duration::from_millis(300) && waited <= Duration::from_millis(305),
+            "gave up after {waited:?}"
+        );
+    }
+
+    /// A host just spawned is connected within a few ms of listening: the test listens 15 ms
+    /// after the host is recorded, so ccd's first connect, made just after that, has missed.
+    /// One that never listens fails the start at its deadline with today's words.
+    #[tokio::test]
+    async fn a_new_hosts_socket_is_connected_soon_after_it_listens() {
+        let rig = rig();
+        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+        let cwd = rig.root.to_str().unwrap().to_string();
+        let (_, (dir, waited)) = tokio::join!(
+            start_within(
+                &rig.daemon,
+                run(&rig, "req-1", &cwd, &host),
+                Duration::from_secs(5)
+            ),
+            async {
+                let store = rusqlite::Connection::open(rig.root.join("events.db")).unwrap();
+                let uid = loop {
+                    let recorded = store
+                        .query_row(
+                            "SELECT session_uid FROM run_hosts WHERE host_pid IS NOT NULL",
+                            [],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .ok();
+                    if let Some(uid) = recorded {
+                        break uid;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                };
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                let dir = run_dir(&rig.root, &uid);
+                let listener = UnixListener::bind(dir.join("host.sock")).unwrap();
+                let bound = std::time::Instant::now();
+                let accepted =
+                    tokio::time::timeout(Duration::from_secs(5), listener.accept()).await;
+                let waited = bound.elapsed();
+                drop(accepted.expect("ccd connected").unwrap());
+                (dir, waited)
+            }
+        );
+        assert!(
+            waited < Duration::from_millis(20),
+            "connected after {waited:?}"
+        );
+        stop(&dir);
+
+        let rig = self::rig();
+        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+        let cwd = rig.root.to_str().unwrap().to_string();
+        let begun = std::time::Instant::now();
+        let result = start_within(
+            &rig.daemon,
+            run(&rig, "req-1", &cwd, &host),
+            Duration::from_millis(300),
+        )
+        .await;
+        let waited = begun.elapsed();
+        assert_eq!(
+            result,
+            failed("the agent host did not listen within 80 s".into())
+        );
+        assert!(
+            waited < Duration::from_millis(330),
+            "gave up after {waited:?}"
+        );
+        let dir = runs(&rig).pop().unwrap();
+        let uid = dir.file_name().unwrap().to_str().unwrap().to_string();
+        assert_eq!(kept(&rig, &uid).0, "failed");
+        stop(&dir);
     }
 
     /// Once `start` is sent, claude may be running, so a run whose outcome is not
