@@ -846,25 +846,31 @@ fn report_text(header: &str, reply: &str) -> (String, usize) {
     (format!("{}{CUT}", &whole[..end]), words)
 }
 
-/// The run `uid`'s events through `end` (its newest when none), newest first, at most 500.
+/// The run `uid`'s events through `end` (its newest when none), newest first, at most 500; none when they cannot be
+/// read.
 async fn newest_events(
     daemon: &Daemon,
     uid: &str,
     end: Option<u64>,
 ) -> Vec<protocol::event::Event> {
+    newest_events_read(daemon, uid, end)
+        .await
+        .unwrap_or_default()
+}
+
+/// [`newest_events`], or why they could not be read.
+async fn newest_events_read(
+    daemon: &Daemon,
+    uid: &str,
+    end: Option<u64>,
+) -> anyhow::Result<Vec<protocol::event::Event>> {
     let through = match end {
         Some(end) => end,
-        None => match daemon.db.max_seq(uid.to_string()).await {
-            Ok(newest) => newest,
-            Err(_) => return Vec::new(),
-        },
+        None => daemon.db.max_seq(uid.to_string()).await?,
     };
-    let mut events = daemon
-        .store
-        .events_before(uid, through + 1, 500)
-        .unwrap_or_default();
+    let mut events = daemon.store.events_before(uid, through + 1, 500)?;
     events.reverse();
-    events
+    Ok(events)
 }
 
 /// The first of `events` that is an agent message with words (a Codex plan included): its seq and its words.
@@ -902,13 +908,12 @@ async fn last_message(daemon: &Daemon, uid: &str, end: Option<u64>) -> Option<(u
 
 /// Whether the started run `uid` has a last message the session that started it does not have yet, which its End
 /// reports ([`report`]).
-pub(crate) async fn report_pending(daemon: &Daemon, uid: &str) -> bool {
-    let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await else {
-        return false;
+pub(crate) async fn report_pending(daemon: &Daemon, uid: &str) -> anyhow::Result<bool> {
+    let Some(started) = daemon.db.started_session(uid.to_string()).await? else {
+        return Ok(false);
     };
-    last_message(daemon, uid, None)
-        .await
-        .is_some_and(|(seq, _)| seq > started.reported)
+    let events = newest_events_read(daemon, uid, None).await?;
+    Ok(first_reply(events.iter()).is_some_and(|(seq, _)| seq > started.reported))
 }
 
 /// The text of an agent message: Codex's `text`, or Claude's message's text parts.

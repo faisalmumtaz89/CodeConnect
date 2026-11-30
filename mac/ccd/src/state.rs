@@ -168,7 +168,12 @@ pub struct Daemon {
     /// environment has become.
     pub(crate) started_at: String,
     launchd_label: Option<String>,
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<InnerLock>,
+    /// The `sessions` frame last built, with the [`Store::writes`] and [`InnerLock::changes`] it was built from
+    /// ([`Daemon::sessions_frame`]).
+    ///
+    /// [`Store::writes`]: crate::store::Store::writes
+    sessions_frame: std::sync::Mutex<Option<SessionsFrame>>,
     /// One gate per run, held across *both* halves of an ingest.
     ///
     /// Separate from `inner` on purpose: it is held while SQLite commits, and
@@ -383,12 +388,85 @@ struct Inner {
     pairing_failures: std::collections::VecDeque<i64>,
 }
 
+/// [`Inner`] behind a `tokio` mutex, its changes counted: a lock through which `Inner` is changed makes
+/// [`InnerLock::changes`] odd at its first change and even again before the mutex is let go. A reader that sees
+/// the same even count before and after a read saw no change between ([`Daemon::sessions_frame`]).
+#[derive(Default)]
+struct InnerLock {
+    inner: Mutex<Inner>,
+    changes: std::sync::atomic::AtomicU64,
+}
+
+impl InnerLock {
+    async fn lock(&self) -> InnerGuard<'_> {
+        InnerGuard {
+            guard: self.inner.lock().await,
+            changes: &self.changes,
+            changing: false,
+        }
+    }
+
+    fn try_lock(&self) -> Result<InnerGuard<'_>, tokio::sync::TryLockError> {
+        Ok(InnerGuard {
+            guard: self.inner.try_lock()?,
+            changes: &self.changes,
+            changing: false,
+        })
+    }
+
+    fn changes(&self) -> u64 {
+        self.changes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// [`InnerLock`] held: read through `Deref`; a `DerefMut` counts a change.
+struct InnerGuard<'a> {
+    guard: tokio::sync::MutexGuard<'a, Inner>,
+    changes: &'a std::sync::atomic::AtomicU64,
+    changing: bool,
+}
+
+impl std::ops::Deref for InnerGuard<'_> {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for InnerGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Inner {
+        if !self.changing {
+            self.changing = true;
+            self.changes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        &mut self.guard
+    }
+}
+
+impl Drop for InnerGuard<'_> {
+    /// Before the mutex is let go (the fields drop after this).
+    fn drop(&mut self) {
+        if self.changing {
+            self.changes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// A built `sessions` frame and what it was built from.
+struct SessionsFrame {
+    writes: u64,
+    changes: u64,
+    text: String,
+}
+
 /// Takes a Codex raise's card back out of `pending` unless the raise disarms it
 /// — on a refused commit, or when the raise is dropped at any await before it
 /// completes. It removes the entry only while it is still the one this raise
 /// inserted ([`PendingApproval::raise`]), never one put there since.
 struct CardTakeBack {
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<InnerLock>,
     id: ApprovalId,
     raise: u64,
     armed: bool,
@@ -564,7 +642,8 @@ impl Daemon {
             relaunch_from: std::sync::OnceLock::new(),
             started_at: protocol::time::now_rfc3339(),
             launchd_label: launchd_label(),
-            inner: Arc::new(Mutex::new(Inner::default())),
+            inner: Arc::new(InnerLock::default()),
+            sessions_frame: std::sync::Mutex::new(None),
             publish_gates: Mutex::new(HashMap::new()),
             git_gates: Arc::new(Mutex::new(HashMap::new())),
             base_fetches: Mutex::new(HashMap::new()),
@@ -3852,12 +3931,58 @@ impl Daemon {
         // A move can end while a listing is read (its run live again, its mark changed, its gate let go, in that
         // order): a listing whose marks changed meanwhile is read again, so none lists a moving run as it stood half
         // moved. Each read again follows a mark a move changed.
+        Ok(self.sessions_read().await?.0)
+    }
+
+    /// [`Daemon::sessions`], and whether the listing may be kept for another list: no run was moving, and every
+    /// read it made was answered.
+    async fn sessions_read(&self) -> Result<(Vec<SessionSummary>, bool)> {
         loop {
-            let (sessions, switching) = self.listing().await?;
+            let (sessions, switching, whole) = self.listing().await?;
             if self.switch_marks().await? == switching {
-                return Ok(sessions);
+                return Ok((sessions, whole && switching.is_empty()));
             }
         }
+    }
+
+    /// The `sessions` frame, as `serde_json` writes [`protocol::ws::ServerMessage::Sessions`]: the one last built when nothing it
+    /// was built from has changed since, else a new one, kept when it may be.
+    ///
+    /// What it is built from is the store and [`Inner`]. Each counts its changes, odd while one is under way and even
+    /// once it is done ([`crate::store::Store::writes`], [`InnerLock::changes`]), so a frame built after both read even
+    /// and still the same stands for them as they are. One built while a run was moving, or with a read unanswered,
+    /// is not kept.
+    pub(crate) async fn sessions_frame(&self) -> Result<String> {
+        let read = || (self.store.writes(), self.inner.changes());
+        let settled = |(writes, changes): (u64, u64)| writes % 2 == 0 && changes % 2 == 0;
+        let before = read();
+        if settled(before) {
+            let kept = self
+                .sessions_frame
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(frame) = kept
+                .as_ref()
+                .filter(|frame| (frame.writes, frame.changes) == before)
+            {
+                return Ok(frame.text.clone());
+            }
+        }
+        let (sessions, keep) = self.sessions_read().await?;
+        let text = serde_json::to_string(&protocol::ws::ServerMessage::Sessions { sessions })?;
+        // Kept under the counts read before it was built: a change since moved them, and a frame is sent again only
+        // while they are what it was kept under.
+        if keep && settled(before) && text.len() <= protocol::ws::MAX_CLIENT_MESSAGE_BYTES {
+            *self
+                .sessions_frame
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(SessionsFrame {
+                writes: before.0,
+                changes: before.1,
+                text: text.clone(),
+            });
+        }
+        Ok(text)
     }
 
     /// The runs' switch marks ([`crate::store::Store::SWITCH_WAITING`] and on), by run.
@@ -3866,7 +3991,7 @@ impl Daemon {
     }
 
     /// [`Daemon::sessions`] as read once, with the switch marks it was read with.
-    async fn listing(&self) -> Result<(Vec<SessionSummary>, HashMap<String, i64>)> {
+    async fn listing(&self) -> Result<(Vec<SessionSummary>, HashMap<String, i64>, bool)> {
         // A run moving to another account reads live throughout (306 Slice E, S1). Its mark is read before its row:
         // the mark goes only once the run is live again, so a row read after it is never an earlier one unmarked.
         let switching = self.switch_marks().await?;
@@ -3889,9 +4014,15 @@ impl Daemon {
         let repos = self.db.run_repos().await?;
         let started = self.db.started_sessions().await?;
         let mut pending_reports: HashSet<String> = HashSet::new();
+        // A report that cannot be read is listed as none, and the listing is not kept.
+        let mut whole = true;
         for uid in started.keys() {
-            if crate::starts::report_pending(self, uid).await {
-                pending_reports.insert(uid.clone());
+            match crate::starts::report_pending(self, uid).await {
+                Ok(true) => {
+                    pending_reports.insert(uid.clone());
+                }
+                Ok(false) => {}
+                Err(_) => whole = false,
             }
         }
         // And the request event of every open card, one query per card on the
@@ -4082,7 +4213,7 @@ impl Daemon {
                 None => {}
             }
         }
-        Ok((sessions, switching))
+        Ok((sessions, switching, whole))
     }
 
     /// The run `session_uid`'s agent host or app-server is attached, by `link`. Then, with the
@@ -20321,6 +20452,319 @@ mod tests {
                 turn_id: Some(CODEX_TURN.into()),
             }]
         );
+    }
+
+    /// The `sessions` frame a fresh listing builds now.
+    async fn fresh_frame(daemon: &Arc<Daemon>) -> String {
+        let sessions = daemon.sessions().await.unwrap();
+        serde_json::to_string(&protocol::ws::ServerMessage::Sessions { sessions }).unwrap()
+    }
+
+    /// Whether the frame kept stands for the store and `Inner` as they are now.
+    fn kept_now(daemon: &Daemon) -> bool {
+        let now = (daemon.store.writes(), daemon.inner.changes());
+        daemon
+            .sessions_frame
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|frame| (frame.writes, frame.changes) == now)
+    }
+
+    /// One statement through the writer, as any write takes it.
+    fn write_raw(daemon: &Daemon, sql: &str) -> usize {
+        daemon.store.hold_writer().execute(sql, []).unwrap()
+    }
+
+    /// **The session list sent again is the one a fresh list builds, after every kind of change**: a change to the
+    /// store through the writer, by statement or by the store's own writes, and a change to `Inner`, each makes the
+    /// next list a new one; a ping's device write, which the list never reads, keeps it.
+    #[tokio::test]
+    async fn a_session_list_sent_again_is_the_one_a_fresh_list_builds_after_any_change() {
+        let daemon = test_daemon();
+        seed_session(&daemon, "u-1", "cc-1", Lifecycle::Live);
+        seed_session(&daemon, "u-2", "cc-2", Lifecycle::Exited);
+        daemon
+            .store
+            .insert_device("d-1", "Phone", "hash", &protocol::time::now_rfc3339(), None)
+            .unwrap();
+        let first = daemon.sessions_frame().await.unwrap();
+        assert_eq!(first, fresh_frame(&daemon).await);
+        assert!(kept_now(&daemon), "a list with nothing under way is kept");
+
+        let counts = (daemon.store.writes(), daemon.inner.changes());
+        daemon
+            .db
+            .touch_device("d-1".into(), protocol::time::now_rfc3339())
+            .await
+            .unwrap();
+        assert_eq!((daemon.store.writes(), daemon.inner.changes()), counts);
+        assert_eq!(daemon.sessions_frame().await.unwrap(), first);
+        assert_eq!(
+            first,
+            fresh_frame(&daemon).await,
+            "a ping changes nothing listed"
+        );
+
+        let mut seen = vec![first];
+        let mut step = |frame: String, fresh: String, what: &str| {
+            assert_eq!(frame, fresh, "after {what}");
+            assert_ne!(Some(&frame), seen.last(), "{what} changed nothing listed");
+            seen.push(frame);
+        };
+        write_raw(
+            &daemon,
+            "INSERT INTO run_titles(session_uid, title) VALUES('u-1', 'Fix the login')",
+        );
+        step(
+            daemon.sessions_frame().await.unwrap(),
+            fresh_frame(&daemon).await,
+            "a title",
+        );
+        write_raw(
+            &daemon,
+            "UPDATE run_titles SET title = 'Fix the logout' WHERE session_uid = 'u-1'",
+        );
+        step(
+            daemon.sessions_frame().await.unwrap(),
+            fresh_frame(&daemon).await,
+            "a title changed",
+        );
+        daemon
+            .db
+            .set_lifecycle("u-1".into(), Lifecycle::Exited)
+            .await
+            .unwrap();
+        step(
+            daemon.sessions_frame().await.unwrap(),
+            fresh_frame(&daemon).await,
+            "an end",
+        );
+        write_raw(
+            &daemon,
+            "INSERT INTO archived_runs(session_uid) VALUES('u-2')",
+        );
+        step(
+            daemon.sessions_frame().await.unwrap(),
+            fresh_frame(&daemon).await,
+            "an archive",
+        );
+        hosted_card(
+            &daemon,
+            TEST_UID,
+            1,
+            "toolu_1",
+            "Bash",
+            json!({ "command": "ls" }),
+        )
+        .await;
+        step(
+            daemon.sessions_frame().await.unwrap(),
+            fresh_frame(&daemon).await,
+            "a card raised",
+        );
+        daemon.inner.lock().await.pending.clear();
+        step(
+            daemon.sessions_frame().await.unwrap(),
+            fresh_frame(&daemon).await,
+            "a card taken back",
+        );
+        daemon
+            .store
+            .append_event(&crate::claude_host::person_row(
+                "u-1",
+                "m-1",
+                "Add a retry",
+                None,
+                None,
+            ))
+            .unwrap();
+        step(
+            daemon.sessions_frame().await.unwrap(),
+            fresh_frame(&daemon).await,
+            "an event",
+        );
+        let repo = protocol::event::RepoFact {
+            name: "app".into(),
+            remote: None,
+            main_path: "/tmp".into(),
+        };
+        daemon.store.keep_run_repo("u-1", "/tmp", &repo).unwrap();
+        step(
+            daemon.sessions_frame().await.unwrap(),
+            fresh_frame(&daemon).await,
+            "a repo",
+        );
+        assert!(kept_now(&daemon));
+
+        // A write that changes no row leaves the store as it was: the list is kept, as for mail with nothing new.
+        let kept = daemon.sessions_frame().await.unwrap();
+        write_raw(
+            &daemon,
+            "UPDATE run_titles SET title = 'none' WHERE session_uid = 'nobody'",
+        );
+        assert!(daemon.store.mail_state_changes().unwrap().is_empty());
+        assert!(
+            kept_now(&daemon),
+            "a write that changed nothing ended the kept list"
+        );
+        assert_eq!(daemon.sessions_frame().await.unwrap(), kept);
+        assert_eq!(kept, fresh_frame(&daemon).await);
+    }
+
+    /// **A list asked while a write holds the writer shows what that write committed, and is not kept**: the store
+    /// counts a write from the moment it takes the writer, not from when it lets it go.
+    #[tokio::test]
+    async fn a_list_during_a_write_shows_what_it_committed_and_is_not_kept() {
+        let daemon = test_daemon();
+        seed_session(&daemon, "u-1", "cc-1", Lifecycle::Live);
+        let before = daemon.sessions_frame().await.unwrap();
+        assert!(kept_now(&daemon));
+        let writing = daemon.store.hold_writer();
+        writing
+            .execute(
+                "INSERT INTO run_titles(session_uid, title) VALUES('u-1', 'Written meanwhile')",
+                [],
+            )
+            .unwrap();
+        let during = daemon.sessions_frame().await.unwrap();
+        assert!(during.contains("Written meanwhile"), "{during}");
+        assert_ne!(during, before);
+        assert!(
+            !kept_now(&daemon),
+            "a list read while a write was under way is kept"
+        );
+        drop(writing);
+        assert_eq!(
+            daemon.sessions_frame().await.unwrap(),
+            fresh_frame(&daemon).await
+        );
+    }
+
+    /// **A list read while a run is moving, or with a report it could not read, is answered and not kept.**
+    #[tokio::test]
+    async fn a_list_with_a_run_moving_or_a_read_unanswered_is_not_kept() {
+        let daemon = test_daemon();
+        seed_session(&daemon, "u-1", "cc-1", Lifecycle::Live);
+        seed_session(&daemon, "u-2", "cc-2", Lifecycle::Live);
+        daemon.sessions_frame().await.unwrap();
+        assert!(kept_now(&daemon));
+
+        assert_eq!(
+            write_raw(
+                &daemon,
+                "UPDATE run_hosts SET switching = 1 WHERE session_uid = 'u-1'"
+            ),
+            1,
+            "the premise: the run has a host row to mark"
+        );
+        assert_eq!(
+            daemon.sessions_frame().await.unwrap(),
+            fresh_frame(&daemon).await
+        );
+        assert!(!kept_now(&daemon), "a list with a run moving is kept");
+        write_raw(
+            &daemon,
+            "UPDATE run_hosts SET switching = NULL WHERE session_uid = 'u-1'",
+        );
+        daemon.sessions_frame().await.unwrap();
+        assert!(kept_now(&daemon));
+
+        // A started run whose report cannot be read: `reported` is not a number.
+        write_raw(
+            &daemon,
+            "INSERT INTO started_sessions(session_uid, main_uid, branch, reported) VALUES('u-2', 'u-1', 'b', 'x')",
+        );
+        assert!(
+            daemon.store.started_session("u-2").is_err(),
+            "the premise: its report cannot be read"
+        );
+        assert_eq!(
+            daemon.sessions_frame().await.unwrap(),
+            fresh_frame(&daemon).await
+        );
+        assert!(!kept_now(&daemon), "a list with a read unanswered is kept");
+    }
+
+    /// **Lists asked while the store and `Inner` change never go back**: four lists at once against a writer and a
+    /// changer, each sees the title only move forward, and once they stop the list is the one a fresh list builds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn lists_asked_during_changes_never_go_back() {
+        let daemon = test_daemon();
+        seed_session(&daemon, "u-1", "cc-1", Lifecycle::Live);
+        write_raw(
+            &daemon,
+            "INSERT INTO run_titles(session_uid, title) VALUES('u-1', 't0000')",
+        );
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Every lister has listed once before the writer starts, so each one lists while the store changes.
+        let listing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let writer = {
+            let (daemon, done, listing) =
+                (Arc::clone(&daemon), Arc::clone(&done), Arc::clone(&listing));
+            tokio::spawn(async move {
+                while listing.load(std::sync::atomic::Ordering::SeqCst) < 4 {
+                    tokio::task::yield_now().await;
+                }
+                for n in 1..=200 {
+                    let writing = Arc::clone(&daemon);
+                    tokio::task::spawn_blocking(move || {
+                        write_raw(
+                            &writing,
+                            &format!(
+                                "UPDATE run_titles SET title = 't{n:04}' WHERE session_uid = 'u-1'"
+                            ),
+                        )
+                    })
+                    .await
+                    .unwrap();
+                    daemon.inner.lock().await.pending.clear();
+                    tokio::task::yield_now().await;
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        let title = |frame: &str| -> String {
+            let frame: serde_json::Value = serde_json::from_str(frame).unwrap();
+            frame["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|session| session["session_uid"] == "u-1")
+                .unwrap()["title"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let listers: Vec<_> = (0..4)
+            .map(|_| {
+                let (daemon, done, listing) =
+                    (Arc::clone(&daemon), Arc::clone(&done), Arc::clone(&listing));
+                tokio::spawn(async move {
+                    let mut last = String::new();
+                    let mut lists = 0;
+                    while lists == 0 || !done.load(std::sync::atomic::Ordering::SeqCst) {
+                        let now = title(&daemon.sessions_frame().await.unwrap());
+                        assert!(now >= last, "a list went back from {last} to {now}");
+                        last = now;
+                        lists += 1;
+                        if lists == 1 {
+                            listing.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        // A kept list is answered without waiting, so the writer is let run between lists.
+                        tokio::task::yield_now().await;
+                    }
+                    lists
+                })
+            })
+            .collect();
+        writer.await.unwrap();
+        for lister in listers {
+            assert!(lister.await.unwrap() > 0);
+        }
+        let last = daemon.sessions_frame().await.unwrap();
+        assert_eq!(title(&last), "t0200");
+        assert_eq!(last, fresh_frame(&daemon).await);
     }
 
     /// **Three open cards of 600 KB each cost the session list nothing**: a

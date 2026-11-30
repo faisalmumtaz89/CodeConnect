@@ -1331,8 +1331,19 @@ where
         // database error into an empty fleet — a phone showing "no sessions"
         // when the truth is "we could not look" is the daemon claiming
         // something it does not know.
-        ClientMessage::Sessions => match daemon.sessions().await {
-            Ok(sessions) => send(sink, &ServerMessage::Sessions { sessions }).await?,
+        ClientMessage::Sessions => match daemon.sessions_frame().await {
+            // A frame past the limit is answered as any reply is ([`oversized_placeholder`]), which for this one
+            // depends on its size alone.
+            Ok(text) => {
+                send_text(
+                    sink,
+                    &ServerMessage::Sessions {
+                        sessions: Vec::new(),
+                    },
+                    text,
+                )
+                .await?
+            }
             Err(err) => {
                 crate::log_error!("could not list sessions: {err:#}");
                 send(
@@ -2744,6 +2755,15 @@ where
     <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
 {
     let text = serde_json::to_string(message)?;
+    send_text(sink, message, text).await
+}
+
+/// [`send`] for `message` already written as `text`.
+async fn send_text<S>(sink: &mut S, message: &ServerMessage, text: String) -> Result<()>
+where
+    S: SinkExt<Message> + Unpin,
+    <S as futures_util::Sink<Message>>::Error: std::error::Error + Send + Sync + 'static,
+{
     let text = if text.len() > MAX_CLIENT_MESSAGE_BYTES {
         crate::log_warn!(
             "ws: an outbound message of {} bytes exceeds the {MAX_CLIENT_MESSAGE_BYTES}-byte \

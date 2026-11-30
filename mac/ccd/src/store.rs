@@ -128,6 +128,44 @@ use rusqlite::{params, Connection, OptionalExtension};
 ///     ended. A version gate, as `6` is. No schema changes.
 const SCHEMA_VERSION: i64 = 7;
 
+/// The writer, taken by [`Store::write`]: [`Store::writes`] goes odd as it is taken and even again as it is let go.
+///
+/// A row is what `sqlite3_total_changes` counts: rows inserted, updated or deleted. A schema change counts none, so
+/// one is made only by [`Store::open`]'s migration, before any session list is built.
+pub(crate) struct Writing<'a> {
+    conn: std::sync::MutexGuard<'a, Connection>,
+    writes: &'a std::sync::atomic::AtomicU64,
+    /// The rows the writer had changed when it was taken (`sqlite3_total_changes`).
+    changed: u64,
+}
+
+impl std::ops::Deref for Writing<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+impl std::ops::DerefMut for Writing<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+}
+
+impl Drop for Writing<'_> {
+    /// Before the writer is let go (the fields drop after this), so no write starts between: back to the count it
+    /// was taken at when no row changed meanwhile, which is the store as it was, else on to the next.
+    fn drop(&mut self) {
+        if self.conn.total_changes() == self.changed {
+            self.writes
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            self.writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
 pub struct Store {
     /// The only connection that writes. One, so `BEGIN IMMEDIATE` never has to
     /// wait out another in-process writer.
@@ -137,6 +175,11 @@ pub struct Store {
     /// Round-robin start point, so `read()` does not always probe reader 0 and
     /// serialise everything behind it under light load.
     next_reader: std::sync::atomic::AtomicUsize,
+    /// Odd while a write holds the writer ([`Store::write`]), from before its first statement; when it lets the
+    /// writer go, after its commit, even again: back where it was if it changed no row, else the next. The session
+    /// list kept between lists stands for the store only while this is the even count it was built under
+    /// ([`crate::state::Daemon::sessions_frame`]).
+    writes: std::sync::atomic::AtomicU64,
     /// A test's database, set by [`Store::open_temp`]. Last, so the connections
     /// close before it goes.
     #[cfg(test)]
@@ -1470,6 +1513,7 @@ impl Store {
             writer: Mutex::new(writer),
             readers,
             next_reader: std::sync::atomic::AtomicUsize::new(0),
+            writes: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             temp: None,
         };
@@ -1624,20 +1668,39 @@ impl Store {
         Ok(())
     }
 
-    /// The writer. Every mutation goes through here and nowhere else.
+    /// The writer. Every mutation goes through here and nowhere else, counted in [`Store::writes`].
     ///
     /// A poisoned mutex means a previous holder panicked mid-statement. SQLite
     /// state is still consistent (the transaction rolled back), so recovering is
     /// strictly better than taking the daemon down.
-    fn write(&self) -> std::sync::MutexGuard<'_, Connection> {
+    fn write(&self) -> Writing<'_> {
+        let conn = self.write_uncounted();
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let changed = conn.total_changes();
+        Writing {
+            conn,
+            writes: &self.writes,
+            changed,
+        }
+    }
+
+    /// The writer, not counted in [`Store::writes`]: for [`Store::touch_device`] alone, whose `devices.last_seen_at`
+    /// the session list never reads.
+    fn write_uncounted(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.writer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// [`Store::writes`] now: even when no write holds the writer.
+    pub(crate) fn writes(&self) -> u64 {
+        self.writes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// The writer, held by a test to stand for a store busy with another write.
     #[cfg(test)]
-    pub(crate) fn hold_writer(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn hold_writer(&self) -> Writing<'_> {
         self.write()
     }
 
@@ -4835,7 +4898,7 @@ impl Store {
     }
 
     pub fn touch_device(&self, device_id: &str, at: &str) -> Result<()> {
-        let conn = self.write();
+        let conn = self.write_uncounted();
         conn.execute(
             "UPDATE devices SET last_seen_at = ?2 WHERE device_id = ?1",
             params![device_id, at],
