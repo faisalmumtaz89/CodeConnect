@@ -1359,7 +1359,7 @@ private struct FleetLine: View {
             if let chosen {
                 ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
             } else {
-                StateIcon(status: row.status, offline: offline, limited: row.summary.atLimit)
+                StateIcon(status: row.status, offline: offline, limited: row.summary.atLimit, stopped: row.wasStopped)
                     .accessibilityIdentifier("fleet.row.\(row.id).status")
             }
             // The name fills the row up to its time: no spacer of its own, which would cost the row's gap twice.
@@ -1526,6 +1526,9 @@ struct StateIcon: View {
     /// Its computer is not reached: drawn in its stopping form, dim, as nothing of it can move; read as its status.
     var offline = false
     var limited = false
+    /// The person stopped its last turn (`FleetRow.wasStopped`): a finished run's outline holds the Stop button's own
+    /// square in place of the check, read "Stopped". Its status, and where it sorts, are unchanged.
+    var stopped = false
 
     var body: some View {
         ZStack {
@@ -1542,9 +1545,22 @@ struct StateIcon: View {
         .accessibilityLabel(label)
     }
 
-    private var label: String { limited ? "Usage limit reached" : status.label }
+    private var label: String { limited ? "Usage limit reached" : showsStop ? SessionWords.stopped : status.label }
+
+    private var showsStop: Bool { stopped && !offline && (status == .done || status == .doneUnreviewed) }
 
     @ViewBuilder private var mark: some View {
+        if showsStop {
+            ZStack {
+                Circle().strokeBorder(Theme.text3, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: 1).fill(Theme.text3).frame(width: 4.5, height: 4.5)
+            }
+        } else {
+            statusMark
+        }
+    }
+
+    @ViewBuilder private var statusMark: some View {
         ZStack {
             switch offline && status != .ended ? .stopping : status {
             case .blocked:
