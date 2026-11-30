@@ -10956,6 +10956,81 @@ mod tests {
         stop(&played.dir);
     }
 
+    /// **The messages an Antigravity Stop cancelled are marked in the order they were sent**, as Claude's are: two
+    /// messages its host holds behind the running prompt, sent `r-b` then `r-a`, are both listed in the Stop's receipt
+    /// (in the other order), and their `send_not_sent` notices are filed `r-b` then `r-a`, each joined by its request
+    /// id to the person's row that holds its words.
+    #[tokio::test]
+    async fn the_messages_an_antigravity_stop_cancelled_are_marked_in_the_order_they_were_sent() {
+        let rig = rig();
+        let (uid, mut played) = antigravity_run(&rig).await;
+        let turn = played.start_uuid();
+        let (first, _) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-b", "first queued"),
+            host_takes(&mut played, 3, "done")
+        );
+        assert!(matches!(first, SendTextResult::Sent { .. }), "{first:?}");
+        let (second, _) = tokio::join!(
+            send_as_app(&rig.daemon, &uid, "r-a", "second queued"),
+            host_takes(&mut played, 4, "done")
+        );
+        assert!(matches!(second, SendTextResult::Sent { .. }), "{second:?}");
+        let cancelled = vec![send_uuid(&uid, "r-a"), send_uuid(&uid, "r-b")];
+        let (stopped, _) = tokio::join!(stop_as_app(&rig.daemon, &uid, "stop-1", &turn), async {
+            let (uuid, _) = host_reads_stop(&mut played).await;
+            say(
+                &mut played.write,
+                serde_json::json!({"type": "acp", "seq": 5, "turn": turn, "message": {
+                    "jsonrpc": "2.0", "id": 3, "result": {"stopReason": "cancelled"}}}),
+            )
+            .await;
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 5 }));
+            say(
+                &mut played.write,
+                serde_json::json!({"type": "outcome", "seq": 6, "uuid": uuid, "status": "done",
+                                   "terminal_reason": "cancelled", "cancelled": cancelled}),
+            )
+            .await;
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 6 }));
+        });
+        assert_eq!(
+            stopped,
+            protocol::ws::InterruptResult::Aborted {
+                turn_id: turn.clone()
+            }
+        );
+        let notices = not_sent_notices(&rig, &uid);
+        let order: Vec<_> = notices
+            .iter()
+            .map(|notice| notice["request_id"].clone())
+            .collect();
+        assert_eq!(order, ["r-b", "r-a"]);
+        assert!(notices.iter().all(|notice| notice["reason"] == "stopped"));
+        let rows: Vec<_> = stored(&rig, &uid)
+            .into_iter()
+            .filter(|event| {
+                event["kind"] == "user_message" && event["payload"]["request_id"].is_string()
+            })
+            .map(|event| {
+                (
+                    event["payload"]["request_id"].as_str().unwrap().to_string(),
+                    event["payload"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("r-b".to_string(), "first queued".to_string()),
+                ("r-a".to_string(), "second queued".to_string())
+            ]
+        );
+        stop(&played.dir);
+    }
+
     /// **B7 part 2 S2 and S3: a turn that ended on its own, and one the host is not
     /// running.** A Stop whose turn ended `completed` before the interrupt took is refused
     /// with that fact and recorded so. One the host refuses (not the turn it runs) is
