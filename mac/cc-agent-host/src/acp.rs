@@ -1224,10 +1224,16 @@ fn handle_acp_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
         }
 
         let tool_use_id = format!("{}/{}", drv.start_uuid, json_id_key(&id_val));
+        // A CodeConnect tool's card is named by agy's name for it, as Claude's is, since agy's title ("Run
+        // mcp_codeconnect_msg_send") says nothing of what it asks; every other card keeps agy's title.
         let tool_name = update
             .and_then(|u| {
-                u.get("title")
-                    .filter(|v| !v.is_null())
+                u.get("name")
+                    .filter(|v| {
+                        v.as_str()
+                            .is_some_and(|n| n.starts_with("mcp_codeconnect_"))
+                    })
+                    .or_else(|| u.get("title").filter(|v| !v.is_null()))
                     .or_else(|| u.get("kind").filter(|v| !v.is_null()))
             })
             .and_then(Value::as_str)
