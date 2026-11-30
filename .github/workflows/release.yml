@@ -478,15 +478,11 @@ jobs:
             security find-identity -p codesigning || true
             exit 1
           fi
-          for binary in codeconnect ccd; do
+          # The hardened runtime, and no entitlement on any of them.
+          for binary in codeconnect ccd cc-agent-host; do
             codesign --force --options runtime --timestamp \
               --sign "$identity" "$DIR/$binary"
           done
-          # The one binary with an entitlement: JavaScriptCore needs allow-jit
-          # under the hardened runtime, and nothing else is granted.
-          codesign --force --options runtime --timestamp \
-            --entitlements mac/agent-host/entitlements.plist \
-            --sign "$identity" "$DIR/cc-agent-host"
 
       - name: Notarize
         env:

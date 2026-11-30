@@ -15,10 +15,9 @@
 #     Must-fail: the app's codeconnect, checked as ccd, is refused.
 #     The app can start: every @rpath library its executable loads resolves, through the executable's own LC_RPATHs,
 #     to a file inside the app, as dyld resolves it at launch. Must-fail: a copy without that rpath is refused.
-#     The agent host the app installs carries exactly the entitlements mac/agent-host/entitlements.plist names
-#     (allow-jit): without it the host does not start under the hardened runtime on a Mac with System Integrity
-#     Protection on, and anything more widens what it may do. Must-fail: a copy signed without entitlements, and one
-#     signed with a second, are refused.
+#     The agent host the app installs is signed with the hardened runtime and carries no entitlements: it needs none,
+#     and any widens what it may do. Must-fail: a copy signed with an entitlement, and one signed without the hardened
+#     runtime, are refused.
 #
 # OPENSSL names an OpenSSL 3 or later (Ed25519 with -rawin); its version is printed.
 set -euo pipefail
@@ -85,16 +84,15 @@ if resolves "$work/norpath.app" >/dev/null; then echo "::error::S2 must-fail: an
 echo "S2: every library the app loads is inside it; must-fail: a copy without its rpath is refused"
 entitled="$(cd "$(dirname "$0")/../.." && pwd)/mac/agent-host/entitled.sh"
 host="$app/Contents/Helpers/cc-agent-host"
-"$entitled" "$host" || { echo "::error::S2: the app's agent host does not carry exactly its entitlements"; exit 1; }
-cp "$host" "$work/unentitled"
-codesign --force --options runtime --sign - "$work/unentitled"
-if "$entitled" "$work/unentitled" 2>/dev/null; then echo "::error::S2 must-fail: an agent host without entitlements passed"; exit 1; fi
-cp "$(dirname "$entitled")/entitlements.plist" "$work/wider.plist"
-/usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.allow-unsigned-executable-memory bool true' "$work/wider.plist"
+"$entitled" "$host" || { echo "::error::S2: the app's agent host is not signed with the hardened runtime and no entitlements"; exit 1; }
+/usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.allow-jit bool true' "$work/wider.plist" >/dev/null
 cp "$host" "$work/wider"
 codesign --force --options runtime --entitlements "$work/wider.plist" --sign - "$work/wider"
-if "$entitled" "$work/wider" 2>/dev/null; then echo "::error::S2 must-fail: an agent host with a second entitlement passed"; exit 1; fi
-echo "S2: the agent host carries exactly its entitlements; must-fail: none, and a second one, are refused"
+if "$entitled" "$work/wider" 2>/dev/null; then echo "::error::S2 must-fail: an agent host with an entitlement passed"; exit 1; fi
+cp "$host" "$work/noruntime"
+codesign --force --sign - "$work/noruntime"
+if "$entitled" "$work/noruntime" 2>/dev/null; then echo "::error::S2 must-fail: an agent host without the hardened runtime passed"; exit 1; fi
+echo "S2: the agent host is signed with the hardened runtime and no entitlements; must-fail: one with an entitlement, and one without the hardened runtime, are refused"
 if [ "$notarized" = notarized ]; then
   verdict=$(spctl -a -t exec -vv "$app" 2>&1)
   echo "$verdict"

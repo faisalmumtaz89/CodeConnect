@@ -11,8 +11,8 @@
 # Both take VERSION, SHA (the pinned commit) and GITHUB_REPOSITORY from the environment, `check` also OPENSSL
 # (OpenSSL 3 or later, for Ed25519 with -rawin). Every asset is bound to that commit, by what it carries or by what the pinned source says:
 # the Apple team and the Linux release key every installed updater enforces (mac/codeconnect/src/update_install.rs),
-# the Sparkle key the app is built with (macos/CodeConnect.xcodeproj), the agent host's entitlements
-# (mac/agent-host/entitlements.plist) and the licence.
+# the Sparkle key the app is built with (macos/CodeConnect.xcodeproj), the agent host's signature (the hardened runtime,
+# no entitlements: mac/agent-host/entitled.sh) and the licence.
 set -euo pipefail
 
 : "${VERSION:?}" "${SHA:?}" "${GITHUB_REPOSITORY:?}"
@@ -191,8 +191,8 @@ check() {
   tar -xzf "$archive" -C "$work/mac"
   tar -xzf "$host_archive" -C "$work/mac"
 
-  # The agent host, as far as it can be checked without asking Apple: the Mac executable carries exactly the
-  # entitlements entitlements.plist names, and each Linux archive is signed by the key RELEASE_KEY pins, matches its
+  # The agent host, as far as it can be checked without asking Apple: the Mac executable is signed with the hardened
+  # runtime and carries no entitlements, and each Linux archive is signed by the key RELEASE_KEY pins, matches its
   # checksum and holds exactly the executable and its notices, the notices the Mac archive's.
   "$root/mac/agent-host/entitled.sh" "$work/mac/$dir_name/cc-agent-host"
   public="$work/release-key.pem"

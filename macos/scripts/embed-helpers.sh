@@ -32,21 +32,15 @@ if [ -n "$missing" ]; then
 fi
 mkdir -p "$dst" "$res"
 # A real identity signs them as notarization requires, as the release workflow signs the same binaries: the
-# hardened runtime and a secure timestamp. An ad hoc signature carries neither. The agent host keeps the one
-# entitlement it needs either way (allow-jit, mac/agent-host/entitlements.plist).
+# hardened runtime and a secure timestamp. An ad hoc signature carries neither. None carries an entitlement.
 identity="${EXPANDED_CODE_SIGN_IDENTITY:--}"
 for name in $names; do
     rm -f "$dst/$name"
     cp "$src/$name" "$dst/$name"
-    if [ "$name" = cc-agent-host ]; then
-        set -- --entitlements "$SRCROOT/../mac/agent-host/entitlements.plist"
-    else
-        set --
-    fi
     if [ "$identity" = "-" ]; then
-        codesign --force --sign - "$@" "$dst/$name"
+        codesign --force --sign - "$dst/$name"
     else
-        codesign --force --options runtime --timestamp "$@" --sign "$identity" "$dst/$name"
+        codesign --force --options runtime --timestamp --sign "$identity" "$dst/$name"
     fi
 done
 cp "$SRCROOT/../LICENSE" "$res/LICENSE"

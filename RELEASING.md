@@ -129,7 +129,7 @@ Each block starts from the repository root.
    tag to one commit, builds both architectures from that commit — the
    binaries, and the agent host from `mac/cc-agent-host`, each slice run and tested
    (`mac/agent-host/test.sh`) on its own runner under the hardened runtime
-   with allow-jit alone — signs
+   with no entitlements — signs
    and notarizes them, attaches the
    two archives (binaries, and the agent host beside them) to a
    **draft**, downloads those exact
@@ -203,8 +203,8 @@ Each block starts from the repository root.
    ones signed with `RELEASE_KEY`; each Mac binary, in the archives and inside
    the app, is signed by the pinned team's Developer ID with a secure timestamp
    and carries both architectures; CodeConnect's own binaries carry the tag's
-   commit in every slice, and the agent host exactly the entitlements
-   `mac/agent-host/entitlements.plist` names; the Mac archives' binaries are notarized (asked of
+   commit in every slice, and the agent host the hardened runtime and no
+   entitlements; the Mac archives' binaries are notarized (asked of
    Apple online); every archive holds only regular files and is within the
    size its downloaders accept, and each core archive holds the pinned
    licence; the app carries the tag's version and the project's Sparkle key;
@@ -215,17 +215,6 @@ Each block starts from the repository root.
    anyone tested. This is the moment `codeconnect update` on every machine can
    see it. `--ref` runs the workflow as it is at the tag; without it, `main`'s
    copy runs, and an older workflow checks an older set of assets.
-
-   Before this run, the agent host's control, which no GitHub runner can
-   give: there the host re-signed without allow-jit passes `check.sh` too. On
-   a Mac whose `csrutil status` reads enabled, with `mac/agent-host/check.sh`
-   from the tag, the `cc-agent-host` in the release's
-   `codeconnect-X.Y.Z-agent-host-macos-universal.tar.gz` must pass it, and a
-   copy of it re-signed without its entitlement
-   (`codesign --force --options runtime --sign -`) must fail it. Only a Mac
-   where that copy fails holds the control: when no Mac at hand shows the
-   failure, nothing is published. When the host itself fails, the release is
-   deleted with `gh release delete vX.Y.Z --yes`, as below.
 
    ```sh
    gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z -f publish=true

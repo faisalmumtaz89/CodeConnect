@@ -1,18 +1,24 @@
 #!/bin/bash
-# Whether a macOS agent host carries exactly the entitlements entitlements.plist names, in every architecture's
-# signature. Without allow-jit the host does not start under the hardened runtime on a Mac that enforces it (System
-# Integrity Protection on); anything beyond it widens what the signed executable may do.
+# Whether a macOS agent host is signed with the hardened runtime and carries no entitlements, in every
+# architecture's signature. It needs none (it runs no JIT), and any entitlement widens what the signed executable
+# may do. An executable codesign cannot read is refused, never taken for one that carries none.
 #
 #   mac/agent-host/entitled.sh <executable>
 set -euo pipefail
 executable="$1"
-expected="$(plutil -convert json -o - "$(cd "$(dirname "$0")" && pwd)/entitlements.plist")"
 for arch in $(lipo -archs "$executable"); do
-  carried="$(codesign --display --entitlements - --xml --arch "$arch" "$executable" 2>/dev/null \
-    | plutil -convert json -o - - 2>/dev/null)" || carried=""
-  if [ "$carried" != "$expected" ]; then
-    echo "$executable ($arch) carries the entitlements ${carried:-(none)}, not exactly $expected" >&2
+  if ! signature="$(codesign --display --verbose=2 --arch "$arch" "$executable" 2>&1)"; then
+    echo "$executable ($arch) is not signed: $signature" >&2
+    exit 1
+  fi
+  if ! grep -qE '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$signature"; then
+    echo "$executable ($arch) is not signed with the hardened runtime" >&2
+    exit 1
+  fi
+  carried="$(codesign --display --entitlements - --xml --arch "$arch" "$executable" 2>/dev/null)"
+  if [ -n "$carried" ]; then
+    echo "$executable ($arch) carries entitlements, and needs none: $carried" >&2
     exit 1
   fi
 done
-echo "$executable carries exactly $expected in $(lipo -archs "$executable")"
+echo "$executable is signed with the hardened runtime and carries no entitlements in $(lipo -archs "$executable")"

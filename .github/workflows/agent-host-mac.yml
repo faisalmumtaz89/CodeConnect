@@ -43,7 +43,7 @@ jobs:
       - name: Build
         run: mac/agent-host/build.sh "$RUNNER_TEMP/agent-host"
 
-      # Signed with the hardened runtime and allow-jit alone (entitled.sh), it
+      # Signed with the hardened runtime and no entitlements (entitled.sh), it
       # must target macOS 13.0 and start a child (check.sh).
       - name: Check the slice runs under its signature
         run: |

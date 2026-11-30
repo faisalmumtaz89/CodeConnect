@@ -7,7 +7,7 @@
 # `<out-dir>/cc-agent-host-<target>` for each, `<out-dir>/cc-agent-host` (universal) when both macOS targets are
 # built, and `<out-dir>/AGENT_HOST_NOTICES`.
 #
-# Preserves the exact artifact layout, macOS ad-hoc hardened-runtime signing (`entitlements.plist`), universal `lipo`,
+# Preserves the exact artifact layout, macOS ad-hoc hardened-runtime signing with no entitlements, universal `lipo`,
 # and byte-for-byte identical cross-platform `AGENT_HOST_NOTICES` expected by `mac/install.sh` and release workflows.
 set -euo pipefail
 export LC_ALL=C
@@ -93,7 +93,7 @@ if [ -e "$work/unsigned/cc-agent-host-darwin-arm64" ] && [ -e "$work/unsigned/cc
     macos+=("$out/cc-agent-host")
 fi
 for path in ${macos[@]+"${macos[@]}"}; do
-    codesign --force --options runtime --entitlements "$here/entitlements.plist" --sign - "$path"
+    codesign --force --options runtime --sign - "$path"
 done
 
 # Every crate the executable links, with the licence texts it ships: the same bytes for every target.
