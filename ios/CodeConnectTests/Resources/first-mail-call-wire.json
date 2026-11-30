@@ -1,0 +1,56 @@
+{
+  "call": {
+    "item_id": "15813574-4192-4145-a2cc-7b8066dd5af9",
+    "kind": "agent_message",
+    "payload": {
+      "message": {
+        "content": [
+          {
+            "caller": {
+              "type": "direct"
+            },
+            "id": "toolu_01MpyAZ6o2sRs7vWpsFqtArC",
+            "input": {},
+            "name": "mcp__codeconnect__msg_read",
+            "type": "tool_use"
+          }
+        ],
+        "model": "claude-opus-5-5"
+      }
+    },
+    "seq": 21,
+    "session_id": "01M8MYCE98GXT1ZWFM0F9R4E5W",
+    "session_uid": "01M8MYCE98GXT1ZWFM0F9R4E5W",
+    "source": "sdk",
+    "source_event_id": "15813574-4192-4145-a2cc-7b8066dd5af9/agent_message/0",
+    "ts": "2026-11-30T00:52:37.836Z",
+    "turn_id": "03bac9ae-8812-4cd8-bd3c-914fb40a47ff"
+  },
+  "result": {
+    "item_id": "823044cc-a02b-4e2b-b9e1-67cc6f5ffe3d",
+    "kind": "tool_result",
+    "payload": {
+      "message": {
+        "content": [
+          {
+            "content": [
+              {
+                "text": "No new messages.\n\nMore messages are waiting: call msg_read again.",
+                "type": "text"
+              }
+            ],
+            "tool_use_id": "toolu_01MpyAZ6o2sRs7vWpsFqtArC",
+            "type": "tool_result"
+          }
+        ]
+      }
+    },
+    "seq": 25,
+    "session_id": "01M8MYCE98GXT1ZWFM0F9R4E5W",
+    "session_uid": "01M8MYCE98GXT1ZWFM0F9R4E5W",
+    "source": "sdk",
+    "source_event_id": "823044cc-a02b-4e2b-b9e1-67cc6f5ffe3d/tool_result/0",
+    "ts": "2026-11-30T00:57:04.767Z",
+    "turn_id": "03bac9ae-8812-4cd8-bd3c-914fb40a47ff"
+  }
+}

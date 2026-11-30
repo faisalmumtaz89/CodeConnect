@@ -193,6 +193,30 @@ final class MailTimelineTests: XCTestCase {
 
     /// A conversation with no message filed (from before minor 74) keeps the rows that carry its messages, and so does the
     /// part of one from before its first message filed.
+    /// A session's first mail calls, before it has filed any mail, draw no row: Codex's `msg_sessions` and a read with
+    /// nothing waiting carry no message (codeconnect's mcp.rs: "No new messages.").
+    func testASessionsFirstMailCallsDrawNoRow() throws {
+        let first = TimelineBuilder.build([
+            try codexToolCall("msg_sessions", result: "1 session: r@studio"),
+            try codexToolCall("msg_read", result: "No new messages."),
+        ])
+        XCTAssertEqual(TimelineBuilder.withoutMailRows(first).count, 0)
+    }
+
+    /// The same on Claude, from a real run's own events (`first-mail-call-wire.json`: a real Claude main's first msg_read
+    /// call and its result, seqs 21 and 25 of the 0.19.38 run through a rig ccd at 33491a33, before the session had filed
+    /// any mail): no row while it waits, none once it has read nothing.
+    func testAClaudeSessionsFirstReadDrawsNoRow() throws {
+        let url = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "first-mail-call-wire", withExtension: "json"))
+        let wire = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url))
+        func recorded(_ key: String) throws -> Event {
+            try JSONDecoder().decode(Event.self, from: Data(try XCTUnwrap(wire[key]).canonicalJSONString.utf8))
+        }
+        let call = try recorded("call"), result = try recorded("result")
+        XCTAssertEqual(TimelineBuilder.withoutMailRows(TimelineBuilder.build([call])).count, 0, "while it waits")
+        XCTAssertEqual(TimelineBuilder.withoutMailRows(TimelineBuilder.build([call, result])).count, 0, "once it has read")
+    }
+
     func testWhatCameBeforeTheFirstMessageFiledKeepsItsRows() throws {
         let before = [
             try event("mail_nudge", ["message": .string("You have CodeConnect messages.")]),
