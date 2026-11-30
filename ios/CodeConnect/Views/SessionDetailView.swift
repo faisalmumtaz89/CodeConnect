@@ -1802,8 +1802,13 @@ private struct SessionTimeline: View {
                                 ) { approval in
                                     openApproval = approval
                                 }
+                                // Closing a call's own details inside an open run leaves the run open.
                                 .environment(\.lookedCallOpened) { [openRuns] open in
-                                    if open { openRuns.calls.insert(place) } else { openRuns.calls.remove(place) }
+                                    if open {
+                                        openRuns.calls.insert(place)
+                                    } else if !inOpenRun.contains(place) {
+                                        openRuns.calls.remove(place)
+                                    }
                                 }
                                 // 8pt inside a turn, 20pt between turns. One rule, and it
                                 // does more for readability than any amount of styling.

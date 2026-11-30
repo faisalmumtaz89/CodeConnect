@@ -33,6 +33,37 @@ final class LookedRunUITests: XCTestCase {
         XCTAssertEqual(run.value as? String, "closed")
     }
 
+    /// Opening and closing each call's own details inside an open run leaves the run open. `-CC_FIXTURE_READS 1`: one
+    /// Read and two Greps.
+    func testClosingACallsDetailsLeavesItsRunOpen() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "deck", "-CC_FIXTURE_READS", "1", "-CC_OPEN", "fx-2",
+            "-CC_DEEPLINK", "codeconnect://session/fx-2",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+        ]
+        app.launch()
+        let run = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "session.looked.")).firstMatch
+        XCTAssertTrue(run.waitForExistence(timeout: 25), "the run's row")
+        run.tap()
+        // Each call's own row, by the label a tool row speaks: "Read tool call, <its file>, …".
+        for (name, call) in [("Read", "Route1.swift"), ("Grep", "func route"), ("Grep", "Router(")] {
+            let row = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "\(name) tool call", call)
+            ).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5), call)
+            // On its summary line, the top of the row: open, the row's element takes in its details too.
+            let line = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 20))
+            line.tap()
+            sleep(1)
+            line.tap()
+            sleep(1)
+        }
+        sleep(1)
+        XCTAssertEqual(run.value as? String, "open")
+    }
+
     /// A reader at the latest stays there as the keyboard rises, with a closed run among the rows: the list keeps
     /// its tail by its rows, which a run folds 18 calls into one of.
     func testTheLatestStaysInViewAsTheKeyboardRisesOverAFoldedRun() {
