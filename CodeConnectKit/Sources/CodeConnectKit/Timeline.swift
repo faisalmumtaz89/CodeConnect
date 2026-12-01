@@ -1248,6 +1248,10 @@ public enum TimelineBuilder {
             // ccd's own notice that it woke a Claude run for its mail; its message is the wake line, which is ccd's
             // words to the agent, not the reader's, so the row is the one a Codex wake draws.
             return .mailWake
+        // The owner's one line where the conversation was cut (board 64), on every device.
+        case EngineNotice.rewound:
+            return NoticeItem(
+                kind: .other, symbol: "clock-counter-clockwise", title: RewindWords.notice, detail: nil, severity: .info)
         default:
             return NoticeItem(
                 kind: .other,

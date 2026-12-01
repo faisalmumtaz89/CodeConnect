@@ -32,7 +32,7 @@ final class CatchUpTests: XCTestCase {
 
         func histories(_ key: String) -> [(before: UInt64, limit: UInt32, id: String)] {
             sent.compactMap {
-                guard case .history(let session, let before, let limit, let id) = $0, session == key
+                guard case .history(let session, let before, let limit, let id, _) = $0, session == key
                 else { return nil }
                 return (before, limit, id)
             }

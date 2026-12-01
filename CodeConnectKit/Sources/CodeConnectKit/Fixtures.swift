@@ -376,6 +376,13 @@ enum Fixtures {
         if UserDefaults.standard.bool(forKey: "CC_FIXTURE_UPLOADS") || UserDefaults.standard.bool(forKey: "CC_FIXTURE_FILES") {
             ackJSON = ackJSON.replacingOccurrences(of: #""send_text":true,"#, with: #""send_text":true,"uploads":true,"#)
         }
+        #if DEBUG
+            // `-CC_FIXTURE_REWIND YES|rewound`: the computer rewinds (minor 76) and `fx-7` can be rewound; `rewound` also
+            // files a rewind of its second turn (seq 12 through 15), as ccd notifies one.
+            if UserDefaults.standard.string(forKey: "CC_FIXTURE_REWIND") != nil {
+                ackJSON = ackJSON.replacingOccurrences(of: #""send_text":true,"#, with: #""send_text":true,"rewind":true,"#)
+            }
+        #endif
         if let ack = decode(ackJSON) { messages.append(ack) }
         if let sessions = decode(sessionsJSON(now: now, variant: variant, cards: cards + held)) {
             messages.append(sessions)
@@ -1041,6 +1048,10 @@ enum Fixtures {
                 if index == 7, UserDefaults.standard.bool(forKey: "CC_FIXTURE_PLAIN_CONVERSATION") {
                     hosted += showcaseSettingsJSON
                 }
+                if index == 7, let rewind = UserDefaults.standard.string(forKey: "CC_FIXTURE_REWIND") {
+                    hosted += #""rewind":{"available":true},"#
+                    if rewind == "rewound" { hosted += #""active_cuts":[{"from_seq":12,"through_seq":15}],"rewind_epoch":1,"# }
+                }
             #endif
             return """
                 {"session_id":"\(id)",\(agent)\(hosted)\(gitFacts(index))\
@@ -1429,7 +1440,16 @@ enum Fixtures {
         #if DEBUG
             // `-CC_FIXTURE_PLAIN_CONVERSATION YES`: `fx-7` ends on its last finished turn, without the stopped
             // follow-up, for the website's picture of a conversation.
-            if UserDefaults.standard.bool(forKey: "CC_FIXTURE_PLAIN_CONVERSATION") { return Array(events.dropLast(2)) }
+            if UserDefaults.standard.bool(forKey: "CC_FIXTURE_PLAIN_CONVERSATION") {
+                let finished = Array(events.dropLast(2))
+                // `-CC_FIXTURE_REWIND rewound`: its second turn rewound, as ccd notifies one (minor 76).
+                guard UserDefaults.standard.string(forKey: "CC_FIXTURE_REWIND") == "rewound" else { return finished }
+                return finished + [
+                    event("fx-7", 16, 20, "notification", "daemon",
+                        "{\"notification_type\":\"rewound\",\"op_id\":\"fx-rw-1\",\"target_prompt_seq\":12,"
+                            + "\"rewind_epoch\":1,\"cut\":{\"from_seq\":12,\"through_seq\":15}}")
+                ]
+            }
             // `-CC_FIXTURE_CARD_RETURNS YES`: `fx-7`'s one card is settled from another device, then a follow-up a
             // later Stop kept arrives as a new card: three events at its end, for `-CC_FIXTURE_LATE_EVENTS 3`.
             if UserDefaults.standard.bool(forKey: "CC_FIXTURE_CARD_RETURNS") {

@@ -1,0 +1,77 @@
+import XCTest
+
+@testable import CodeConnectKit
+
+/// What a rewind does to a session's timeline on the phone and the Mac (minor 76): the rows a cut hides, the ones it
+/// never hides, and how an edit learns whether its words went.
+@MainActor
+final class RewindTimelineTests: XCTestCase {
+    private let uid = "01K1B3XQ8ZC0DE5FGH7JKMNPQR"
+
+    private func event(_ seq: UInt64, _ kind: String, _ payload: String) throws -> Event {
+        let raw = """
+            {"seq":\(seq),"session_uid":"\(uid)","session_id":"\(uid)",\
+            "ts":"2026-12-02T10:00:\(String(format: "%02d", Int(seq % 60)))Z","kind":"\(kind)",\
+            "payload":\(payload),"source":"daemon"}
+            """
+        return try JSONDecoder().decode(Event.self, from: Data(raw.utf8))
+    }
+
+    private func rewound(_ seq: UInt64, from: UInt64, through: UInt64) throws -> Event {
+        try event(
+            seq, "notification",
+            #"{"notification_type":"rewound","op_id":"op-1","target_prompt_seq":\#(from),"rewind_epoch":1,"#
+                + #""cut":{"from_seq":\#(from),"through_seq":\#(through)}}"#)
+    }
+
+    /// A card settled after a later message stays settled when a rewind cuts from that message: the cut never hides a
+    /// `send_not_sent_settled`, so the card can't come back and send its words twice.
+    func testACutNeverBringsBackACardItsSettleTookAway() throws {
+        let state = SessionState(sessionKey: uid, recordsReviewMarks: false)
+        state.ingest(try event(1, "user_message", #"{"type":"user","request_id":"r-1","message":{"role":"user","content":"and the docs"}}"#))
+        state.ingest(try event(2, "notification",
+            #"{"notification_type":"send_not_sent","request_id":"r-1","reason":"stopped","message":"Not sent: stopped"}"#))
+        state.ingest(try event(3, "user_message", #"{"text":"now the tests"}"#))
+        state.ingest(try event(4, "send_not_sent_settled", #"{"request_id":"r-1","how":"sent"}"#))
+        state.rebuildNow()
+        XCTAssertEqual(StoppedCards.of(state.events).count, 0, "settled before the rewind")
+
+        state.ingest(try rewound(5, from: 3, through: 4))
+        state.rebuildNow()
+        XCTAssertEqual(state.activeCuts, [try XCTUnwrap(RewindCut(fromSeq: 3, throughSeq: 4))])
+        XCTAssertFalse(state.events.contains { $0.seq == 3 }, "the message the rewind went back to before is gone")
+        XCTAssertEqual(StoppedCards.of(state.events).count, 0, "the settle stays, so the card does not come back")
+    }
+
+    /// A retried edit answered as a duplicate says whether its words went by the timeline: ccd sends them as
+    /// `rewind-prompt:<op_id>` and files their row before it answers. With the row the edit closes; without it the edit
+    /// keeps the words and says they weren't sent.
+    func testADuplicateAnswerReadsWhetherTheWordsWentFromTheTimeline() async throws {
+        for went in [true, false] {
+            let model = AppModel(
+                cache: EventCache(),
+                codexSpentLedger: CodexSpentLedger(defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
+            model.connection.simulateConnectedForTesting()
+            model.connection.simulateCapabilitiesForTesting(
+                Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]), minor: 76)
+            model.connection.injectForTesting(.event(try event(1, "user_message", #"{"text":"turn 1"}"#)))
+            model.connection.injectForTesting(.event(try event(2, "user_message", #"{"text":"turn 2"}"#)))
+            model.connection.injectForTesting(.event(try rewound(3, from: 2, through: 2)))
+            if went {
+                model.connection.injectForTesting(.event(try event(
+                    4, "user_message",
+                    #"{"type":"user","request_id":"rewind-prompt:op-1","message":{"role":"user","content":"turn 2 again"}}"#)))
+            }
+            model.connection.sendStub = { [weak connection = model.connection] message in
+                guard case .rewind(let session, let requestID, _, _, _) = message else { return }
+                connection?.injectForTesting(
+                    .rewindResult(
+                        sessionID: session, requestID: requestID,
+                        result: .duplicate(opID: "op-1", rewindEpoch: 1, cut: RewindCut(fromSeq: 2, throughSeq: 2)!)))
+            }
+            let outcome = await model.rewind(sessionKey: uid, promptSeq: 2, editedPrompt: "turn 2 again")
+            XCTAssertEqual(outcome, .applied(sent: went), went ? "its row is there" : "no row, so not sent")
+        }
+    }
+
+}

@@ -2407,7 +2407,7 @@ public final class AppModel {
         SessionDiagnostics(
             known: summaries.count,
             gaps: states.values.filter { $0.gap != nil }.count,
-            highestSeq: states.values.map(\.lastSeq).filter { $0 > 0 }.max(),
+            highestSeq: states.values.map(\.effectiveLastSeq).filter { $0 > 0 }.max(),
             fromCache: states.values.filter { $0.loadedFromCacheAt != nil && !$0.hasLiveData }.count)
     }
 
@@ -2451,7 +2451,7 @@ public final class AppModel {
     /// receipt it exists to exclude. The lookup lives here so a sheet never has
     /// to reach into fleet presentation to correlate its own send.
     public func eventHighWater(for key: String) -> UInt64 {
-        max(states[key]?.lastSeq ?? 0, summary(for: key)?.lastSeq ?? 0)
+        max(states[key]?.effectiveLastSeq ?? 0, summary(for: key)?.lastSeq ?? 0)
     }
 
     /// What to call this run on screen — see `RunLabel`.
@@ -2609,7 +2609,19 @@ public final class AppModel {
             }
             for summary in list {
                 let sessionState = state(for: summary.sessionKey)
-                if sessionState.lastSeq >= summary.lastSeq {
+                let wasHydrated = sessionState.hasHydratedState
+                let rewindChanged = sessionState.syncRewindState(
+                    activeCuts: summary.activeCuts, rewindEpoch: summary.rewindEpoch)
+                if rewindChanged {
+                    didApplyRewindCuts(for: summary.sessionKey, sessionState: sessionState)
+                    // Only rewrite disk when this state already holds loaded/live data.
+                    // On cold boot before `subscribeIfNeeded` reads `session-<key>.json`,
+                    // persisting an empty state would wipe valid pre-cut cached history.
+                    if wasHydrated {
+                        persistRewoundCache(for: summary.sessionKey, state: sessionState)
+                    }
+                }
+                if sessionState.effectiveLastSeq >= summary.lastSeq {
                     sessionState.noteConfirmedCurrent()
                 }
                 // A catch-up's own list spends the reset, never an older one.
@@ -2620,7 +2632,7 @@ public final class AppModel {
                     restartWindow(of: summary)
                 }
                 subscribeIfNeeded(summary, resetWindow: resetDue)
-                if daemonProfile.pagesHistory, sessionState.lastSeq >= summary.lastSeq {
+                if daemonProfile.pagesHistory, sessionState.effectiveLastSeq >= summary.lastSeq {
                     sessionState.keepPins(summary.pending)
                 }
             }
@@ -2637,19 +2649,29 @@ public final class AppModel {
             askFleetForWaitingFact()
         case .event(let event):
             let sessionState = state(for: event.sessionKey)
-            let heldThrough = sessionState.lastSeq
+            let heldThrough = sessionState.effectiveLastSeq
             // The run's setting-fact seqs before ingest, to learn whether this event moves one: the
             // sheet's model/effort/mode selection is the daemon's resolved value, carried only by the
             // list, so a fact an event changes is asked for below rather than waited for at the next poll.
             let modeSeqBefore = sessionState.permissionModeSeq
             let modelSeqBefore = sessionState.lastConfirmedModelSeq
             let effortSeqBefore = sessionState.lastConfirmedEffortSeq
+            let rewindEpochBefore = sessionState.rewindEpoch
+            let cutsBefore = sessionState.activeCuts
             sessionState.ingest(event)
-            scheduleCacheWrite(event.sessionKey)
+            if sessionState.rewindEpoch != rewindEpochBefore || sessionState.activeCuts != cutsBefore {
+                didApplyRewindCuts(for: event.sessionKey, sessionState: sessionState)
+                persistRewoundCache(for: event.sessionKey, state: sessionState)
+            } else {
+                scheduleCacheWrite(event.sessionKey)
+            }
             if !launchSettled { settleLaunchIfCaughtUp() }
+            let isRewindNotice = event.kind == .notification && event.notificationType == EngineNotice.rewound
             // A resolution or a new card changes the fleet's top band; a run's end
-            // changes its lifecycle, which only the list carries.
-            if event.kind == .approvalRequest || event.kind == .approvalResolved || event.kind == .sessionEnd {
+            // changes its lifecycle, which only the list carries; a rewind its `active_cuts` and `rewind_epoch`.
+            if event.kind == .approvalRequest || event.kind == .approvalResolved
+                || event.kind == .sessionEnd || isRewindNotice
+            {
                 refreshFleet()
             }
             // A run's link attaching or dropping, the run ending, or a setting fact the sheet's selection
@@ -2681,7 +2703,7 @@ public final class AppModel {
                 // already there, or one the list does not name, is busy, not
                 // catching up.
                 if let target = catchUp?.list?.first(where: { $0.sessionKey == event.sessionKey })?
-                    .lastSeq, heldThrough < target, sessionState.lastSeq > heldThrough
+                    .lastSeq, heldThrough < target, sessionState.effectiveLastSeq > heldThrough
                 {
                     catchUp?.progressed = true
                 }
@@ -2729,9 +2751,10 @@ public final class AppModel {
             }
             // Last: it may find this model is another's machine, and leave it.
             onIdentified?()
-        case .interruptResult, .stopRunResult, .composeResult, .settingResult:
+        case .interruptResult, .stopRunResult, .composeResult, .settingResult,
+            .rewindResult:
             // Awaited by the control that asked, correlated on the request id it
-            // minted. Nothing here may act on one: a stop, a message or a setting
+            // minted. Nothing here may act on one: a stop, a message, a setting or a rewind
             // is a mutation somebody pressed, and its outcome belongs to that press.
             break
         case .error(let code, _) where code == "sessions_unavailable":
@@ -2861,8 +2884,21 @@ public final class AppModel {
             {
                 sessionState.noteCacheDiscarded()
             }
+            await self.cacheSettled()
+            guard self.connection.generation == generation else {
+                self.subscribed.remove(key)
+                return
+            }
             let cached = await self.cache.loadEvents(key: key)
-            if let cached { sessionState.loadCached(cached) }
+            let cachePruned = cached.map { sessionState.loadCached($0) } ?? false
+            let rewindChanged = sessionState.syncRewindState(
+                activeCuts: summary.activeCuts, rewindEpoch: summary.rewindEpoch)
+            if rewindChanged {
+                self.didApplyRewindCuts(for: key, sessionState: sessionState)
+            }
+            if cachePruned || rewindChanged {
+                self.persistRewoundCache(for: key, state: sessionState)
+            }
 
             // In-memory wins over disk: the cache write is debounced, so after a
             // brief drop RAM holds events the file does not.
@@ -2873,7 +2909,7 @@ public final class AppModel {
             guard sessionState.windowEpoch == epoch else {
                 return self.subscribeUnderNewerWindow(key, sessionState, generation: generation)
             }
-            let known = max(sessionState.lastSeq, cached?.lastSeq ?? 0)
+            let known = max(sessionState.effectiveLastSeq, cached?.lastSeq ?? 0)
             var afterSeq: UInt64
             if known > summary.lastSeq {
                 // The daemon's log is shorter than ours: it was reset behind us.
@@ -2887,6 +2923,8 @@ public final class AppModel {
                 guard sessionState.windowEpoch == epoch else {
                     return self.subscribeUnderNewerWindow(key, sessionState, generation: generation)
                 }
+                _ = sessionState.syncRewindState(
+                    activeCuts: summary.activeCuts, rewindEpoch: summary.rewindEpoch)
                 afterSeq =
                     self.daemonProfile.pagesHistory
                     ? self.applyWindow(
@@ -2897,7 +2935,7 @@ public final class AppModel {
                     sessionState, daemonLast: summary.lastSeq,
                     keepEarlier: sessionState.windowStart != nil && !resetWindow, observed: observed)
             } else if known > 0 {
-                afterSeq = known
+                afterSeq = sessionState.effectiveLastSeq
             } else {
                 afterSeq = Self.backfillStart(lastSeq: summary.lastSeq, state: sessionState)
             }
@@ -2947,8 +2985,8 @@ public final class AppModel {
             settleLaunchIfCaughtUp()
         }
         guard connection.phase.isConnected, connection.generation == generation else { return }
-        let start = sessionState.windowStart.map { $0 - 1 } ?? 0
-        subscribe(key, after: max(sessionState.lastSeq, start))
+        let start = sessionState.windowStart.map { $0 > 0 ? $0 - 1 : 0 } ?? 0
+        subscribe(key, after: max(sessionState.effectiveLastSeq, start))
         advanceCatchUp()
     }
 
@@ -2971,7 +3009,7 @@ public final class AppModel {
     private func applyWindow(
         _ sessionState: SessionState, daemonLast: UInt64, keepEarlier: Bool, observed: [String]
     ) -> UInt64 {
-        let heldThrough = sessionState.lastSeq
+        let heldThrough = sessionState.effectiveLastSeq
         let afterSeq = sessionState.applyWindow(
             daemonLast: daemonLast, keepEarlier: keepEarlier,
             pending: summary(for: sessionState.sessionKey)?.pending ?? [])
@@ -2992,7 +3030,7 @@ public final class AppModel {
         // to page back to.
         let caughtUp = launchTargets.allSatisfy { key, target in
             guard preparedForLaunch.contains(key), let state = states[key] else { return false }
-            return state.lastSeq >= target && !state.needsEarlierPage
+            return state.effectiveLastSeq >= target && !state.needsEarlierPage
         }
         if caughtUp { settleLaunch() }
     }
@@ -3124,7 +3162,7 @@ public final class AppModel {
     /// link has settled.
     private func hasArrived(_ summary: SessionSummary, on generation: Int) -> Bool {
         guard let state = states[summary.sessionKey] else { return false }
-        return state.lastSeq >= summary.lastSeq
+        return state.effectiveLastSeq >= summary.lastSeq
             && subscribedAfter[summary.sessionKey]?.generation == generation
     }
 
@@ -3230,11 +3268,12 @@ public final class AppModel {
 
     /// Ask for the page below this window, on the truth.
     private func requestPage(of key: String) {
-        guard connection.phase.isConnected, let page = states[key]?.beginPage() else { return }
+        let skipCut = daemonProfile.supportsRewind
+        guard connection.phase.isConnected, let page = states[key]?.beginPage(skipCut: skipCut) else { return }
         connection.sendIgnoringFailure(
             .history(
                 session: key, beforeSeq: page.beforeSeq, limit: UInt32(page.limit),
-                requestID: page.id))
+                requestID: page.id, skipCut: skipCut))
     }
 
     /// Asks for the request event of the first open card the Mac lists below the
@@ -3246,7 +3285,7 @@ public final class AppModel {
             listGeneration == connection.generation, let state = states[key],
             let summary = summary(for: key)
         else { return }
-        if state.lastSeq >= summary.lastSeq { state.keepPins(summary.pending) }
+        if state.effectiveLastSeq >= summary.lastSeq { state.keepPins(summary.pending) }
         for ref in summary.pending {
             guard let request = state.beginPin(ref) else { continue }
             connection.sendIgnoringFailure(
@@ -3263,7 +3302,7 @@ public final class AppModel {
     private func fillWindow(of key: String) {
         pinCards(of: key)
         guard let state = states[key], state.needsEarlierPage,
-            let summary = summary(for: key), state.lastSeq >= summary.lastSeq
+            let summary = summary(for: key), state.effectiveLastSeq >= summary.lastSeq
         else { return }
         requestPage(of: key)
     }
@@ -3293,7 +3332,7 @@ public final class AppModel {
     /// is short is read off them.
     public func isReadyToPage(_ key: String) -> Bool {
         guard connection.phase.isConnected, !isCatchingUp, daemonProfile.pagesHistory,
-            let state = states[key], let windowStart = state.windowStart, windowStart > 1,
+            let state = states[key], state.hasEarlierVisibleHistory,
             state.pinRequest == nil, let summary = summary(for: key)
         else { return false }
         return state.drawnThrough >= summary.lastSeq
@@ -3427,6 +3466,17 @@ public final class AppModel {
         fleetSource = FleetSource(isLive: true)
     }
 
+    private func persistRewoundCache(for key: String, state: SessionState) {
+        pendingCacheWrites.remove(key)
+        state.settlePendingEvents()
+        let snapshot = state.events
+        if snapshot.isEmpty {
+            enqueueCacheWork { await $0.clearEvents(key: key) }
+        } else {
+            enqueueCacheWork { await $0.saveEvents(snapshot, key: key) }
+        }
+    }
+
     /// Cold open: hold the last-known fleet, stamped with its age, for when the
     /// loader gives up waiting on a Mac that is not answering; a live list
     /// replaces it as soon as one arrives.
@@ -3434,17 +3484,22 @@ public final class AppModel {
         // A fixture run is hermetic: it *is* the cache, and reading the real one
         // over it is how half a previous live session ends up in a render.
         guard !fixturesActive else { return }
+        await cacheSettled()
         guard let cached = await cache.loadFleet(), !fleetSource.isLive else { return }
         summaries = cached.sessions
         fleetSource = FleetSource(isLive: false, cachedAt: cached.cachedAt, restoredAt: Date())
         for summary in cached.sessions {
-            _ = state(for: summary.sessionKey)
+            let sessionState = state(for: summary.sessionKey)
+            _ = sessionState.syncRewindState(
+                activeCuts: summary.activeCuts, rewindEpoch: summary.rewindEpoch)
         }
         publishList()
         for summary in cached.sessions {
             let sessionState = state(for: summary.sessionKey)
-            if let events = await cache.loadEvents(key: summary.sessionKey) {
+            if let events = await cache.loadEvents(key: summary.sessionKey),
                 sessionState.loadCached(events)
+            {
+                persistRewoundCache(for: summary.sessionKey, state: sessionState)
             }
         }
     }
@@ -4861,6 +4916,116 @@ public final class AppModel {
             (runGits[key]?.git?.fromBase != nil) != (diffsFromBase[key] ?? false)
         else { return }
         loadDiff(key: key, force: true)
+    }
+
+    // MARK: - Rewind (minor 76)
+
+    /// The rewind epoch `key` was last seen at: the summary's, or the session's own, which an applied answer or a live
+    /// `rewound` notice moves before the next session list.
+    public func currentRewindEpoch(for key: String) -> UInt64 {
+        max(summary(for: key)?.rewindEpoch ?? 0, states[key]?.rewindEpoch ?? 0)
+    }
+
+    /// Whether `key`'s sent messages offer Edit Message: the computer rewinds (minor 76) and says the session can be
+    /// rewound now (Claude or Codex, no turn running, no card open).
+    public func canRewind(sessionKey key: String) -> Bool {
+        !sampleFleetActive && connection.phase.isConnected && daemonProfile.supportsRewind
+            && shownSummary(for: key)?.rewind?.available == true
+    }
+
+    /// What a cut makes stale beside the events: Codex turns whose end was cut, so a rewound idle session never shows a
+    /// running turn, and sends held for words that left the conversation.
+    private func didApplyRewindCuts(for key: String, sessionState: SessionState) {
+        if let controls = codexControlsByKey[key], !controls.observedTurns.isEmpty {
+            controls.forgetObservedTurns(controls.observedTurns)
+            sessionState.codexTurnsChanged()
+        }
+        pendingSendIdentities = pendingSendIdentities.filter { $0.key.key != key }
+    }
+
+    /// The request id of an edit not yet answered, by session, message and words: a retry of the same edit reuses it, so
+    /// the computer answers it as a duplicate instead of going back twice.
+    @ObservationIgnored private var rewindRequestIDs: [String: String] = [:]
+    /// Each session's last rewind, by its op id, for the words it did not send (`sendEdit`).
+    @ObservationIgnored private var rewoundOps: [String: String] = [:]
+
+    /// Takes `key`'s conversation back to before the message at `promptSeq` and sends `editedPrompt` as the next turn,
+    /// in one request fenced by the session's rewind epoch (the owner's edit-and-resend, boards 61–64).
+    public func rewind(sessionKey key: String, promptSeq: UInt64, editedPrompt: String) async -> RewindOutcome {
+        let edit = "\(key)\n\(promptSeq)\n\(editedPrompt)"
+        let requestID = rewindRequestIDs[edit] ?? "rw-" + UUID().uuidString
+        rewindRequestIDs[edit] = requestID
+        guard
+            let result = try? await executeRewind(
+                sessionKey: key, promptSeq: promptSeq, editedPrompt: editedPrompt, requestID: requestID)
+        else { return .failed(RewindWords.noAnswer) }
+        switch result {
+        case .applied(let opID, _, _, _, let sent):
+            rewindRequestIDs[edit] = nil
+            rewoundOps[key] = opID
+            return .applied(sent: sent)
+        case .duplicate(let opID, _, _):
+            // A retry whose first answer was lost: the timeline says whether the words went.
+            rewindRequestIDs[edit] = nil
+            rewoundOps[key] = opID
+            return .applied(sent: editWent(opID, in: key))
+        case .refused(let reason):
+            rewindRequestIDs[edit] = nil
+            return .refused(reason)
+        case .failed(let reason):
+            rewindRequestIDs[edit] = nil
+            return .failed(reason)
+        case .unknown:
+            return .failed(RewindWords.noAnswer)
+        }
+    }
+
+    /// Whether ccd sent a rewind's edited words: it sends them as `rewind-prompt:<op_id>`, and files their row before it
+    /// answers, so a caught-up timeline holds it whenever they went.
+    func editWent(_ opID: String, in key: String) -> Bool {
+        states[key]?.events.contains {
+            $0.kind == .userMessage && $0.payload["request_id"]?.stringValue == "rewind-prompt:\(opID)"
+        } == true
+    }
+
+    /// Sends the words of an edit whose rewind went through but whose words did not, as the reply box would for the
+    /// session's agent. A Codex compose carries an identity of its own (`rewind-retry:<op_id>`): one made from the words
+    /// alone is the original message's too, which ccd answers as already sent.
+    public func sendEdit(sessionKey key: String, promptSeq: UInt64, text: String) async -> Bool {
+        let attempt: ComposeAttempt
+        if summary(for: key)?.isCodex == true {
+            attempt = await composeComment(
+                text: text, to: key, card: "rewind-retry:" + (rewoundOps[key] ?? "\(promptSeq)"))
+        } else {
+            attempt = await send(text: text, to: key)
+        }
+        switch attempt {
+        case .sent, .alreadyApplied: return true
+        default: return false
+        }
+    }
+
+    /// One rewind request: the cut and the edited words under the epoch `key` was last seen at. An applied or duplicate
+    /// answer folds its cut into the session at once, before the next session list.
+    func executeRewind(
+        sessionKey key: String, promptSeq: UInt64, editedPrompt: String, requestID: String
+    ) async throws -> RewindResult {
+        let result = try await connection.rewind(
+            session: key, requestID: requestID, promptSeq: promptSeq, editedPrompt: editedPrompt,
+            expectedEpoch: currentRewindEpoch(for: key))
+        switch result {
+        case .applied(_, _, let epoch, let cut, _), .duplicate(_, let epoch, let cut):
+            if let sessionState = states[key] {
+                if sessionState.applyRewindCut(cut, epoch: epoch) {
+                    persistRewoundCache(for: key, state: sessionState)
+                }
+                didApplyRewindCuts(for: key, sessionState: sessionState)
+            }
+            refreshFleet()
+        case .refused, .failed, .unknown:
+            break
+        }
+        return result
     }
 
     /// The daemon reports refusals in prose; these are the two that mean

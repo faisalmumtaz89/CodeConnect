@@ -108,6 +108,9 @@ public enum EngineNotice {
     /// A run moved onto an account whose plan lacks its model, going on with that plan's default (`{from_model,
     /// from_label, to_model, to_label, account}`, minor 48).
     public static let modelUnavailable = "model_unavailable"
+    /// This run's conversation was rewound to before an earlier message (`{op_id, target_prompt_seq, rewind_epoch, cut}`,
+    /// minor 76).
+    public static let rewound = "rewound"
 }
 
 /// The lines ccd sends to wake an idle Codex agent for its messages
@@ -863,6 +866,13 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// The session that started this one (minor 73), while that session is listed and not archived; its branch is then
     /// this run's base. `nil` for every other run, and from an older daemon.
     public let startedBy: StartedBy?
+    /// Canonical sorted, disjoint inclusive sequence intervals logically excised by committed rewinds (minor 76).
+    /// Empty when this run has never been rewound, or from an older daemon.
+    public let activeCuts: [RewindCut]
+    /// Monotonic counter incremented on every committed rewind of this run (minor 76). Zero when never rewound.
+    public let rewindEpoch: UInt64
+    /// Whether this run can be rewound now (minor 76); nil from an older daemon.
+    public let rewind: SessionRewindState?
 
     enum CodingKeys: String, CodingKey {
         case sessionUID = "session_uid"
@@ -897,6 +907,9 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         case inWorktree = "in_worktree"
         case repo
         case startedBy = "started_by"
+        case activeCuts = "active_cuts"
+        case rewindEpoch = "rewind_epoch"
+        case rewind
     }
 
     public init(from decoder: Decoder) throws {
@@ -933,6 +946,9 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         repo = try c.decodeIfPresent(RepoFact.self, forKey: .repo)
         startedBy = try c.decodeIfPresent(StartedBy.self, forKey: .startedBy)
+        activeCuts = RewindCut.normalize(try c.decodeIfPresent([RewindCut].self, forKey: .activeCuts) ?? [])
+        rewindEpoch = try c.decodeIfPresent(UInt64.self, forKey: .rewindEpoch) ?? 0
+        rewind = try c.decodeIfPresent(SessionRewindState.self, forKey: .rewind)
     }
 
     /// Whether the Codex vocabulary applies here. The one place the question is
@@ -1426,6 +1442,10 @@ public struct Capabilities: Codable, Sendable, Hashable {
     /// run's open cards, model and mode on its summary (minor 23). Absent is
     /// false: an older daemon answers `history` with `bad_request`.
     public var historyPages: Bool { advertises(["history_pages"]) }
+    /// This daemon rewinds a session's conversation to before an earlier message (`rewind` and `history.skip_cut`,
+    /// minor 76, paired devices only).
+    /// Absent is false: an older daemon answers rewind messages with `bad_request`.
+    public var supportsRewind: Bool { advertises(["rewind"]) }
     /// Which agents this daemon hosts. **Omitted entirely while it would only
     /// name Claude** (`ws.rs`), so empty and absent both read as `["claude"]`.
     var supportedAgents: [String] {
@@ -2812,7 +2832,9 @@ public enum ClientMessage: Sendable {
     /// One earlier page of a run's log (minor 23, `history_pages`): the newest
     /// `limit` events below `beforeSeq`, as ordinary `event` frames, then one
     /// `history_end` carrying `requestID`. Moves no subscription.
-    case history(session: String, beforeSeq: UInt64, limit: UInt32, requestID: String)
+    /// `skipCut` (minor 76): when true, skip events excised by committed rewind cuts.
+    case history(
+        session: String, beforeSeq: UInt64, limit: UInt32, requestID: String, skipCut: Bool = false)
     /// Remove one **ended** run's record from the Mac. Minor 7.
     ///
     /// By uid, never by tmux name: a name is handed to the next run, so a stale
@@ -2960,6 +2982,9 @@ public enum ClientMessage: Sendable {
     /// One sample of the computer's CPU, memory and disk. Minor 31, sent only
     /// when `Capabilities.reportsMachineStats`.
     case getMachineStats
+    /// Rewind `session` back to before `promptSeq` and send `editedPrompt` as the next turn (minor 76, `rewind`),
+    /// fenced by `expectedEpoch`. Idempotent per `(session, requestID)`.
+    case rewind(session: String, requestID: String, promptSeq: UInt64, editedPrompt: String, expectedEpoch: UInt64)
     case ping
 }
 
@@ -2979,6 +3004,7 @@ extension ClientMessage: Encodable {
         case afterSeq = "after_seq"
         case beforeSeq = "before_seq"
         case limit
+        case skipCut = "skip_cut"
         case environment
         case relayCredential = "relay_credential"
         case requestID = "request_id"
@@ -3016,6 +3042,9 @@ extension ClientMessage: Encodable {
         case headOID = "head_oid"
         case fromBase = "from_base"
         case baseOID = "base_oid"
+        case promptSeq = "prompt_seq"
+        case editedPrompt = "edited_prompt"
+        case expectedEpoch = "expected_epoch"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3071,12 +3100,14 @@ extension ClientMessage: Encodable {
         case .unsubscribe(let session):
             try c.encode("unsubscribe", forKey: .type)
             try c.encode(session, forKey: .sessionID)
-        case .history(let session, let beforeSeq, let limit, let requestID):
+        case .history(let session, let beforeSeq, let limit, let requestID, let skipCut):
             try c.encode("history", forKey: .type)
             try c.encode(session, forKey: .sessionID)
             try c.encode(beforeSeq, forKey: .beforeSeq)
             try c.encode(limit, forKey: .limit)
             try c.encode(requestID, forKey: .requestID)
+            // Omitted when false so a legacy frame stays identical to minor 23.
+            if skipCut { try c.encode(true, forKey: .skipCut) }
         case .deleteSession(let sessionUID):
             try c.encode("delete_session", forKey: .type)
             try c.encode(sessionUID, forKey: .sessionUID)
@@ -3282,6 +3313,13 @@ extension ClientMessage: Encodable {
             try c.encode(name, forKey: .name)
         case .getMachineStats:
             try c.encode("get_machine_stats", forKey: .type)
+        case .rewind(let session, let requestID, let promptSeq, let editedPrompt, let expectedEpoch):
+            try c.encode("rewind", forKey: .type)
+            try c.encode(session, forKey: .sessionID)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encode(promptSeq, forKey: .promptSeq)
+            try c.encode(expectedEpoch, forKey: .expectedEpoch)
+            try c.encode(editedPrompt, forKey: .editedPrompt)
         case .ping:
             try c.encode("ping", forKey: .type)
         }
@@ -3581,6 +3619,8 @@ public enum ServerMessage: Sendable {
     /// The daemon's list of the owner's other computers, after `hello_ack` and
     /// whenever it changes.
     case peers(PeerDirectory)
+    /// The answer to `rewind` (minor 76).
+    case rewindResult(sessionID: String, requestID: String, result: RewindResult)
     case error(code: String, message: String)
     case pong
     /// A message type this build does not know. Kept rather than thrown away so
@@ -3819,6 +3859,11 @@ extension ServerMessage: Decodable {
             self = .machineStats(try MachineStats(from: decoder))
         case "peers":
             self = .peers(try PeerDirectory(from: decoder))
+        case "rewind_result":
+            self = .rewindResult(
+                sessionID: try c.decode(String.self, forKey: .sessionID),
+                requestID: try c.decode(String.self, forKey: .requestID),
+                result: try c.decode(RewindResult.self, forKey: .result))
         case "pong":
             self = .pong
         case let other:

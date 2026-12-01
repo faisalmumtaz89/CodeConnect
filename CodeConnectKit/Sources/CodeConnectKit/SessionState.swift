@@ -93,8 +93,23 @@ public final class SessionState {
     private(set) var cacheRestoredAt: Date? { didSet { unpublished = true } }
     private(set) var hasLiveData = false { didSet { unpublished = true } }
     private(set) var gap: GapNotice? { didSet { unpublished = true } }
+    /// True once this state has loaded cached events, received live events, or had a window applied.
+    /// Prevents wiping an unread on-disk cache file when a fresh unloaded state receives rewind
+    /// metadata from `sessions` before `subscribeIfNeeded` reads disk.
+    var hasHydratedState: Bool {
+        hasLiveData || loadedFromCacheAt != nil || windowStart != nil || !events.isEmpty
+    }
+    /// Canonical sorted, disjoint inclusive sequence intervals logically excised by committed rewinds (minor 76).
+    private(set) var activeCuts: [RewindCut] = [] { didSet { unpublished = true } }
+    /// Monotonic counter incremented on every committed rewind of this run (minor 76).
+    private(set) var rewindEpoch: UInt64 = 0 { didSet { unpublished = true } }
+    /// True when at least one non-cut sequence exists below `windowStart`.
+    var hasEarlierVisibleHistory: Bool {
+        guard let windowStart else { return false }
+        return RewindCut.lastVisibleBefore(activeCuts, beforeSeq: windowStart) != nil
+    }
     /// True when the top of the timeline is not the start of the session.
-    var headTruncated: Bool { windowStart.map { $0 > 1 } ?? truncatedByBackfill }
+    var headTruncated: Bool { windowStart != nil ? hasEarlierVisibleHistory : truncatedByBackfill }
     /// Set when an older daemon's bounded backfill started mid-log.
     private var truncatedByBackfill = false { didSet { unpublished = true } }
     /// **The first seq of the run of events this chat holds**, on a daemon that
@@ -113,6 +128,7 @@ public final class SessionState {
     /// That page's events, held back until its `history_end` so it is merged and
     /// drawn once.
     private var pageBuffer: [Event] = []
+    private var pageBufferSeqs: Set<UInt64> = []
     /// A page failed, so this window stops paging back on its own. Asking again
     /// is the reader's to do; a page that lands, or a new window, resumes it.
     private var fillStopped = false
@@ -191,8 +207,7 @@ public final class SessionState {
     /// **There is earlier history, and this window may still ask for it without
     /// the reader.** A failed page ends that until the reader asks again.
     var pagesBackOnItsOwn: Bool {
-        guard let windowStart, windowStart > 1 else { return false }
-        return !fillStopped
+        hasEarlierVisibleHistory && !fillStopped
     }
 
     struct PageRequest: Sendable, Hashable {
@@ -200,6 +215,8 @@ public final class SessionState {
         let id: String
         let beforeSeq: UInt64
         let limit: UInt64
+        /// True when the daemon was asked to skip logically excised rewind cuts (`skip_cut: true`).
+        let skipCut: Bool
     }
     /// The permission mode this run is operating under, tracked on ingest
     /// because the fleet reads it continuously and it changes about once a
@@ -370,6 +387,10 @@ public final class SessionState {
     /// The highest `seq` held. Buffered events are by construction at or below
     /// the tail, so a pending merge can never make this understate what we have.
     var lastSeq: UInt64 { events.last?.seq ?? 0 }
+
+    /// The highest sequence covered by what we hold, advancing across any trailing rewind cut
+    /// immediately following `lastSeq`. Identical to `lastSeq` when `activeCuts` is empty.
+    var effectiveLastSeq: UInt64 { RewindCut.trailingCutThrough(activeCuts, afterSeq: lastSeq) }
 
     /// Every card in this run still waiting on a human.
     ///
@@ -560,39 +581,157 @@ public final class SessionState {
         publish()
     }
 
-    // MARK: - Ingest
+    // MARK: - Rewind cuts (minor 76)
 
-    func loadCached(_ cached: EventCache.CachedEvents) {
-        // Once a window is set it is the whole truth: the file is an older copy
-        // of what it held, or of what it dropped for having a hole.
-        guard events.isEmpty, pendingMerge.isEmpty, windowStart == nil else { return }
-        events = cached.events
-        noteEndedTurns(cached.events)
-        loadedFromCacheAt = cached.cachedAt
-        cacheRestoredAt = Date()
-        if let moded = cached.events.reversed().first(where: { $0.permissionModeChange != nil }) {
+    /// Synchronize canonical rewind cuts and epoch from `SessionSummary` (or a rewind response).
+    /// Returns `true` when cuts or epoch changed so callers can update persisted cache state.
+    @discardableResult
+    func syncRewindState(activeCuts rawCuts: [RewindCut], rewindEpoch newEpoch: UInt64) -> Bool {
+        let normalized = RewindCut.normalize(rawCuts)
+        // Strictly monotonic: ignore a stale `sessions` snapshot from before a live rewind.
+        guard newEpoch >= rewindEpoch else { return false }
+        let cutsChanged = normalized != activeCuts
+        let epochChanged = newEpoch != rewindEpoch
+        guard cutsChanged || epochChanged else { return false }
+        rewindEpoch = newEpoch
+        activeCuts = normalized
+        if cutsChanged {
+            applyActiveCuts(publishNow: true)
+        } else {
+            publish()
+        }
+        return true
+    }
+
+    /// Fold one committed cut (from a live `rewound` notice or `RewindResult`) into `activeCuts`.
+    /// Returns `true` when cuts or epoch changed.
+    @discardableResult
+    func applyRewindCut(_ cut: RewindCut, epoch: UInt64, publishNow: Bool = true) -> Bool {
+        guard let valid = RewindCut(fromSeq: cut.fromSeq, throughSeq: cut.throughSeq) else {
+            return false
+        }
+        let merged = RewindCut.adding(valid, to: activeCuts)
+        let nextEpoch = max(rewindEpoch, epoch)
+        let cutsChanged = merged != activeCuts
+        let epochChanged = nextEpoch != rewindEpoch
+        guard cutsChanged || epochChanged else { return false }
+        rewindEpoch = nextEpoch
+        activeCuts = merged
+        if cutsChanged {
+            applyActiveCuts(publishNow: publishNow)
+        } else if publishNow {
+            publish()
+        }
+        return true
+    }
+
+    /// Whether a committed cut hides `event`. Never a card's `send_not_sent_settled`: it settles a card whose Stop came
+    /// before the cut, and hiding it would bring the card back to send its words twice (ccd keeps it visible too).
+    private func cutHides(_ event: Event) -> Bool {
+        event.kind != .other("send_not_sent_settled") && RewindCut.isCut(activeCuts, seq: event.seq)
+    }
+
+    private func applyActiveCuts(publishNow: Bool) {
+        rebuildTask?.cancel()
+        rebuildTask = nil
+        events.removeAll(where: cutHides)
+        pendingMerge.removeAll(where: cutHides)
+        pendingSeqs = Set(pendingMerge.map(\.seq))
+        pageBuffer.removeAll(where: cutHides)
+        pageBufferSeqs = Set(pageBuffer.map(\.seq))
+        if let bufferedPin = pinBuffer, RewindCut.isCut(activeCuts, seq: bufferedPin.seq) {
+            pinBuffer = nil
+        }
+        var keptPins: [String: Pin] = [:]
+        for (id, var pin) in pins where !RewindCut.isCut(activeCuts, seq: pin.event.seq) {
+            if let resolution = pin.resolution, RewindCut.isCut(activeCuts, seq: resolution.seq) {
+                pin.resolution = nil
+            }
+            keptPins[id] = pin
+        }
+        pins = keptPins
+        mergePending()
+        recomputeLogFactsFromEvents()
+        reconcileGap()
+        if events.first?.seq == RewindCut.firstVisibleAfter(activeCuts, afterSeq: 0) {
+            truncatedByBackfill = false
+        }
+        rebuildTimeline(changing: .reset)
+        if publishNow { publish() }
+    }
+
+    private func recomputeLogFactsFromEvents() {
+        endedTurns.removeAll()
+        noteEndedTurns(events)
+        if let moded = events.reversed().first(where: { $0.permissionModeChange != nil }) {
             permissionMode = moded.permissionModeChange
             permissionModeSeq = moded.seq
+        } else {
+            permissionMode = nil
+            permissionModeSeq = 0
         }
-        if let confirmed = cached.events.reversed()
+        if let confirmed = events.reversed()
             .compactMap({ event in Self.modelFact(of: event).map { (event.seq, $0) } })
             .first
         {
             lastConfirmedModel = confirmed.1
             lastConfirmedModelSeq = confirmed.0
+        } else {
+            lastConfirmedModel = nil
+            lastConfirmedModelSeq = 0
         }
-        if let effortSeq = cached.events.reversed().first(where: { Self.effortFact(of: $0) != nil })?.seq {
-            lastConfirmedEffortSeq = effortSeq
-        }
-        if let compact = cached.events.reversed()
+        lastConfirmedEffortSeq =
+            events.reversed().first(where: { Self.effortFact(of: $0) != nil })?.seq ?? 0
+        if let compact = events.reversed()
             .compactMap({ event in Self.compactFact(of: event).map { (event.seq, $0) } })
             .first
         {
             lastCompactSignal = compact.1
             lastCompactSignalSeq = compact.0
+        } else {
+            lastCompactSignal = nil
+            lastCompactSignalSeq = 0
         }
+    }
+
+    private static func rewindCutInfo(from event: Event) -> (cut: RewindCut, epoch: UInt64)? {
+        guard event.kind == .notification, event.notificationType == EngineNotice.rewound,
+            let cutObj = event.payload["cut"],
+            let fromSeq = cutObj["from_seq"]?.uint64Value,
+            let throughSeq = cutObj["through_seq"]?.uint64Value,
+            let cut = RewindCut(fromSeq: fromSeq, throughSeq: throughSeq)
+        else { return nil }
+        let epoch = event.payload["rewind_epoch"]?.uint64Value ?? 0
+        return (cut, epoch)
+    }
+
+    // MARK: - Ingest
+
+    /// Loads cached events into an empty state, filtering out any logically excised sequences.
+    /// Returns `true` when at least one cached event was stripped by `activeCuts`, so the caller
+    /// can rewrite the on-disk cache file cleanly.
+    @discardableResult
+    func loadCached(_ cached: EventCache.CachedEvents) -> Bool {
+        // Once a window is set it is the whole truth: the file is an older copy
+        // of what it held, or of what it dropped for having a hole.
+        guard events.isEmpty, pendingMerge.isEmpty, windowStart == nil else { return false }
+        for event in cached.events {
+            if let info = Self.rewindCutInfo(from: event) {
+                activeCuts = RewindCut.adding(info.cut, to: activeCuts)
+                rewindEpoch = max(rewindEpoch, info.epoch)
+            }
+        }
+        let visible = activeCuts.isEmpty
+            ? cached.events
+            : cached.events.filter { !cutHides($0) }
+        let pruned = visible.count != cached.events.count
+        events = visible
+        loadedFromCacheAt = cached.cachedAt
+        cacheRestoredAt = Date()
+        recomputeLogFactsFromEvents()
         rebuildTimeline()
         publish()
+        return pruned
     }
 
     /// The daemon streams per session in ascending `seq`, but a "load earlier"
@@ -615,14 +754,40 @@ public final class SessionState {
             return
         }
 
+        // Fold any live or replayed `rewound` cut BEFORE checking cut membership or gaps,
+        // so excised events vanish immediately and the jump past the cut never triggers a fake gap.
+        if let info = Self.rewindCutInfo(from: event) {
+            _ = applyRewindCut(info.cut, epoch: info.epoch, publishNow: false)
+        }
+
+        // Never ingest an event already logically excised by a committed rewind cut.
+        if cutHides(event) {
+            publish()
+            return
+        }
+
         // Below the window only the page or the card asked for is taken, and it
         // waits for its end. Anything else down there is a straggler from a
         // replay that began lower, and holding it would put a hole between it and
         // the window. A terminal is still a fact about its turn, held or not.
         if let windowStart, event.seq < windowStart {
             noteEndedTurns([event])
-            if let page = pageRequest, event.seq + page.limit >= page.beforeSeq {
-                pageBuffer.append(event)
+            if let page = pageRequest, event.seq > 0, event.seq < page.beforeSeq {
+                let fits: Bool
+                if page.skipCut {
+                    // A concurrent rewind on another device can excise sequences below `beforeSeq`
+                    // before this client learns the new `activeCuts`, so a `skip_cut` page may
+                    // legitimately reach further back than `beforeSeq - limit` to fill `page.limit`
+                    // visible rows. Cap by `page.limit` unique events instead of stale `activeCuts`.
+                    fits = pageBuffer.count < Int(page.limit) && !pageBufferSeqs.contains(event.seq)
+                } else {
+                    fits = RewindCut.countVisible(
+                        in: activeCuts, from: event.seq, through: page.beforeSeq - 1) <= page.limit
+                }
+                if fits {
+                    pageBuffer.append(event)
+                    pageBufferSeqs.insert(event.seq)
+                }
             }
             if pinRequest?.target.seq == event.seq { pinBuffer = event }
             publish()
@@ -662,8 +827,10 @@ public final class SessionState {
 
         loadedFromCacheAt = nil
         cacheRestoredAt = nil
-        // Once seq 1 is present the timeline really does start at the start.
-        if events.first?.seq == 1 { truncatedByBackfill = false }
+        // Once the first visible seq is present the timeline really does start at the start.
+        if events.first?.seq == RewindCut.firstVisibleAfter(activeCuts, afterSeq: 0) {
+            truncatedByBackfill = false
+        }
         scheduleRebuild()
     }
 
@@ -692,7 +859,7 @@ public final class SessionState {
     func applyWindow(daemonLast: UInt64, keepEarlier: Bool, pending: [PendingRef] = []) -> UInt64 {
         let floor = daemonLast > Self.windowSize ? daemonLast - Self.windowSize : 0
         windowEpoch += 1
-        if keepEarlier, windowStart != nil, lastSeq >= floor { return lastSeq }
+        if keepEarlier, windowStart != nil, effectiveLastSeq >= floor { return effectiveLastSeq }
         rebuildTask?.cancel()
         rebuildTask = nil
         mergePending()
@@ -707,8 +874,15 @@ public final class SessionState {
         }
         dropPin()
         let kept = events[below...]
-        let covers =
-            kept.first?.seq == floor + 1 && kept.last.map { $0.seq - floor } == UInt64(kept.count)
+        let expectedFirst = RewindCut.firstVisibleAfter(activeCuts, afterSeq: floor)
+        let covers: Bool
+        if let first = kept.first, let last = kept.last {
+            covers =
+                first.seq == expectedFirst
+                && RewindCut.countVisible(in: activeCuts, from: floor + 1, through: last.seq) == UInt64(kept.count)
+        } else {
+            covers = false
+        }
         events = covers ? Array(kept) : []
         // A page in flight was asked below the old window. It still fits a
         // window that starts where that one did; any other one it does not.
@@ -720,7 +894,7 @@ public final class SessionState {
         if case .sequenceJump = gap?.cause { gap = nil }
         rebuildTimeline(changing: .reset)
         publish()
-        return covers ? lastSeq : floor
+        return covers ? effectiveLastSeq : floor
     }
 
     /// The card an `approval_resolved` answers: Claude's outcome or Codex's.
@@ -746,10 +920,11 @@ public final class SessionState {
     }
 
     /// Ask for the page just below the window, unless one is already on its way
-    /// or the window starts at the start.
-    func beginPage() -> PageRequest? {
-        guard pageRequest == nil, pinRequest == nil, let windowStart, windowStart > 1 else { return nil }
-        let page = PageRequest(id: UUID().uuidString, beforeSeq: windowStart, limit: Self.windowSize)
+    /// or the window starts at the first visible event.
+    func beginPage(skipCut: Bool = false) -> PageRequest? {
+        guard pageRequest == nil, pinRequest == nil, let windowStart, hasEarlierVisibleHistory else { return nil }
+        let page = PageRequest(
+            id: UUID().uuidString, beforeSeq: windowStart, limit: Self.windowSize, skipCut: skipCut)
         pageRequest = page
         publish()
         return page
@@ -764,7 +939,8 @@ public final class SessionState {
             endPin(failed: failed)
             return publish()
         }
-        guard pageRequest?.id == requestID else { return }
+        guard let activePage = pageRequest, activePage.id == requestID else { return }
+        let askedBefore = activePage.beforeSeq
         let page = pageBuffer
         dropPage()
         fillStopped = failed
@@ -775,9 +951,28 @@ public final class SessionState {
             pendingMerge.append(event)
         }
         mergePending()
-        windowStart = firstSeq
+        let nextWindowStart: UInt64
+        if page.isEmpty && firstSeq >= askedBefore {
+            // The daemon confirmed zero visible events below `askedBefore` (for instance, a
+            // concurrent leading cut `[1, askedBefore - 1]` not yet reflected in `activeCuts`).
+            // Mark the visible head reached so `fillWindow` and paging terminate cleanly.
+            nextWindowStart = 1
+            fillStopped = true
+        } else if !page.isEmpty {
+            let lowest = page.map(\.seq).min() ?? askedBefore
+            let reported = firstSeq > 0 ? firstSeq : lowest
+            nextWindowStart = max(1, min(reported, lowest, askedBefore))
+            if nextWindowStart >= askedBefore { fillStopped = true }
+        } else {
+            // Empty page with daemon-reported progress below `askedBefore` (e.g., a concurrent
+            // rewind cut all buffered events in `[firstSeq, askedBefore - 1]` mid-page). Advance
+            // `windowStart` to `firstSeq` so visible events below `firstSeq` remain pageable.
+            nextWindowStart = firstSeq > 0 ? min(firstSeq, askedBefore) : 1
+            if nextWindowStart >= askedBefore { fillStopped = true }
+        }
+        windowStart = nextWindowStart
         // The window holds a card the page reached, so it is no longer pinned.
-        pins = pins.filter { $0.value.event.seq < firstSeq }
+        pins = pins.filter { $0.value.event.seq < nextWindowStart }
         rebuildTimeline(changing: .page)
         #if DEBUG
             publishing = .page(requestID)
@@ -796,6 +991,7 @@ public final class SessionState {
     private func dropPage() {
         pageRequest = nil
         pageBuffer.removeAll()
+        pageBufferSeqs.removeAll()
     }
 
     /// Ask for the request event of an open card the Mac lists below the window,
@@ -872,7 +1068,7 @@ public final class SessionState {
     /// off disk *is* the daemon's current view — not a stale guess about it.
     /// Understating what we know is its own kind of dishonesty.
     func noteConfirmedCurrent() {
-        guard lastSeq > 0 else { return }
+        guard effectiveLastSeq > 0 else { return }
         if !hasLiveData { hasLiveData = true }
         if loadedFromCacheAt != nil { loadedFromCacheAt = nil }
         if cacheRestoredAt != nil { cacheRestoredAt = nil }
@@ -910,6 +1106,9 @@ public final class SessionState {
         pendingMerge.removeAll()
         pendingSeqs.removeAll()
         missingRanges.removeAll()
+        activeCuts.removeAll()
+        rewindEpoch = 0
+        endedTurns.removeAll()
         loadedFromCacheAt = nil
         cacheRestoredAt = nil
         truncatedByBackfill = false
@@ -1004,8 +1203,11 @@ public final class SessionState {
     // MARK: - Gaps
 
     private func noteMissing(_ range: ClosedRange<UInt64>) {
+        // A jump entirely explained by committed rewind cuts is expected, never a missing-event gap.
+        guard missingCount(in: range) > 0 else { return }
         missingRanges.append(range)
         missingRanges.removeAll { missingCount(in: $0) == 0 }
+        guard !missingRanges.isEmpty else { return }
         gap = GapNotice(cause: .sequenceJump(missing: totalMissing), at: Date())
     }
 
@@ -1034,12 +1236,15 @@ public final class SessionState {
         return index < events.count && events[index].seq == seq
     }
 
-    /// `events` is sorted and unique by `seq`, so how much of a range is held is
-    /// the distance between the two ends of it — no scan required.
+    /// `events` is sorted and unique by `seq` and never holds cut events, so how much of a range
+    /// is still missing is the visible count in the range less the held count — no scan required.
     private func missingCount(in range: ClosedRange<UInt64>) -> UInt64 {
         let lower = events.partitionPoint { $0.seq < range.lowerBound }
         let upper = events.partitionPoint { $0.seq <= range.upperBound }
-        return (range.upperBound - range.lowerBound + 1) - UInt64(upper - lower)
+        let expected = RewindCut.countVisible(
+            in: activeCuts, from: range.lowerBound, through: range.upperBound)
+        let held = UInt64(upper - lower)
+        return expected > held ? expected - held : 0
     }
 
     // MARK: - Timeline
@@ -1106,7 +1311,9 @@ public final class SessionState {
                 lastCompactSignalSeq = event.seq
             }
         }
-        if events.first?.seq == 1 { truncatedByBackfill = false }
+        if events.first?.seq == RewindCut.firstVisibleAfter(activeCuts, afterSeq: 0) {
+            truncatedByBackfill = false
+        }
         reconcileGap()
     }
 
@@ -1159,7 +1366,7 @@ public final class SessionState {
         pinnedItems = pins.isEmpty ? [] : built.filter { $0.seq < start }.map(withPinnedHold)
         if let change { unpublishedChange = Self.stronger(unpublishedChange, change) }
         timeline = next
-        drawnThrough = lastSeq
+        drawnThrough = effectiveLastSeq
         lastPromptSeq = TimelineBuilder.lastPromptSeq(events)
         // Derived here, in the one place the timeline can change, so the cached
         // copy cannot go stale — a Deck holding a card the log has resolved
