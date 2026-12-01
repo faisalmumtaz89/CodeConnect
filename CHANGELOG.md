@@ -5,11 +5,10 @@ User-facing changes, newest first. Mac releases are cut per
 
 ## CodeConnect 0.19.40
 
-- The session list answers about 47 times sooner when nothing in it has changed, as on most refreshes and when the app
-  opens: 0.2 ms instead of 9.8 ms for 50 sessions on a 2-core Linux machine.
-- The list of projects to start a session in answers about 10 times sooner: 3.5 ms instead of 34 ms for 50 projects on
-  that machine, and about 3 ms instead of 100 ms on an Apple silicon Mac.
-- While an agent writes a burst of tool output, CodeConnect's background service uses about 19% less CPU.
+- The session list answers about 50 times sooner when nothing in it has changed, as on most refreshes and when the app
+  opens: 0.2 ms instead of 12 ms for 50 sessions on a 2-core Linux machine.
+- The list of projects to start a session in answers about 8 times sooner: 5 ms instead of 45 ms for 50 projects on that
+  machine.
 
 ## CodeConnect 0.19.39
 

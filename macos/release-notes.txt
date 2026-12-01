@@ -1,1 +1,1 @@
-The session list and the list of projects to start in answer many times sooner, and CodeConnect's background service uses about 19% less CPU while an agent writes a burst of tool output.
+The session list answers about 50 times sooner when nothing in it has changed, and the list of projects to start a session in answers about 8 times sooner.
