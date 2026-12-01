@@ -25,6 +25,7 @@
     "push": false,
     "push_relay": false,
     "question_card": true,
+    "rewind": true,
     "risk_class": true,
     "run_terminal": true,
     "send_text": true,

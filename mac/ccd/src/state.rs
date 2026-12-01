@@ -2451,7 +2451,7 @@ impl Daemon {
     /// recover the distinction from the outside: asking the store a second time to
     /// tell them apart is a race, and treating every error as absence is how a
     /// failing database comes to look like an empty fleet.
-    async fn resolve_optional(&self, reference: &str) -> Result<Option<SessionRow>> {
+    pub(crate) async fn resolve_optional(&self, reference: &str) -> Result<Option<SessionRow>> {
         if protocol::uid::is_well_formed(reference) {
             if let Some(row) = self.db.get_session(reference.to_string()).await? {
                 return Ok(Some(row));
@@ -4221,6 +4221,8 @@ impl Daemon {
         let started = self.db.started_sessions().await?;
         let active_cuts = self.db.all_active_cuts().await?;
         let undoable_reverts = self.db.all_undoable_code_reverts().await?;
+        let visible_checkpoint_counts = self.db.all_visible_checkpoint_counts().await?;
+        let hosted_rewind_uids = self.db.all_hosted_rewindable_uids().await?;
         let mut pending_reports: HashSet<String> = HashSet::new();
         for uid in started.keys() {
             if crate::starts::report_pending(self, uid).await {
@@ -4375,6 +4377,8 @@ impl Daemon {
             &pending_reports,
             &active_cuts,
             &undoable_reverts,
+            &visible_checkpoint_counts,
+            &hosted_rewind_uids,
         );
         for session in &mut sessions {
             if let (Some(fact), Some(id)) =
@@ -4535,14 +4539,241 @@ impl Daemon {
     }
 
     /// Stop `session_uid` when the caller already holds `session_control_gate(session_uid)`
-    /// (for example `Daemon::archive` inside `Daemon::git_action`). Never re-acquires
-    /// `session_control_gate` (Tokio's `RwLock` is write-preferring and non-re-entrant).
-    async fn stop_run_under_control(
+    /// (for example `Daemon::archive` inside `Daemon::git_action`, or `Daemon::execute_rewind`).
+    /// Never re-acquires `session_control_gate` (Tokio's `RwLock` is write-preferring and
+    /// non-re-entrant).
+    pub(crate) async fn stop_run_under_control(
         self: &Arc<Self>,
         session_uid: &str,
     ) -> protocol::ws::StopRunResult {
         let _moving = self.move_guard(session_uid).await;
         crate::claude_host::stop_run(self, session_uid).await
+    }
+
+    /// Rewind-internal stop helper that optionally also aborts a hung `Lifecycle::Starting` host
+    /// (while keeping public `ClientMessage::StopRun`'s `Starting` refusal intact).
+    pub(crate) async fn stop_run_for_rewind_under_control(
+        self: &Arc<Self>,
+        session_uid: &str,
+        allow_starting: bool,
+    ) -> protocol::ws::StopRunResult {
+        let _moving = self.move_guard(session_uid).await;
+        crate::claude_host::stop_run_for_rewind(self, session_uid, allow_starting).await
+    }
+
+    /// Clone the live Codex command channel for `session_uid`, if its Codex link is attached.
+    pub(crate) async fn codex_link_commands(
+        &self,
+        session_uid: &str,
+    ) -> Option<tokio::sync::mpsc::UnboundedSender<crate::codex_host::LinkCommand>> {
+        match self.inner.lock().await.host_links.get(session_uid) {
+            Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
+            _ => None,
+        }
+    }
+
+    /// True while any host link (Claude/Antigravity or Codex) is currently attached for
+    /// `session_uid`.
+    pub(crate) async fn has_host_link(&self, session_uid: &str) -> bool {
+        self.inner.lock().await.host_links.contains_key(session_uid)
+    }
+
+    /// True while `session_uid` has any open in-memory pending approval card.
+    pub(crate) async fn has_pending_cards(&self, session_uid: &str) -> bool {
+        self.inner
+            .lock()
+            .await
+            .pending
+            .keys()
+            .any(|(uid, _)| uid == session_uid)
+    }
+
+    /// Rebuild in-memory `session_facts` for `session_uid` from the cut-aware SQLite log so
+    /// rewound model/mode/effort changes never linger in the fleet cache.
+    pub(crate) async fn rebuild_session_facts(&self, session_uid: &str) {
+        match self.db.session_facts(session_uid.to_string()).await {
+            Ok(facts) => {
+                self.inner
+                    .lock()
+                    .await
+                    .session_facts
+                    .insert(session_uid.to_string(), facts);
+            }
+            Err(err) => {
+                crate::log_error!(
+                    "{session_uid}: could not rebuild cut-aware session_facts: {err:#}"
+                );
+            }
+        }
+    }
+
+    /// Snapshot any currently open approval cards for `session_uid` whose `ApprovalRequest` event
+    /// predates `prompt_seq`, returning `(request_id, is_codex)`. Called before stopping a live
+    /// hosted Claude/ACP process so a pre-cut card whose withdrawal lands inside `cut_through_seq`
+    /// still receives a visible post-cut `ApprovalResolved` event.
+    pub(crate) async fn open_pre_cut_cards(
+        &self,
+        session_uid: &str,
+        prompt_seq: u64,
+    ) -> Vec<(String, bool)> {
+        let cards: Vec<(String, bool, Source)> = {
+            let inner = self.inner.lock().await;
+            inner
+                .pending
+                .iter()
+                .filter(|((uid, _), _)| uid == session_uid)
+                .map(|((_, req_id), entry)| {
+                    (
+                        req_id.clone(),
+                        matches!(entry.agent, protocol::agent::AgentKind::Codex),
+                        request_event_source(entry),
+                    )
+                })
+                .collect()
+        };
+        let mut pre_cut = Vec::new();
+        for (req_id, is_codex, src) in cards {
+            let req_seq = self
+                .db
+                .filed_event(session_uid.to_string(), src, format!("perm:{req_id}"))
+                .await
+                .ok()
+                .flatten()
+                .map(|(seq, _)| seq);
+            if req_seq.is_some_and(|seq| seq < prompt_seq) {
+                pre_cut.push((req_id, is_codex));
+            }
+        }
+        pre_cut
+    }
+
+    /// Retire every open approval surface for `session_uid` on rewind:
+    /// 1. Open `sessions_start` asks (`daemon.start_asks`).
+    /// 2. In-memory `inner.pending` & `inner.allowed_reads`.
+    /// 3. Persisted `pending_approvals`, `codex_pending_approvals`, `answer_claims`, and
+    ///    in-flight `text_mutations` / `mutation_ledger` claims.
+    /// 4. Offered mail cards (`close_mail_card(..., false)`).
+    /// 5. For any retired card whose `ApprovalRequest` event predates `prompt_seq` (i.e. remains
+    ///    visible after the cut), file the agent's canonical closing `ApprovalResolved` event
+    ///    (`CodexResolutionPayload` for Codex, `AnswerOutcome` for hosted Claude/ACP). Also
+    ///    closes any `extra_pre_cut` cards whose withdrawal event landed inside the rewind cut.
+    pub(crate) async fn retire_pending_for_rewind(
+        &self,
+        session_uid: &str,
+        prompt_seq: u64,
+        op_id: &str,
+        extra_pre_cut: &[(String, bool)],
+    ) {
+        let closed_start_ids =
+            crate::starts::retire_for_rewind(self, session_uid, prompt_seq, "Superseded by rewind")
+                .await;
+
+        let mut mem_cards: Vec<(String, bool, Source)> = Vec::new();
+        {
+            let mut inner = self.inner.lock().await;
+            let keys: Vec<ApprovalId> = inner
+                .pending
+                .keys()
+                .filter(|(uid, _)| uid == session_uid)
+                .cloned()
+                .collect();
+            for key in keys {
+                if let Some(entry) = inner.pending.remove(&key) {
+                    let is_codex = matches!(entry.agent, protocol::agent::AgentKind::Codex);
+                    mem_cards.push((key.1, is_codex, request_event_source(&entry)));
+                }
+            }
+            inner.allowed_reads.remove(session_uid);
+        }
+        let now = protocol::time::now_rfc3339();
+        let (db_claude, db_codex) = match self
+            .db
+            .clear_session_pending_approvals(session_uid.to_string(), now)
+            .await
+        {
+            Ok(ids) => ids,
+            Err(err) => {
+                crate::log_error!(
+                    "{session_uid}: could not clear persisted pending approvals on rewind: {err:#}"
+                );
+                (Vec::new(), Vec::new())
+            }
+        };
+        // Map request_id -> (is_codex, primary_source).
+        // Codex ApprovalRequest events are ALWAYS filed under `Source::Daemon`.
+        let mut retired: HashMap<String, (bool, Source)> = HashMap::new();
+        for (req_id, is_codex, src) in mem_cards {
+            retired.insert(req_id, (is_codex, src));
+        }
+        for req_id in db_claude {
+            retired.entry(req_id).or_insert((false, Source::Daemon));
+        }
+        for req_id in db_codex {
+            retired.entry(req_id).or_insert((true, Source::Daemon));
+        }
+
+        let session = SessionKey::new(session_uid, session_uid);
+        let mut handled_ids: HashSet<String> = closed_start_ids.into_iter().collect();
+        for (request_id, (is_codex, primary_src)) in retired {
+            self.close_mail_card(session_uid, &request_id, false).await;
+            let mut req_seq = self
+                .db
+                .filed_event(
+                    session_uid.to_string(),
+                    primary_src,
+                    format!("perm:{request_id}"),
+                )
+                .await
+                .ok()
+                .flatten()
+                .map(|(seq, _)| seq);
+            if req_seq.is_none() && !is_codex && primary_src != Source::Hook {
+                req_seq = self
+                    .db
+                    .filed_event(
+                        session_uid.to_string(),
+                        Source::Hook,
+                        format!("perm:{request_id}"),
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|(seq, _)| seq);
+            }
+            if req_seq.is_some_and(|seq| seq < prompt_seq) {
+                handled_ids.insert(request_id.clone());
+                let closure = if is_codex {
+                    codex_rewind_card_closure(&session, &request_id, format!("resolved:{request_id}"))
+                } else {
+                    host_card_closure(&session, &request_id, "Superseded by rewind")
+                };
+                if let Err(err) = self.ingest(closure).await {
+                    crate::log_error!(
+                        "{session_uid}: could not file rewind closure for pre-cut card {request_id}: {err:#}"
+                    );
+                }
+            }
+        }
+
+        // Pre-cut cards that were withdrawn by stopping the live host had their original
+        // `resolved:<id>` swallowed inside the rewind cut; file a visible post-cut closure.
+        for (request_id, is_codex) in extra_pre_cut {
+            if handled_ids.contains(request_id) {
+                continue;
+            }
+            let dedup_id = format!("rewind-resolved:{op_id}:{request_id}");
+            let closure = if *is_codex {
+                codex_rewind_card_closure(&session, request_id, dedup_id)
+            } else {
+                host_card_closure(&session, request_id, "Superseded by rewind")
+                    .with_source_event_id(dedup_id)
+            };
+            if let Err(err) = self.ingest(closure).await {
+                crate::log_error!(
+                    "{session_uid}: could not file post-cut closure for pre-cut card {request_id}: {err:#}"
+                );
+            }
+        }
     }
 
     /// [`ClientMessage::SetModel`](protocol::ws::ClientMessage::SetModel) and
@@ -5742,6 +5973,8 @@ impl Daemon {
         pending_reports: &HashSet<String>,
         active_cuts: &HashMap<String, (u64, Vec<protocol::rewind::RewindCut>)>,
         undoable_reverts: &HashMap<String, protocol::rewind::UndoCodeRevertState>,
+        visible_checkpoint_counts: &HashMap<String, u32>,
+        hosted_rewind_uids: &HashSet<String>,
     ) -> Vec<SessionSummary> {
         // A started run names the session that started it while that session is listed and not archived.
         let listed: HashSet<String> = rows.iter().map(|row| row.session_uid.clone()).collect();
@@ -5798,14 +6031,52 @@ impl Daemon {
                 .get(&row.session_uid)
                 .cloned()
                 .unwrap_or_default();
-            let rewind = undoable_reverts.get(&row.session_uid).cloned().map(|undo| {
-                protocol::rewind::SessionRewindState {
-                    available: false,
-                    fidelity: protocol::rewind::RewindFidelity::Exact,
-                    fidelity_note: None,
-                    undo_code_revert: Some(undo),
+            let is_archived = archived.contains(&row.session_uid);
+            let visible_cps = visible_checkpoint_counts
+                .get(&row.session_uid)
+                .copied()
+                .unwrap_or(0);
+            let is_hosted = hosted_rewind_uids.contains(&row.session_uid);
+            let undo_code_revert = (!is_archived)
+                .then(|| undoable_reverts.get(&row.session_uid).cloned())
+                .flatten();
+            let (rewind_available, rewind_fidelity, rewind_note) = if is_archived || visible_cps == 0
+            {
+                (false, protocol::rewind::RewindFidelity::Exact, None)
+            } else {
+                match row.agent {
+                    protocol::agent::AgentKind::Claude
+                        if is_hosted && matches!(row.lifecycle, Lifecycle::Live | Lifecycle::Exited) =>
+                    {
+                        (true, protocol::rewind::RewindFidelity::Exact, None)
+                    }
+                    protocol::agent::AgentKind::Codex if engine_link => {
+                        (true, protocol::rewind::RewindFidelity::Exact, None)
+                    }
+                    protocol::agent::AgentKind::Antigravity
+                        if is_hosted && matches!(row.lifecycle, Lifecycle::Live | Lifecycle::Exited) =>
+                    {
+                        if visible_cps <= 1 {
+                            (true, protocol::rewind::RewindFidelity::Exact, None)
+                        } else {
+                            (
+                                true,
+                                protocol::rewind::RewindFidelity::ReplaySeed,
+                                Some(protocol::rewind::RewindFidelity::REPLAY_SEED_NOTE.to_string()),
+                            )
+                        }
+                    }
+                    _ => (false, protocol::rewind::RewindFidelity::Exact, None),
                 }
-            });
+            };
+            let rewind = (rewind_available || undo_code_revert.is_some()).then_some(
+                protocol::rewind::SessionRewindState {
+                    available: rewind_available,
+                    fidelity: rewind_fidelity,
+                    fidelity_note: rewind_note,
+                    undo_code_revert,
+                },
+            );
             out.push(SessionSummary {
                 session_uid: row.session_uid.clone(),
                 session_id: row.session_id.clone(),
@@ -7733,6 +8004,26 @@ fn host_card_closure(session: &SessionKey, request_id: &str, detail: &str) -> Pe
         Source::Daemon,
     )
     .with_source_event_id(format!("resolved:{request_id}"))
+}
+
+fn codex_rewind_card_closure(
+    session: &SessionKey,
+    request_id: &str,
+    source_event_id: String,
+) -> PendingEvent {
+    let payload = protocol::ws::CodexResolutionPayload {
+        request_id: request_id.to_string(),
+        resolution: protocol::ws::CodexResolution::Cleared {
+            cause: protocol::ws::ClearCause::TurnAborted,
+        },
+    };
+    PendingEvent::new(
+        session,
+        EventKind::ApprovalResolved,
+        serde_json::to_value(&payload).unwrap_or(serde_json::Value::Null),
+        Source::Daemon,
+    )
+    .with_source_event_id(source_event_id)
 }
 
 /// The host's decision for an answer to a hosted run's card: allow; a deny, which

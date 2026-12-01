@@ -1003,13 +1003,13 @@ fn resumes(start: Option<&ToHost>) -> bool {
     matches!(start, Some(ToHost::Start { options, .. }) if options.resume.is_some())
 }
 
-/// The person's message whose relaunch the run's start `start_uuid` is: the run's claimed send
-/// whose uuid it is ([`send_uuid`]). A first start's uuid names no send.
+/// The person's message whose relaunch the run's start `start_uuid` is: `(request_id, raw_text)`
+/// from the run's claimed sends ([`send_uuid`]). A first start's uuid names no send.
 async fn relaunched_send(
     daemon: &Daemon,
     uid: &str,
     start_uuid: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, String)>, String> {
     let sends = daemon
         .db
         .host_sends(uid.to_string())
@@ -1017,8 +1017,7 @@ async fn relaunched_send(
         .map_err(|err| format!("{err:#}"))?;
     Ok(sends
         .into_iter()
-        .map(|(request_id, _)| request_id)
-        .find(|request_id| send_uuid(uid, request_id) == start_uuid))
+        .find(|(request_id, _)| send_uuid(uid, request_id) == start_uuid))
 }
 
 /// The run's connection to its host: each message committed, then acknowledged, in
@@ -1196,13 +1195,19 @@ async fn link(
                 initialize,
                 ..
             }) if uuid == start_uuid => {
-                // A relaunch's start is the person's message, which its claim names.
-                let relaunched = match relaunched_send(&daemon, &uid, &start_uuid).await {
+                // A relaunch's start is the person's message, which its claim names; a rewind
+                // relaunch carries a `rewind:<op_id>` start uuid.
+                let relaunched_pair = match relaunched_send(&daemon, &uid, &start_uuid).await {
                     Ok(relaunched) => relaunched,
                     Err(why) => break why,
                 };
+                let (relaunched, relaunched_raw_text) = match relaunched_pair {
+                    Some((req_id, raw)) => (Some(req_id), Some(raw)),
+                    None => (None, None),
+                };
+                let rewind_relaunch = start_uuid.starts_with("rewind:");
                 let switching = crate::switch::switched(&daemon, &uid).await;
-                if switching {
+                if switching || rewind_relaunch {
                     turns.launched = None;
                 }
                 let (lifecycle, said) = match status {
@@ -1212,7 +1217,7 @@ async fn link(
                     OutcomeStatus::Refused => {
                         daemon.drop_staged_snapshot(&uid, &start_uuid);
                         (
-                            if relaunched.is_some() {
+                            if relaunched.is_some() || rewind_relaunch {
                                 Lifecycle::Exited
                             } else {
                                 Lifecycle::Failed
@@ -1222,9 +1227,10 @@ async fn link(
                     }
                 };
                 // A relaunch's message names the command it is to claude, as any message does.
+                let person_text = relaunched_raw_text.as_deref().unwrap_or(&start_prompt);
                 let command = relaunched.as_ref().and_then(|_| {
                     let answer = initialize.as_ref()?;
-                    sent_command(&start_prompt, &answer.commands).map(str::to_string)
+                    sent_command(person_text, &answer.commands).map(str::to_string)
                 });
                 // agy refusing a start as signed out (signed out outside CodeConnect, or Google ended it): what is kept
                 // of the sign-in it was launched on, the Default's or an account's, is old, and is read again, the
@@ -1256,28 +1262,33 @@ async fn link(
                 // that starts waiting for them.
                 let mut words = Vec::new();
                 // The effort the start gave claude is the run's once claude has taken the start, as an app's is.
-                // The relaunch after a switch keeps the effort it had, with no notice of it (306 S8).
+                // The relaunch after a switch or rewind keeps the effort it had, with no notice of it (306 S8).
                 if let Some(effort) = start_effort_named
                     .as_deref()
-                    .filter(|_| status == OutcomeStatus::Done && !switching)
+                    .filter(|_| status == OutcomeStatus::Done && !switching && !rewind_relaunch)
                 {
                     words.push(effort_notice(&uid, effort, &format!("start:{start_uuid}")));
                 }
-                if !start_prompt.is_empty() {
+                if !person_text.is_empty() {
                     words.push(person_row(
                         &uid,
                         &start_uuid,
-                        &start_prompt,
+                        person_text,
                         relaunched.as_deref(),
                         command.as_deref(),
                     ));
                 }
+                let had_relaunched_send = relaunched.is_some();
                 match daemon
                     .commit_start_outcome(&uid, host, seq, lifecycle, initialize, words, relaunched)
                     .await
                 {
                     Ok(true) => {
                         live = lifecycle == Lifecycle::Live;
+                        if live && had_relaunched_send && !person_text.trim_start().starts_with('/')
+                        {
+                            daemon.consume_replay_seed(&uid, None).await;
+                        }
                         // Live on the account it was launched on, whether or not anyone still waits for the answer;
                         // then due to move unless that is the active one ([`crate::switch::settle`]). One whose
                         // launch account is not known (attached again after a restart) is due when it was moving.
@@ -1519,9 +1530,14 @@ struct Joining {
     run: String,
 }
 
-/// The ACP session an `acp` line's `session/update` names; a prompt's reply names none.
+/// The ACP session an `acp` line names: `params.sessionId` on `session/update` notifications,
+/// or `result.sessionId` on the `session/new` / `session/resume` response so an idle rewound
+/// session immediately records its fresh ACP session id before its first prompt runs.
 fn acp_session(message: &serde_json::Value) -> Option<String> {
-    message["params"]["sessionId"].as_str().map(str::to_string)
+    message["params"]["sessionId"]
+        .as_str()
+        .or_else(|| message["result"]["sessionId"].as_str())
+        .map(str::to_string)
 }
 
 /// The joined chunks as one event, committed with the cursor at their last line, then
@@ -1833,6 +1849,73 @@ pub(crate) async fn stop_run(daemon: &Arc<Daemon>, uid: &str) -> StopRunResult {
     // A run whose link is not attached is stopped by the escalation.
     daemon.stop_through_link(uid).await;
     tokio::spawn(escalate_stop(Arc::clone(daemon), uid.to_string()));
+    StopRunResult::Stopping
+}
+
+/// Rewind-internal stop helper: unlike public [`stop_run`], when `allow_starting` is `true` this
+/// also aborts a hung `Lifecycle::Starting` rewind host (advancing `Starting -> Stopping`, sending
+/// `ToHost::Stop` if linked, and escalating `stop_group` after a short grace so SIGTERM/SIGKILL
+/// completes inside `REWIND_STOP_WAIT`). Also re-spawns escalation when already `Stopping`.
+pub(crate) async fn stop_run_for_rewind(
+    daemon: &Arc<Daemon>,
+    uid: &str,
+    allow_starting: bool,
+) -> StopRunResult {
+    let refuse = |reason: &str| StopRunResult::Refused {
+        reason: reason.to_string(),
+    };
+    let lifecycle = match daemon.db.hosted_link(uid.to_string()).await {
+        Ok(Some(linked)) => linked.lifecycle,
+        Ok(None) => return refuse("CodeConnect did not start this session, so it cannot end it."),
+        Err(err) => {
+            crate::log_error!("{uid}: could not read its run to stop it for rewind: {err:#}");
+            return refuse("This computer could not read the session.");
+        }
+    };
+    let (from_lifecycle, grace) = match lifecycle {
+        Lifecycle::Live => (Lifecycle::Live, Duration::from_secs(3)),
+        Lifecycle::Starting if allow_starting => (Lifecycle::Starting, Duration::from_millis(500)),
+        Lifecycle::Starting => {
+            return refuse("It is still starting; end it once it has started.");
+        }
+        Lifecycle::Stopping => {
+            // Re-send graceful stop and ensure an escalation task runs with bounded grace (e.g.
+            // after a restart or hung Starting transition).
+            daemon.stop_through_link(uid).await;
+            tokio::spawn(escalate_stop_after(
+                Arc::clone(daemon),
+                uid.to_string(),
+                Duration::from_millis(500),
+            ));
+            return StopRunResult::Stopping;
+        }
+        Lifecycle::Exited | Lifecycle::Failed => {
+            if crate::switch::switched(daemon, uid).await {
+                crate::switch::ended(daemon, uid).await;
+            }
+            return StopRunResult::AlreadyEnded;
+        }
+        Lifecycle::Unknown => return refuse("This computer does not know whether it is running."),
+    };
+    match daemon
+        .db
+        .advance_lifecycle(uid.to_string(), from_lifecycle, Lifecycle::Stopping)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return Box::pin(stop_run_for_rewind(daemon, uid, allow_starting)).await,
+        Err(err) => {
+            crate::log_error!("{uid}: could not mark the run stopping for rewind: {err:#}");
+            return refuse("This computer could not record the stop.");
+        }
+    }
+    crate::switch::set(daemon, uid, None).await;
+    daemon.stop_through_link(uid).await;
+    tokio::spawn(escalate_stop_after(
+        Arc::clone(daemon),
+        uid.to_string(),
+        grace,
+    ));
     StopRunResult::Stopping
 }
 
@@ -2470,10 +2553,26 @@ pub(crate) async fn send_text(
     // Claude's own commands (`/compact`, `/clear`, a custom one) go as typed; any other message
     // tells the agent of the commits made from the panel since it was last told. The person's
     // row keeps their words.
-    let (said, told) = if text.trim_start().starts_with('/') {
-        (text.clone(), None)
+    let (said, told, replay_seed_op) = if text.trim_start().starts_with('/') {
+        (text.clone(), None, None)
     } else {
-        daemon.with_commit_note(uid, &text).await
+        let (said, told) = daemon.with_commit_note(uid, &text).await;
+        // ACP Turn 2+ rewind (`RewindFidelity::ReplaySeed`): prepend the bounded prior visible
+        // transcript invisibly to the wire message sent to the fresh ACP session while keeping the
+        // filed `UserMessage` (`person_row`) equal to the user's raw `text`.
+        let is_acp = daemon
+            .db
+            .get_session(uid.to_string())
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|row| row.agent == AgentKind::Antigravity);
+        if is_acp {
+            let (seeded, op_id) = daemon.with_replay_seed(uid, &said).await;
+            (seeded, told, op_id)
+        } else {
+            (said, told, None)
+        }
     };
     let taken = daemon.await_host_send(uid, &uuid).await;
     let say = ToHost::Say {
@@ -2491,6 +2590,9 @@ pub(crate) async fn send_text(
     match tokio::time::timeout(SEND_WAIT, taken).await {
         Ok(Ok(true)) => {
             daemon.commits_told(uid, &request_id, told).await;
+            if let Some(op_id) = replay_seed_op {
+                daemon.consume_replay_seed(uid, Some(&op_id)).await;
+            }
             SendTextResult::Sent { matched: text }
         }
         Ok(Ok(false)) => refuse("This session stopped taking messages; nothing was sent."),
@@ -2736,13 +2838,26 @@ async fn relaunch(
     };
     let uuid = send_uuid(uid, request_id);
     let mut options = start_options(uid, &run);
-    options.resume = Some(ended.claude_session_id.clone());
+    if let Some(sid) = ended.claude_session_id.as_ref() {
+        options.resume = Some(sid.clone());
+    } else {
+        // Post-rewind idle exit before the new host emitted `system/init`: carry the rewound
+        // fork/fresh launch options so the next user message still lands at the rewound point.
+        options.resume = kept.resume.clone();
+        options.resume_session_at = kept.resume_session_at.clone();
+        options.fork_session = kept.fork_session;
+    }
     options.permission_mode = mode;
     options.effort = effort;
+    let (wire_prompt, replay_seed_op) = if antigravity && !text.trim_start().starts_with('/') {
+        daemon.with_replay_seed(uid, text).await
+    } else {
+        (text.to_string(), None)
+    };
     let start = ToHost::Start {
         uuid: uuid.clone(),
         options,
-        prompt: text.to_string(),
+        prompt: wire_prompt,
     };
     let swapped = match serde_json::to_string(&start) {
         Ok(line) => {
@@ -2767,8 +2882,8 @@ async fn relaunch(
     }
     // A moving Antigravity run takes its session to its new home (306): its claim keeps any other message from starting
     // it meanwhile, and a copy that fails puts it back as it was, nothing launched.
-    if let Some((from, to)) = &moving {
-        if let Err(err) = crate::accounts::carry_agy_session(from, to, &ended.claude_session_id) {
+    if let (Some((from, to)), Some(sid)) = (&moving, ended.claude_session_id.as_deref()) {
+        if let Err(err) = crate::accounts::carry_agy_session(from, to, sid) {
             let why = format!("its conversation could not be moved: {err}");
             if let Err(err) = daemon.db.undo_relaunch(uid.to_string(), old, None).await {
                 crate::log_error!("{uid}: could not put the run back to exited: {err:#}");
@@ -2809,9 +2924,14 @@ async fn relaunch(
     let lost =
         format!("The session is starting again; the message may or may not have reached {agent}.");
     match tokio::time::timeout_at(deadline, begun).await {
-        Ok(Ok(Ok(()))) => SendTextResult::Sent {
-            matched: text.to_string(),
-        },
+        Ok(Ok(Ok(()))) => {
+            if let Some(op_id) = replay_seed_op {
+                daemon.consume_replay_seed(uid, Some(&op_id)).await;
+            }
+            SendTextResult::Sent {
+                matched: text.to_string(),
+            }
+        }
         // A refusal the link committed puts the run back `exited` and releases the claim. A link that ended first
         // leaves it to the watch, whatever the watch has made of it since: the start was sent, so the message may
         // have reached claude.
@@ -2821,6 +2941,330 @@ async fn relaunch(
         Ok(Ok(Err(NotBegun::Ended(_)))) | Ok(Err(_)) | Err(_) => {
             SendTextResult::Indeterminate { reason: lost }
         }
+    }
+}
+
+/// Launch parameters for bringing a hosted Claude or Antigravity run back up at a rewound point.
+#[derive(Debug, Clone)]
+pub(crate) struct RewindLaunchSpec {
+    /// Unique start uuid (`rewind:<op_id>`), used to correlate `FromHost::Outcome` and crash
+    /// recovery without colliding with normal `send_uuid` claims.
+    pub(crate) start_uuid: String,
+    /// Target prompt sequence being rewound to; settings (model, permission mode, effort) are
+    /// derived strictly from visible events with `seq < target_prompt_seq`.
+    pub(crate) target_prompt_seq: u64,
+    /// Claude source session id to fork from (`None` for Turn #1 fresh launch or ACP `session/new`).
+    pub(crate) resume: Option<String>,
+    /// Inclusive parent user-message UUID passed to `--resume-session-at`.
+    pub(crate) resume_session_at: Option<String>,
+    /// Whether to pass `--fork-session` alongside `--resume` + `--resume-session-at`.
+    pub(crate) fork_session: bool,
+}
+
+/// Failure classification for [`relaunch_for_rewind`] so the caller never rolls back a working
+/// tree underneath a host process that might still be starting or already live.
+#[derive(Debug, Clone)]
+pub(crate) enum RelaunchRewindError {
+    /// Confirmed pre-spawn failure or explicit host refusal where no live rewound host runs.
+    Definitive(String),
+    /// Post-spawn timeout, link drop, or live host whose outcome is not yet confirmed dead.
+    Ambiguous {
+        reason: String,
+        prior_start: String,
+    },
+}
+
+/// Relaunch an `Exited` hosted Claude or Antigravity run into a rewound session state with an
+/// empty start prompt (so the new host completes its handshake and sits idle, ready for the next
+/// user message or optional `edited_prompt`).
+///
+/// Unlike [`relaunch`], this uses [`crate::store::Store::hosted_rewind_info`] and
+/// [`crate::store::Store::begin_rewind_relaunch`] so sessions stopped explicitly by rewind
+/// (`SessionEnd` reason `"Stopped"`) or freshly rewound without a prior `claude_session_id` are
+/// admitted cleanly. Preserves the run's existing `claude_session_id` until the new host emits its
+/// own init (or the cut commits), inherits pre-cut model/mode/effort via `session_facts_before`,
+/// restores `run_hosts.start` on definitive post-swap failures, and calls `undo_relaunch` only if
+/// `bring_up` fails with no live spawned host process.
+pub(crate) async fn relaunch_for_rewind(
+    daemon: &Arc<Daemon>,
+    uid: &str,
+    spec: RewindLaunchSpec,
+    deadline: Instant,
+) -> Result<(), RelaunchRewindError> {
+    let info = daemon
+        .db
+        .hosted_rewind_info(uid.to_string())
+        .await
+        .map_err(|err| {
+            RelaunchRewindError::Definitive(format!(
+                "could not read hosted session metadata: {err:#}"
+            ))
+        })?
+        .ok_or_else(|| {
+            RelaunchRewindError::Definitive(
+                "this session is not a hosted rewindable run".to_string(),
+            )
+        })?;
+    if info.lifecycle != Lifecycle::Exited {
+        return Err(RelaunchRewindError::Definitive(format!(
+            "hosted session is not exited (lifecycle={:?})",
+            info.lifecycle
+        )));
+    }
+    let Some((root, launcher)) = daemon.relaunch_from.get() else {
+        return Err(RelaunchRewindError::Definitive(
+            "this daemon has no configured relaunch root".into(),
+        ));
+    };
+    let old = daemon
+        .db
+        .watched_host(uid.to_string())
+        .await
+        .map_err(|err| {
+            RelaunchRewindError::Definitive(format!(
+                "could not read recorded host identity: {err:#}"
+            ))
+        })?;
+    let prior_start = info.start.clone();
+    let Ok(ToHost::Start { options: kept, .. }) = serde_json::from_str::<ToHost>(&prior_start)
+    else {
+        return Err(RelaunchRewindError::Definitive(
+            "the session's stored start options could not be read".into(),
+        ));
+    };
+    let antigravity = kept.agent == AgentKind::Antigravity;
+    let environment = crate::start_session::phone_environment();
+    let account = {
+        let store = Arc::clone(&daemon.store);
+        let root_buf = root.to_path_buf();
+        let agent = kept.agent.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::accounts::AccountEnv::active(&store, &root_buf, &agent)
+        })
+        .await
+        .map_err(|err| {
+            RelaunchRewindError::Definitive(format!(
+                "could not join active account lookup for rewind launch: {err}"
+            ))
+        })?
+        .map_err(|err| {
+            RelaunchRewindError::Definitive(format!(
+                "could not read active account for rewind launch: {err:#}"
+            ))
+        })?
+    };
+
+    // Wait briefly up to `deadline` for the old host process to finish exiting after stop.
+    if let Some(old_watch) = &old {
+        let earlier_boot = matches!(
+            (old_watch.boot, protocol::proc_identity::boot_identity()),
+            (Some(then), Some(now)) if then != now
+        );
+        if !earlier_boot {
+            loop {
+                if liveness(&old_watch.host) == Liveness::Gone {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(RelaunchRewindError::Definitive(STILL_ENDING.into()));
+                }
+                tokio::time::sleep(FRESH_POLL).await;
+            }
+        }
+    }
+
+    let checked = async {
+        let binary = if antigravity {
+            crate::start_session::agy_path(&environment, daemon.config.agy_bin.as_deref())
+                .await
+                .ok_or_else(|| "Antigravity isn’t installed here".to_string())?
+        } else {
+            crate::start_session::claude_preflight(
+                &environment,
+                account.as_ref(),
+                daemon.config.claude_bin.as_deref(),
+            )
+            .await
+            .map_err(|refusal| match refusal {
+                StartSessionResult::Failed { detail, .. } => detail,
+                _ => "Claude Code cannot start here".to_string(),
+            })?
+            .path
+        };
+        let host_bin = host_binary(&daemon.config)?;
+        let codeconnect = launcher.clone()?;
+        Ok::<_, String>((binary, host_bin, codeconnect))
+    };
+    let (agent_bin, host_bin, codeconnect) = tokio::time::timeout_at(deadline, checked)
+        .await
+        .unwrap_or_else(|_| Err("agent preflight timed out during rewind".into()))
+        .map_err(RelaunchRewindError::Definitive)?;
+    let Some(claude_path) = agent_bin.to_str() else {
+        return Err(RelaunchRewindError::Definitive(
+            "the agent binary path is not valid UTF-8".into(),
+        ));
+    };
+    let trust = if kept.trust == Trust::Trusted
+        && crate::start_session::declined(&daemon.db, Path::new(&info.cwd)).await
+    {
+        Trust::NotTrusted
+    } else {
+        kept.trust
+    };
+    // Inherit model, permission mode, and effort strictly from visible events BEFORE the
+    // rewound prompt so settings changed in rewound-away turns never leak into the new host.
+    let pre_cut_facts = daemon
+        .db
+        .session_facts_before(uid.to_string(), spec.target_prompt_seq)
+        .await
+        .map_err(|err| {
+            RelaunchRewindError::Definitive(format!(
+                "could not read pre-cut session settings for rewind launch: {err:#}"
+            ))
+        })?;
+    let model = match daemon.db.hosted_models(uid.to_string()).await {
+        Ok(Some(models)) => {
+            let receipt = pre_cut_facts
+                .model_receipt
+                .as_ref()
+                .map(|fact| fact.value.as_str());
+            pre_cut_facts
+                .model
+                .as_ref()
+                .and_then(|fact| selected_model(&models, &fact.value, receipt))
+                .or_else(|| kept.model.clone())
+        }
+        Ok(None) => kept.model.clone(),
+        Err(err) => {
+            crate::log_error!("{uid}: could not read hosted models for rewind launch: {err:#}");
+            kept.model.clone()
+        }
+    };
+    let mode = if kept.agent == AgentKind::Antigravity {
+        pre_cut_facts.permission_mode.map(|fact| fact.value)
+    } else {
+        relaunch_mode(pre_cut_facts.permission_mode.map(|fact| fact.value), false)
+    };
+    let effort = pre_cut_facts
+        .effort
+        .or(pre_cut_facts.ended_with)
+        .map(|fact| fact.value);
+    let starts = match daemon.db.started_sessions().await {
+        Ok(started) => !started.contains_key(uid),
+        Err(err) => {
+            return Err(RelaunchRewindError::Definitive(format!(
+                "could not check started_sessions for rewind launch: {err:#}"
+            )));
+        }
+    };
+    let run = Run {
+        agent: kept.agent.clone(),
+        root,
+        request_id: &spec.start_uuid,
+        cwd: &info.cwd,
+        prompt: "",
+        model: model.as_deref(),
+        worktree: None,
+        trust,
+        claude_path,
+        host_bin: &host_bin,
+        codeconnect: &codeconnect,
+        environment: &environment,
+        account: account.as_ref(),
+        attachments: crate::uploads::Pending::default(),
+        starts,
+        permission_mode: None,
+        effort: None,
+    };
+    let mut options = start_options(uid, &run);
+    options.resume = spec.resume;
+    options.resume_session_at = spec.resume_session_at;
+    options.fork_session = spec.fork_session;
+    options.permission_mode = mode;
+    options.effort = effort;
+    let start = ToHost::Start {
+        uuid: spec.start_uuid.clone(),
+        options,
+        prompt: String::new(),
+    };
+    let line = serde_json::to_string(&start).map_err(|err| {
+        RelaunchRewindError::Definitive(format!("could not serialize rewind start message: {err}"))
+    })?;
+    let launched = account.as_ref().map(|acc| acc.id().to_string());
+    let swapped = daemon
+        .db
+        .begin_rewind_relaunch(uid.to_string(), line, launched)
+        .await
+        .map_err(|err| {
+            RelaunchRewindError::Definitive(format!("could not begin rewind relaunch: {err:#}"))
+        })?;
+    if !swapped {
+        return Err(RelaunchRewindError::Definitive(
+            "the session state changed before rewind relaunch could begin".into(),
+        ));
+    }
+    let begun = match bring_up(daemon, uid, &spec.start_uuid, &start, &run, deadline, true).await {
+        Ok(begun) => begun,
+        Err(why) => {
+            let launched_host = daemon
+                .db
+                .watched_host(uid.to_string())
+                .await
+                .ok()
+                .flatten()
+                .map(|watch| watch.host);
+            let still_alive = launched_host
+                .as_ref()
+                .is_some_and(|h| liveness(h) != Liveness::Gone);
+            if still_alive {
+                // Do NOT call `undo_relaunch` while the newly spawned host is still alive; keep
+                // its recorded ProcessIdentity intact so the caller can stop/verify it safely.
+                return Err(RelaunchRewindError::Ambiguous {
+                    reason: format!(
+                        "agent host launch did not finish cleanly while process is still alive: {why}"
+                    ),
+                    prior_start,
+                });
+            }
+            if let Err(err) = daemon
+                .db
+                .undo_relaunch(uid.to_string(), old, launched_host)
+                .await
+            {
+                crate::log_error!("{uid}: could not undo rewind relaunch back to exited: {err:#}");
+            }
+            let _ = daemon
+                .db
+                .restore_run_host_start(uid.to_string(), spec.start_uuid.clone(), prior_start)
+                .await;
+            return Err(RelaunchRewindError::Definitive(format!(
+                "could not start agent host after rewind: {why}"
+            )));
+        }
+    };
+    match tokio::time::timeout_at(deadline, begun).await {
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(NotBegun::Refused(detail)))) => {
+            let _ = daemon
+                .db
+                .restore_run_host_start(uid.to_string(), spec.start_uuid.clone(), prior_start)
+                .await;
+            Err(RelaunchRewindError::Definitive(format!(
+                "agent host refused rewind start: {detail}"
+            )))
+        }
+        Ok(Ok(Err(NotBegun::Ended(why)))) => Err(RelaunchRewindError::Ambiguous {
+            reason: format!("agent host ended during rewind start: {why}"),
+            prior_start,
+        }),
+        Ok(Err(_)) => Err(RelaunchRewindError::Ambiguous {
+            reason: "agent host link ended before rewind start completed".into(),
+            prior_start,
+        }),
+        Err(_) => Err(RelaunchRewindError::Ambiguous {
+            reason: "agent host did not finish starting before the rewind deadline".into(),
+            prior_start,
+        }),
     }
 }
 
@@ -3286,6 +3730,9 @@ async fn apply_send_outcome(
                 Err(err) => return Err(format!("{err:#}")),
             }
             if taken {
+                if !text.trim_start().starts_with('/') {
+                    daemon.consume_replay_seed(uid, None).await;
+                }
                 if let Some(nudge) = crate::mail::prompt_submitted(daemon, uid).await {
                     wake(daemon, uid, nudge).await;
                 }
@@ -3524,9 +3971,22 @@ async fn apply_answer_outcome(
 /// `stopping`, its host's group is stopped by the ladder if the host still runs, and the
 /// run then ends as a run whose host is gone ([`end_if_host_gone`]).
 pub(crate) async fn escalate_stop(daemon: Arc<Daemon>, uid: String) {
-    tokio::time::sleep(STOP_GRACE).await;
+    escalate_stop_after(daemon, uid, STOP_GRACE).await;
+}
+
+pub(crate) async fn escalate_stop_after(daemon: Arc<Daemon>, uid: String, grace: Duration) {
+    tokio::time::sleep(grace).await;
     let watch = match daemon.db.watched_host(uid.clone()).await {
         Ok(Some(watch)) if watch.lifecycle == Lifecycle::Stopping => watch,
+        Ok(None) => {
+            // No host process identity was recorded (for example a `Starting` host aborted
+            // before writing `host.json`): advance `Stopping -> Exited` cleanly.
+            let _ = daemon
+                .db
+                .advance_lifecycle(uid, Lifecycle::Stopping, Lifecycle::Exited)
+                .await;
+            return;
+        }
         Ok(_) => return,
         Err(err) => {
             crate::log_error!("{uid}: could not read its host to stop it: {err:#}");
@@ -3543,6 +4003,12 @@ pub(crate) async fn escalate_stop(daemon: Arc<Daemon>, uid: String) {
             None => crate::log_info!(
                 "{uid}: its host did not stop; no boot was recorded with it, so its group was not signalled"
             ),
+        }
+        // Give the kernel a short window to tear down a SIGKILL'd process so `end_if_host_gone`
+        // observes `Liveness::Gone` immediately instead of waiting for the background watch sweep.
+        let settle = Instant::now() + Duration::from_secs(1);
+        while liveness(&watch.host) != Liveness::Gone && Instant::now() < settle {
+            tokio::time::sleep(POLL).await;
         }
     }
     end_if_host_gone(&daemon, &uid).await;

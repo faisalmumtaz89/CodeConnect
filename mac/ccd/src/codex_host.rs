@@ -710,6 +710,105 @@ pub(crate) enum LinkCommand {
         setting: crate::claude_host::Setting,
         reply: tokio::sync::oneshot::Sender<SettingResult>,
     },
+    /// Live prompt rewind preflight, revert, or post-crash recovery on this Codex thread (minor 75).
+    Rewind(CodexRewindCmd),
+}
+
+/// Verified Codex rewind target produced by `thread/read` + `thread/turns/list` (desc).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CodexRewindPlan {
+    pub(crate) thread_id: String,
+    pub(crate) before_turn_id: String,
+    pub(crate) kept_turn_id: Option<String>,
+}
+
+/// Outcome of verifying an interrupted `thread/revert` against live Codex thread history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CodexRecoverOutcome {
+    /// Target turn is absent and retained tip matches `kept_turn_id` (or empty history for Turn #1).
+    Applied,
+    /// Target turn is still present in live thread history; `thread/revert` did not apply.
+    Unapplied,
+    /// Thread history neither still contains `before_turn_id` nor ends at `kept_turn_id`.
+    Unknown,
+}
+
+/// Typed refusal / failure reasons returned by live Codex rewind RPCs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CodexRewindError {
+    Busy,
+    HistoryNotPaginated,
+    Unsupported,
+    InvalidTarget,
+    ProviderRefused(String),
+    InvalidResponse(String),
+    Disconnected,
+    Timeout,
+}
+
+impl CodexRewindError {
+    /// True when the failure proves Codex did NOT apply `thread/revert`, so a preceding code
+    /// revert can be safely rolled back automatically.
+    pub(crate) fn is_definitive_non_application(&self) -> bool {
+        matches!(
+            self,
+            Self::Busy
+                | Self::HistoryNotPaginated
+                | Self::Unsupported
+                | Self::InvalidTarget
+                | Self::ProviderRefused(_)
+        )
+    }
+
+    pub(crate) fn user_message(&self) -> String {
+        match self {
+            Self::Busy => {
+                "Wait for the current Codex turn to finish before rewinding this session.".into()
+            }
+            Self::HistoryNotPaginated => {
+                "This Codex thread uses legacy history format and cannot be rewound.".into()
+            }
+            Self::Unsupported => {
+                "This version of Codex does not support thread/revert.".into()
+            }
+            Self::InvalidTarget => {
+                "That turn could not be found in the live Codex thread.".into()
+            }
+            Self::ProviderRefused(msg) => format!("Codex refused the rewind: {msg}"),
+            Self::InvalidResponse(msg) => {
+                format!("Codex returned an unexpected response during rewind: {msg}")
+            }
+            Self::Disconnected => "The connection to Codex ended during rewind.".into(),
+            Self::Timeout => "Codex did not answer the rewind request in time.".into(),
+        }
+    }
+}
+
+impl std::fmt::Display for CodexRewindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.user_message())
+    }
+}
+
+/// Rewind operations executed directly on the live Codex app-server link task.
+pub(crate) enum CodexRewindCmd {
+    Prepare {
+        before_turn_id: String,
+        deadline: Instant,
+        reply: tokio::sync::oneshot::Sender<Result<CodexRewindPlan, CodexRewindError>>,
+    },
+    Execute {
+        before_turn_id: String,
+        deadline: Instant,
+        reply: tokio::sync::oneshot::Sender<Result<(), CodexRewindError>>,
+    },
+    Recover {
+        expected_thread_id: String,
+        before_turn_id: String,
+        kept_turn_id: Option<String>,
+        deadline: Instant,
+        reply: tokio::sync::oneshot::Sender<Result<CodexRecoverOutcome, CodexRewindError>>,
+    },
 }
 
 /// A phone's message `text` under its request id and the hash [`Daemon::compose`] binds it
@@ -994,6 +1093,21 @@ async fn link(
                     )
                     .await;
                     let _ = reply.send(told);
+                }
+                LinkCommand::Rewind(cmd) => {
+                    handle_codex_rewind(
+                        &client,
+                        &thread,
+                        running.is_some()
+                            || !stops.is_empty()
+                            || owed.is_some()
+                            || !sends.is_empty()
+                            || !cards.is_empty(),
+                        &mut cards,
+                        &mut sends,
+                        cmd,
+                    )
+                    .await;
                 }
             },
         }
@@ -1830,6 +1944,318 @@ async fn stop_gracefully(
         Ok(None) => {}
         Err(err) => crate::log_error!("{uid}: could not read its app-server to stop it: {err:#}"),
     }
+}
+
+/// Page size matching Orca's `AGENT_SESSION_HISTORY_MAX_LIMIT` for `thread/turns/list`.
+const CODEX_REWIND_PAGE_LIMIT: u64 = 100;
+/// Hard ceiling on `thread/turns/list` pages walked during one rewind preflight or recovery.
+const CODEX_REWIND_MAX_PAGES: usize = 200;
+
+async fn codex_call_with_deadline(
+    client: &Client,
+    method: &str,
+    params: Value,
+    deadline: Instant,
+) -> Result<Value, CodexRewindError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(CodexRewindError::Timeout);
+    }
+    match tokio::time::timeout(remaining, client.call(method, params)).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(CallError::Closed)) => Err(CodexRewindError::Disconnected),
+        Ok(Err(CallError::Rpc { code, message })) => {
+            if message == "thread/revert only supports paginated threads"
+                || message.contains("only supports paginated threads")
+            {
+                Err(CodexRewindError::HistoryNotPaginated)
+            } else if code == -32601 {
+                Err(CodexRewindError::Unsupported)
+            } else {
+                Err(CodexRewindError::ProviderRefused(format!(
+                    "{message} ({code})"
+                )))
+            }
+        }
+        Err(_) => Err(CodexRewindError::Timeout),
+    }
+}
+
+async fn preflight_codex_rewind(
+    client: &Client,
+    thread: &str,
+    locally_busy: bool,
+    deadline: Instant,
+) -> Result<(), CodexRewindError> {
+    if locally_busy {
+        return Err(CodexRewindError::Busy);
+    }
+    let metadata = codex_call_with_deadline(
+        client,
+        "thread/read",
+        json!({ "threadId": thread, "includeTurns": false }),
+        deadline,
+    )
+    .await?;
+    let Some(obj) = metadata.get("thread").and_then(Value::as_object) else {
+        return Err(CodexRewindError::InvalidResponse(
+            "thread/read response missing thread object".into(),
+        ));
+    };
+    if obj.get("id").and_then(Value::as_str) != Some(thread) {
+        return Err(CodexRewindError::InvalidTarget);
+    }
+    if obj.get("historyMode").and_then(Value::as_str) == Some("legacy") {
+        return Err(CodexRewindError::HistoryNotPaginated);
+    }
+    let status_type = obj
+        .get("status")
+        .and_then(Value::as_object)
+        .and_then(|s| s.get("type"))
+        .and_then(Value::as_str);
+    if status_type != Some("idle") {
+        return Err(CodexRewindError::Busy);
+    }
+    Ok(())
+}
+
+async fn walk_codex_turns_desc<T, F>(
+    client: &Client,
+    thread: &str,
+    deadline: Instant,
+    mut visit: F,
+) -> Result<Option<T>, CodexRewindError>
+where
+    F: FnMut(&str, usize) -> Option<T>,
+{
+    let mut cursor: Option<String> = None;
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut index: usize = 0;
+
+    for _ in 0..CODEX_REWIND_MAX_PAGES {
+        if let Some(ref cur) = cursor {
+            if !seen.insert(cur.clone()) {
+                return Err(CodexRewindError::InvalidResponse(
+                    "duplicate pagination cursor from thread/turns/list".into(),
+                ));
+            }
+        }
+        let page = codex_call_with_deadline(
+            client,
+            "thread/turns/list",
+            json!({
+                "threadId": thread,
+                "cursor": cursor,
+                "sortDirection": "desc",
+                "limit": CODEX_REWIND_PAGE_LIMIT,
+            }),
+            deadline,
+        )
+        .await?;
+        let Some(items) = page.get("data").and_then(Value::as_array) else {
+            return Err(CodexRewindError::InvalidResponse(
+                "thread/turns/list response missing data array".into(),
+            ));
+        };
+        for raw in items {
+            let Some(turn_id) = raw
+                .as_object()
+                .and_then(|o| o.get("id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return Err(CodexRewindError::InvalidResponse(
+                    "thread/turns/list entry missing valid id".into(),
+                ));
+            };
+            if let Some(found) = visit(turn_id, index) {
+                return Ok(Some(found));
+            }
+            index += 1;
+        }
+        match page.get("nextCursor") {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::String(next)) if !next.is_empty() => cursor = Some(next.clone()),
+            _ => {
+                return Err(CodexRewindError::InvalidResponse(
+                    "invalid nextCursor from thread/turns/list".into(),
+                ))
+            }
+        }
+    }
+    Err(CodexRewindError::InvalidResponse(
+        "thread/turns/list exceeded page ceiling".into(),
+    ))
+}
+
+async fn handle_codex_rewind(
+    client: &Client,
+    thread: &str,
+    locally_busy: bool,
+    cards: &mut HashMap<String, Card>,
+    sends: &mut Vec<WaitingSend>,
+    cmd: CodexRewindCmd,
+) {
+    match cmd {
+        CodexRewindCmd::Prepare {
+            before_turn_id,
+            deadline,
+            reply,
+        } => {
+            let out = async {
+                preflight_codex_rewind(client, thread, locally_busy, deadline).await?;
+                let mut found = false;
+                let kept_turn_id = walk_codex_turns_desc(client, thread, deadline, |turn_id, _| {
+                    if found {
+                        return Some(turn_id.to_string());
+                    }
+                    if turn_id == before_turn_id {
+                        found = true;
+                    }
+                    None
+                })
+                .await?;
+                if !found {
+                    return Err(CodexRewindError::InvalidTarget);
+                }
+                if kept_turn_id.as_deref() == Some(before_turn_id.as_str()) {
+                    return Err(CodexRewindError::InvalidResponse(
+                        "duplicate turn id returned by thread/turns/list".into(),
+                    ));
+                }
+                Ok(CodexRewindPlan {
+                    thread_id: thread.to_string(),
+                    before_turn_id,
+                    kept_turn_id,
+                })
+            }
+            .await;
+            let _ = reply.send(out);
+        }
+        CodexRewindCmd::Execute {
+            before_turn_id,
+            deadline,
+            reply,
+        } => {
+            let out = async {
+                preflight_codex_rewind(client, thread, locally_busy, deadline).await?;
+                let result = codex_call_with_deadline(
+                    client,
+                    "thread/revert",
+                    json!({
+                        "threadId": thread,
+                        "beforeTurnId": before_turn_id,
+                    }),
+                    deadline,
+                )
+                .await?;
+                let returned_thread = result
+                    .get("thread")
+                    .and_then(Value::as_object)
+                    .and_then(|t| t.get("id"))
+                    .and_then(Value::as_str);
+                if returned_thread != Some(thread) {
+                    return Err(CodexRewindError::InvalidResponse(
+                        "thread/revert returned a foreign or missing thread id".into(),
+                    ));
+                }
+                // Clear any stale in-memory link cards & waiting sends now that Codex reverted.
+                for (_, card) in cards.drain() {
+                    if let Some(Answer::Phone { reply, .. }) = card.answer {
+                        let _ = reply.send(AnswerReport::NotApplied(
+                            "this card was superseded by a rewind".into(),
+                        ));
+                    }
+                }
+                sends.clear();
+                Ok(())
+            }
+            .await;
+            let _ = reply.send(out);
+        }
+        CodexRewindCmd::Recover {
+            expected_thread_id,
+            before_turn_id,
+            kept_turn_id,
+            deadline,
+            reply,
+        } => {
+            let out = async {
+                if expected_thread_id != thread {
+                    return Err(CodexRewindError::InvalidTarget);
+                }
+                preflight_codex_rewind(client, thread, locally_busy, deadline).await?;
+                let mut turns = 0usize;
+                let verdict = walk_codex_turns_desc(client, thread, deadline, |turn_id, index| {
+                    turns += 1;
+                    if turn_id == before_turn_id {
+                        return Some(CodexRecoverOutcome::Unapplied);
+                    }
+                    if kept_turn_id.as_deref() == Some(turn_id) {
+                        return Some(if index == 0 {
+                            CodexRecoverOutcome::Applied
+                        } else {
+                            CodexRecoverOutcome::Unknown
+                        });
+                    }
+                    None
+                })
+                .await?;
+                let outcome = match verdict {
+                    Some(v) => v,
+                    None if kept_turn_id.is_none() && turns == 0 => CodexRecoverOutcome::Applied,
+                    None => CodexRecoverOutcome::Unknown,
+                };
+                if outcome == CodexRecoverOutcome::Applied {
+                    for (_, card) in cards.drain() {
+                        if let Some(Answer::Phone { reply, .. }) = card.answer {
+                            let _ = reply.send(AnswerReport::NotApplied(
+                                "this card was superseded by a rewind".into(),
+                            ));
+                        }
+                    }
+                    sends.clear();
+                }
+                Ok(outcome)
+            }
+            .await;
+            let _ = reply.send(out);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn attach_test_link(
+    daemon: Arc<Daemon>,
+    uid: String,
+    thread: String,
+    sock_path: &Path,
+) -> tokio::task::JoinHandle<()> {
+    let client = crate::codex_client::connect(sock_path)
+        .await
+        .expect("connect to test mock codex socket");
+    let adapter = CodexAdapter::new(SessionKey::new(&uid, &uid));
+    let daemon_for_wait = Arc::clone(&daemon);
+    let uid_for_wait = uid.clone();
+    let handle = tokio::spawn(link(
+        daemon,
+        uid,
+        thread,
+        client,
+        adapter,
+        None,
+        HashMap::new(),
+        None,
+    ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !daemon_for_wait.has_host_link(&uid_for_wait).await && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        daemon_for_wait.has_host_link(&uid_for_wait).await,
+        "test codex link did not attach in time"
+    );
+    handle
 }
 
 /// The cards a notification ends: the one whose request Codex says is resolved, the one

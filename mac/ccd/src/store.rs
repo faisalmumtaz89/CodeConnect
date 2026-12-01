@@ -703,8 +703,9 @@ fn relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<LiveCo
 pub struct ClaudeRelaunch {
     /// The run's kept `start` line: its folder answer, its model and its mail server.
     pub start: String,
-    /// The session claude named, which the relaunch resumes.
-    pub claude_session_id: String,
+    /// The session claude named, which the relaunch resumes (`None` after an empty-prompt rewind
+    /// whose idle host exited before emitting its first `system/init`).
+    pub claude_session_id: Option<String>,
     /// The folder claude ran in, as its init named it.
     pub cwd: String,
 }
@@ -712,10 +713,11 @@ pub struct ClaudeRelaunch {
 /// The hosted Claude run `session_uid` when the person's next message relaunches it (decision
 /// 210): it is `exited`, the last end it filed reads "Stopped: its process ended"
 /// ([`crate::claude_host::PROCESS_ENDED`]), so its claude ended without ccd stopping it, or "Switched to …"
-/// ([`crate::switch::SWITCHED`]), so ccd stopped it to move it to another account, and
-/// claude named its session, which `--resume` needs. A recorded host is not required: one an
-/// earlier relaunch never recorded left no claude. A run ended by End run ("Stopped") or a start
-/// that failed is not one.
+/// ([`crate::switch::SWITCHED`]), so ccd stopped it to move it to another account, and either
+/// claude named its session (which `--resume` needs) or the run's last start was an empty-prompt
+/// rewind (`rewind:*`) that still carries its rewind launch options. A recorded host is not
+/// required: one an earlier relaunch never recorded left no claude. A run ended by End run
+/// ("Stopped") or a start that failed is not one.
 fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<ClaudeRelaunch>> {
     let (table, _) = session_tables_for(&AgentKind::Claude);
     Ok(conn
@@ -723,7 +725,12 @@ fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option
                 "SELECT h.start, s.claude_session_id, s.cwd
                    FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
                   WHERE h.session_uid = ?1 AND s.lifecycle = ?2 AND h.start IS NOT NULL
-                    AND s.claude_session_id IS NOT NULL
+                    AND (s.claude_session_id IS NOT NULL
+                         OR json_extract(h.start, '$.uuid') LIKE 'rewind:%'
+                         OR EXISTS (
+                             SELECT 1 FROM rewind_ops r
+                              WHERE r.session_uid = h.session_uid AND r.state = 'committed'
+                         ))
                     AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
                     AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
                                                 WHERE session_uid = ?1 AND kind = ?3
@@ -2317,6 +2324,48 @@ impl Store {
         Ok(facts)
     }
 
+    /// Cut-aware [`Store::session_facts`] restricted strictly to visible events with
+    /// `seq < before_seq`, so a rewind relaunch inherits the model, permission mode, and effort
+    /// active *before* the rewound prompt rather than leaking settings from rewound-away turns.
+    pub fn session_facts_before(
+        &self,
+        session_uid: &str,
+        before_seq: u64,
+    ) -> Result<protocol::facts::SessionFacts> {
+        let before_sql = i64::try_from(before_seq).unwrap_or(i64::MAX);
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT e.seq, e.session_id, e.ts, e.kind, e.payload, e.source, e.source_event_id, e.turn_id, e.item_id
+               FROM events e
+              WHERE e.session_uid = ?1
+                AND e.seq < ?10
+                AND (e.kind IN (?2, ?3, ?4, ?5, ?6, ?7, ?9) OR e.source = ?8)
+                AND NOT EXISTS (
+                    SELECT 1 FROM session_rewind_cuts c
+                     WHERE c.session_uid = e.session_uid
+                       AND e.seq BETWEEN c.from_seq AND c.through_seq
+                )
+              ORDER BY e.seq ASC",
+        )?;
+        let mut rows = stmt.query(params![
+            session_uid,
+            EventKind::SessionStart.as_str(),
+            EventKind::UserMessage.as_str(),
+            protocol::facts::CODEX_SETTINGS,
+            protocol::facts::TRANSCRIPT_PERMISSION_MODE,
+            EventKind::Notification.as_str(),
+            EventKind::SessionEnd.as_str(),
+            Source::Hook.as_str(),
+            protocol::facts::ACP_SETTINGS,
+            before_sql,
+        ])?;
+        let mut facts = protocol::facts::SessionFacts::default();
+        while let Some(row) = rows.next()? {
+            facts.observe(&event_from_row(session_uid, row)?);
+        }
+        Ok(facts)
+    }
+
     pub fn get_session(&self, session_uid: &str) -> Result<Option<SessionRow>> {
         let conn = self.read();
         let row = conn
@@ -2926,7 +2975,14 @@ impl Store {
         let conn = self.read();
         let newest = conn
             .query_row(
-                "SELECT kind FROM events WHERE session_uid = ?1 AND kind IN (?2, ?3)
+                "SELECT kind FROM events
+                  WHERE session_uid = ?1
+                    AND kind IN (?2, ?3)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM session_rewind_cuts c
+                         WHERE c.session_uid = events.session_uid
+                           AND events.seq BETWEEN c.from_seq AND c.through_seq
+                    )
                   ORDER BY seq DESC LIMIT 1",
                 params![
                     session_uid,
@@ -7350,15 +7406,16 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             UNIQUE (session_uid, request_id)
         );
         CREATE INDEX IF NOT EXISTS rewind_ops_session_state_idx
-            ON rewind_ops(session_uid, state);
+            ON rewind_ops(session_uid, state, rewind_epoch DESC);
         -- DB-enforced single-flight: at most one in-flight rewind op per session.
         CREATE UNIQUE INDEX IF NOT EXISTS rewind_ops_one_inflight_idx
             ON rewind_ops(session_uid)
             WHERE state IN ('prepared', 'code_reverted', 'provider_rewound');
-        -- Partial index serving `all_undoable_code_reverts()` without scanning `rewind_ops`.
+        -- Partial index serving `all_undoable_code_reverts()` without scanning `rewind_ops`,
+        -- including any `failed` op whose pre-revert backup snapshot was preserved.
         CREATE INDEX IF NOT EXISTS rewind_ops_undoable_idx
             ON rewind_ops(session_uid, rewind_epoch, created_at)
-            WHERE state = 'committed'
+            WHERE state IN ('committed', 'failed')
               AND mode = 'code_and_conversation'
               AND backup_tree_oid IS NOT NULL
               AND undo_state IS NULL;
@@ -8373,7 +8430,7 @@ pub(crate) fn lifecycle_str(lifecycle: Lifecycle) -> &'static str {
     }
 }
 
-fn parse_lifecycle(value: &str) -> Lifecycle {
+pub(crate) fn parse_lifecycle(value: &str) -> Lifecycle {
     match value {
         "starting" => Lifecycle::Starting,
         "live" => Lifecycle::Live,
@@ -8562,7 +8619,7 @@ fn newest_decided<T>(
 
 /// One event, from a row selected as `seq, session_id, ts, kind, payload, source,
 /// source_event_id, turn_id, item_id`.
-fn event_from_row(session_uid: &str, row: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
+pub(crate) fn event_from_row(session_uid: &str, row: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
     let payload: String = row.get(4)?;
     let source: String = row.get(5)?;
     Ok(Event {

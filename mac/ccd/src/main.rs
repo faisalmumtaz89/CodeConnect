@@ -37,6 +37,7 @@ mod push_gate;
 mod push_queue;
 mod question;
 mod relay_sender;
+mod rewind;
 mod secret;
 mod spawn;
 mod start_session;
@@ -178,9 +179,15 @@ async fn run() -> Result<()> {
     // would otherwise be told a card it can still see is unknown, and a
     // mutation left in flight by the last process could be typed a second time.
     daemon.recover().await;
+    // Stage 1 rewind recovery: settle in-flight ProviderRewound ops and roll back interrupted
+    // non-Codex-dispatched CodeReverted ops before re-attaching hosts or binding sockets.
+    daemon.recover_rewinds_pre_attach(&root).await;
     // The hosts of Claude runs outlive ccd: each one still running is attached again, in a
     // task started before the listeners.
-    daemon.recover_hosted_runs(&protocol::root_dir()).await;
+    daemon.recover_hosted_runs(&root).await;
+    // Stage 2 rewind recovery: verify any Codex rewind interrupted mid-`thread/revert` against its
+    // re-attached live Codex link before opening any client socket.
+    daemon.recover_rewinds_post_attach(&root).await;
     // Before a phone can send one: the start box's uploads the last process held for its
     // connections.
     uploads::remove_pending(&uploads::root());

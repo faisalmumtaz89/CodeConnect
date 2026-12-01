@@ -4,15 +4,16 @@
 //! Kept in its own focused module (`impl Store`) so `store.rs` stays readable while sharing the
 //! exact same single-writer + reader-pool discipline and `SESSION_SCOPED_TABLES` sweep contract.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{bail, ensure, Context, Result};
+use protocol::event::{Event, Lifecycle};
 use protocol::rewind::{
     normalize_cuts, RewindCut, RewindFidelity, RewindMode, UndoCodeRevertState,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use crate::store::Store;
+use crate::store::{event_from_row, lifecycle_str, parse_lifecycle, Store};
 
 /// Convert a `u64` into SQLite's signed 64-bit integer space without silent wraparound.
 fn to_sql_i64(value: u64, label: &str) -> Result<i64> {
@@ -553,13 +554,14 @@ impl Store {
     }
 
     /// Batch-load the latest active (non-undone, non-superseded) undoable `CodeAndConversation`
-    /// rewind per session. Uses partial index `rewind_ops_undoable_idx` (zero full table scan).
+    /// rewind per session, including any `failed` op whose pre-revert backup snapshot was
+    /// preserved. Uses partial index `rewind_ops_undoable_idx` (zero full table scan).
     pub fn all_undoable_code_reverts(&self) -> Result<HashMap<String, UndoCodeRevertState>> {
         let conn = self.read();
         let mut stmt = conn.prepare_cached(
             "SELECT session_uid, op_id, target_prompt_seq, created_at
                FROM rewind_ops
-              WHERE state = 'committed'
+              WHERE state IN ('committed', 'failed')
                 AND mode = 'code_and_conversation'
                 AND backup_tree_oid IS NOT NULL
                 AND undo_state IS NULL
@@ -841,14 +843,14 @@ impl Store {
             .execute(params![op_id, now])?;
         ensure!(updated == 1, "rewind op {op_id} could not transition to committed");
 
-        // Supersede any earlier committed ops whose undo_state is still active, so undoing a
-        // later code revert never resurrects an obsolete earlier backup snapshot.
+        // Supersede any earlier committed or failed ops whose undo_state is still active, so
+        // undoing a later code revert never resurrects an obsolete earlier backup snapshot.
         tx.prepare_cached(
             "UPDATE rewind_ops
                 SET undo_state = 'superseded', updated_at = ?3
               WHERE session_uid = ?1
                 AND op_id != ?2
-                AND state = 'committed'
+                AND state IN ('committed', 'failed')
                 AND undo_state IS NULL",
         )?
         .execute(params![op.session_uid, op_id, now])?;
@@ -866,6 +868,30 @@ impl Store {
             to_sql_i64(op.rewind_epoch, "rewind_epoch")?,
             now,
         ])?;
+
+        // For an empty-prompt Claude rewind, the new host does not emit `system/init` until the
+        // first post-rewind user turn runs. Clear any stale pre-rewind `claude_session_id` if no
+        // post-cut `session_start` has arrived yet so an idle host exit before the first prompt
+        // never silently resumes the un-rewound session without `--resume-session-at --fork-session`.
+        tx.prepare_cached(
+            "UPDATE sessions
+                SET claude_session_id = NULL, updated_at = ?3
+              WHERE session_uid = ?1
+                AND agent = 'claude'
+                AND claude_session_id IS NOT NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM events
+                     WHERE session_uid = ?1
+                       AND kind = 'session_start'
+                       AND seq > ?2
+                )",
+        )?
+        .execute(params![
+            op.session_uid,
+            to_sql_i64(op.cut_through_seq, "cut_through_seq")?,
+            now,
+        ])?;
+
         tx.commit()?;
         op.state = RewindOpState::Committed;
         op.updated_at = now.to_string();
@@ -903,9 +929,8 @@ impl Store {
         Ok(out)
     }
 
-    /// Mark an active committed `CodeAndConversation` rewind op's backup as undone, strictly
-    /// scoped to `session_uid` and non-superseded active backups.
-    #[allow(dead_code)] // Wired into UndoCodeRevert in Phase 2.3.
+    /// Mark an active committed (or failed with preserved backup) `CodeAndConversation` rewind
+    /// op's backup as undone, strictly scoped to `session_uid` and non-superseded active backups.
     pub fn mark_code_revert_undone(
         &self,
         session_uid: &str,
@@ -919,7 +944,7 @@ impl Store {
                     SET undo_state = 'undone', updated_at = ?3
                   WHERE session_uid = ?1
                     AND op_id = ?2
-                    AND state = 'committed'
+                    AND state IN ('committed', 'failed')
                     AND mode = 'code_and_conversation'
                     AND backup_tree_oid IS NOT NULL
                     AND undo_state IS NULL",
@@ -927,6 +952,529 @@ impl Store {
             .execute(params![session_uid, op_id, now])?;
         Ok(updated > 0)
     }
+
+    /// Fetch a rewind operation by its idempotency key `(session_uid, request_id)`.
+    pub fn get_rewind_op_by_request(
+        &self,
+        session_uid: &str,
+        request_id: &str,
+    ) -> Result<Option<RewindOpRow>> {
+        let conn = self.read();
+        let row = conn
+            .prepare_cached(&format!(
+                "SELECT {REWIND_OP_COLUMNS} FROM rewind_ops
+                  WHERE session_uid = ?1 AND request_id = ?2"
+            ))?
+            .query_row(params![session_uid, request_id], rewind_op_from_row)
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Persist `provider_state_json` on an in-flight rewind op without changing its lifecycle state
+    /// (used for write-ahead marks like `codex_revert_dispatched: true` or `launched_start_uuid`
+    /// and for recording ACP `ReplaySeed` payloads prior to commit).
+    pub fn set_rewind_op_provider_state(
+        &self,
+        op_id: &str,
+        provider_state_json: &str,
+        now: &str,
+    ) -> Result<()> {
+        let conn = self.write();
+        let updated = conn
+            .prepare_cached(
+                "UPDATE rewind_ops
+                    SET provider_state_json = ?2, updated_at = ?3
+                  WHERE op_id = ?1
+                    AND state IN ('prepared', 'code_reverted', 'provider_rewound')",
+            )?
+            .execute(params![op_id, provider_state_json, now])?;
+        ensure!(
+            updated == 1,
+            "rewind op {op_id} is missing or no longer in flight"
+        );
+        Ok(())
+    }
+
+    /// Monotonically extend `cut_through_seq` on an in-flight rewind op so events emitted while
+    /// stopping an old hosted process (such as its `SessionEnd`) are excised inside the cut before
+    /// the new forked/fresh host starts.
+    pub fn extend_rewind_op_cut_through(
+        &self,
+        op_id: &str,
+        through_seq: u64,
+        now: &str,
+    ) -> Result<u64> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (session_uid, cur_through_i64): (String, i64) = tx
+            .prepare_cached(
+                "SELECT session_uid, cut_through_seq FROM rewind_ops
+                  WHERE op_id = ?1
+                    AND state IN ('prepared', 'code_reverted', 'provider_rewound')",
+            )?
+            .query_row(params![op_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .with_context(|| format!("rewind op {op_id} is missing or not in flight"))?;
+        let cur_through = from_sql_u64(1, cur_through_i64, "cut_through_seq")?;
+        let max_seq_i64: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_uid = ?1",
+            params![session_uid],
+            |row| row.get(0),
+        )?;
+        let max_seq = from_sql_u64(0, max_seq_i64, "events.seq")?;
+        let target = through_seq.min(max_seq).max(cur_through);
+        if target > cur_through {
+            let target_sql = to_sql_i64(target, "cut_through_seq")?;
+            tx.prepare_cached(
+                "UPDATE rewind_ops
+                    SET cut_through_seq = ?2, updated_at = ?3
+                  WHERE op_id = ?1
+                    AND state IN ('prepared', 'code_reverted', 'provider_rewound')",
+            )?
+            .execute(params![op_id, target_sql, now])?;
+        }
+        tx.commit()?;
+        Ok(target)
+    }
+
+    /// Count currently visible (non-cut) events for `session_uid` with `seq >= from_seq`.
+    pub fn count_visible_events_from(&self, session_uid: &str, from_seq: u64) -> Result<u64> {
+        let Ok(from_sql) = i64::try_from(from_seq) else {
+            return Ok(0);
+        };
+        let conn = self.read();
+        let count: i64 = conn
+            .prepare_cached(
+                "SELECT COUNT(*) FROM events e
+                  WHERE e.session_uid = ?1
+                    AND e.seq >= ?2
+                    AND NOT EXISTS (
+                        SELECT 1 FROM session_rewind_cuts c
+                         WHERE c.session_uid = e.session_uid
+                           AND e.seq BETWEEN c.from_seq AND c.through_seq
+                    )",
+            )?
+            .query_row(params![session_uid, from_sql], |row| row.get(0))?;
+        Ok(from_sql_u64(0, count.max(0), "visible_event_count")?)
+    }
+
+    /// Batch-load visible (non-cut) prompt checkpoint counts for every session (zero N+1 in
+    /// `Daemon::list_sessions`).
+    pub fn all_visible_checkpoint_counts(&self) -> Result<HashMap<String, u32>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT p.session_uid, COUNT(*)
+               FROM prompt_checkpoints p
+              WHERE NOT EXISTS (
+                    SELECT 1 FROM session_rewind_cuts c
+                     WHERE c.session_uid = p.session_uid
+                       AND p.prompt_seq BETWEEN c.from_seq AND c.through_seq
+                )
+              GROUP BY p.session_uid",
+        )?;
+        let mut out = HashMap::new();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let uid: String = row.get(0)?;
+            let count: i64 = row.get(1)?;
+            out.insert(uid, u32::try_from(count.max(0)).unwrap_or(u32::MAX));
+        }
+        Ok(out)
+    }
+
+    /// Batch-load the set of hosted `session_uid`s that carry a persisted `run_hosts.start` line
+    /// (Claude / Antigravity runs started by `ccd`), avoiding N+1 lookups during fleet assembly.
+    pub fn all_hosted_rewindable_uids(&self) -> Result<HashSet<String>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT session_uid FROM run_hosts WHERE start IS NOT NULL",
+        )?;
+        let mut out = HashSet::new();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            out.insert(row.get(0)?);
+        }
+        Ok(out)
+    }
+
+    /// Metadata for a hosted Claude/Antigravity run eligible for rewind relaunch.
+    ///
+    /// Unlike [`Store::claude_relaunch`], this admits any non-archived hosted run regardless of
+    /// its last `SessionEnd` reason (including `"Stopped"` produced when rewind itself stops the
+    /// live host) and regardless of whether `claude_session_id` is currently populated.
+    pub fn hosted_rewind_info(&self, session_uid: &str) -> Result<Option<HostedRewindInfo>> {
+        let conn = self.read();
+        let row = conn
+            .prepare_cached(
+                "SELECT h.start, s.claude_session_id, s.cwd, s.lifecycle
+                   FROM run_hosts AS h
+                   JOIN sessions AS s USING(session_uid)
+                  WHERE h.session_uid = ?1
+                    AND h.start IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)",
+            )?
+            .query_row(params![session_uid], |row| {
+                let lifecycle_raw: String = row.get(3)?;
+                Ok(HostedRewindInfo {
+                    start: row.get(0)?,
+                    claude_session_id: row.get(1)?,
+                    cwd: row.get(2)?,
+                    lifecycle: parse_lifecycle(&lifecycle_raw),
+                })
+            })
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Transition an `Exited` hosted Claude/Antigravity run to `Starting` for a rewind relaunch,
+    /// resetting `run_hosts` host identity + cursor and clearing any pending account switch while
+    /// preserving `sessions.claude_session_id` until the new host reports its own init.
+    pub fn begin_rewind_relaunch(
+        &self,
+        session_uid: &str,
+        start: &str,
+        account: Option<&str>,
+    ) -> Result<bool> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let eligible: bool = tx.query_row(
+            "SELECT EXISTS(
+                 SELECT 1
+                   FROM run_hosts AS h
+                   JOIN sessions AS s USING(session_uid)
+                  WHERE h.session_uid = ?1
+                    AND s.lifecycle = ?2
+                    AND h.start IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
+             )",
+            params![session_uid, lifecycle_str(Lifecycle::Exited)],
+            |row| row.get(0),
+        )?;
+        if !eligible {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE sessions SET lifecycle = ?2, updated_at = ?3
+              WHERE session_uid = ?1 AND lifecycle = ?4",
+            params![
+                session_uid,
+                lifecycle_str(Lifecycle::Starting),
+                protocol::time::now_rfc3339(),
+                lifecycle_str(Lifecycle::Exited),
+            ],
+        )?;
+        tx.execute(
+            "UPDATE run_hosts
+                SET host_pid = NULL, host_start_sec = NULL, host_start_usec = NULL,
+                    boot_sec = NULL, boot_usec = NULL, cursor = 0, start = ?2,
+                    launch_account = ?3, switching = NULL
+              WHERE session_uid = ?1",
+            params![session_uid, start, serde_json::json!(account).to_string()],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Conditionally restore `run_hosts.start` back to `prior_start` iff `run_hosts.start` still
+    /// matches `expected_start_uuid`, so a definitively failed or aborted rewind launch never
+    /// clobbers a previously committed rewind's launch options.
+    pub fn restore_run_host_start(
+        &self,
+        session_uid: &str,
+        expected_start_uuid: &str,
+        prior_start: &str,
+    ) -> Result<bool> {
+        let conn = self.write();
+        let updated = conn
+            .prepare_cached(
+                "UPDATE run_hosts
+                    SET start = ?3
+                  WHERE session_uid = ?1
+                    AND json_extract(start, '$.uuid') = ?2",
+            )?
+            .execute(params![session_uid, expected_start_uuid, prior_start])?;
+        Ok(updated == 1)
+    }
+
+    /// Clear every persisted open approval card and in-flight turn/answer mutation claim for
+    /// `session_uid` inside one `BEGIN IMMEDIATE` transaction, returning
+    /// `(claude_request_ids, codex_request_ids)`.
+    pub fn clear_session_pending_approvals(
+        &self,
+        session_uid: &str,
+        now: &str,
+    ) -> Result<(Vec<String>, Vec<String>)> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let claude_ids = tx
+            .prepare_cached(
+                "SELECT request_id FROM pending_approvals WHERE session_uid = ?1",
+            )?
+            .query_map(params![session_uid], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let codex_ids = tx
+            .prepare_cached(
+                "SELECT request_id FROM codex_pending_approvals WHERE session_uid = ?1",
+            )?
+            .query_map(params![session_uid], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        tx.prepare_cached("DELETE FROM pending_approvals WHERE session_uid = ?1")?
+            .execute(params![session_uid])?;
+        tx.prepare_cached("DELETE FROM codex_pending_approvals WHERE session_uid = ?1")?
+            .execute(params![session_uid])?;
+        tx.prepare_cached("DELETE FROM answer_claims WHERE session_uid = ?1")?
+            .execute(params![session_uid])?;
+        tx.prepare_cached(
+            "UPDATE text_mutations
+                SET status = 'indeterminate', settled_at = ?2
+              WHERE session_uid = ?1
+                AND status = 'applying'",
+        )?
+        .execute(params![session_uid, now])?;
+        tx.prepare_cached(
+            "UPDATE mutation_ledger
+                SET status = 'indeterminate', settled_at = ?2
+              WHERE session_uid = ?1
+                AND operation_kind IN ('answer', 'compose', 'interrupt')
+                AND status = 'applying'",
+        )?
+        .execute(params![session_uid, now])?;
+        tx.commit()?;
+        Ok((claude_ids, codex_ids))
+    }
+
+    /// Return `(op_id, replay_seed)` if the session's **most recent committed** rewind carries an
+    /// unconsumed ACP `ReplaySeed` preamble (`seed_consumed == false`).
+    ///
+    /// Checking only the latest committed epoch ensures a subsequent `Exact` rewind (e.g. back to
+    /// Turn #1) or newer `ReplaySeed` automatically supersedes any older unconsumed seed.
+    pub fn latest_pending_replay_seed(
+        &self,
+        session_uid: &str,
+    ) -> Result<Option<(String, String)>> {
+        let conn = self.read();
+        let row: Option<(String, Option<String>)> = conn
+            .prepare_cached(
+                "SELECT op_id, provider_state_json
+                   FROM rewind_ops
+                  WHERE session_uid = ?1
+                    AND state = 'committed'
+                  ORDER BY rewind_epoch DESC
+                  LIMIT 1",
+            )?
+            .query_row(params![session_uid], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((op_id, Some(raw))) = row else {
+            return Ok(None);
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return Ok(None);
+        };
+        let consumed = val
+            .get("seed_consumed")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        if consumed {
+            return Ok(None);
+        }
+        let Some(seed) = val
+            .get("pending_replay_seed")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+        Ok(Some((op_id, seed.to_string())))
+    }
+
+    /// Mark an ACP `ReplaySeed` preamble as consumed (`seed_consumed = true`) so it is never
+    /// injected twice. When `op_id` is `None`, targets the latest committed op for `session_uid`.
+    pub fn consume_replay_seed(
+        &self,
+        session_uid: &str,
+        op_id: Option<&str>,
+        now: &str,
+    ) -> Result<bool> {
+        // Fast read-only check so normal Claude or unrewound ACP sends never contend on the
+        // SQLite write lock.
+        if self.latest_pending_replay_seed(session_uid)?.is_none() {
+            return Ok(false);
+        }
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let target: Option<(String, Option<String>)> = match op_id {
+            Some(id) => tx
+                .prepare_cached(
+                    "SELECT op_id, provider_state_json
+                       FROM rewind_ops
+                      WHERE session_uid = ?1 AND op_id = ?2 AND state = 'committed'",
+                )?
+                .query_row(params![session_uid, id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?,
+            None => tx
+                .prepare_cached(
+                    "SELECT op_id, provider_state_json
+                       FROM rewind_ops
+                      WHERE session_uid = ?1 AND state = 'committed'
+                      ORDER BY rewind_epoch DESC
+                      LIMIT 1",
+                )?
+                .query_row(params![session_uid], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?,
+        };
+        let Some((resolved_op_id, Some(raw))) = target else {
+            return Ok(false);
+        };
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return Ok(false);
+        };
+        if val
+            .get("seed_consumed")
+            .and_then(serde_json::Value::as_bool)
+            != Some(false)
+        {
+            return Ok(false);
+        }
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("seed_consumed".to_string(), serde_json::Value::Bool(true));
+        } else {
+            return Ok(false);
+        }
+        let updated_json = serde_json::to_string(&val)?;
+        let updated = tx
+            .prepare_cached(
+                "UPDATE rewind_ops
+                    SET provider_state_json = ?2, updated_at = ?3
+                  WHERE op_id = ?1",
+            )?
+            .execute(params![resolved_op_id, updated_json, now])?;
+        tx.commit()?;
+        Ok(updated > 0)
+    }
+
+    /// True if `session_uid` has any visible (non-cut) `UserMessage` event strictly before
+    /// `before_seq` (used to distinguish true Turn #1 from inherited/pre-checkpoint prompts).
+    pub fn has_visible_user_message_before(
+        &self,
+        session_uid: &str,
+        before_seq: u64,
+    ) -> Result<bool> {
+        let Ok(before_sql) = i64::try_from(before_seq) else {
+            return Ok(false);
+        };
+        let conn = self.read();
+        let exists: bool = conn
+            .prepare_cached(
+                "SELECT EXISTS(
+                     SELECT 1 FROM events e
+                      WHERE e.session_uid = ?1
+                        AND e.seq < ?2
+                        AND e.kind = 'user_message'
+                        AND NOT EXISTS (
+                            SELECT 1 FROM session_rewind_cuts c
+                             WHERE c.session_uid = e.session_uid
+                               AND e.seq BETWEEN c.from_seq AND c.through_seq
+                        )
+                 )",
+            )?
+            .query_row(params![session_uid, before_sql], |r| r.get(0))?;
+        Ok(exists)
+    }
+
+    /// Cut-aware idle/busy check for an Antigravity (ACP) run: ACP does not emit `SessionStart`,
+    /// so a live ACP run is considered mid-turn when its newest visible lifecycle/prompt event is
+    /// a `user_message` not yet followed by `turn_complete` or `session_end`.
+    pub fn acp_turn_running(&self, session_uid: &str) -> Result<bool> {
+        let conn = self.read();
+        let newest: Option<String> = conn
+            .prepare_cached(
+                "SELECT e.kind FROM events e
+                  WHERE e.session_uid = ?1
+                    AND e.kind IN ('user_message', 'turn_complete', 'session_end')
+                    AND NOT EXISTS (
+                        SELECT 1 FROM session_rewind_cuts c
+                         WHERE c.session_uid = e.session_uid
+                           AND e.seq BETWEEN c.from_seq AND c.through_seq
+                    )
+                  ORDER BY e.seq DESC
+                  LIMIT 1",
+            )?
+            .query_row(params![session_uid], |r| r.get(0))
+            .optional()?;
+        Ok(newest.as_deref() == Some("user_message"))
+    }
+
+    /// Return up to `limit` of the **newest** visible (non-cut) `user_message` / `agent_message`
+    /// events strictly before `before_seq`, returned in chronological (ascending `seq`) order.
+    ///
+    /// Used for ACP Turn 2+ `ReplaySeed` construction so long tool-heavy sessions always keep the
+    /// most recent dialogue turns right before the rewound prompt rather than truncating at the
+    /// earliest events.
+    pub fn visible_conversation_events_before(
+        &self,
+        session_uid: &str,
+        before_seq: u64,
+        limit: u32,
+    ) -> Result<Vec<Event>> {
+        if before_seq <= 1 || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let before_sql = i64::try_from(before_seq).unwrap_or(i64::MAX);
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT e.seq, e.session_id, e.ts, e.kind, e.payload, e.source, e.source_event_id, e.turn_id, e.item_id
+               FROM events e
+              WHERE e.session_uid = ?1
+                AND e.seq < ?2
+                AND e.kind IN ('user_message', 'agent_message')
+                AND NOT EXISTS (
+                    SELECT 1 FROM session_rewind_cuts c
+                     WHERE c.session_uid = e.session_uid
+                       AND e.seq BETWEEN c.from_seq AND c.through_seq
+                )
+              ORDER BY e.seq DESC
+              LIMIT ?3",
+        )?;
+        let mut out = stmt
+            .query_map(params![session_uid, before_sql, i64::from(limit)], |row| {
+                event_from_row(session_uid, row)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Read-only list of well-formed Claude account IDs to search for JSONL transcripts in
+    /// priority order: the run's recorded account -> active Claude account -> all registered
+    /// Claude accounts. Performs zero filesystem mutations (`mkdir`/`chmod`).
+    pub fn claude_account_candidate_ids(&self, session_uid: &str) -> Result<Vec<String>> {
+        let mut ids: Vec<String> = Vec::new();
+        let mut push_unique = |id: String| {
+            if protocol::uid::is_well_formed(&id) && !ids.contains(&id) {
+                ids.push(id);
+            }
+        };
+        if let Some(run_id) = self.run_account_id(session_uid)? {
+            push_unique(run_id);
+        }
+        if let Some(active) = self.active_account("claude")? {
+            push_unique(active.id);
+        }
+        for account in self.accounts()? {
+            if account.agent == "claude" {
+                push_unique(account.id);
+            }
+        }
+        Ok(ids)
+    }
+}
+
+/// Hosted Claude/Antigravity session metadata needed to relaunch for rewind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostedRewindInfo {
+    pub start: String,
+    pub claude_session_id: Option<String>,
+    pub cwd: String,
+    pub lifecycle: Lifecycle,
 }
 
 #[cfg(test)]

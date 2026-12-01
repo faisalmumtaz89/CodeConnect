@@ -82,6 +82,10 @@
           ]
         },
         "project_label": "project",
+        "rewind": {
+          "available": true,
+          "fidelity": "exact"
+        },
         "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
         "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
         "title": "Reply with the single word amber and nothing else.",
@@ -255,6 +259,10 @@
           "value": "read-only"
         },
         "project_label": "project",
+        "rewind": {
+          "available": true,
+          "fidelity": "exact"
+        },
         "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
         "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
         "title": "Reply with the single word amber and nothing else.",
@@ -359,6 +367,7 @@
     "push": false,
     "push_relay": false,
     "question_card": true,
+    "rewind": true,
     "risk_class": true,
     "run_terminal": false,
     "send_text": true,
@@ -425,6 +434,10 @@
       ]
     },
     "project_label": "project",
+    "rewind": {
+      "available": true,
+      "fidelity": "exact"
+    },
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "title": "run the shell command: touch marker.txt, then stop",

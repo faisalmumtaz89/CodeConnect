@@ -171,6 +171,58 @@ pub(crate) async fn close(daemon: &Daemon, uid: &str, why: &str) {
     close_where(daemon, |(owner, _)| owner == uid, why).await;
 }
 
+/// Retire every open `sessions_start` ask for `uid` on rewind: unblocks its MCP waiter and files
+/// an `ApprovalResolved` event ONLY if the card's `ApprovalRequest` predates `prompt_seq` (in-cut
+/// cards are removed silently so no orphan closure event is filed past the rewind cut).
+pub(crate) async fn retire_for_rewind(
+    daemon: &Daemon,
+    uid: &str,
+    prompt_seq: u64,
+    why: &str,
+) -> Vec<String> {
+    let open: Vec<_> = {
+        let mut asks = daemon.start_asks.lock().await;
+        let ids: Vec<_> = asks
+            .keys()
+            .filter(|(owner, _)| owner == uid)
+            .cloned()
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| asks.remove(&id).map(|ask| (id, ask)))
+            .collect()
+    };
+    let mut closed_pre_cut = Vec::new();
+    for ((owner, request_id), ask) in open {
+        let req_seq = daemon
+            .db
+            .filed_event(
+                owner.clone(),
+                protocol::event::Source::Daemon,
+                format!("perm:{request_id}"),
+            )
+            .await
+            .ok()
+            .flatten()
+            .map(|(seq, _)| seq);
+        if req_seq.is_some_and(|seq| seq < prompt_seq) {
+            let session = SessionKey::new(&owner, &owner);
+            daemon
+                .close_start_card(
+                    &session,
+                    &request_id,
+                    AnswerDecision::Deny,
+                    ResolvedBy::Timeout,
+                    None,
+                    Some(why.into()),
+                )
+                .await;
+            closed_pre_cut.push(request_id);
+        }
+        let _ = ask.reply.send((why.to_string(), true));
+    }
+    closed_pre_cut
+}
+
 /// Close the open asks `which` picks, each one's call told `why`.
 async fn close_where(daemon: &Daemon, which: impl Fn(&(String, String)) -> bool, why: &str) {
     let open: Vec<_> = {

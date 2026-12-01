@@ -427,6 +427,9 @@ where
     // Answers worked out off this loop (`list_projects`, `start_session`): they
     // take seconds of shells and git, which the loop must not stand still for.
     let (replies_tx, mut replies) = tokio::sync::mpsc::unbounded_channel::<ServerMessage>();
+    // Bound concurrent off-loop rewind tasks per connection so a noisy client cannot spawn
+    // unbounded git/provider RPC tasks on the daemon.
+    let rewind_permits = Arc::new(tokio::sync::Semaphore::new(8));
     let mut keepalive = tokio::time::interval(KEEPALIVE);
     keepalive.tick().await; // the first tick completes immediately
                             // The `peers` frame this connection last sent, and the re-reads that keep it
@@ -785,6 +788,47 @@ where
                             session_uid,
                             result,
                         });
+                    });
+                    continue;
+                }
+
+                // Rewind preview, execution, and 1-click Undo Code Revert: off the loop (they
+                // run git/provider RPCs and hold session_control_gate) and restricted to paired
+                // devices, matching `git_action` and `start_session`.
+                if matches!(
+                    parsed,
+                    ClientMessage::PreviewRewind { .. }
+                        | ClientMessage::Rewind { .. }
+                        | ClientMessage::UndoCodeRevert { .. }
+                ) {
+                    if device_id.is_none() {
+                        send(
+                            &mut sink,
+                            &refuse_rewind_with_reason(
+                                parsed,
+                                "only a paired device may rewind a session".to_string(),
+                            ),
+                        )
+                        .await?;
+                        continue;
+                    }
+                    let Ok(permit) = Arc::clone(&rewind_permits).try_acquire_owned() else {
+                        send(
+                            &mut sink,
+                            &refuse_rewind_with_reason(
+                                parsed,
+                                "too many concurrent rewind requests on this connection"
+                                    .to_string(),
+                            ),
+                        )
+                        .await?;
+                        continue;
+                    };
+                    let daemon = daemon.clone();
+                    let replies = replies_tx.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let _ = replies.send(execute_rewind_message(&daemon, parsed).await);
                     });
                     continue;
                 }
@@ -1680,59 +1724,110 @@ where
             )
             .await?;
         }
+        msg @ (ClientMessage::PreviewRewind { .. }
+        | ClientMessage::Rewind { .. }
+        | ClientMessage::UndoCodeRevert { .. }) => {
+            let reply = if device_id.is_none() {
+                refuse_rewind_with_reason(
+                    msg,
+                    "only a paired device may rewind a session".to_string(),
+                )
+            } else {
+                execute_rewind_message(daemon, msg).await
+            };
+            send(sink, &reply).await?;
+        }
+    }
+    Ok(())
+}
+
+fn refuse_rewind_with_reason(msg: ClientMessage, reason: String) -> ServerMessage {
+    match msg {
         ClientMessage::PreviewRewind {
             session_id,
             request_id,
             ..
-        } => {
-            send(
-                sink,
-                &ServerMessage::PreviewRewindResult {
-                    session_id,
-                    request_id,
-                    result: protocol::rewind::PreviewRewindResult::Refused {
-                        reason: "rewind is not enabled on this daemon yet".into(),
-                    },
-                },
-            )
-            .await?;
-        }
+        } => ServerMessage::PreviewRewindResult {
+            session_id,
+            request_id,
+            result: protocol::rewind::PreviewRewindResult::Refused { reason },
+        },
         ClientMessage::Rewind {
             session_id,
             request_id,
             ..
-        } => {
-            send(
-                sink,
-                &ServerMessage::RewindResult {
-                    session_id,
-                    request_id,
-                    result: protocol::rewind::RewindResult::Refused {
-                        reason: "rewind is not enabled on this daemon yet".into(),
-                    },
-                },
-            )
-            .await?;
-        }
+        } => ServerMessage::RewindResult {
+            session_id,
+            request_id,
+            result: protocol::rewind::RewindResult::Refused { reason },
+        },
         ClientMessage::UndoCodeRevert {
             session_id,
             request_id,
             ..
-        } => {
-            send(
-                sink,
-                &ServerMessage::UndoCodeRevertResult {
-                    session_id,
-                    request_id,
-                    result: protocol::rewind::UndoCodeRevertResult::Refused {
-                        reason: "rewind is not enabled on this daemon yet".into(),
-                    },
-                },
-            )
-            .await?;
-        }
+        } => ServerMessage::UndoCodeRevertResult {
+            session_id,
+            request_id,
+            result: protocol::rewind::UndoCodeRevertResult::Refused { reason },
+        },
+        _ => unreachable!("refuse_rewind_with_reason called on non-rewind message"),
     }
-    Ok(())
+}
+
+async fn execute_rewind_message(daemon: &Arc<Daemon>, msg: ClientMessage) -> ServerMessage {
+    match msg {
+        ClientMessage::PreviewRewind {
+            session_id,
+            request_id,
+            prompt_seq,
+        } => {
+            let result = daemon.preview_rewind(&session_id, prompt_seq).await;
+            ServerMessage::PreviewRewindResult {
+                session_id,
+                request_id,
+                result,
+            }
+        }
+        ClientMessage::Rewind {
+            session_id,
+            request_id,
+            prompt_seq,
+            mode,
+            edited_prompt,
+            expected_epoch,
+        } => {
+            let result = daemon
+                .execute_rewind(
+                    &session_id,
+                    &request_id,
+                    prompt_seq,
+                    mode,
+                    edited_prompt,
+                    expected_epoch,
+                )
+                .await;
+            ServerMessage::RewindResult {
+                session_id,
+                request_id,
+                result,
+            }
+        }
+        ClientMessage::UndoCodeRevert {
+            session_id,
+            request_id,
+            op_id,
+        } => {
+            let result = daemon
+                .undo_code_revert(&session_id, &request_id, &op_id)
+                .await;
+            ServerMessage::UndoCodeRevertResult {
+                session_id,
+                request_id,
+                result,
+            }
+        }
+        _ => unreachable!("execute_rewind_message called on non-rewind message"),
+    }
 }
 
 /// One `put_file` chunk, from a paired device only, as every frame that changes this computer's
@@ -2533,8 +2628,9 @@ pub(crate) fn capabilities(
         },
         // A run's conflicts with its base, read for a paired device, as its repository is.
         conflicts: paired,
-        // Rewind is wired in Phase 2.3; keep false until live execution is active.
-        rewind: false,
+        // Prompt rewind (conversation-only and code+conversation with 1-click Undo Code Revert),
+        // offered to paired devices only.
+        rewind: paired,
     }
 }
 
@@ -8617,35 +8713,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rewind_messages_refuse_honestly_while_capability_is_false() {
-        let (daemon, _device) = daemon_with_a_device();
-        let caps = capabilities(&daemon, false, false, true);
-        assert!(!caps.rewind);
+    async fn rewind_capability_and_handlers_enforce_paired_device_authorization() {
+        let (daemon, device) = daemon_with_a_device();
+        assert!(capabilities(&daemon, false, false, true).rewind);
+        assert!(!capabilities(&daemon, false, false, false).rewind);
 
         let mut sink = CollectSink::default();
         let mut watermarks = HashMap::new();
         let mut backlog = Backlog::default();
         let mut history = History::default();
-        for msg in [
-            ClientMessage::PreviewRewind {
-                session_id: "s".into(),
-                request_id: "r1".into(),
-                prompt_seq: 1,
-            },
-            ClientMessage::Rewind {
-                session_id: "s".into(),
-                request_id: "r2".into(),
-                prompt_seq: 1,
-                mode: protocol::rewind::RewindMode::ConversationOnly,
-                edited_prompt: None,
-                expected_epoch: Some(0),
-            },
-            ClientMessage::UndoCodeRevert {
-                session_id: "s".into(),
-                request_id: "r3".into(),
-                op_id: "op-1".into(),
-            },
-        ] {
+        let requests = || {
+            [
+                ClientMessage::PreviewRewind {
+                    session_id: "nonexistent".into(),
+                    request_id: "r1".into(),
+                    prompt_seq: 1,
+                },
+                ClientMessage::Rewind {
+                    session_id: "nonexistent".into(),
+                    request_id: "r2".into(),
+                    prompt_seq: 1,
+                    mode: protocol::rewind::RewindMode::ConversationOnly,
+                    edited_prompt: None,
+                    expected_epoch: Some(0),
+                },
+                ClientMessage::UndoCodeRevert {
+                    session_id: "nonexistent".into(),
+                    request_id: "r3".into(),
+                    op_id: "op-1".into(),
+                },
+            ]
+        };
+
+        // Unpaired connection (`device_id: None`) must be refused with authorization reason.
+        for msg in requests() {
             handle_message(
                 &daemon,
                 &mut sink,
@@ -8664,23 +8765,63 @@ mod tests {
         assert!(matches!(
             &sink.0[0],
             ServerMessage::PreviewRewindResult {
-                result: protocol::rewind::PreviewRewindResult::Refused { .. },
+                result: protocol::rewind::PreviewRewindResult::Refused { reason },
                 ..
-            }
+            } if reason.contains("paired device")
         ));
         assert!(matches!(
             &sink.0[1],
             ServerMessage::RewindResult {
-                result: protocol::rewind::RewindResult::Refused { .. },
+                result: protocol::rewind::RewindResult::Refused { reason },
                 ..
-            }
+            } if reason.contains("paired device")
         ));
         assert!(matches!(
             &sink.0[2],
             ServerMessage::UndoCodeRevertResult {
-                result: protocol::rewind::UndoCodeRevertResult::Refused { .. },
+                result: protocol::rewind::UndoCodeRevertResult::Refused { reason },
                 ..
-            }
+            } if reason.contains("paired device")
+        ));
+
+        // Paired connection reaches the live daemon rewind handlers (refusing unknown session).
+        sink.0.clear();
+        for msg in requests() {
+            handle_message(
+                &daemon,
+                &mut sink,
+                &mut watermarks,
+                &mut backlog,
+                &mut history,
+                Some(device.as_str()),
+                AnsweredOn::Iphone,
+                1,
+                msg,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(sink.0.len(), 3);
+        assert!(matches!(
+            &sink.0[0],
+            ServerMessage::PreviewRewindResult {
+                result: protocol::rewind::PreviewRewindResult::Refused { reason },
+                ..
+            } if reason.contains("no such session")
+        ));
+        assert!(matches!(
+            &sink.0[1],
+            ServerMessage::RewindResult {
+                result: protocol::rewind::RewindResult::Refused { reason },
+                ..
+            } if reason.contains("no such session")
+        ));
+        assert!(matches!(
+            &sink.0[2],
+            ServerMessage::UndoCodeRevertResult {
+                result: protocol::rewind::UndoCodeRevertResult::Refused { reason },
+                ..
+            } if reason.contains("no such session")
         ));
     }
 

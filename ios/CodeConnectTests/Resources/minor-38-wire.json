@@ -66,6 +66,7 @@
     "push": false,
     "push_relay": false,
     "question_card": true,
+    "rewind": true,
     "risk_class": true,
     "run_terminal": false,
     "send_text": true,
@@ -171,6 +172,10 @@
       ]
     },
     "project_label": "cc-rig",
+    "rewind": {
+      "available": true,
+      "fidelity": "exact"
+    },
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "title": "fix the tests",
@@ -340,6 +345,10 @@
       ]
     },
     "project_label": "cc-rig",
+    "rewind": {
+      "available": true,
+      "fidelity": "exact"
+    },
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "title": "fix the tests",

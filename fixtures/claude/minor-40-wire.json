@@ -109,6 +109,10 @@
       "value": "bypassPermissions"
     },
     "project_label": "cc-rig",
+    "rewind": {
+      "available": true,
+      "fidelity": "exact"
+    },
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "title": "fix the tests",

@@ -1754,7 +1754,6 @@ pub(crate) async fn capture_snapshot(
 /// would add, modify (content or executable/symlink mode), or delete.
 ///
 /// **Strictly read-only**: creates zero refs and writes zero objects into `<shadow.git>`.
-#[allow(dead_code)] // Consumed by Phase 2.3 PreviewRewind.
 pub(crate) async fn preview_affected_files(
     root: &Path,
     worktree_root: &str,
@@ -1810,7 +1809,7 @@ pub(crate) async fn preview_affected_files(
 /// - Streams blob fetches & disk writes in <= 24 MiB chunks to bound peak RAM.
 /// - Caller MUST hold `daemon.session_control_gate(session_uid).write_owned()`,
 ///   `daemon.git_gate(worktree_root)`, and have verified `!daemon.shares_worktree(...)`.
-#[allow(dead_code, clippy::too_many_arguments)] // Consumed by Phase 2.3 Rewind & UndoCodeRevert.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn restore_tree_delta(
     root: &Path,
     worktree_root: &str,
