@@ -25,6 +25,8 @@ struct ConversationTable: NSViewRepresentable {
     /// What a row reads beyond its run, which a row's own hosting view does not inherit: the fleet (a started session's
     /// rows), the window's open-session action and its row menu (a start ask's menus).
     let machines: Machines
+    /// The session's folder when it runs on this Mac (`replyFolder`).
+    let folder: String?
     let openSession: OpenSession
     let rowMenu: RowMenu
     let metricsVersion: UInt64
@@ -47,7 +49,7 @@ struct ConversationTable: NSViewRepresentable {
         context.coordinator.syncTypography(metricsVersion: metricsVersion, agentsShown: agentsShown)
         context.coordinator.show(
             items, drawnThrough: drawnThrough, gap: gap, working: working, model: model, machines: machines,
-            openSession: openSession, rowMenu: rowMenu)
+            folder: folder, openSession: openSession, rowMenu: rowMenu)
     }
 
     static func dismantleNSView(_ view: NSScrollView, coordinator: ConversationColumn) { coordinator.detach() }
@@ -78,6 +80,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     private let ring = ColumnRing()
     private var model: AppModel
     private var machines: Machines?
+    private var folder: String?
     private var openSession = OpenSession { _ in }
     private var rowMenu = RowMenu()
     private let key: String
@@ -227,17 +230,18 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     /// `apply`: a page above, rows below, rows changed in place, or the rows set afresh.
     func show(
         _ items: [TimelineItem], drawnThrough: UInt64, gap: GapNotice?, working: WorkingLine?, model: AppModel,
-        machines: Machines,
+        machines: Machines, folder: String?,
         openSession: OpenSession, rowMenu: RowMenu
     ) {
         self.model = model
         self.machines = machines
+        self.folder = folder
         self.openSession = openSession
         self.rowMenu = rowMenu
         refold = { [weak self] in
             self?.show(
                 items, drawnThrough: drawnThrough, gap: gap, working: working, model: model, machines: machines,
-                openSession: openSession, rowMenu: rowMenu)
+                folder: folder, openSession: openSession, rowMenu: rowMenu)
         }
         // Folded over every item, the requests `oneWaiting` leaves undrawn among them, so one of those ends a run too.
         let drawn = items
@@ -366,6 +370,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
             ConversationRow(item: item, model: model, key: key).padding(Self.insets)
                 .padding(.leading, entry.inRun ? ToolRunLine.inset : 0).environment(\.conversationTail, tail)
                 .environment(opened).environment(machines).environment(\.openSession, openSession)
+                .environment(\.replyFolder, folder)
                 .environment(rowMenu))
     }
 

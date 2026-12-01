@@ -48,9 +48,6 @@ struct StartForm: View {
     @State private var messageSelection: TextSelection?
     /// An ask is up (New Folder's name): Start's keys are its, not Start's.
     @Environment(ConfirmationQueue.self) private var asks
-    /// This Mac's daemon's id (`LocalDaemon.machineID`): the computer whose daemon said that id when it connected is
-    /// this Mac. Nil without one, as in a test launch with no rig of its own.
-    @State private var thisMac: String?
     /// The folder list's rows, measured: the list is as tall as they are, up to its most (`listMost`).
     @State private var listHeight: CGFloat = 0
 
@@ -112,7 +109,7 @@ struct StartForm: View {
     }
 
     private func isThisMac(_ context: StartContext) -> Bool {
-        thisMac != nil && machines.model(for: context.id)?.connection.helloAck?.machineID == thisMac
+        setup.localMachineID != nil && machines.model(for: context.id)?.connection.helloAck?.machineID == setup.localMachineID
     }
 
     /// The chosen model while the computer still offers it, else Kit's Default for the folder.
@@ -197,7 +194,6 @@ struct StartForm: View {
                 branchMenuOpen = true
             #endif
         }
-        .task { thisMac = setup.installer.flatMap { LocalDaemon.machineID(root: $0.root) } }
         #if DEBUG
             .task {
                 // Opened once the render has sized its window: a resize closes an open panel.

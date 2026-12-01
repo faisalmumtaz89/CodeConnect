@@ -2,11 +2,13 @@ import AppKit
 import CodeConnectKit
 import SwiftUI
 
-/// The agent's words as Kit splits them: prose held to a reading width, headings, lists, fenced code kept exactly, and
-/// tables across the pane.
+/// The agent's words as Kit splits them: each run of prose, headings and lists between code blocks and tables one
+/// selectable text held to a reading width (`ReplyText`), fenced code kept exactly, and tables across the pane.
 struct Prose: View {
     let text: String
     let isInterrupted: Bool
+    /// The session's folder when it runs on this Mac (`replyFolder`): file links open from there.
+    @Environment(\.replyFolder) private var folder
 
     /// The longest a line of prose runs (about 85 characters), so a wide pane still reads as a column. Tables and code
     /// take the pane.
@@ -16,39 +18,137 @@ struct Prose: View {
     /// Between blocks: paragraphs, a heading and what follows it, a list, a table, a code block.
     static let gap: CGFloat = 14
 
+    /// What a reply is drawn as: the words between code blocks and tables as one text, and each of those.
+    enum Flow {
+        case words([AgentProse.Segment])
+        case code(String)
+        case table(MarkdownTable)
+
+        static func of(_ segments: [AgentProse.Segment]) -> [Flow] {
+            var flows: [Flow] = [], words: [AgentProse.Segment] = []
+            for segment in segments {
+                switch segment {
+                case .code(let code):
+                    if !words.isEmpty { flows.append(.words(words)) }
+                    words = []
+                    flows.append(.code(code))
+                case .table(let table):
+                    if !words.isEmpty { flows.append(.words(words)) }
+                    words = []
+                    flows.append(.table(table))
+                case .prose, .heading, .list:
+                    words.append(segment)
+                }
+            }
+            if !words.isEmpty { flows.append(.words(words)) }
+            return flows
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Self.gap) {
-            ForEach(Array(AgentProse.segments(text).enumerated()), id: \.offset) { _, segment in
-                switch segment {
-                case .prose(let words):
-                    // One text for the run, its paragraphs apart by a blank line: a drag selects across them.
-                    Text(Self.inline(Self.trimmingBlankEdges(words), size: Self.size))
-                        .font(Theme.reading(Self.size))
-                        .foregroundStyle(Theme.text)
-                        .lineSpacing(Self.leading)
-                        .fixedSize(horizontal: false, vertical: true)
+            ForEach(Array(Flow.of(AgentProse.segments(text)).enumerated()), id: \.offset) { _, flow in
+                switch flow {
+                case .words(let segments):
+                    ReplyText(string: Self.flow(segments, fileLinks: folder != nil), folder: folder)
                         .frame(maxWidth: Self.measure, alignment: .leading)
                 case .code(let code):
                     CodeBlock(text: code)
-                case .heading(let words):
-                    Text(Self.inline(words, size: 15))
-                        .font(Theme.reading(15, .semibold))
-                        .foregroundStyle(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: Self.measure, alignment: .leading)
-                        .padding(.top, 4)
                 case .table(let table):
-                    TableBlock(table: table)
-                case .list(let list):
-                    ListBlock(list: list).frame(maxWidth: Self.measure, alignment: .leading)
+                    TableBlock(table: table).textSelection(.enabled)
                 }
             }
             if isInterrupted {
                 Text(SessionWords.interrupted).font(Theme.ui(12)).foregroundStyle(Theme.text3)
             }
         }
-        .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// One flow's words as AppKit sets them: prose at the reading size and leading; a heading semibold, a step larger,
+    /// with a little room above; a list item as its marker, a tab and its words, hanging clear of the marker and one
+    /// step in per level; `gap` after each block and 5 between list items.
+    @MainActor
+    static func flow(_ segments: [AgentProse.Segment], fileLinks: Bool) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        func paragraph(_ build: (NSMutableParagraphStyle) -> Void) -> NSParagraphStyle {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = leading
+            build(style)
+            return style
+        }
+        func add(_ words: NSAttributedString, _ style: NSParagraphStyle) {
+            // The break carries a face too, or the text view gives it one and no longer equals what it was given.
+            if out.length > 0 { out.append(NSAttributedString(string: "\n", attributes: [.font: font(size)])) }
+            let range = NSRange(location: out.length, length: words.length)
+            out.append(words)
+            out.addAttribute(.paragraphStyle, value: style, range: range)
+        }
+        for (index, segment) in segments.enumerated() {
+            let after: CGFloat = index == segments.count - 1 ? 0 : gap
+            switch segment {
+            case .prose(let words):
+                add(inline(trimmingBlankEdges(words), size: size, fileLinks: fileLinks), paragraph { _ in })
+                out.addAttribute(
+                    .paragraphStyle, value: paragraph { $0.paragraphSpacing = after },
+                    range: (out.string as NSString).paragraphRange(for: NSRange(location: out.length - 1, length: 0)))
+            case .heading(let words):
+                add(
+                    inline(words, size: 15, weight: .semibold, fileLinks: fileLinks),
+                    paragraph {
+                        $0.paragraphSpacingBefore = 4
+                        $0.paragraphSpacing = after
+                    })
+            case .list(let list):
+                for (number, item) in list.items.enumerated() {
+                    let indent = CGFloat(item.depth) * 20, words = indent + 22
+                    let marker = item.glyph ?? (item.marker == .task(done: true) ? "☑" : "☐")
+                    let line = NSMutableAttributedString(
+                        string: marker + "\t",
+                        attributes: [.font: font(size), .foregroundColor: NSColor(Theme.text3)])
+                    line.append(inline(item.text, size: size, fileLinks: fileLinks))
+                    add(line, paragraph {
+                        $0.firstLineHeadIndent = indent
+                        $0.headIndent = words
+                        $0.tabStops = [NSTextTab(textAlignment: .left, location: words)]
+                        $0.paragraphSpacing = number == list.items.count - 1 ? after : 5
+                    })
+                }
+            case .code, .table:
+                break
+            }
+        }
+        return out
+    }
+
+    /// The reading face at `size`, offset by the reader's Reading size, as `Theme.reading`.
+    @MainActor
+    static func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
+        Theme.uiFont(max(10, size + Theme.typography.readingDelta), weight)
+    }
+
+    /// Kit's inline Markdown in AppKit's attributes: bold, italic, `code` in the code face a step smaller on a faint
+    /// ground, struck text, and links (drawn by the text's `linkTextAttributes`).
+    @MainActor
+    static func inline(
+        _ words: String, size: CGFloat, weight: NSFont.Weight = .regular, fileLinks: Bool
+    ) -> NSAttributedString {
+        let string = AgentProse.inline(words, fileLinks: fileLinks)
+        let out = NSMutableAttributedString()
+        for run in string.runs {
+            let intent = run.inlinePresentationIntent ?? []
+            var face = font(size, intent.contains(.stronglyEmphasized) ? .bold : weight)
+            if intent.contains(.emphasized) { face = NSFontManager.shared.convert(face, toHaveTrait: .italicFontMask) }
+            var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: NSColor(Theme.text)]
+            if intent.contains(.code) {
+                attributes[.font] = Theme.monoFont(max(9, size - 1.5 + Theme.typography.codeDelta))
+                attributes[.backgroundColor] = NSColor(Theme.codeGround)
+            }
+            if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let link = run.link { attributes[.link] = link }
+            out.append(NSAttributedString(string: String(string[run.range].characters), attributes: attributes))
+        }
+        return out
     }
 
     /// A prose run without the blank lines at its two ends: the gap between blocks is the stack's, never a blank line
@@ -98,37 +198,6 @@ struct CodeBlock: View {
             .background(Theme.code, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
             .overlay(alignment: .trailing) { CopyButton(text: text, id: "conversation.code.copy") }
-    }
-}
-
-/// A list: one line per item, its words hanging clear of Kit's marker, each level indented one step.
-private struct ListBlock: View {
-    let list: AgentList
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(list.items.enumerated()), id: \.offset) { _, item in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Group {
-                        if let glyph = item.glyph {
-                            Text(glyph).font(Theme.reading(Prose.size))
-                        } else if case .task(let done) = item.marker {
-                            Image(systemName: done ? "checkmark.square" : "square")
-                                .font(.system(size: Prose.size - 1 + Theme.typography.readingDelta))
-                                .accessibilityLabel(done ? "Done" : "Not done")
-                        }
-                    }
-                    .foregroundStyle(Theme.text3)
-                    .frame(minWidth: 14, alignment: .leading)
-                    Text(Prose.inline(item.text, size: Prose.size))
-                        .font(Theme.reading(Prose.size))
-                        .foregroundStyle(Theme.text)
-                        .lineSpacing(Prose.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.leading, CGFloat(item.depth) * 20)
-            }
-        }
     }
 }
 

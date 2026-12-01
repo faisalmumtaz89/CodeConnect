@@ -75,6 +75,7 @@ final class Setup {
     init(installer: Installer?, pairing: PairingStore) {
         self.installer = installer
         self.pairing = pairing
+        localMachineID = installer.flatMap { LocalDaemon.machineID(root: $0.root) }
         #if DEBUG
             if let forced = RenderWindow.setupRows {
                 service = forced["service"] ?? .checking

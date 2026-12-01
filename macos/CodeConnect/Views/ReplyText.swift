@@ -1,0 +1,110 @@
+import AppKit
+import CodeConnectKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// A flow of the agent's words, every heading, paragraph and list between its code blocks and tables, as one read-only
+/// AppKit text: a drag selects across all of it and ⌘C copies it, as in any Mac app. Its links open on a click
+/// (`ReplyLinks`). TextKit 1, so the height the column is told is the one the text lays out at.
+struct ReplyText: NSViewRepresentable {
+    /// Built by `Prose` in its body, so a change of theme or reading size builds it again.
+    let string: NSAttributedString
+    /// The session's folder when it runs on this Mac, where its file links open from; nil leaves only web links.
+    let folder: String?
+
+    func makeCoordinator() -> ReplyLinks { ReplyLinks() }
+
+    func makeNSView(context: Context) -> NSTextView {
+        let view = NSTextView(usingTextLayoutManager: false)
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = true
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateNSView(_ view: NSTextView, context: Context) {
+        context.coordinator.folder = folder
+        view.linkTextAttributes = [
+            .foregroundColor: NSColor(Theme.link), .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand,
+        ]
+        guard view.textStorage?.isEqual(to: string) != true else { return }
+        view.textStorage?.setAttributedString(string)
+    }
+
+    /// The text laid out at the width offered, held to the reading measure, by a layout manager of its own.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
+        let width = min(proposal.width ?? Prose.measure, Prose.measure)
+        let storage = NSTextStorage(attributedString: string)
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        let layout = NSLayoutManager()
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        return CGSize(width: width, height: layout.usedRect(for: container).height)
+    }
+}
+
+extension EnvironmentValues {
+    /// The session's folder when it runs on this Mac (`Conversation`), for its replies' file links; nil otherwise.
+    @Entry var replyFolder: String?
+}
+
+/// A click on a reply's link: a web page in the browser; a file of a session on this Mac, checked as it is clicked
+/// (`AgentLink.click`), opened, or shown in Finder, never run; a beep for one that is gone.
+@MainActor
+final class ReplyLinks: NSObject, NSTextViewDelegate {
+    var folder: String?
+
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:)) else { return true }
+        switch AgentLink.target(url, fileLinks: folder != nil) {
+        case .web(let page)?:
+            Self.act("open", page) { NSWorkspace.shared.open(page) }
+        case .file(let path)?:
+            guard let folder else { return true }
+            let file = URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: folder, isDirectory: true))
+                .standardizedFileURL.resolvingSymlinksInPath()
+            var isDirectory: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory)
+            let click = AgentLink.click(
+                exists: exists, isDirectory: isDirectory.boolValue,
+                isPackage: NSWorkspace.shared.isFilePackage(atPath: file.path),
+                isExecutable: FileManager.default.isExecutableFile(atPath: file.path),
+                type: (try? file.resourceValues(forKeys: [.contentTypeKey]))?.contentType)
+            switch click {
+            case .open: Self.act("open", file) { NSWorkspace.shared.open(file) }
+            case .reveal: Self.act("reveal", file) { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+            case .missing: Self.act("beep", file) { NSSound.beep() }
+            }
+        case nil:
+            break
+        }
+        return true
+    }
+
+    /// Does `deed`; in a test launch with `-CC_LINK_LOG <file>`, writes what it would do there instead.
+    private static func act(_ word: String, _ url: URL, _ deed: () -> Void) {
+        #if DEBUG
+            if let log = UserDefaults.standard.string(forKey: "CC_LINK_LOG") {
+                let line = Data("\(word) \(url.absoluteString)\n".utf8)
+                if let handle = FileHandle(forWritingAtPath: log) {
+                    handle.seekToEndOfFile()
+                    handle.write(line)
+                    try? handle.close()
+                } else {
+                    FileManager.default.createFile(atPath: log, contents: line)
+                }
+                return
+            }
+        #endif
+        deed()
+    }
+}

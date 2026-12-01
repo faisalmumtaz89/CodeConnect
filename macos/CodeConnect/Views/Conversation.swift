@@ -16,6 +16,7 @@ struct Conversation: View {
     let model: AppModel
     let key: String
     @Environment(Machines.self) private var machines
+    @Environment(Setup.self) private var setup
     @Environment(\.openSession) private var openSession
     @Environment(RowMenu.self) private var rowMenu
     @State private var tail = Tail()
@@ -37,7 +38,7 @@ struct Conversation: View {
                     summary: $0, shown: shown, stopping: model.codexStop(for: key) == .inFlight,
                     connected: model.connection.phase.isConnected)
             },
-            tail: tail, latest: latest, machines: machines,
+            tail: tail, latest: latest, machines: machines, folder: folder,
             openSession: openSession, rowMenu: rowMenu,
             metricsVersion: store.metricsVersion, agentsShown: agentsShown,
             isDark: store.activeIsDark, increasedContrast: store.effectiveIncreasedContrast)
@@ -55,6 +56,17 @@ struct Conversation: View {
         #if DEBUG
             .modifier(ShownOut(model: model, key: key))
         #endif
+    }
+
+    /// The session's folder when it runs on this Mac, its computer's daemon being this Mac's (`Setup.localMachineID`):
+    /// its replies' file links open from there. Nil for a session on another computer, whose files are not here.
+    private var folder: String? {
+        #if DEBUG
+            // `-CC_RUNS_HERE <folder>`: a test launch's sessions run on this Mac, in that folder.
+            if let here = UserDefaults.standard.string(forKey: "CC_RUNS_HERE") { return here }
+        #endif
+        guard let thisMac = setup.localMachineID, model.connection.helloAck?.machineID == thisMac else { return nil }
+        return model.shownSummary(for: key)?.cwd
     }
 }
 
