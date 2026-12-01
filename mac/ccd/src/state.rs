@@ -20817,6 +20817,60 @@ mod tests {
         daemon.store.hold_writer().execute(sql, []).unwrap()
     }
 
+    /// **A committed rewind makes the next session list a new one**: the cut it files is the run's `active_cuts`, so a
+    /// list kept from before it would offer rows the rewind took away.
+    #[tokio::test]
+    async fn a_committed_rewind_cut_makes_the_next_session_list_a_new_one() {
+        let daemon = test_daemon();
+        let key = test_key();
+        seed_session(&daemon, &key.uid, &key.name, Lifecycle::Exited);
+        let target = daemon
+            .ingest(crate::claude_host::person_row(
+                &key.uid,
+                "uuid-1",
+                "first",
+                Some("r-1"),
+                None,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        let now = protocol::time::now_rfc3339();
+        daemon
+            .store
+            .begin_rewind_op(
+                "op-1",
+                &key.uid,
+                "req-1",
+                target.seq,
+                protocol::rewind::RewindCut::new(target.seq, target.seq).unwrap(),
+                0,
+                &now,
+            )
+            .unwrap();
+        daemon
+            .store
+            .update_rewind_op_state(
+                "op-1",
+                crate::store_rewind::RewindOpState::ProviderRewound,
+                None,
+                &now,
+            )
+            .unwrap();
+        let before = daemon.sessions_frame().await.unwrap();
+        assert!(kept_now(&daemon), "the list before the cut is kept");
+        daemon
+            .store
+            .commit_rewind_op_with_cut("op-1", &now)
+            .unwrap();
+        let after = daemon.sessions_frame().await.unwrap();
+        assert_eq!(after, fresh_frame(&daemon).await);
+        assert_ne!(
+            after, before,
+            "the list kept from before the cut was sent again"
+        );
+    }
+
     /// **The session list sent again is the one a fresh list builds, after every kind of change**: a change to the
     /// store through the writer, by statement or by the store's own writes, and a change to `Inner`, each makes the
     /// next list a new one; a ping's device write, which the list never reads, keeps it.
