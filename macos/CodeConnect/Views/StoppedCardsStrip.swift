@@ -12,7 +12,7 @@ struct StoppedCardsStrip: View {
     /// The cards shown before the list scrolls; the heading stays. Fewer while a request waits under the strip, so the
     /// request keeps the room its own answer needs.
     var shownRows = 4
-    /// The card whose words are open to edit, by request id.
+    /// The card whose words are open to edit, by request id; it counts only while that card shows (`openEdit`).
     @State private var editing: String?
     @State private var words = ""
     @State private var caret: TextSelection?
@@ -23,6 +23,11 @@ struct StoppedCardsStrip: View {
     @State private var notes: [String: String] = [:]
 
     private static let rowHeight: CGFloat = 32
+
+    /// The edit open on a card still shown: one another device sent or deleted is gone, and its edit with it.
+    private var openEdit: String? {
+        editing.flatMap { id in model.stoppedCards(for: key).contains { $0.requestID == id } ? id : nil }
+    }
 
     private func rows(_ cards: [StoppedCards.Card]) -> some View {
         VStack(spacing: 0) {
@@ -53,10 +58,6 @@ struct StoppedCardsStrip: View {
             .onConversationColumn()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("session.stopped")
-            // A card being edited that another device sent or deleted is gone: its edit goes with it.
-            .onChange(of: cards.map(\.requestID)) { _, ids in
-                if let editing, !ids.contains(editing) { self.editing = nil }
-            }
         }
     }
 
@@ -71,7 +72,7 @@ struct StoppedCardsStrip: View {
                 ActionButton(title: "Send all", key: nil, prominent: false, small: true, id: "session.stopped.sendAll") {
                     sendAll(cards)
                 }
-                .disabled(!busy.isEmpty || editing != nil)
+                .disabled(!busy.isEmpty || openEdit != nil)
             }
         }
         .padding(.horizontal, Theme.rowInset)
@@ -99,7 +100,7 @@ struct StoppedCardsStrip: View {
                         notes[id] = nil
                         giveKeyboard($fieldFocused, caret: $caret, endOf: card.text)
                     }
-                    .disabled(editing != nil)
+                    .disabled(openEdit != nil)
                     icon("xmark", help: "Delete", id: "session.stopped.delete.\(id)") { delete(card) }
                 }
                 .disabled(busy.contains(id) || model.isSettling(card))
