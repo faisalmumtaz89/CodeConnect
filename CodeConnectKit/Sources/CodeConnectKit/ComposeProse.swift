@@ -170,11 +170,12 @@ extension AppModel {
     /// failure and the neutral standing note below this). A **just-taken** outcome — a Stop the reader
     /// tapped, read with no `lastSend` so a prior send's stale verdict does not qualify — wins over the
     /// block, because the reader is looking here right after they acted. Otherwise the block (a card
-    /// waiting) wins over a stale outcome (R2T3-F1), then the stale outcome itself.
+    /// waiting) wins over a stale outcome (R2T3-F1), then the stale outcome itself. A draft past its ceiling is the
+    /// reader's own act since, so its size is not outranked.
     public func composeOutcomeOrBlock(for key: String, draft: String, lastSend: ComposeAttempt?)
         -> ComposeProse.Note?
     {
-        if let fresh = outcomeNote(for: key, lastSend: nil) { return fresh }
+        if !ComposeDraft(text: draft).isOverCeiling, let fresh = outcomeNote(for: key, lastSend: nil) { return fresh }
         if sendBlockedReason(for: key, draft: draft) != nil,
             let note = standingNote(for: key, draft: draft)
         {

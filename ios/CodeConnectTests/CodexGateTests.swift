@@ -691,6 +691,38 @@ final class CodexGateTests: XCTestCase {
             "the slot shows the Stop's just-taken outcome")
     }
 
+    /// **A draft past its ceiling says so, even right after a Stop.** The Stop's outcome stands in the slot until the
+    /// reader acts; typing a message too long to send is acting, and its size is why Send is off.
+    func testADraftPastItsCeilingOutranksAJustTakenStop() async {
+        let model = AppModel(
+            cache: EventCache(),
+            codexSpentLedger: CodexSpentLedger(
+                defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
+        model.connection.simulateConnectedForTesting()
+        model.connection.simulateCapabilitiesForTesting(
+            Capabilities(extra: ["codex_interrupt": .bool(true), "codex_compose": .bool(true)]), minor: 19)
+        model.connection.injectForTesting(.sessions([Self.summary(uid: "u", agent: "codex", link: "subscribed")]))
+        model.connection.injectForTesting(
+            .event(try! JSONDecoder().decode(Event.self, from: Data(
+                #"{"seq":1,"session_uid":"u","session_id":"u","ts":"2026-09-04T21:31:59.000Z","kind":"tool_call","source":"codex","turn_id":"t1","payload":{}}"#.utf8))))
+        model.connection.sendStub = { [weak connection = model.connection] message in
+            if case .interrupt(let session, let requestID, _, _) = message {
+                connection?.injectForTesting(
+                    .interruptResult(sessionID: session, requestID: requestID, result: .aborted(turnID: "t1")))
+            }
+        }
+        _ = await model.stopCodexTurn(sessionKey: "u")
+        let stopped = model.composeOutcomeOrBlock(for: "u", draft: "", lastSend: nil)?.text
+        XCTAssertNotNil(stopped, "the Stop's outcome is in the slot")
+        XCTAssertEqual(
+            model.composeOutcomeOrBlock(for: "u", draft: "short", lastSend: nil)?.text, stopped,
+            "a draft that can go leaves the Stop's outcome in place")
+        let long = String(repeating: "x", count: 8200)
+        XCTAssertEqual(
+            model.composeOutcomeOrBlock(for: "u", draft: long, lastSend: nil)?.text,
+            ComposeDraft(text: long).blockedReason, "the draft's size is why Send is off")
+    }
+
     // MARK: Helpers
 
     /// An `approval_request` event (daemon shape, as `CatchUpTests`), so the card is built into

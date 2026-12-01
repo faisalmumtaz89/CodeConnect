@@ -452,7 +452,9 @@ private struct Composer: View {
         let standing =
             blocked != nil && runBlocked == nil || model.offlineReply(for: key, draft: kept.reply) != nil
             ? nil : model.standingNote(for: key, draft: kept.reply)
-        if let kit = model.outcomeNote(for: key, lastSend: result) ?? standing {
+        // A draft past its ceiling that Send refuses is why Send is off: its size outranks the last outcome.
+        let overCeiling = blocked != nil && ComposeDraft(text: kept.reply).isOverCeiling
+        if let kit = (overCeiling ? nil : model.outcomeNote(for: key, lastSend: result)) ?? standing {
             return Line(text: kit.text, tone: kit.tone)
         }
         return nil
