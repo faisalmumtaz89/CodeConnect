@@ -59,7 +59,7 @@ pub struct AcpSpec {
     /// Exact server-tool prefixes recognized as CodeConnect's own `codeconnect mcp` bridge
     /// (prevents untrusted third-party MCP servers from spoofing `msg_sessions`).
     pub mcp_tool_prefixes: &'static [&'static str],
-    /// Agent-to-client RPC methods allowed to arrive without `params.sessionId` (e.g. Cursor).
+    /// Agent-to-client RPC methods allowed to arrive without `params.sessionId`.
     pub sessionless_requests: &'static [&'static str],
     /// Slash commands withheld from menus because they subvert host permissions or clear transcripts.
     pub withheld_commands: &'static [&'static str],
@@ -183,8 +183,8 @@ pub enum ModelDiscoverySpec {
     /// Antigravity's dedicated `agy_offer` probe (kept isolated to Antigravity).
     AntigravityOffer,
     /// Session-free `initialize` probe, optionally followed by a read-only custom RPC method
-    /// (e.g. Cursor `Some("cursor/list_available_models")`, Grok `None` reading `_meta.modelState`
-    /// directly from `initialize`).
+    /// (e.g. Grok reading `_meta.modelState` from `initialize` with `Some("x.ai/models/list")`
+    /// fallback).
     InitializeOnly {
         list_models_method: Option<&'static str>,
     },
@@ -289,7 +289,7 @@ pub struct AcpHooks {
     /// tool naming and structured MCP bridge tool identification.
     pub tool_name: Option<fn(&Value) -> Option<&str>>,
     /// Handle non-interactive agent-to-client RPCs immediately (e.g. `craft/drainMidTurnQueue`,
-    /// `cursor/update_todos`, `_x.ai/exit_plan_mode`).
+    /// `_x.ai/exit_plan_mode`).
     pub settle_request: Option<fn(&str, &Value) -> Option<SettledRequest>>,
     /// Project a provider-specific interactive RPC (or specialized `session/request_permission` /
     /// `elicitation/create`) into a canonical `PermissionRequest` + `ReplyCodec`.

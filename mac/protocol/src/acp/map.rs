@@ -305,7 +305,7 @@ fn opening_settings(result: &Value) -> Option<Value> {
 }
 
 /// The settings ACP `configOptions` report as current, mapped by category (`model`, `thought_level`
-/// as `effort`, `mode`). When multiple `thought_level` options exist (e.g. Cursor's boolean toggle +
+/// as `effort`, `mode`). When multiple `thought_level` options exist (e.g. a boolean toggle +
 /// multi-level selector), the option with the most leaf choices wins (including grouped options).
 fn settings(options: &Value) -> Option<Value> {
     let arr = options.as_array()?;
@@ -726,12 +726,6 @@ mod tests {
                 AcpProvider::Copilot => {
                     assert_eq!(tr["status"], "completed");
                     assert_eq!(tr["aggregated_output"], "test result: ok. 12 passed");
-                }
-                AcpProvider::Cursor => {
-                    assert_eq!(tr["status"], "completed");
-                    let out = tr["aggregated_output"].as_str().unwrap();
-                    assert!(!out.contains("++ b/"), "new-file header must be stripped: {out}");
-                    assert_eq!(out, "src/hello.rs\npub fn hello() -> &'static str { \"hi\" }\n");
                 }
                 AcpProvider::Droid => {
                     assert_eq!(tr["status"], "failed");
