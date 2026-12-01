@@ -385,28 +385,35 @@ public enum AgentKind: Sendable, Hashable {
         }
     }
 
-    /// An agent's mark, as both apps draw it in an 18 pt circle: an SF Symbol, bold, at its own point size.
+    /// An agent's mark, as both apps draw it (`AgentIcon`): its own icon from the Kit's `AgentIcons` catalog where this
+    /// build carries one, otherwise an SF Symbol, bold, at its own point size in an 18 pt circle.
     public struct Mark: Equatable, Sendable {
         public let symbol: String
         public let size: Double
+        /// The catalog image named for the agent's wire id, `agent-<id>`; nil when the catalog has none.
+        public var icon: String? = nil
     }
 
-    /// Claude's asterisk, Codex's code chevron, Antigravity's sparkle, and distinct SF Symbols for
-    /// ACP providers; a question mark for an agent this build does not know.
+    /// The agent's own icon, keyed by its wire id, so any agent the daemon names gets its icon once the catalog has it.
+    /// The symbols stay for an agent without one: Claude's asterisk, Codex's code chevron, a symbol for each ACP provider,
+    /// and a question mark for an agent this build does not know.
     public var mark: Mark {
+        var mark: Mark
         switch self {
-        case .claude: return Mark(symbol: "asterisk", size: 9)
-        case .codex: return Mark(symbol: "chevron.left.forwardslash.chevron.right", size: 7.5)
-        case .acp("antigravity"): return Mark(symbol: "sparkle", size: 8.5)
-        case .acp("copilot"): return Mark(symbol: "airplane", size: 8.5)
-        case .acp("grok"): return Mark(symbol: "bolt", size: 8.5)
-        case .acp("opencode"): return Mark(symbol: "terminal", size: 8)
-        case .acp("hermes"): return Mark(symbol: "paperplane", size: 8)
-        case .acp("qwen-code"): return Mark(symbol: "wand.and.stars", size: 8.5)
-        case .acp("omp"): return Mark(symbol: "function", size: 8.5)
-        case .acp: return Mark(symbol: "sparkles", size: 8.5)
-        case .unsupported: return Mark(symbol: "questionmark", size: 8)
+        case .claude: mark = Mark(symbol: "asterisk", size: 9)
+        case .codex: mark = Mark(symbol: "chevron.left.forwardslash.chevron.right", size: 7.5)
+        case .acp("antigravity"): mark = Mark(symbol: "sparkle", size: 8.5)
+        case .acp("copilot"): mark = Mark(symbol: "airplane", size: 8.5)
+        case .acp("grok"): mark = Mark(symbol: "bolt", size: 8.5)
+        case .acp("opencode"): mark = Mark(symbol: "terminal", size: 8)
+        case .acp("hermes"): mark = Mark(symbol: "paperplane", size: 8)
+        case .acp("qwen-code"): mark = Mark(symbol: "wand.and.stars", size: 8.5)
+        case .acp("omp"): mark = Mark(symbol: "function", size: 8.5)
+        case .acp: mark = Mark(symbol: "sparkles", size: 8.5)
+        case .unsupported: mark = Mark(symbol: "questionmark", size: 8)
         }
+        mark.icon = AgentIcon.catalogName(rawValue)
+        return mark
     }
 
     /// Whether a Deny on this agent's card takes the person's words, "What should <Agent> do instead?": Claude's carries

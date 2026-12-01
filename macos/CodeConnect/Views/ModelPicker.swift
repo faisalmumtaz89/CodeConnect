@@ -109,7 +109,7 @@ struct StartModelSections: View {
             // concerns the person (`AgentNotice`).
             ForEach(Array(shownAgents.enumerated()), id: \.element) { index, agent in
                 if index > 0 { MenuDivider().padding(.vertical, 5) }
-                MenuHeader(text: agent.displayName)
+                MenuHeader(text: agent.displayName, agent: AgentKind(agent))
                 if let warning = agent.runsWithoutAsking { warn(warning) }
                 if context.models(agent) == .checking {
                     note(StartContext.checkingTitle)

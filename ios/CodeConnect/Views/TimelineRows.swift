@@ -84,7 +84,7 @@ struct TimelineRow: View {
             } else if let startedBy = notice.startedBy {
                 StartedByRow(startedBy: startedBy)
             } else if notice.kind == .sessionStart, let summary {
-                NoticeRow(notice: Self.startLine(notice, summary: summary), date: item.date)
+                NoticeRow(notice: Self.startLine(notice, summary: summary), date: item.date, agent: summary.agent)
             } else {
                 NoticeRow(notice: notice, date: item.date)
             }
@@ -1226,6 +1226,8 @@ struct QuestionRow: View {
 struct NoticeRow: View {
     let notice: NoticeItem
     let date: Date
+    /// A session's start: its row takes the agent's mark.
+    var agent: AgentKind? = nil
 
     var body: some View {
         if notice.kind == .turnComplete, notice.severity != .failure {
@@ -1244,11 +1246,16 @@ struct NoticeRow: View {
 
     private var marked: some View {
         HStack(alignment: .firstTextBaseline, spacing: TimelineSpine.gap) {
-            CCIcon(
-                notice.symbol, size: TimelineSpine.mark, weight: .medium, maxSize: CCColumn.markMaxSize)
-                .foregroundStyle(tone == .neutral ? CC.text.tertiary : tone.color)
-                .ccGutterMark()
-                .ccMark(beside: CC.type.reading)
+            Group {
+                if let agent {
+                    AgentIcon(agent, size: TimelineSpine.mark)
+                } else {
+                    CCIcon(notice.symbol, size: TimelineSpine.mark, weight: .medium, maxSize: CCColumn.markMaxSize)
+                }
+            }
+            .foregroundStyle(tone == .neutral ? CC.text.tertiary : tone.color)
+            .ccGutterMark()
+            .ccMark(beside: CC.type.reading)
 
             // The time goes under the words at accessibility sizes. Beside
             // them at AX5 it took a third of the row, and a computer's name

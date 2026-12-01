@@ -594,15 +594,21 @@ extension View {
     }
 }
 
-/// A menu card's section heading: 11 pt medium in the third text colour, 8 pt above it, 10 in, 4 below.
+/// A menu card's section heading: 11 pt medium in the third text colour, 8 pt above it, 10 in, 4 below; an agent's
+/// section leads with the agent's mark.
 struct MenuHeader: View {
     let text: String
+    var agent: AgentKind? = nil
 
     var body: some View {
-        Text(text).font(Theme.ui(11, .medium)).foregroundStyle(Theme.text3)
-            .padding(.top, 8)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 4)
+        HStack(spacing: 6) {
+            if let agent { AgentIcon(agent, size: 12) }
+            Text(text).font(Theme.ui(11, .medium))
+        }
+        .foregroundStyle(Theme.text3)
+        .padding(.top, 8)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 4)
     }
 }
 

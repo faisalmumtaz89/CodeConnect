@@ -1591,13 +1591,13 @@ struct StateIcon: View {
     }
 }
 
-/// Which agent a run is: Claude's asterisk, Codex's brackets, Antigravity's sparkle (the owner's pick), or the mark of an
-/// agent this build does not know, each a grey system symbol in the same circle, named by its product on hover.
+/// Which agent a run is: the agent's own icon (`AgentIcon`), or for an agent without one its system symbol, grey in the
+/// same circle, named by its product on hover.
 struct AgentMark: View {
     let agent: AgentKind
 
     var body: some View {
-        Image(systemName: agent.mark.symbol).font(.system(size: agent.mark.size, weight: .bold))
+        AgentIcon(agent, size: AgentIcon.markSize)
             .foregroundStyle(Theme.text2)
             .frame(width: 18, height: 18)
             .background(Circle().fill(Theme.buttonFill))

@@ -442,6 +442,7 @@ struct StartStepsSheet: View {
                         } label: {
                             StartStepRow(
                                 title: candidate.displayName,
+                                agent: AgentKind(candidate),
                                 detail: missing ?? candidate.runsWithoutAsking
                                     ?? (project.lastAgent == candidate ? "Last used here" : nil),
                                 warns: missing == nil && candidate.runsWithoutAsking != nil,
@@ -828,6 +829,8 @@ struct StartStepsSheet: View {
 /// a caret, since a tap moves on. Disabled, it says why and has no caret.
 struct StartStepRow: View {
     let title: String
+    /// An agent's row: its mark leads the name.
+    var agent: AgentKind? = nil
     /// Folder and branch names, as a terminal prints them.
     var mono = false
     var detail: String?
@@ -837,6 +840,10 @@ struct StartStepRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: CC.space.sm) {
+            if let agent {
+                AgentIcon(agent, size: CC.size.icon)
+                    .foregroundStyle(disabled ? CC.text.tertiary : CC.text.secondary)
+            }
             VStack(alignment: .leading, spacing: CC.space.xxs) {
                 Text(verbatim: title)
                     .ccType(mono ? CC.type.mono : CC.type.rowTitle)

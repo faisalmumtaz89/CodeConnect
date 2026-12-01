@@ -488,6 +488,8 @@ struct NoticeLine: View {
     var dismiss: (() -> Void)? = nil
     /// A turn the person stopped: its row takes the stopped call's own mark, as the iPhone's does.
     var stopped = false
+    /// A session's start: its row takes the agent's mark.
+    var agent: AgentKind? = nil
 
     init(notice: NoticeItem) {
         severity = notice.severity
@@ -501,6 +503,7 @@ struct NoticeLine: View {
         severity = notice.severity
         title = SessionWords.started(notice, summary: summary)
         detail = nil
+        agent = summary.agent
     }
 
     init(gap: GapNotice, dismiss: @escaping () -> Void) {
@@ -512,14 +515,22 @@ struct NoticeLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
-            Image(
-                systemName: stopped
-                    ? "stop.circle" : severity == .failure || severity == .warning ? "exclamationmark.circle" : "info.circle")
-                .font(.system(size: 11))
-                .foregroundStyle(severity == .failure ? Theme.red : severity == .warning ? Theme.amber : Theme.text3)
-                // The tool line's mark width: a notice's words and a tool's name start on one edge.
-                .frame(width: 14)
-                .accessibilityHidden(true)
+            Group {
+                if let agent {
+                    AgentIcon(agent, size: 11)
+                } else {
+                    Image(
+                        systemName: stopped
+                            ? "stop.circle"
+                            : severity == .failure || severity == .warning ? "exclamationmark.circle" : "info.circle"
+                    )
+                    .font(.system(size: 11))
+                }
+            }
+            .foregroundStyle(severity == .failure ? Theme.red : severity == .warning ? Theme.amber : Theme.text3)
+            // The tool line's mark width: a notice's words and a tool's name start on one edge.
+            .frame(width: 14)
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
