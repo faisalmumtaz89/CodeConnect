@@ -1273,18 +1273,23 @@ fn credential_status(
                 .is_some_and(|environment| permits(relay.config.attest_environment, environment))
     });
 
-    // A bearer nobody minted is guessing, and it is counted against the strict
-    // rotating-address rule rather than against a binding it does not have.
-    let (key, limit, binding) = match &found {
-        Some(binding) => (
-            ratelimit::binding_key(&binding.token_hash),
-            ratelimit::BINDING,
-            Some(binding.token_hash.clone()),
-        ),
-        None => (
+    let binding = found.as_ref().map(|binding| binding.token_hash.clone());
+    let floor = match generation_floor(relay) {
+        Ok(floor) => floor,
+        Err(e) => return internal(relay, ROUTE, binding.as_deref(), format!("{e:#}")),
+    };
+
+    // A live bearer spends its phone's budget. Any other is counted against the
+    // strict rotating-address rule, as `POST /v1/push` counts it: a bearer nobody
+    // minted is guessing, and a dead one asking all day must not leave the
+    // replacement its phone was issued answering `429`.
+    let (key, limit) = match &found {
+        Some(live) if live.status == "active" && live.generation >= floor => {
+            (ratelimit::binding_key(&live.token_hash), ratelimit::BINDING)
+        }
+        _ => (
             relay.limiter.ip_key("auth", ip, now),
             ratelimit::INVALID_AUTH_IP,
-            None,
         ),
     };
     if let Some(reply) = check_limits(
@@ -1297,11 +1302,6 @@ fn credential_status(
     ) {
         return reply;
     }
-
-    let floor = match generation_floor(relay) {
-        Ok(floor) => floor,
-        Err(e) => return internal(relay, ROUTE, binding.as_deref(), format!("{e:#}")),
-    };
 
     // The four states of Decision 5, and every path to each of them.
     //
@@ -1877,6 +1877,35 @@ mod tests {
             |r| r.get(0),
         )
         .unwrap()
+    }
+
+    /// **A dead bearer asking its status does not spend the budget its replacement needs.** The push route's
+    /// rule, here too: the rotation that contains a lost Mac must not leave the phone's new credential answering
+    /// `429` because the old one asked its status all day.
+    #[test]
+    fn a_dead_bearer_asking_its_status_spends_only_its_address() {
+        let relay = relay(&[]);
+        let phone = Phone::new();
+        let dead = enrolled(&relay, &phone, TOKEN, REAL_CLOCK_MS);
+        relay
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE bindings SET status = 'revoked', terminal_reason = 'rotated'",
+                [],
+            )
+            .unwrap();
+        // Ten a minute for an hour: inside the binding's own rate, past its five hundred a day.
+        for call in 0..600i64 {
+            let (_, body) = status_of(&relay, &dead, REAL_CLOCK_MS + (call / 10) * 60_000);
+            assert_ne!(body["status"], "active");
+        }
+        let later = REAL_CLOCK_MS + 61 * 60_000;
+        let live = enrolled(&relay, &phone, TOKEN, later);
+        let (status, body) = status_of(&relay, &live, later);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "active");
     }
 
     fn status_of(relay: &Relay, credential: &str, now: i64) -> (StatusCode, serde_json::Value) {
