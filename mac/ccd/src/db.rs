@@ -361,6 +361,24 @@ impl Db {
             .await
     }
 
+    pub async fn set_rewind_op_edited_prompt(
+        &self,
+        op_id: String,
+        edited_prompt: String,
+    ) -> Result<()> {
+        self.run(move |store| store.set_rewind_op_edited_prompt(&op_id, &edited_prompt))
+            .await
+    }
+
+    pub async fn clear_rewind_op_edited_prompt(&self, op_id: String) -> Result<()> {
+        self.run(move |store| store.clear_rewind_op_edited_prompt(&op_id))
+            .await
+    }
+
+    pub async fn pending_rewind_edits(&self) -> Result<Vec<(String, String, String)>> {
+        self.run(|store| store.pending_rewind_edits()).await
+    }
+
     pub async fn set_rewind_op_provider_state(
         &self,
         op_id: String,

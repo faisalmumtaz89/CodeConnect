@@ -587,6 +587,45 @@ async fn candidate_claude_config_dirs(daemon: &Daemon, uid: &str) -> Vec<PathBuf
 // ---------------------------------------------------------------------------
 
 impl Daemon {
+    /// Send a rewind's edited message as the run's next turn, under the request id `rewind-prompt:<op_id>`: a second
+    /// send of it, live or after a restart, is the same request and is answered as the first, never sent again.
+    async fn send_edited_prompt(
+        self: &Arc<Self>,
+        agent: &AgentKind,
+        uid: &str,
+        op_id: &str,
+        edited_prompt: String,
+    ) -> bool {
+        let prompt_req_id = format!("rewind-prompt:{op_id}");
+        if *agent == AgentKind::Codex {
+            let hash = protocol::hash::compose_hash(uid, &edited_prompt);
+            let res = self
+                .compose(uid, &prompt_req_id, edited_prompt, &hash, 0, &[])
+                .await;
+            matches!(
+                res,
+                ComposeResult::Started { .. } | ComposeResult::Steered { .. }
+            )
+        } else {
+            let hash = protocol::hash::send_text_hash_with(uid, &edited_prompt, true, &[]);
+            let res = self
+                .send_text(
+                    uid,
+                    edited_prompt,
+                    Some(&prompt_req_id),
+                    Some(&hash),
+                    true,
+                    0,
+                    &[],
+                )
+                .await;
+            matches!(
+                res,
+                SendTextResult::Sent { .. } | SendTextResult::Duplicate { .. }
+            )
+        }
+    }
+
     /// Rewind a session's conversation to `prompt_seq` under the exclusive per-session control
     /// lock, with durable WAL state transitions, then send `edited_prompt` as the next turn. Only
     /// the conversation moves; no file on disk changes.
@@ -865,6 +904,16 @@ impl Daemon {
                 return fail("Could not persist rewind state.".into());
             }
         }
+        if let Err(err) = self
+            .db
+            .set_rewind_op_edited_prompt(op.op_id.clone(), edited_prompt.clone())
+            .await
+        {
+            crate::log_error!("{uid}: could not keep the edited message: {err:#}");
+            self.mark_rewind_failed(&op.op_id, "could not keep the edited message")
+                .await;
+            return fail("Could not persist rewind state.".into());
+        }
 
         // 7. An idle live Claude host is stopped first so its `SessionEnd` lands inside the cut
         //    before the forked/fresh host starts.
@@ -1011,34 +1060,16 @@ impl Daemon {
         //     shared, and the gate is not re-entrant.
         drop(control_guard);
 
-        let prompt_req_id = format!("rewind-prompt:{}", committed.op_id);
-        let edited_prompt_sent = if row.agent == AgentKind::Codex {
-            let hash = protocol::hash::compose_hash(&uid, &edited_prompt);
-            let res = self
-                .compose(&uid, &prompt_req_id, edited_prompt, &hash, 0, &[])
-                .await;
-            matches!(
-                res,
-                ComposeResult::Started { .. } | ComposeResult::Steered { .. }
-            )
-        } else {
-            let hash = protocol::hash::send_text_hash_with(&uid, &edited_prompt, true, &[]);
-            let res = self
-                .send_text(
-                    &uid,
-                    edited_prompt,
-                    Some(&prompt_req_id),
-                    Some(&hash),
-                    true,
-                    0,
-                    &[],
-                )
-                .await;
-            matches!(
-                res,
-                SendTextResult::Sent { .. } | SendTextResult::Duplicate { .. }
-            )
-        };
+        let edited_prompt_sent = self
+            .send_edited_prompt(&row.agent, &uid, &committed.op_id, edited_prompt)
+            .await;
+        if let Err(err) = self
+            .db
+            .clear_rewind_op_edited_prompt(committed.op_id.clone())
+            .await
+        {
+            crate::log_error!("{uid}: could not mark the rewind's edited message done: {err:#}");
+        }
 
         RewindResult::Applied {
             op_id: committed.op_id,
@@ -1220,6 +1251,43 @@ impl Daemon {
                     .await;
                 }
                 _ => continue,
+            }
+        }
+        self.send_pending_rewind_edits().await;
+    }
+
+    /// The edited messages of rewinds whose cut a restart committed before the message went: each goes as its run's
+    /// next turn once the run's link is back, under the op's own request id, and is then done with.
+    async fn send_pending_rewind_edits(self: &Arc<Self>) {
+        let pending = match self.db.pending_rewind_edits().await {
+            Ok(pending) => pending,
+            Err(err) => {
+                crate::log_error!(
+                    "rewind recovery: could not read the edits still to send: {err:#}"
+                );
+                return;
+            }
+        };
+        for (op_id, uid, edited_prompt) in pending {
+            let Ok(Some(row)) = self.db.get_session(uid.clone()).await else {
+                continue;
+            };
+            let deadline = Instant::now() + CODEX_RECOVER_ATTACH_WAIT;
+            if row.agent == AgentKind::Codex {
+                self.wait_for_codex_link_on_recovery(&uid, deadline).await;
+            } else {
+                while !self.has_host_link(&uid).await && Instant::now() < deadline {
+                    tokio::time::sleep(STOP_POLL).await;
+                }
+            }
+            let sent = self
+                .send_edited_prompt(&row.agent, &uid, &op_id, edited_prompt)
+                .await;
+            crate::log_info!(
+                "{uid}: the edited message of rewind {op_id}, after the restart: sent {sent}"
+            );
+            if let Err(err) = self.db.clear_rewind_op_edited_prompt(op_id).await {
+                crate::log_error!("{uid}: could not mark a rewind's edited message done: {err:#}");
             }
         }
     }
@@ -2274,6 +2342,67 @@ mod tests {
             .find(|s| s.session_uid == uid)
             .unwrap();
         assert_eq!(summary.rewind_epoch, 1);
+    }
+
+    /// **A rewind a restart completes still sends the edited message, once.** ccd stopped after the provider
+    /// rewound and before the cut was committed: startup commits it, and once the run's link is back the edited
+    /// message the op kept goes as the next turn; a later startup sends nothing more.
+    #[tokio::test]
+    async fn a_rewind_recovered_after_a_restart_sends_its_edited_message_once() {
+        let tmp = TestDir::new("t");
+        let mock = codex_mock("thr-rec", &["turn-2", "turn-1"]);
+        let (daemon, uid, _p1, p2) = codex_run_with_two_turns(
+            &tmp,
+            "rewind-codex-recover-edit",
+            "01CODEXRECOVEREDIT00000001",
+            Arc::clone(&mock),
+        )
+        .await;
+        let last = daemon
+            .store
+            .events_after(uid, 0, 100)
+            .unwrap()
+            .last()
+            .unwrap()
+            .seq;
+        let now = protocol::time::now_rfc3339();
+        daemon
+            .store
+            .begin_rewind_op(
+                "op-rec",
+                uid,
+                "req-rec",
+                p2,
+                RewindCut::new(p2, last).unwrap(),
+                0,
+                &now,
+            )
+            .unwrap();
+        daemon
+            .store
+            .set_rewind_op_edited_prompt("op-rec", "better turn 2")
+            .unwrap();
+        daemon
+            .store
+            .update_rewind_op_state("op-rec", RewindOpState::ProviderRewound, None, &now)
+            .unwrap();
+
+        daemon.recover_rewinds_pre_attach().await;
+        daemon.recover_rewinds_post_attach().await;
+        assert_eq!(
+            daemon.store.rewind_epoch(uid).unwrap(),
+            1,
+            "the cut is committed"
+        );
+        assert_eq!(mock.lock().unwrap().started_prompts, vec!["better turn 2"]);
+
+        daemon.recover_rewinds_pre_attach().await;
+        daemon.recover_rewinds_post_attach().await;
+        assert_eq!(
+            mock.lock().unwrap().started_prompts,
+            vec!["better turn 2"],
+            "sent once"
+        );
     }
 
     #[tokio::test]

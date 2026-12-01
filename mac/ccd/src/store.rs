@@ -7610,6 +7610,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             cut_from_seq        INTEGER NOT NULL CHECK(cut_from_seq >= 1),
             cut_through_seq     INTEGER NOT NULL CHECK(cut_through_seq >= cut_from_seq),
             provider_state_json TEXT,
+            edited_prompt       TEXT,
             error               TEXT,
             created_at          TEXT    NOT NULL,
             updated_at          TEXT    NOT NULL,

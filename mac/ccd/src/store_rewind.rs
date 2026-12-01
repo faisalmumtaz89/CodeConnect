@@ -667,6 +667,40 @@ impl Store {
         Ok(())
     }
 
+    /// The person's edited message an op sends as the next turn once its cut is committed, kept with the op until it
+    /// has been sent ([`Self::clear_rewind_op_edited_prompt`]), so a rewind a restart completes still sends it.
+    pub fn set_rewind_op_edited_prompt(&self, op_id: &str, edited_prompt: &str) -> Result<()> {
+        let conn = self.write();
+        let updated = conn
+            .prepare_cached("UPDATE rewind_ops SET edited_prompt = ?2 WHERE op_id = ?1")?
+            .execute(params![op_id, edited_prompt])?;
+        ensure!(updated == 1, "rewind op {op_id} is missing");
+        Ok(())
+    }
+
+    /// The op's edited message has been sent, or its send answered: nothing is left to send.
+    pub fn clear_rewind_op_edited_prompt(&self, op_id: &str) -> Result<()> {
+        let conn = self.write();
+        conn.prepare_cached("UPDATE rewind_ops SET edited_prompt = NULL WHERE op_id = ?1")?
+            .execute(params![op_id])?;
+        Ok(())
+    }
+
+    /// Committed ops whose edited message is still to be sent, as `(op_id, session_uid, edited_prompt)`: a restart
+    /// came between the cut's commit and the send.
+    pub fn pending_rewind_edits(&self) -> Result<Vec<(String, String, String)>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT op_id, session_uid, edited_prompt FROM rewind_ops
+              WHERE state = 'committed' AND edited_prompt IS NOT NULL
+              ORDER BY created_at",
+        )?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// Monotonically extend `cut_through_seq` on an in-flight rewind op so events emitted while
     /// stopping an old hosted process (such as its `SessionEnd`) are excised inside the cut before
     /// the new forked/fresh host starts.
