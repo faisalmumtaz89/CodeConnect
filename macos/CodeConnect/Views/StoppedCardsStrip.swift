@@ -53,6 +53,10 @@ struct StoppedCardsStrip: View {
             .onConversationColumn()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("session.stopped")
+            // A card being edited that another device sent or deleted is gone: its edit goes with it.
+            .onChange(of: cards.map(\.requestID)) { _, ids in
+                if let editing, !ids.contains(editing) { self.editing = nil }
+            }
         }
     }
 
