@@ -3,19 +3,50 @@ import Observation
 
 /// The agents a session can be started with from the phone.
 public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
-    case claude, codex, antigravity
+    case claude, codex, antigravity, opencode, hermes, omp, grok, kimi, cursor, copilot, droid
+    case qwenCode = "qwen-code"
+    case devin
 
     public var id: String { rawValue }
 
     /// The agents whose accounts CodeConnect keeps, as Settings lists them: Antigravity's sign-in is agy's own.
     public static let withAccounts: [StartAgent] = [.claude, .codex]
 
-    /// The product's own name, as the empty fleet prints it.
+    /// The product's own name, as the start menu and empty fleet print it (mirrors Rust `AcpSpec::product_name`).
     public var displayName: String {
         switch self {
         case .claude: return "Claude Code"
         case .codex: return "Codex"
         case .antigravity: return "Antigravity"
+        case .opencode: return "OpenCode"
+        case .hermes: return "Hermes"
+        case .omp: return "Oh My Pi"
+        case .grok: return "Grok"
+        case .kimi: return "Kimi Code"
+        case .cursor: return "Cursor"
+        case .copilot: return "GitHub Copilot"
+        case .droid: return "Factory Droid"
+        case .qwenCode: return "Qwen Code"
+        case .devin: return "Devin"
+        }
+    }
+
+    /// Short human-facing name for sentences (mirrors Rust `AcpSpec::display_name`).
+    public var shortName: String {
+        switch self {
+        case .claude: return "Claude"
+        case .codex: return "Codex"
+        case .antigravity: return "Antigravity"
+        case .opencode: return "OpenCode"
+        case .hermes: return "Hermes"
+        case .omp: return "OMP"
+        case .grok: return "Grok"
+        case .kimi: return "Kimi"
+        case .cursor: return "Cursor"
+        case .copilot: return "Copilot"
+        case .droid: return "Droid"
+        case .qwenCode: return "Qwen Code"
+        case .devin: return "Devin"
         }
     }
 }

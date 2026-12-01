@@ -1351,10 +1351,17 @@ public final class DaemonConnection {
         session: String, requestID: String, turnID: String, payloadHash: String,
         requires agent: AgentKind
     ) async throws -> InterruptResult {
-        // A run on the agent host (Claude Code's or Antigravity's) is stopped through it, under `claude_interrupt`.
-        let (advertised, flag): (Bool?, String) = agent == .claude || agent == .antigravity
-            ? (capabilities?.claudeInterrupt, "claude_interrupt")
-            : (capabilities?.codexInterrupt, "codex_interrupt")
+        // Any run on the agent host (Claude Code or any ACP provider) is stopped through `claude_interrupt`;
+        // Codex runs stop through `codex_interrupt`; unsupported agents never transmit an interrupt frame.
+        let (advertised, flag): (Bool?, String)
+        switch agent {
+        case .claude, .acp:
+            (advertised, flag) = (capabilities?.claudeInterrupt, "claude_interrupt")
+        case .codex:
+            (advertised, flag) = (capabilities?.codexInterrupt, "codex_interrupt")
+        case .unsupported(let raw):
+            throw CodexRefusal.notACodexSession(agent: raw)
+        }
         guard advertised == true else {
             throw CodexRefusal.notAdvertised(flag)
         }

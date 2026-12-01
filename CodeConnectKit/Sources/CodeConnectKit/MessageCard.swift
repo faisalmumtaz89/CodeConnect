@@ -24,7 +24,7 @@ public enum MessageCard {
                 ? card.toolInput["tool"]?.stringValue : nil
         case .claude:
             tool = named(card.toolName, prefix: "mcp__\(server)__")
-        case .antigravity:
+        case .acp:
             tool = named(card.toolName, prefix: "mcp_\(server)_")
         case .unsupported, nil:
             tool = nil

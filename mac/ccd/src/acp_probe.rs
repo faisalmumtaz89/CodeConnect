@@ -470,15 +470,19 @@ async fn initialize_only_offer(
         if init_result.get("protocolVersion").and_then(Value::as_i64) != Some(1) {
             return None;
         }
-        let extra_result = match list_models_method {
-            Some(method) => probe_rpc(&mut stdin, &mut reader, 2, method, json!({}))
-                .await
-                .and_then(|reply| reply.get("result").cloned())
-                .unwrap_or(Value::Null),
-            None => Value::Null,
-        };
         let extract = spec.hooks.extract_menus.unwrap_or(default_extract_menus);
-        let menus = extract(init_result, &extra_result);
+        let mut menus = extract(init_result, &Value::Null);
+        if menus.models.is_empty() {
+            if let Some(method) = list_models_method {
+                let extra_result = probe_rpc(&mut stdin, &mut reader, 2, method, json!({}))
+                    .await
+                    .and_then(|reply| reply.get("result").cloned())
+                    .unwrap_or(Value::Null);
+                if !extra_result.is_null() {
+                    menus = extract(init_result, &extra_result);
+                }
+            }
+        }
         let models: Vec<AgentModel> = menus
             .models
             .iter()
@@ -1086,5 +1090,108 @@ done
             Some("world")
         );
         assert_eq!(read_bounded_line(&mut reader, 64).await, None);
+    }
+
+    #[tokio::test]
+    async fn initialize_only_offer_supports_cursor_and_grok_model_discovery() {
+        let tmp = TestDir::new("cur-grk");
+        let env = test_env(tmp.path());
+
+        // Cursor: `initialize` carries no models -> calls `cursor/list_available_models`.
+        let cursor_bin = make_executable(
+            tmp.path(),
+            "cursor-agent",
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+      ;;
+    *'"method":"cursor/list_available_models"'*)
+      echo '{"jsonrpc":"2.0","id":2,"result":{"models":[{"value":"claude-opus-4-6","name":"Claude Opus 4.6"}]}}'
+      exit 0
+      ;;
+    *'"method":"session/new"'*|*'"method":"authenticate"'*)
+      exit 99
+      ;;
+  esac
+done
+"#,
+        );
+        let cursor_offer = initialize_only_offer(
+            AcpProvider::Cursor.spec(),
+            &KnownAgents::default(),
+            &env,
+            &cursor_bin,
+            None,
+            Some("cursor/list_available_models"),
+        )
+        .await
+        .expect("cursor models");
+        assert_eq!(cursor_offer.models.len(), 1);
+        assert_eq!(cursor_offer.models[0].value, "claude-opus-4-6");
+        assert_eq!(cursor_offer.models[0].label, "Claude Opus 4.6");
+
+        // Grok v1.0.70+: `initialize._meta.modelState` already has models -> skips `x.ai/models/list`.
+        let grok_v1_bin = make_executable(
+            tmp.path(),
+            "grok-v1",
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"_meta":{"modelState":{"availableModels":[{"modelId":"grok-4.6","name":"Grok 4.6","description":"Frontier"}]}}}}'
+      ;;
+    *'"method":"x.ai/models/list"'*)
+      exit 98
+      ;;
+  esac
+done
+"#,
+        );
+        let grok_offer = initialize_only_offer(
+            AcpProvider::Grok.spec(),
+            &KnownAgents::default(),
+            &env,
+            &grok_v1_bin,
+            None,
+            Some("x.ai/models/list"),
+        )
+        .await
+        .expect("grok initialize models");
+        assert_eq!(grok_offer.models.len(), 1);
+        assert_eq!(grok_offer.models[0].value, "grok-4.6");
+        assert_eq!(grok_offer.models[0].detail.as_deref(), Some("Frontier"));
+
+        // Older Grok without `_meta.modelState` falls back cleanly to `x.ai/models/list`.
+        let grok_fallback_bin = make_executable(
+            tmp.path(),
+            "grok-fb",
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+      ;;
+    *'"method":"x.ai/models/list"'*)
+      echo '{"jsonrpc":"2.0","id":2,"result":{"result":{"availableModels":[{"modelId":"grok-4.5","name":"Grok 4.5"}]}}}'
+      exit 0
+      ;;
+  esac
+done
+"#,
+        );
+        let grok_fb_offer = initialize_only_offer(
+            AcpProvider::Grok.spec(),
+            &KnownAgents::default(),
+            &env,
+            &grok_fallback_bin,
+            None,
+            Some("x.ai/models/list"),
+        )
+        .await
+        .expect("grok fallback models");
+        assert_eq!(grok_fb_offer.models.len(), 1);
+        assert_eq!(grok_fb_offer.models[0].value, "grok-4.5");
     }
 }

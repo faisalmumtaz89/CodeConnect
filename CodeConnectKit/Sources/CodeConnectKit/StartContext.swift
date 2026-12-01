@@ -184,10 +184,11 @@ public struct StartContext {
     }
 
     /// The agents a start here offers, in the menu's order: Claude Code and Codex always, each saying why when it
-    /// cannot start; Antigravity only where this computer lists it, which a computer that predates it never does.
+    /// cannot start; ACP providers wherever this computer lists them (minor 75 lists installed/configured ACP providers,
+    /// while older computers list Antigravity alone or none).
     public var startAgents: [StartAgent] {
         StartAgent.allCases.filter { agent in
-            agent != .antigravity || starter.agents.contains { $0.agent == agent }
+            agent == .claude || agent == .codex || starter.agents.contains { $0.agent == agent }
         }
     }
 

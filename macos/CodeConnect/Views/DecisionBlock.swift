@@ -298,10 +298,10 @@ struct DecisionBlock: View {
         if let openings { openings.allChanges = true } else { ownAllChanges = true }
     }
 
-    /// What the call is given, for the reader to check before Allow: Claude's and Antigravity's tool input, a Codex
+    /// What the call is given, for the reader to check before Allow: Claude's and ACP providers' tool input, a Codex
     /// MCP-tool call's arguments; nil for any other card.
     private var inputShown: String? {
-        summary?.agent == .claude || summary?.agent == .antigravity
+        summary?.agent.runsInAgentHost == true
             ? approval.card.shownToolInput : CodexCard.callArguments(approval.card)?.displaySafe
     }
 
@@ -372,8 +372,8 @@ struct DecisionBlock: View {
                 linkReason: model.actionsBlockedReason, computer: model.machineName)
         case .unsupported(let raw):
             words = DecisionCard.unsupportedAgentReason(raw, computer: model.machineName)
-        // An Antigravity card is a hosted card, as a Claude one is; it is never a question.
-        case .claude, .antigravity:
+        // An ACP card is a hosted card, as a Claude one is.
+        case .claude, .acp:
             words = DecisionCard.claudeUnanswerableReason(
                 isQuestion: QuestionCard.isQuestionToolName(approval.card.toolName),
                 hookOnlyApprovals: model.daemonProfile.capabilities?.hookOnlyApprovals,

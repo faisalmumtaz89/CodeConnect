@@ -286,9 +286,51 @@ pub fn validate_unique_labels<'a, I: IntoIterator<Item = &'a str>>(
     Ok(())
 }
 
+/// Bounded depth cap for recursive JSON Schema secret inspection (fails closed above this depth).
+const MAX_SECRET_SCHEMA_DEPTH: usize = 16;
+
+/// Recursively detect any JSON Schema node requesting secret input (`writeOnly: true` or
+/// `format: "password"` / `"secret"`, case-insensitive) anywhere inside `requestedSchema`
+/// (root, `properties`, `items`, `allOf`/`oneOf`/`anyOf`, `additionalProperties`, `$defs`, etc.).
+/// Fails closed (`true`) if nesting exceeds [`MAX_SECRET_SCHEMA_DEPTH`].
+pub fn schema_requests_secret(params: &Value) -> bool {
+    fn walk(value: &Value, depth: usize) -> bool {
+        if depth > MAX_SECRET_SCHEMA_DEPTH {
+            return true;
+        }
+        match value {
+            Value::Object(map) => {
+                for (k, v) in map {
+                    if k.eq_ignore_ascii_case("writeOnly") && v.as_bool() == Some(true) {
+                        return true;
+                    }
+                    if k.eq_ignore_ascii_case("format")
+                        && v.as_str().is_some_and(|f| {
+                            f.eq_ignore_ascii_case("password") || f.eq_ignore_ascii_case("secret")
+                        })
+                    {
+                        return true;
+                    }
+                    if walk(v, depth + 1) {
+                        return true;
+                    }
+                }
+                false
+            }
+            Value::Array(arr) => arr.iter().any(|item| walk(item, depth + 1)),
+            _ => false,
+        }
+    }
+    match params.get("requestedSchema") {
+        Some(schema) => walk(schema, 0),
+        None => false,
+    }
+}
+
 /// Project a single-select question piggybacked on ACP `session/request_permission` (e.g.,
-/// Antigravity `interaction_*` or Hermes `clarify-*` / `model-confirm-*`) into an
-/// `AskUserQuestion` card (`allowOther: false`) with [`ReplyCodec::SinglePermissionOption`].
+/// Antigravity `interaction_*`, Hermes `clarify-*` / `model-confirm-*`, or Cursor
+/// `__ask_question_skip__`) into an `AskUserQuestion` card (`allowOther: false`) with
+/// [`ReplyCodec::SinglePermissionOption`].
 ///
 /// Preserves verbatim wire `optionId` values (validating `!oid.trim().is_empty()` without mutating
 /// the ID sent back on the wire) and enforces [`validate_unique_labels`].
@@ -298,6 +340,20 @@ pub fn project_permission_question(
     header: &str,
     default_question: &str,
     context: &str,
+) -> Result<ProjectedInteraction, RpcError> {
+    project_permission_question_with(tool_use_id, params, header, default_question, context, false)
+}
+
+/// Variant of [`project_permission_question`] where `prefer_content_prompt = true` reads the
+/// question text from `toolCall.content` first and promotes `toolCall.title` to the card header
+/// (used by Cursor's `__ask_question_skip__` fallback).
+pub fn project_permission_question_with(
+    tool_use_id: &str,
+    params: &Value,
+    default_header: &str,
+    default_question: &str,
+    context: &str,
+    prefer_content_prompt: bool,
 ) -> Result<ProjectedInteraction, RpcError> {
     let tc = &params["toolCall"];
     let options = params
@@ -339,23 +395,32 @@ pub fn project_permission_question(
         .into_iter()
         .map(|label| json!({ "label": label }))
         .collect();
-    let question = tc
+    let title_text = tc
         .get("title")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            tc.get("content")
-                .and_then(Value::as_array)
-                .and_then(|blocks| {
-                    blocks.iter().find_map(|b| {
-                        super::common::content_text(b)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                    })
-                })
-        })
-        .unwrap_or(default_question);
+        .filter(|s| !s.is_empty());
+    let content_prompt = tc
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|blocks| {
+            blocks.iter().find_map(|b| {
+                super::common::content_text(b)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+        });
+    let (header, question) = if prefer_content_prompt {
+        (
+            title_text.unwrap_or(default_header),
+            content_prompt.or(title_text).unwrap_or(default_question),
+        )
+    } else {
+        (
+            default_header,
+            title_text.or(content_prompt).unwrap_or(default_question),
+        )
+    };
     Ok(ProjectedInteraction {
         request: PermissionRequest {
             tool_use_id: tool_use_id.to_string(),

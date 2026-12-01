@@ -38,7 +38,8 @@ pub fn read<'a>(
 
 /// Compatibility wrapper calling [`crate::acp::map::usage_of`] for Antigravity.
 pub fn usage_of(message: &Value) -> Option<(u64, u64)> {
-    crate::acp::map::usage_of(AcpProvider::Antigravity, message)
+    let sample = crate::acp::map::usage_of(AcpProvider::Antigravity, message)?;
+    Some((sample.used?, sample.size?))
 }
 
 #[cfg(test)]

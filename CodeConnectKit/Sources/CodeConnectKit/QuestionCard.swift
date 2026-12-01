@@ -45,7 +45,21 @@ public struct QuestionCard: Sendable, Hashable {
         public let header: String?
         public let text: String
         public let multiSelect: Bool
+        /// Whether this question accepts free-text `"Other"` write-in (defaults to `true` when omitted
+        /// on Claude/Codex cards; ACP providers set `false` for closed-choice questions).
+        public let allowOther: Bool
         public let options: [Option]
+
+        public init(
+            header: String?, text: String, multiSelect: Bool, options: [Option],
+            allowOther: Bool = true
+        ) {
+            self.header = header
+            self.text = text
+            self.multiSelect = multiSelect
+            self.allowOther = allowOther
+            self.options = options
+        }
 
         /// Notes are taken on a single choice whose options carry a preview,
         /// and nowhere else — the terminal's `n to add notes`, and the only
@@ -53,9 +67,9 @@ public struct QuestionCard: Sendable, Hashable {
         public var takesNotes: Bool { !multiSelect && options.contains { $0.preview != nil } }
 
         /// "Other" is offered wherever the terminal offers "Type something":
-        /// everywhere but the preview layout, which has none, so the daemon
-        /// refuses an "Other" there.
-        public var takesOther: Bool { !takesNotes }
+        /// everywhere but the preview layout (which has none) and closed-choice
+        /// ACP questions that explicitly set `allowOther: false`.
+        public var takesOther: Bool { !takesNotes && allowOther }
     }
 
     public let questions: [Question]
@@ -87,7 +101,8 @@ public struct QuestionCard: Sendable, Hashable {
             questions.append(
                 Question(
                     header: item["header"]?.stringValue?.displaySafe, text: text.displaySafe,
-                    multiSelect: item["multiSelect"]?.boolValue ?? false, options: options))
+                    multiSelect: item["multiSelect"]?.boolValue ?? false, options: options,
+                    allowOther: item["allowOther"]?.boolValue ?? true))
         }
         self.questions = questions
     }
@@ -154,16 +169,17 @@ public struct QuestionDraft: Sendable, Hashable {
     /// This question's answer as the wire carries it, or nil while it has none.
     public func answer(for question: Int, in card: QuestionCard) -> QuestionAnswer? {
         let entry = entries[question]
-        if entry.otherChosen,
+        let otherChosen = card.questions[question].takesOther && entry.otherChosen
+        if otherChosen,
             entry.otherText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
             return nil
         }
-        guard !entry.selected.isEmpty || entry.otherChosen else { return nil }
+        guard !entry.selected.isEmpty || otherChosen else { return nil }
         // As typed: the daemon trims notes exactly as Claude's dialog does.
         return QuestionAnswer(
             selected: entry.selected.map { UInt32($0) },
-            other: entry.otherChosen ? entry.otherText : nil,
+            other: otherChosen ? entry.otherText : nil,
             notes: card.questions[question].takesNotes && !entry.notes.isEmpty ? entry.notes : nil)
     }
 

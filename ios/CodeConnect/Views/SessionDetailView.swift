@@ -1260,17 +1260,17 @@ struct SessionDetailView: View {
     /// health (the computer is named in the title), and last, on a live run CodeConnect started, End run.
     private var moreMenu: some View {
         return Menu {
-            // A Claude or Antigravity run started from the app takes its agent's
-            // own Compact, and Claude's its Clear, as the Mac's reply box offers
-            // them: agy has no clear.
+            // A hosted Claude or ACP run takes its agent's Compact when supported, and Claude's takes Clear.
             if case .hostedLive = model.runSettings(for: key), let agent = summary?.agent,
-                agent == .claude || agent == .antigravity
+                agent.runsInAgentHost
             {
-                Button {
-                    compactSheetPrefill = ""
-                    showCompactSheet = true
-                } label: {
-                    Label("Compact…", image: "arrows-in")
+                if agent.compactCommand(using: model.daemonProfile.descriptor(for: agent)) != nil {
+                    Button {
+                        compactSheetPrefill = ""
+                        showCompactSheet = true
+                    } label: {
+                        Label("Compact…", image: "arrows-in")
+                    }
                 }
                 if agent == .claude {
                     Button {
@@ -1479,8 +1479,9 @@ struct SessionDetailView: View {
         // `send_text` the Mac refuses by name. A leading `/` on a Codex session
         // is just a message that happens to start with a slash, and it goes
         // through `compose` like any other.
-        guard summary?.isCodex != true else { return nil }
-        return SlashPalette.content(for: composeText, agent: summary?.agent ?? .claude)
+        guard let agent = summary?.agent, agent.runsInAgentHost else { return nil }
+        return SlashPalette.content(
+            for: composeText, agent: agent, descriptor: model.daemonProfile.descriptor(for: agent))
     }
 
     /// One place to show a compose outcome that did not go through `send()` —

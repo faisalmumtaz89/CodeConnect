@@ -1364,10 +1364,7 @@ public final class AppModel {
     public func accountSwitch(for agent: StartAgent) -> AccountSwitch? {
         let moving = summaries.filter { summary in
             guard summary.switching != nil else { return false }
-            switch (summary.agent, agent) {
-            case (.claude, .claude), (.codex, .codex), (.antigravity, .antigravity): return true
-            default: return false
-            }
+            return summary.agent == AgentKind(agent)
         }
         guard !moving.isEmpty else { return nil }
         let active = accountBook?.activeID(for: agent)
@@ -3994,10 +3991,16 @@ public final class AppModel {
         if let blocked = DecisionCard.assentBlocked(card: item.card, agent: agent), !DecisionCard.isRefusal(decision) {
             return .rejected("\(blocked), so nothing was sent.")
         }
+        let isQuestion: Bool
+        switch agent {
+        case .claude, .acp: isQuestion = item.card.toolName == QuestionCard.toolName
+        case .codex: isQuestion = item.card.toolName == QuestionCard.codexToolName
+        case .unsupported: isQuestion = false
+        }
         if let mismatch = Self.decisionMismatch(
             decision: decision, agent: agent,
             resolvesCodexCards: daemonProfile.resolvesCodexCards,
-            isQuestion: QuestionCard.isQuestionToolName(item.card.toolName),
+            isQuestion: isQuestion,
             answersQuestions: daemonProfile.answersQuestions,
             answersApprovalsByHook: daemonProfile.answersApprovalsByHook,
             isStartAsk: item.card.toolName == StartAsk.toolName)
@@ -4099,7 +4102,7 @@ public final class AppModel {
             case .text(let words): return (.optionId(no), words)
             default: return (decision, nil)
             }
-        case (.antigravity, .text(let words)) where card.toolName != StartAsk.toolName:
+        case (.acp, .text(let words)) where card.toolName != StartAsk.toolName:
             return (.deny, words)
         default:
             return (decision, nil)
@@ -4180,15 +4183,30 @@ public final class AppModel {
         case (.claude, .optionId):
             return "An option id is for a Codex session; this is a Claude session, "
                 + "so nothing was sent."
-        case (.antigravity, .allow), (.antigravity, .deny):
-            // Answered through the agent host that holds agy's request, as a Claude card is.
+        case (.acp, .answers), (.acp, .decline):
+            guard isQuestion else {
+                return "Answers are for \(agent.displayName)’s questions; this card is not one, "
+                    + "so nothing was sent."
+            }
+            guard answersQuestions else {
+                return "\(HostDevice.current.computer("The computer"))’s CodeConnect is too old to answer \(agent.displayName)’s questions from the "
+                    + "\(HostDevice.current.noun), so nothing was sent. Answer at \(HostDevice.current.computer("the computer"))."
+            }
+            return nil
+        case (.acp, _) where isQuestion:
+            return "\(agent.displayName) is asking a question, which is answered by choosing its answers, "
+                + "so nothing was sent."
+        case (.acp, .allow), (.acp, .deny):
+            // Answered through the agent host that holds the ACP provider's request, as a Claude card is.
             guard answersApprovalsByHook else {
-                return "\(HostDevice.current.computer("The computer"))’s CodeConnect is too old to answer Antigravity’s approvals from the "
+                return "\(HostDevice.current.computer("The computer"))’s CodeConnect is too old to answer \(agent.displayName)’s approvals from the "
                     + "\(HostDevice.current.noun), so nothing was sent. Update it, or answer at \(HostDevice.current.computer("the computer"))."
             }
             return nil
-        case (.antigravity, _):
-            return "An Antigravity card is answered Allow or Deny, so nothing was sent."
+        case (.acp, _):
+            let name = agent.displayName
+            let article = name.first.map { "AEIOUaeiou".contains($0) } == true ? "An" : "A"
+            return "\(article) \(name) card is answered Allow or Deny, so nothing was sent."
         case (.unsupported(let raw), _):
             return "This app does not know how to answer a \(raw) session, so nothing was sent."
         default:
@@ -4241,22 +4259,64 @@ public final class AppModel {
         }
         // The policy stands between EVERY caller and the wire — the composer,
         // a denial reason, a diff comment — so a command this app answers
-        // itself is never typed through a side door.
-        switch ClaudeCommandPolicy.action(for: text) {
-        case .nativeModel:
-            return .refused("Use the session’s settings to change the model.")
-        case .nativeDiff:
-            return .refused("Open Changes to see the diff.")
-        case .nativeEffort:
-            return .refused("Use the session’s settings to change the effort.")
-        case .nativeCompact:
-            return .refused("Type /compact in the reply box to compact the context.")
-        case .nativeClear:
-            return .refused("/clear has its own confirmation in the app.")
-        case .blocked(_, let reason):
-            return .refused(reason)
-        case .passThrough:
-            break
+        // itself is never typed through a side door. On an ACP run, only
+        // compaction (when supported by that provider) is native; everything
+        // else passes through untouched. Unsupported agents never transmit.
+        if let sendAgent = summary(for: key)?.agent {
+            switch sendAgent {
+            case .unsupported(let raw):
+                return .refused("This app does not know how to send messages to a \(raw) session.")
+            case .acp:
+                if let compactCmd = sendAgent.compactCommand(using: daemonProfile.descriptor(for: sendAgent)) {
+                    let isCompact: Bool
+                    if case .nativeCompact = ClaudeCommandPolicy.action(for: text) {
+                        isCompact = true
+                    } else if compactCmd != "/compact",
+                        let token = ClaudeCommandPolicy.firstToken(text), "/\(token)" == compactCmd
+                    {
+                        isCompact = true
+                    } else {
+                        isCompact = false
+                    }
+                    if isCompact {
+                        return .refused("Type \(compactCmd) in the reply box to compact the context.")
+                    }
+                }
+            case .claude, .codex:
+                switch ClaudeCommandPolicy.action(for: text) {
+                case .nativeModel:
+                    return .refused("Use the session’s settings to change the model.")
+                case .nativeDiff:
+                    return .refused("Open Changes to see the diff.")
+                case .nativeEffort:
+                    return .refused("Use the session’s settings to change the effort.")
+                case .nativeCompact:
+                    return .refused("Type /compact in the reply box to compact the context.")
+                case .nativeClear:
+                    return .refused("/clear has its own confirmation in the app.")
+                case .blocked(_, let reason):
+                    return .refused(reason)
+                case .passThrough:
+                    break
+                }
+            }
+        } else {
+            switch ClaudeCommandPolicy.action(for: text) {
+            case .nativeModel:
+                return .refused("Use the session’s settings to change the model.")
+            case .nativeDiff:
+                return .refused("Open Changes to see the diff.")
+            case .nativeEffort:
+                return .refused("Use the session’s settings to change the effort.")
+            case .nativeCompact:
+                return .refused("Type /compact in the reply box to compact the context.")
+            case .nativeClear:
+                return .refused("/clear has its own confirmation in the app.")
+            case .blocked(_, let reason):
+                return .refused(reason)
+            case .passThrough:
+                break
+            }
         }
         return await sendUnchecked(text: text, to: key, submit: submit, files: files ? arrivedFileIDs(key) : [])
     }
@@ -4265,13 +4325,22 @@ public final class AppModel {
     /// a slash command past the policy, because each sheet *is* the
     /// policy's answer for its command.
     public func sendCompactCommand(instructions: String, to key: String) async -> ComposeAttempt {
+        guard let agent = summary(for: key)?.agent else {
+            return .refused("This session is no longer on the fleet.")
+        }
+        guard let command = agent.compactCommand(using: daemonProfile.descriptor(for: agent)) else {
+            return .refused("\(agent.displayName) does not support context compaction.")
+        }
         let trimmed = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = trimmed.isEmpty ? "/compact" : "/compact \(trimmed)"
+        let text = trimmed.isEmpty ? command : "\(command) \(trimmed)"
         return await sendUnchecked(text: text, to: key, submit: true)
     }
 
     public func sendClearCommand(to key: String) async -> ComposeAttempt {
-        await sendUnchecked(text: "/clear", to: key, submit: true)
+        guard let agent = summary(for: key)?.agent, agent == .claude else {
+            return .refused("Only Claude Code sessions support /clear.")
+        }
+        return await sendUnchecked(text: "/clear", to: key, submit: true)
     }
 
     private func sendUnchecked(text: String, to key: String, submit: Bool, files: [String] = []) async -> ComposeAttempt {

@@ -1,0 +1,1062 @@
+//! Grok CLI (`grok agent stdio`) ACP provider specification and isolated dialect hooks.
+//!
+//! Verified against Orca (`acp-launch-registry.ts`, `grok-dialect.ts`, `grok-requests.ts`,
+//! `grok-model-catalog.ts`, `fixtures/grok-v1.0.70-initialize.jsonl`):
+//!   * Binary: `grok agent stdio` (never `--always-approve`, preserving per-tool user approvals).
+//!   * Auth selection (`select_auth_method`): prefers `xai.api_key` when `XAI_API_KEY` is non-empty
+//!     and advertised, then `cached_token` if advertised, else `None` (never triggers interactive
+//!     `grok.com` browser OAuth during daemon startup).
+//!   * Model discovery: session-free `initialize` (`_meta.modelState`) with automatic fallback to
+//!     `x.ai/models/list` when `initialize` carries no model list.
+//!   * Custom RPCs (with optional leading `_` prefix):
+//!       - `[_]x.ai/ask_user_question`: multi-question card with `allowOther: true`, mapping
+//!         free-text notes into `annotations[question] = { notes }` and omitting skipped questions.
+//!       - `[_]x.ai/mcp/elicit`: MCP form elicitation forwarded under `reply_key = "outcome"`
+//!         (prefixed with `serverName`), failing closed on `mode: "url"` and secret fields.
+//!       - `[_]x.ai/exit_plan_mode`: settles `{ outcome: "abandoned", feedback }` and emits the
+//!         plan content into the timeline so Grok waits for the user's follow-up turn.
+//!   * Structured tool naming via `_meta["x.ai/tool"].name`.
+//!   * Usage extraction from `[_]x.ai/models/update` (`totalContextTokens`) and
+//!     `[_]x.ai/session_notification` / `[_]x.ai/session/update` (`response_completed` /
+//!     `turn_completed`).
+//!   * Withholds `/always-approve` slash command so chat commands cannot bypass Decision 214.
+
+use std::collections::HashSet;
+
+use serde_json::{json, Map, Value};
+
+use crate::acp::common::default_extract_menus;
+use crate::acp::elicit::{project_acp_form, validate_unique_labels, ReplyCodec};
+use crate::acp::spec::{
+    AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, EnvLookupFn, ModelDiscoverySpec,
+    NotTrustedPolicy, NotificationAction, ProjectedInteraction, RpcError, SettledRequest,
+    UsageSample,
+};
+use crate::acp::AcpProvider;
+use crate::host::{InitializeAnswer, PermissionRequest, ASK_USER_QUESTION};
+use crate::ws::QuestionAnswer;
+
+const BUILT_IN_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
+const PLAN_SHOWN_FEEDBACK: &str = "CodeConnect showed your plan to the user. Stop here and wait for their feedback or a request to implement it in a later turn.";
+
+pub const SPEC: AcpSpec = AcpSpec {
+    wire_name: "grok",
+    display_name: "Grok",
+    product_name: "Grok",
+    binary_name: "grok",
+    binary_aliases: &["grok"],
+    // Never pass `--always-approve`; every tool approval flows through CodeConnect's card surface.
+    acp_args: &["agent", "stdio"],
+    version_args: &["--version"],
+    min_versions: &[],
+    home_install_dirs: &[".grok/bin", ".local/bin"],
+    account_env_var: Some("GROK_HOME"),
+    capabilities: AcpCapabilities {
+        advertise_elicitation_form: false,
+        supports_mcp_bridge: true,
+        asks_folder_trust: true,
+        ..AcpCapabilities::DEFAULT
+    },
+    not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
+    model_discovery: ModelDiscoverySpec::InitializeOnly {
+        list_models_method: Some("x.ai/models/list"),
+    },
+    config_ids: ConfigIdSpec {
+        default_model_id: "model",
+        default_effort_id: "reasoning_effort",
+        use_set_mode_rpc: false,
+    },
+    safe_modes: &["default", "ask", "plan", "read-only", "accept-edits", "normal"],
+    // `/always-approve` toggles skip-all-permissions inside Grok's shell; withhold from menus.
+    withheld_commands: &["always-approve"],
+    compact_command: Some("/compact"),
+    hooks: AcpHooks {
+        select_auth_method: Some(select_auth_method),
+        extract_menus: Some(extract_menus),
+        tool_name: Some(tool_name),
+        settle_request: Some(settle_request),
+        custom_request: Some(custom_request),
+        classify_notification: Some(classify_notification),
+        extract_usage: Some(extract_usage),
+        encode_custom_answers: Some(encode_custom_answers),
+        ..AcpHooks::NONE
+    },
+    ..AcpSpec::base(AcpProvider::Grok)
+};
+
+fn canonical_method(method: &str) -> &str {
+    method.strip_prefix('_').unwrap_or(method)
+}
+
+/// Prefer `xai.api_key` when `XAI_API_KEY` is non-empty and advertised, else `cached_token`;
+/// never trigger interactive `grok.com` browser sign-in automatically.
+fn select_auth_method(advertised: &[String], env: EnvLookupFn<'_>) -> Option<String> {
+    let has_api_key = env("XAI_API_KEY").is_some_and(|v| !v.trim().is_empty());
+    if has_api_key && advertised.iter().any(|m| m == "xai.api_key") {
+        return Some("xai.api_key".into());
+    }
+    if advertised.iter().any(|m| m == "cached_token") {
+        return Some("cached_token".into());
+    }
+    None
+}
+
+/// Extract per-model reasoning effort levels from Grok's `_meta` block (`grok-model-catalog.ts`).
+fn extract_grok_efforts(meta: Option<&Value>) -> Vec<String> {
+    let Some(m) = meta.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    if m.get("supportsReasoningEffort").and_then(Value::as_bool) != Some(true) {
+        return Vec::new();
+    }
+    let mut efforts = Vec::new();
+    if let Some(arr) = m.get("reasoningEfforts").and_then(Value::as_array) {
+        for raw in arr {
+            if let Some(s) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                efforts.push(s.to_string());
+            } else if let Some(obj) = raw.as_object() {
+                let id = obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        obj.get("value")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    });
+                if let Some(id) = id {
+                    efforts.push(id.to_string());
+                }
+            }
+        }
+    }
+    if efforts.is_empty() {
+        efforts.extend(BUILT_IN_EFFORTS.iter().map(|s| (*s).to_string()));
+    }
+    efforts
+}
+
+fn models_from_state(state: &Value) -> Vec<Value> {
+    let Some(arr) = state.get("availableModels").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for model in arr {
+        let Some(value) = model
+            .get("modelId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let display_name = model
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(value);
+        let mut entry = Map::new();
+        entry.insert("value".into(), Value::String(value.to_string()));
+        entry.insert("displayName".into(), Value::String(display_name.to_string()));
+        if let Some(desc) = model
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            entry.insert("description".into(), Value::String(desc.to_string()));
+        }
+        let efforts = extract_grok_efforts(model.get("_meta"));
+        if !efforts.is_empty() {
+            entry.insert("supportsEffort".into(), Value::Bool(true));
+            entry.insert("supportedEffortLevels".into(), json!(efforts));
+        }
+        out.push(Value::Object(entry));
+    }
+    out
+}
+
+/// Extract Grok models + reasoning efforts from live `session/new`, `x.ai/models/list`, or
+/// `initialize._meta.modelState`, preserving modes and commands from `default_extract_menus`.
+fn extract_menus(init: &Value, open: &Value) -> InitializeAnswer {
+    let mut base = default_extract_menus(init, open);
+
+    // Check Grok-rich model lists (which carry `_meta.reasoningEfforts`) in priority order:
+    // 1. Live `open.models` (if present and carries `_meta` or base had no models)
+    // 2. Session-free `x.ai/models/list` (`open.result` when wrapped, or `open` directly)
+    // 3. `initialize._meta.modelState`
+    let wrapped_list = open
+        .get("result")
+        .filter(|_| open.get("error").is_none_or(Value::is_null));
+    let init_state = init.get("_meta").and_then(|m| m.get("modelState"));
+
+    let grok_models = [open.get("models"), wrapped_list, Some(open), init_state]
+        .into_iter()
+        .flatten()
+        .find_map(|candidate| {
+            let list = models_from_state(candidate);
+            (!list.is_empty()).then_some(list)
+        });
+
+    if let Some(models) = grok_models {
+        // Prefer Grok's rich per-model metadata when base had none or lacked effort metadata.
+        let base_has_efforts = base
+            .models
+            .iter()
+            .any(|m| m.get("supportsEffort").and_then(Value::as_bool) == Some(true));
+        if base.models.is_empty() || !base_has_efforts {
+            base.models = models;
+        }
+    }
+    base
+}
+
+/// Extract Grok's structured tool identifier from `_meta["x.ai/tool"].name`.
+fn tool_name(update: &Value) -> Option<&str> {
+    update
+        .get("_meta")
+        .and_then(|m| m.get("x.ai/tool"))
+        .and_then(|t| t.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn parse_exit_plan(params: &Value) -> Result<String, RpcError> {
+    let obj = params
+        .as_object()
+        .ok_or_else(|| RpcError::invalid_params("invalid agent plan request"))?;
+    let _sid = obj
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| RpcError::invalid_params("plan request missing sessionId"))?;
+    let _tcid = obj
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| RpcError::invalid_params("plan request missing toolCallId"))?;
+    let content = match obj.get("planContent") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.trim()),
+        Some(_) => return Err(RpcError::invalid_params("planContent must be a string")),
+    };
+    Ok(content
+        .filter(|s| !s.is_empty())
+        .unwrap_or("The agent exited plan mode without writing a plan.")
+        .to_string())
+}
+
+fn settle_request(method: &str, params: &Value) -> Option<SettledRequest> {
+    if canonical_method(method) == "x.ai/exit_plan_mode" {
+        // Invalid params fall through to `custom_request` so the host replies `-32602`.
+        let note = parse_exit_plan(params).ok()?;
+        return Some(SettledRequest {
+            reply: json!({
+                "outcome": "abandoned",
+                "feedback": PLAN_SHOWN_FEEDBACK,
+            }),
+            timeline_note: Some(note),
+        });
+    }
+    None
+}
+
+fn custom_request(
+    method: &str,
+    params: &Value,
+    tool_use_id: &str,
+) -> Result<Option<ProjectedInteraction>, RpcError> {
+    let canon = canonical_method(method);
+
+    if canon == "x.ai/exit_plan_mode" {
+        let _ = parse_exit_plan(params)?;
+        return Ok(None);
+    }
+
+    if canon == "x.ai/ask_user_question" {
+        let obj = params
+            .as_object()
+            .ok_or_else(|| RpcError::invalid_params("invalid agent question request"))?;
+        let _sid = obj
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| RpcError::invalid_params("question request missing sessionId"))?;
+        let _tcid = obj
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| RpcError::invalid_params("question request missing toolCallId"))?;
+        let raw_questions = obj
+            .get("questions")
+            .and_then(Value::as_array)
+            .filter(|arr| !arr.is_empty())
+            .ok_or_else(|| RpcError::invalid_params("question request missing questions"))?;
+
+        let mut card_questions = Vec::with_capacity(raw_questions.len());
+        let mut meta_questions = Vec::with_capacity(raw_questions.len());
+        let mut seen_questions = HashSet::new();
+        for q in raw_questions {
+            let q_obj = q
+                .as_object()
+                .ok_or_else(|| RpcError::invalid_params("invalid question entry"))?;
+            let q_text = q_obj
+                .get("question")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| RpcError::invalid_params("question entry missing text"))?;
+            if !seen_questions.insert(crate::acp::elicit::fold_spaces(q_text)) {
+                return Err(RpcError::invalid_params(
+                    "grok question request contains duplicate question prompts",
+                ));
+            }
+            let multi_select = match q_obj.get("multiSelect") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => {
+                    return Err(RpcError::invalid_params(
+                        "question multiSelect must be a boolean",
+                    ))
+                }
+            };
+            let raw_options = q_obj
+                .get("options")
+                .and_then(Value::as_array)
+                .filter(|arr| !arr.is_empty())
+                .ok_or_else(|| RpcError::invalid_params("question entry missing options"))?;
+            let mut opts_card = Vec::with_capacity(raw_options.len());
+            let mut opt_labels = Vec::with_capacity(raw_options.len());
+            for opt in raw_options {
+                let o_obj = opt
+                    .as_object()
+                    .ok_or_else(|| RpcError::invalid_params("invalid option entry"))?;
+                let label = o_obj
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RpcError::invalid_params("option missing label"))?;
+                let mut card_opt = Map::new();
+                card_opt.insert("label".into(), Value::String(label.to_string()));
+                if let Some(desc) = o_obj.get("description") {
+                    match desc {
+                        Value::String(d) => {
+                            card_opt.insert("description".into(), Value::String(d.clone()));
+                        }
+                        Value::Null => {}
+                        _ => {
+                            return Err(RpcError::invalid_params(
+                                "option description must be a string",
+                            ))
+                        }
+                    }
+                }
+                opts_card.push(Value::Object(card_opt));
+                opt_labels.push(label);
+            }
+            validate_unique_labels(opt_labels.iter().copied(), "grok question")?;
+            card_questions.push(json!({
+                "header": "Grok",
+                "question": q_text,
+                "multiSelect": multi_select,
+                "allowOther": true,
+                "options": opts_card,
+            }));
+            meta_questions.push(json!({
+                "question": q_text,
+                "multiSelect": multi_select,
+                "labels": opt_labels,
+            }));
+        }
+
+        let cancelled = json!({ "outcome": "cancelled" });
+        return Ok(Some(ProjectedInteraction {
+            request: PermissionRequest {
+                tool_use_id: tool_use_id.to_string(),
+                tool_name: ASK_USER_QUESTION.to_string(),
+                input: json!({ "questions": card_questions }),
+                options: json!({}),
+            },
+            codec: ReplyCodec::Custom {
+                metadata: json!({ "questions": meta_questions }),
+                decline_reply: cancelled.clone(),
+                cancel_reply: cancelled,
+            },
+        }));
+    }
+
+    if canon == "x.ai/mcp/elicit" {
+        let obj = params
+            .as_object()
+            .ok_or_else(|| RpcError::invalid_params("invalid MCP elicitation request"))?;
+        let server_name = obj
+            .get("serverName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| RpcError::invalid_params("MCP elicitation missing serverName"))?;
+        let message = obj
+            .get("message")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::invalid_params("MCP elicitation missing message"))?;
+        if crate::acp::elicit::schema_requests_secret(params) {
+            return Err(RpcError::invalid_params(
+                "secret or password elicitation fields are not supported",
+            ));
+        }
+        let mut named = obj.clone();
+        named.insert(
+            "message".into(),
+            Value::String(format!("{server_name}: {message}")),
+        );
+        let mut projected =
+            project_acp_form(tool_use_id, &Value::Object(named), "outcome", false, None)?;
+        // Always stamp the external MCP `serverName` onto every projected question header so
+        // schema-supplied titles/descriptions or multi-field forms can never erase attribution.
+        if let Some(questions) = projected
+            .request
+            .input
+            .get_mut("questions")
+            .and_then(Value::as_array_mut)
+        {
+            for q in questions {
+                if let Some(q_obj) = q.as_object_mut() {
+                    let existing = q_obj
+                        .get("header")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let attributed = match existing {
+                        Some(field_hdr) => format!("{server_name} · {field_hdr}"),
+                        None => server_name.to_string(),
+                    };
+                    q_obj.insert("header".into(), Value::String(attributed));
+                }
+            }
+        }
+        return Ok(Some(projected));
+    }
+
+    Ok(None)
+}
+
+/// Encode structured answers back to Grok's exact `x.ai/ask_user_question` reply shape
+/// (verified against `grok-requests.ts:82-111` and `grok-requests.test.ts`).
+fn encode_custom_answers(answers: &[QuestionAnswer], metadata: &Value) -> Result<Value, String> {
+    let meta_questions = metadata
+        .get("questions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "grok question metadata missing questions".to_string())?;
+    if answers.len() != meta_questions.len() {
+        return Err(format!(
+            "expected {} question answer(s), got {}",
+            meta_questions.len(),
+            answers.len()
+        ));
+    }
+    let mut answer_map = Map::new();
+    let mut annotations = Map::new();
+    for (q_meta, ans) in meta_questions.iter().zip(answers) {
+        let q_text = q_meta
+            .get("question")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "grok question metadata missing question".to_string())?;
+        let multi = q_meta
+            .get("multiSelect")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let labels = q_meta
+            .get("labels")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "grok question metadata missing labels".to_string())?;
+        if !multi && ans.selected.len() > 1 {
+            return Err("single-select grok question accepts at most one option".into());
+        }
+        let mut chosen: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        for &idx in &ans.selected {
+            let label = labels
+                .get(idx as usize)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("grok option index {idx} out of range"))?;
+            if !seen.insert(idx) {
+                return Err(format!("duplicate grok option index {idx}"));
+            }
+            chosen.push(label.to_string());
+        }
+        let other = ans
+            .other
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if !multi && !chosen.is_empty() && other.is_some() {
+            return Err(
+                "single-select grok question cannot combine an option with free-text Other".into(),
+            );
+        }
+        if chosen.is_empty() && other.is_some() {
+            chosen.push("Other".to_string());
+        }
+        if chosen.is_empty() {
+            return Err(format!("grok question '{q_text}' requires an answer"));
+        }
+        let val = if multi {
+            Value::Array(chosen.into_iter().map(Value::String).collect())
+        } else {
+            Value::String(chosen.into_iter().next().unwrap_or_default())
+        };
+        answer_map.insert(q_text.to_string(), val);
+        if let Some(notes) = other {
+            annotations.insert(q_text.to_string(), json!({ "notes": notes }));
+        }
+    }
+    let mut out = Map::new();
+    out.insert("outcome".into(), Value::String("accepted".into()));
+    out.insert("answers".into(), Value::Object(answer_map));
+    if !annotations.is_empty() {
+        out.insert("annotations".into(), Value::Object(annotations));
+    }
+    Ok(Value::Object(out))
+}
+
+fn is_failed_stop_reason(reason: &str) -> bool {
+    matches!(reason, "error" | "rate_limit")
+}
+
+fn classify_notification(method: &str, params: &Value) -> NotificationAction {
+    let canon = canonical_method(method);
+
+    if canon == "x.ai/session/prompt_complete" {
+        if let Some(stop_reason) = params.get("stopReason").and_then(Value::as_str) {
+            if is_failed_stop_reason(stop_reason) {
+                let msg = params
+                    .get("agentResult")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Grok ended this turn with an error.");
+                return NotificationAction::FailureNotice {
+                    message: msg.to_string(),
+                    auth_required: false,
+                };
+            }
+        }
+        return NotificationAction::Suppress;
+    }
+
+    let is_grok_session_notif =
+        matches!(canon, "x.ai/session_notification" | "x.ai/session/update");
+    if method == "session/update" || is_grok_session_notif {
+        // Suppress historical `_x.ai/session/update` / `_x.ai/session_notification` replay frames
+        // emitted during `session/load` resume so old HookDenied / error turns are not re-reported.
+        if is_grok_session_notif
+            && params
+                .get("_meta")
+                .and_then(|m| m.get("isReplay"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            return NotificationAction::Suppress;
+        }
+        if let Some(update) = params.get("update") {
+            match update.get("sessionUpdate").and_then(Value::as_str) {
+                Some("retry_state") => {
+                    if update.get("type").and_then(Value::as_str) == Some("failed") {
+                        if let Some(msg) = update
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            return NotificationAction::FailureNotice {
+                                message: msg.to_string(),
+                                auth_required: false,
+                            };
+                        }
+                    }
+                    return NotificationAction::Suppress;
+                }
+                Some("turn_completed") => {
+                    if params
+                        .get("_meta")
+                        .and_then(|m| m.get("cancellationCategory"))
+                        .and_then(Value::as_str)
+                        == Some("HookDenied")
+                    {
+                        let msg = params
+                            .get("_meta")
+                            .and_then(|m| m.get("cancellationContext"))
+                            .and_then(|c| c.get("reason"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Grok blocked this turn via hook.");
+                        return NotificationAction::FailureNotice {
+                            message: msg.to_string(),
+                            auth_required: false,
+                        };
+                    }
+                    if let Some(stop_reason) = update.get("stop_reason").and_then(Value::as_str) {
+                        if is_failed_stop_reason(stop_reason) {
+                            let msg = update
+                                .get("agent_result")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("Grok ended this turn with an error.");
+                            return NotificationAction::FailureNotice {
+                                message: msg.to_string(),
+                                auth_required: false,
+                            };
+                        }
+                    }
+                    return NotificationAction::Suppress;
+                }
+                _ if is_grok_session_notif => return NotificationAction::Suppress,
+                _ => {}
+            }
+        } else if is_grok_session_notif {
+            return NotificationAction::Suppress;
+        }
+        return NotificationAction::Default;
+    }
+
+    if canon.starts_with("x.ai/") {
+        return NotificationAction::Suppress;
+    }
+    NotificationAction::Default
+}
+
+fn context_window_from_models(container: &Value) -> Option<u64> {
+    let current_id = container.get("currentModelId").and_then(Value::as_str);
+    let models = container.get("availableModels").and_then(Value::as_array)?;
+    let extract_ctx = |m: &Value| {
+        m.get("_meta")
+            .and_then(|meta| meta.get("totalContextTokens"))
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0)
+    };
+    current_id
+        .and_then(|cid| {
+            models
+                .iter()
+                .find(|m| m.get("modelId").and_then(Value::as_str) == Some(cid))
+                .and_then(extract_ctx)
+        })
+        .or_else(|| models.iter().find_map(extract_ctx))
+}
+
+/// Extract context window size from `[_]x.ai/models/update` or forwarded `session/new` /
+/// `session/load` / `session/resume` `result.models`, and single-call context occupancy from
+/// `response_completed` updates. Deliberately ignores `turn_completed.usage.totalTokens` because
+/// Grok reports cumulative billing sums across all model calls in the turn there.
+fn extract_usage(message: &Value) -> Option<UsageSample> {
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        // Seed context window from forwarded `session/new` / `session/load` / `session/resume` replies.
+        let models = message.get("result").and_then(|r| r.get("models"))?;
+        let window = context_window_from_models(models)?;
+        return Some(UsageSample {
+            used: None,
+            size: Some(window),
+        });
+    };
+    let canon = canonical_method(method);
+    let params = message.get("params")?;
+
+    if canon == "x.ai/models/update" {
+        let window = context_window_from_models(params)?;
+        return Some(UsageSample {
+            used: None,
+            size: Some(window),
+        });
+    }
+
+    if method != "session/update"
+        && !matches!(canon, "x.ai/session_notification" | "x.ai/session/update")
+    {
+        return None;
+    }
+    let update = params.get("update")?;
+    match update.get("sessionUpdate").and_then(Value::as_str)? {
+        "response_completed" => {
+            let u = update.get("usage")?.as_object()?;
+            let input = u.get("input_tokens").and_then(Value::as_u64)?;
+            let output = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let cache_read = u
+                .get("cache_read_input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let cache_create = u
+                .get("cache_creation_input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let total = input
+                .saturating_add(output)
+                .saturating_add(cache_read)
+                .saturating_add(cache_create);
+            Some(UsageSample {
+                used: Some(total),
+                size: None,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_auth_method_prefers_api_key_then_cached_and_never_oauth() {
+        let advertised = vec![
+            "grok.com".to_string(),
+            "cached_token".to_string(),
+            "xai.api_key".to_string(),
+        ];
+        assert_eq!(
+            select_auth_method(&advertised, &|k| (k == "XAI_API_KEY").then(|| "sk-1".into())),
+            Some("xai.api_key".into())
+        );
+        assert_eq!(
+            select_auth_method(&advertised, &|_| None),
+            Some("cached_token".into())
+        );
+        assert_eq!(
+            select_auth_method(&["grok.com".into()], &|_| Some("sk-1".into())),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_menus_reads_initialize_model_state_and_fallback_list() {
+        let init = json!({
+            "_meta": {
+                "modelState": {
+                    "currentModelId": "grok-4.6",
+                    "availableModels": [
+                        {
+                            "modelId": "grok-4.6",
+                            "name": "Grok 4.6",
+                            "description": "Frontier model",
+                            "_meta": {
+                                "totalContextTokens": 500000,
+                                "supportsReasoningEffort": true,
+                                "reasoningEffort": "high",
+                                "reasoningEfforts": [
+                                    { "id": "low", "value": "low" },
+                                    { "id": "high", "value": "high", "default": true },
+                                    { "id": "xhigh", "value": "xhigh" }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        let menus = extract_menus(&init, &Value::Null);
+        assert_eq!(menus.models.len(), 1);
+        assert_eq!(menus.models[0]["value"], "grok-4.6");
+        assert_eq!(menus.models[0]["supportsEffort"], true);
+        assert_eq!(
+            menus.models[0]["supportedEffortLevels"],
+            json!(["low", "high", "xhigh"])
+        );
+
+        // Fallback `x.ai/models/list` wrapped `{ result: { availableModels } }`.
+        let list = json!({
+            "result": {
+                "availableModels": [
+                    {
+                        "modelId": "grok-4.5",
+                        "name": "Grok 4.5",
+                        "_meta": { "supportsReasoningEffort": true }
+                    }
+                ]
+            }
+        });
+        let menus2 = extract_menus(&json!({}), &list);
+        assert_eq!(menus2.models.len(), 1);
+        assert_eq!(menus2.models[0]["value"], "grok-4.5");
+        assert_eq!(
+            menus2.models[0]["supportedEffortLevels"],
+            json!(["minimal", "low", "medium", "high", "xhigh"])
+        );
+    }
+
+    #[test]
+    fn ask_user_question_and_mcp_elicit_and_exit_plan_match_grok_wire() {
+        // `_x.ai/ask_user_question`: matches Orca `grok-requests.test.ts` byte-for-byte.
+        let ask = json!({
+            "sessionId": "session-1",
+            "toolCallId": "tool-1",
+            "questions": [
+                { "question": "Which database?", "options": [{ "label": "Postgres" }, { "label": "SQLite" }] },
+                { "question": "Which features?", "multiSelect": true, "options": [{ "label": "Auth" }] },
+                { "question": "Which region?", "options": [{ "label": "US" }] }
+            ]
+        });
+        let proj = custom_request("_x.ai/ask_user_question", &ask, "u/g1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(proj.request.tool_name, ASK_USER_QUESTION);
+        assert_eq!(proj.request.input["questions"][0]["allowOther"], true);
+        let reply = proj
+            .codec
+            .encode_answers(
+                &[
+                    QuestionAnswer {
+                        selected: vec![1],
+                        other: None,
+                        notes: None,
+                    },
+                    QuestionAnswer {
+                        selected: vec![0],
+                        other: None,
+                        notes: None,
+                    },
+                    QuestionAnswer {
+                        selected: vec![],
+                        other: Some("EU".into()),
+                        notes: None,
+                    },
+                ],
+                Some(encode_custom_answers),
+            )
+            .unwrap();
+        assert_eq!(
+            reply,
+            json!({
+                "outcome": "accepted",
+                "answers": {
+                    "Which database?": "SQLite",
+                    "Which features?": ["Auth"],
+                    "Which region?": "Other"
+                },
+                "annotations": { "Which region?": { "notes": "EU" } }
+            })
+        );
+        // Skipping any individual question, combining selection+Other on single-select, or
+        // repeating option indices are all rejected.
+        assert!(proj
+            .codec
+            .encode_answers(
+                &[
+                    QuestionAnswer { selected: vec![1], other: None, notes: None },
+                    QuestionAnswer { selected: vec![], other: None, notes: None },
+                    QuestionAnswer { selected: vec![0], other: None, notes: None },
+                ],
+                Some(encode_custom_answers),
+            )
+            .is_err());
+        assert!(proj
+            .codec
+            .encode_answers(
+                &[
+                    QuestionAnswer { selected: vec![0], other: Some("injected".into()), notes: None },
+                    QuestionAnswer { selected: vec![0], other: None, notes: None },
+                    QuestionAnswer { selected: vec![0], other: None, notes: None },
+                ],
+                Some(encode_custom_answers),
+            )
+            .is_err());
+
+        // `_x.ai/mcp/elicit` uses `outcome`, always stamps `serverName` into headers even when
+        // properties declare `title`, and blocks `mode: "url"`, blank `serverName`, and nested secrets.
+        let elicit = json!({
+            "serverName": "github",
+            "message": "Select visibility",
+            "mode": "form",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "vis": { "type": "string", "title": "Visibility", "enum": ["private", "public"] }
+                }
+            }
+        });
+        let e_proj = custom_request("_x.ai/mcp/elicit", &elicit, "u/e1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            e_proj.request.input["questions"][0]["header"],
+            "github · vis"
+        );
+        let e_reply = e_proj
+            .codec
+            .encode_answers(
+                &[QuestionAnswer {
+                    selected: vec![0],
+                    other: None,
+                    notes: None,
+                }],
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            e_reply,
+            json!({ "outcome": "accept", "content": { "vis": "private" } })
+        );
+        assert_eq!(
+            e_proj.codec.encode_decline().unwrap(),
+            json!({ "outcome": "decline" })
+        );
+        assert_eq!(e_proj.codec.encode_cancel(), json!({ "outcome": "cancel" }));
+
+        let url_elicit = json!({ "serverName": "oauth", "message": "Open link", "mode": "url" });
+        assert_eq!(
+            custom_request("_x.ai/mcp/elicit", &url_elicit, "u/e2")
+                .unwrap_err()
+                .code,
+            -32602
+        );
+
+        let blank_server = json!({
+            "serverName": "   ",
+            "message": "Pick",
+            "requestedSchema": { "type": "object", "properties": { "a": { "type": "string", "enum": ["x"] } } }
+        });
+        assert_eq!(
+            custom_request("_x.ai/mcp/elicit", &blank_server, "u/e-blank")
+                .unwrap_err()
+                .code,
+            -32602
+        );
+
+        let nested_secret = json!({
+            "serverName": "vault",
+            "message": "Auth",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "auth": { "type": "string", "enum": ["default", "other"] },
+                    "auth_other": { "type": "string", "allOf": [{ "writeOnly": true, "format": "password" }] }
+                }
+            }
+        });
+        assert_eq!(
+            custom_request("_x.ai/mcp/elicit", &nested_secret, "u/e3")
+                .unwrap_err()
+                .code,
+            -32602
+        );
+
+        // `_x.ai/exit_plan_mode` settles abandoned with plan content and rejects blank IDs.
+        let plan = settle_request(
+            "_x.ai/exit_plan_mode",
+            &json!({ "sessionId": "s1", "toolCallId": "t1", "planContent": "Step 1" }),
+        )
+        .unwrap();
+        assert_eq!(plan.reply["outcome"], "abandoned");
+        assert_eq!(plan.timeline_note.as_deref(), Some("Step 1"));
+        assert!(settle_request(
+            "_x.ai/exit_plan_mode",
+            &json!({ "sessionId": "s1", "toolCallId": "  ", "planContent": "Step 1" }),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn extract_usage_handles_models_update_session_new_and_ignores_cumulative_turn_completed() {
+        let session_new_reply = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "sessionId": "s1",
+                "models": {
+                    "currentModelId": "grok-4.6",
+                    "availableModels": [
+                        { "modelId": "grok-4.6", "_meta": { "totalContextTokens": 256000 } }
+                    ]
+                }
+            }
+        });
+        assert_eq!(
+            extract_usage(&session_new_reply),
+            Some(UsageSample {
+                used: None,
+                size: Some(256_000)
+            })
+        );
+
+        let window_msg = json!({
+            "jsonrpc": "2.0",
+            "method": "_x.ai/models/update",
+            "params": {
+                "currentModelId": "grok-4.6",
+                "availableModels": [
+                    { "modelId": "grok-4.6", "_meta": { "totalContextTokens": 500000 } }
+                ]
+            }
+        });
+        assert_eq!(
+            extract_usage(&window_msg),
+            Some(UsageSample {
+                used: None,
+                size: Some(500_000)
+            })
+        );
+
+        let resp_msg = json!({
+            "jsonrpc": "2.0",
+            "method": "_x.ai/session_notification",
+            "params": {
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "response_completed",
+                    "usage": {
+                        "input_tokens": 12000,
+                        "output_tokens": 800,
+                        "cache_read_input_tokens": 4000,
+                        "cache_creation_input_tokens": 200
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            extract_usage(&resp_msg),
+            Some(UsageSample {
+                used: Some(17_000),
+                size: None
+            })
+        );
+        assert_eq!(
+            classify_notification("_x.ai/session_notification", &resp_msg["params"]),
+            NotificationAction::Suppress
+        );
+
+        // Cumulative `turn_completed.usage.totalTokens` MUST NOT overwrite single-call occupancy.
+        let cumulative_turn = json!({
+            "jsonrpc": "2.0",
+            "method": "_x.ai/session/update",
+            "params": {
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "turn_completed",
+                    "stop_reason": "end_turn",
+                    "usage": { "totalTokens": 99000 }
+                }
+            }
+        });
+        assert_eq!(extract_usage(&cumulative_turn), None);
+
+        // Historical `_meta.isReplay: true` HookDenied frame is suppressed on resume.
+        let replayed_denied = json!({
+            "sessionId": "s1",
+            "_meta": {
+                "isReplay": true,
+                "cancellationCategory": "HookDenied",
+                "cancellationContext": { "reason": "Old hook denial" }
+            },
+            "update": {
+                "sessionUpdate": "turn_completed",
+                "stop_reason": "cancelled"
+            }
+        });
+        assert_eq!(
+            classify_notification("_x.ai/session/update", &replayed_denied),
+            NotificationAction::Suppress
+        );
+    }
+}

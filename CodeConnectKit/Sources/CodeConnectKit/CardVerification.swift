@@ -78,7 +78,7 @@ extension ApprovalCard {
     public func primaryText(verification: Verification, agent: AgentKind?) -> String {
         guard verification.renderMatchesDisplayText,
             let argument = ToolSummary.principalArgument(tool: toolName, input: toolInput)
-        else { return agent == .claude ? displayText.displaySafe : Self.unverifiableCodexLine }
+        else { return agent?.runsInAgentHost == true ? displayText.displaySafe : Self.unverifiableCodexLine }
         return argument
     }
 

@@ -317,4 +317,189 @@ final class AntigravityKitTests: XCTestCase {
                 agent: .antigravity, daemonHonoursStop: true, isLive: true, link: .subscribed, runLink: .attached,
                 runningTurn: nil))
     }
+
+    /// Minor 75 `Capabilities.agents` decodes `AgentDescriptor` entries dynamically and every new ACP provider
+    /// decodes cleanly while unknown agents still remain `.unsupported`.
+    func testDynamicAcpAgentDescriptorsAndAllowOtherQuestionCards() throws {
+        let json = """
+        {
+          "can_approve_reliably": true,
+          "send_text": true,
+          "claude_interrupt": true,
+          "question_card": true,
+          "hook_only_approvals": true,
+          "agents": [
+            {
+              "id": "opencode",
+              "display_name": "OpenCode",
+              "product_name": "OpenCode",
+              "protocol": "acp",
+              "supports_accounts": false,
+              "supports_agent_sign_in": false,
+              "supports_mcp_bridge": true,
+              "asks_folder_trust": true,
+              "safe_modes": ["default", "plan"],
+              "compact_command": "/compact"
+            },
+            {
+              "id": "cursor",
+              "display_name": "Cursor",
+              "product_name": "Cursor",
+              "protocol": "acp",
+              "supports_mcp_bridge": true,
+              "asks_folder_trust": true,
+              "safe_modes": ["ask", "plan", "default"]
+            }
+          ]
+        }
+        """
+        let caps = try JSONDecoder().decode(Capabilities.self, from: Data(json.utf8))
+        XCTAssertEqual(caps.agents.count, 2)
+        let ocDesc = try XCTUnwrap(caps.descriptor(for: .opencode))
+        XCTAssertEqual(ocDesc.agentProtocol, .acp)
+        XCTAssertEqual(ocDesc.compactCommand, "/compact")
+        let curDesc = try XCTUnwrap(caps.descriptor(for: .cursor))
+        XCTAssertNil(curDesc.compactCommand)
+        XCTAssertNil(AgentKind.cursor.compactCommand(using: curDesc))
+        XCTAssertEqual(AgentKind.opencode.compactCommand(using: ocDesc), "/compact")
+
+        for wire in [
+            "opencode", "hermes", "omp", "grok", "kimi", "cursor", "copilot", "droid", "qwen-code", "devin",
+        ] {
+            let decoded = try JSONDecoder().decode(AgentKind.self, from: Data("\"\(wire)\"".utf8))
+            XCTAssertTrue(decoded.isAcp, "\(wire) must decode as ACP")
+            XCTAssertTrue(decoded.runsInAgentHost)
+            XCTAssertTrue(decoded.takesDenyReason)
+        }
+        let unknown = try JSONDecoder().decode(AgentKind.self, from: Data("\"future-agent\"".utf8))
+        XCTAssertEqual(unknown, .unsupported("future-agent"))
+        XCTAssertFalse(unknown.isAcp)
+
+        // Closed-choice ACP question cards honor `allowOther: false` and answer via `answers`/`decline`, never `allow`.
+        let closedInput: JSONValue = .object([
+            "questions": .array([
+                .object([
+                    "header": .string("Cursor"),
+                    "question": .string("Pick a database"),
+                    "multiSelect": .bool(false),
+                    "allowOther": .bool(false),
+                    "options": .array([
+                        .object(["label": .string("Postgres")]),
+                        .object(["label": .string("SQLite")]),
+                    ]),
+                ])
+            ])
+        ])
+        let displayText = "\(QuestionCard.toolName)\n\(closedInput.canonicalJSONString)"
+        let draftCard = ApprovalCard(
+            requestID: "req-acp-q",
+            payloadHash: "",
+            toolName: QuestionCard.toolName,
+            toolInput: closedInput,
+            displayText: displayText,
+            permissionSuggestions: nil,
+            permissionMode: nil,
+            risk: nil,
+            questionHold: .held)
+        let closedCard = ApprovalCard(
+            requestID: draftCard.requestID,
+            payloadHash: draftCard.sha256OfDisplayText,
+            toolName: draftCard.toolName,
+            toolInput: draftCard.toolInput,
+            displayText: draftCard.displayText,
+            permissionSuggestions: nil,
+            permissionMode: nil,
+            risk: nil,
+            questionHold: .held)
+        XCTAssertTrue(closedCard.verification.hashMatchesDisplayText)
+        XCTAssertTrue(closedCard.verification.renderMatchesDisplayText)
+        let parsedQ = try XCTUnwrap(DecisionCard.questionCard(card: closedCard, agent: .cursor))
+        XCTAssertEqual(parsedQ.questions.count, 1)
+        XCTAssertFalse(parsedQ.questions[0].allowOther)
+        XCTAssertFalse(parsedQ.questions[0].takesOther)
+        XCTAssertEqual(
+            DecisionCard.answerSurface(card: closedCard, agent: .cursor, hold: .held, hookOnlyApprovals: true),
+            .noneAnswerable)
+        XCTAssertNil(
+            AppModel.decisionMismatch(
+                decision: .answers([QuestionAnswer(selected: [0], other: nil, notes: nil)]),
+                agent: .cursor, isQuestion: true, answersQuestions: true, answersApprovalsByHook: true))
+        XCTAssertNotNil(
+            AppModel.decisionMismatch(
+                decision: .allow, agent: .cursor, isQuestion: true, answersQuestions: true,
+                answersApprovalsByHook: true))
+
+        // Closed-choice QuestionDraft ignores mutated `otherChosen = true` when `allowOther == false`.
+        var closedDraft = QuestionDraft(card: parsedQ)
+        closedDraft.entries[0].otherChosen = true
+        closedDraft.entries[0].otherText = "bypass attempt"
+        XCTAssertNil(closedDraft.answer(for: 0, in: parsedQ))
+        closedDraft.tap(option: 0, of: 0, in: parsedQ)
+        XCTAssertEqual(closedDraft.answer(for: 0, in: parsedQ), QuestionAnswer(selected: [0]))
+
+        // Verified ACP approval cards with `summary`/`target` render their summary, never `unverifiableCodexLine`.
+        let kimiInput: JSONValue = .object(["summary": .string("Edit src/main.rs")])
+        let kimiDisplay = "Edit\n\(kimiInput.canonicalJSONString)"
+        let kimiDraft = ApprovalCard(
+            requestID: "req-kimi", payloadHash: "", toolName: "Edit", toolInput: kimiInput,
+            displayText: kimiDisplay, permissionSuggestions: nil, permissionMode: nil, risk: nil,
+            questionHold: .held)
+        let kimiCard = ApprovalCard(
+            requestID: kimiDraft.requestID, payloadHash: kimiDraft.sha256OfDisplayText,
+            toolName: kimiDraft.toolName, toolInput: kimiDraft.toolInput,
+            displayText: kimiDraft.displayText, permissionSuggestions: nil, permissionMode: nil,
+            risk: nil, questionHold: .held)
+        XCTAssertEqual(kimiCard.primaryText(verification: kimiCard.verification, agent: .kimi), "Edit src/main.rs")
+
+        // All 11 ACP providers match Rust `AcpSpec` names and fallback `compactCommand` values.
+        let expectedAcp: [(AgentKind, String, String, String?)] = [
+            (.antigravity, "Antigravity", "Antigravity", "/compact"),
+            (.opencode, "OpenCode", "OpenCode", "/compact"),
+            (.hermes, "Hermes", "Hermes", "/compress"),
+            (.omp, "OMP", "Oh My Pi", "/compact"),
+            (.grok, "Grok", "Grok", "/compact"),
+            (.kimi, "Kimi", "Kimi Code", "/compact"),
+            (.cursor, "Cursor", "Cursor", nil),
+            (.copilot, "Copilot", "GitHub Copilot", "/compact"),
+            (.droid, "Droid", "Factory Droid", nil),
+            (.qwenCode, "Qwen Code", "Qwen Code", "/compress"),
+            (.devin, "Devin", "Devin", "/compact"),
+        ]
+        for (kind, display, product, compact) in expectedAcp {
+            XCTAssertEqual(kind.displayName, display, kind.rawValue)
+            XCTAssertEqual(kind.productName, product, kind.rawValue)
+            XCTAssertEqual(kind.compactCommand(using: nil), compact, kind.rawValue)
+        }
+
+        // Slash palette honors per-provider compaction availability and `/compress` turns settle compaction.
+        XCTAssertEqual(
+            SlashPalette.rows(for: .cursor, descriptor: curDesc).map(\.command),
+            ["model", "effort", "diff"])
+        XCTAssertEqual(
+            SlashPalette.rows(for: .opencode, descriptor: ocDesc).map(\.command),
+            ["model", "effort", "compact", "diff"])
+        XCTAssertEqual(
+            SlashPalette.rows(for: .copilot).map(\.command),
+            ["model", "effort", "compact", "diff"])
+        XCTAssertEqual(
+            SlashPalette.rows(for: .devin).map(\.command),
+            ["model", "effort", "compact", "diff"])
+        let compressSent = try JSONDecoder().decode(
+            Event.self,
+            from: Data(
+                #"{"seq":21,"session_id":"cc-1","ts":"2026-11-25T20:00:00.000Z","kind":"user_message","source":"daemon","source_event_id":"say:U9","payload":{"text":"/compress keep plan"}}"#
+                    .utf8))
+        let compressDone = try JSONDecoder().decode(
+            Event.self,
+            from: Data(
+                #"{"seq":22,"session_id":"cc-1","ts":"2026-11-25T20:00:00.000Z","kind":"turn_complete","source":"acp","turn_id":"U9","payload":{"stop_reason":"end_turn"}}"#
+                    .utf8))
+        let compressTurn = try XCTUnwrap(SessionState.compactTurn(in: [compressSent, compressDone]))
+        XCTAssertEqual(compressTurn.sentSeq, 21)
+        XCTAssertEqual(compressTurn.endReason, "end_turn")
+
+        XCTAssertEqual(
+            ModeConfirmation.words(for: .opencode).title,
+            "Let OpenCode work without asking?")
+    }
 }

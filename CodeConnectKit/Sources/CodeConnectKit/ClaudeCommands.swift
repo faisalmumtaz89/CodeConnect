@@ -261,19 +261,26 @@ public enum SlashPalette {
         SlashRow(command: "diff", subtitle: "Review working-tree changes", action: .nativeDiff),
     ]
 
-    /// The rows `agent` takes: all five for Claude Code; Antigravity has no `/clear`, so not that one.
-    public static func rows(for agent: AgentKind) -> [SlashRow] {
-        agent == .antigravity ? allRows.filter { $0.command != "clear" } : allRows
+    /// The rows `agent` takes: all five for Claude Code; ACP providers have no `/clear` and include
+    /// `/compact` only when the provider supports compaction.
+    public static func rows(for agent: AgentKind, descriptor: AgentDescriptor? = nil) -> [SlashRow] {
+        guard agent.isAcp else { return allRows }
+        let supportsCompact = agent.compactCommand(using: descriptor) != nil
+        return allRows.filter { row in
+            row.command != "clear" && (supportsCompact || row.command != "compact")
+        }
     }
 
     /// The palette for one text on `agent`'s run, or nil for none. Bare `/` is the discovery moment: every row and the
     /// caption. A fragment filters case-insensitively. Whitespace after the fragment means arguments are coming, and
     /// arguments are typing, not browsing.
-    public static func content(for typed: String, agent: AgentKind = .claude) -> Content? {
+    public static func content(
+        for typed: String, agent: AgentKind = .claude, descriptor: AgentDescriptor? = nil
+    ) -> Content? {
         let afterLeading = typed.drop(while: \.isWhitespace)
         guard afterLeading.hasPrefix("/") else { return nil }
         let fragment = afterLeading.dropFirst()
-        let offered = rows(for: agent)
+        let offered = rows(for: agent, descriptor: descriptor)
         if fragment.isEmpty {
             return Content(rows: offered, caption: caption(for: agent))
         }
@@ -296,11 +303,13 @@ public enum SlashPalette {
         /// The draft changed.
         public mutating func edited() { closed = false }
 
-        /// The palette for `draft` on a Claude or Antigravity run (`agent`) whose reply box has the keyboard, unless it
+        /// The palette for `draft` on a Claude or ACP run (`agent`) whose reply box has the keyboard, unless it
         /// is closed; a Codex run has no slash vocabulary.
-        public func content(for draft: String, agent: AgentKind?, focused: Bool) -> Content? {
-            guard let agent, agent == .claude || agent == .antigravity, focused, !closed else { return nil }
-            return SlashPalette.content(for: draft, agent: agent)
+        public func content(
+            for draft: String, agent: AgentKind?, focused: Bool, descriptor: AgentDescriptor? = nil
+        ) -> Content? {
+            guard let agent, agent.runsInAgentHost, focused, !closed else { return nil }
+            return SlashPalette.content(for: draft, agent: agent, descriptor: descriptor)
         }
     }
 

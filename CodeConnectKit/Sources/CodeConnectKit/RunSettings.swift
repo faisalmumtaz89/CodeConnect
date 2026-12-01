@@ -51,7 +51,7 @@ public enum RunSettings: Sendable, Hashable {
         summary: SessionSummary, confirmed: String? = nil, inFlight: Bool = false,
         lastOutcome: SettingOutcome? = nil
     ) -> RunSettings {
-        guard summary.agent == .claude || summary.agent == .codex || summary.agent == .antigravity else {
+        guard summary.agent == .claude || summary.agent == .codex || summary.agent.isAcp else {
             return .deferToOtherPath
         }
         guard let menus = summary.menus else {

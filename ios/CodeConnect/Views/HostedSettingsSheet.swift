@@ -231,11 +231,7 @@ struct HostedSettingsSheet: View {
     private var folder: String? { model.shownSummary(for: sessionKey)?.cwd }
 
     private static func kind(_ agent: StartAgent) -> AgentKind {
-        switch agent {
-        case .claude: return .claude
-        case .codex: return .codex
-        case .antigravity: return .antigravity
-        }
+        AgentKind(agent)
     }
 
     private func note(_ text: String) -> some View {

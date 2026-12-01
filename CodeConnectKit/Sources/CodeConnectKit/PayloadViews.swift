@@ -583,7 +583,8 @@ public enum ToolSummary {
             return input["server"]?.stringValue.map { "\($0) · \(called)" } ?? called
         default:
             return input.firstString(
-                "command", "file_path", "path", "pattern", "url", "query", "description")
+                "command", "file_path", "path", "pattern", "url", "query", "description", "summary",
+                "title", "target")
         }
     }
 
