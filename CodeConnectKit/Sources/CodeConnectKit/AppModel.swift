@@ -4306,14 +4306,15 @@ public final class AppModel {
         }
         let ids = cards.map(\.requestID)
         switch attempt {
-        case .indeterminate, .failed: unansweredCards.formUnion(ids)
+        case .indeterminate, .failed: if ids.count == 1 { unansweredCards.formUnion(ids) }
         default: unansweredCards.subtract(ids)
         }
         return attempt
     }
 
-    /// Cards whose last send has no answer (unanswered, or failed after it may have left), by request id, until one of
-    /// their sends is answered.
+    /// Cards whose own send has no answer (unanswered, or failed after it may have left), by request id, until one of
+    /// their sends is answered. A batch's members are not marked: Send all retried carries the batch's own id, which the
+    /// computer replays.
     private var unansweredCards: Set<String> = []
 
     private static let catchingUpSentence = "Still catching up with the computer; nothing was sent."
