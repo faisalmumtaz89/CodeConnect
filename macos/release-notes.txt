@@ -1,1 +1,1 @@
-The session list answers about 50 times sooner when nothing in it has changed, and the list of projects to start a session in answers about 8 times sooner.
+An Antigravity permission card shows the command or file it asks about, as a Claude Code card does, instead of saying it could not be verified.

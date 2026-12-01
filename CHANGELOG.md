@@ -3,6 +3,11 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.41
+
+- An Antigravity permission card shows the command or file it asks about, as a Claude Code card does, instead of
+  saying it could not be verified; the iPhone's next build follows.
+
 ## CodeConnect 0.19.40
 
 - The session list answers about 50 times sooner when nothing in it has changed, as on most refreshes and when the app
