@@ -110,16 +110,13 @@ final class CardRecordTests: XCTestCase {
         XCTAssertNil(record(command, codex: .timeout))
     }
 
-    /// The line names the call: agy's command card by Codex's word, "command", and its command; a Claude tool and a
-    /// Codex command as their rows already read.
+    /// The line names the call, never its command again: agy's command card by Codex's word, "command"; a Claude tool
+    /// and a Codex command as their rows already read.
     func testTheLineNamesTheCall() throws {
         XCTAssertEqual(try agyCommand.shownName(agent: .antigravity), "command")
-        XCTAssertEqual(try agyCommand.shownArgument(agent: .antigravity), "cat NOTE.txt")
         let bash = try card("Bash", ["command": .string("git push origin main")])
         XCTAssertEqual(bash.shownName(agent: .claude), "Bash")
-        XCTAssertEqual(bash.shownArgument(agent: .claude), "git push origin main")
         let codex = try card("command", ["command": .string("npm test")])
         XCTAssertEqual(codex.shownName(agent: .codex), "command")
-        XCTAssertEqual(codex.shownArgument(agent: .codex), "npm test")
     }
 }

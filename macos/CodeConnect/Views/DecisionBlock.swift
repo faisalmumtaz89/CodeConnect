@@ -247,7 +247,8 @@ struct DecisionBlock: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// An answered card's line: what was decided and where, the call, how long ago, and `›` to open what was asked.
+    /// An answered card's line: what was decided and where, the call's name (the Run row above already shows its
+    /// command), how long ago, and `›` to open what was asked.
     private func recordLine(_ record: DecisionCard.Record) -> some View {
         Button(action: toggleRecord) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -257,10 +258,6 @@ struct DecisionBlock: View {
                 Text("·").font(Theme.ui(12)).foregroundStyle(Theme.text3)
                 Text(approval.card.shownName(agent: summary?.agent).firstLine).font(Theme.ui(12))
                     .foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.tail)
-                if let argument = approval.card.shownArgument(agent: summary?.agent)?.firstLine {
-                    Text(argument).font(Theme.mono(11.5)).foregroundStyle(Theme.text2).lineLimit(1)
-                        .truncationMode(.middle)
-                }
                 if let age = record.age {
                     Text("·").font(Theme.ui(12)).foregroundStyle(Theme.text3)
                     Text(age).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize()

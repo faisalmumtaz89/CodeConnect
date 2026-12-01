@@ -104,13 +104,6 @@ extension ApprovalCard {
         }
     }
 
-    /// What follows `shownName`: the command of a card named by it, none for a message step, else
-    /// `argumentBesideName`.
-    public func shownArgument(agent: AgentKind?) -> String? {
-        if MessageCard.step(card: self, agent: agent) != nil { return nil }
-        return isNamedByItsCommand ? ToolSummary.principalArgument(tool: toolName, input: toolInput) : argumentBesideName
-    }
-
     /// The card's "Full tool input": every field the tool was called with.
     public var shownToolInput: String {
         toolInput.prettyJSONString
