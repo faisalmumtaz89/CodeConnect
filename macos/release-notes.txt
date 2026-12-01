@@ -1,1 +1,1 @@
-An Antigravity permission card shows the command or file it asks about, as a Claude Code card does, instead of saying it could not be verified.
+An answered permission card on the Mac folds to one line, and an agent's reply can be drag-selected and copied across headings, lists and paragraphs, with its web and file links opening. A project on a network share that stops answering no longer holds up the list of projects, and starting several sessions at once is about 15% faster for 10 and 22% for 20.

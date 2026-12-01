@@ -3,6 +3,21 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.42
+
+- An answered permission card on the Mac folds to one line that opens to the details, and a card's heading fits on one
+  line instead of repeating the whole command.
+- In an agent's reply on the Mac you can drag-select across headings, lists and paragraphs and copy it; web links open
+  in your browser, and file names in a session on this Mac open the file (or show it in Finder).
+- A project on a network share that stops answering no longer holds up the list of projects: it shows as missing after
+  about two seconds.
+- Starting several sessions at once is faster: about 15% for 10 sessions and 22% for 20, measured on a 2-core Linux
+  machine.
+- After a Stop, an over-long draft's note says why Send is off.
+- A Codex session is woken for its CodeConnect mail again after CodeConnect's background service restarts during one of
+  its turns.
+- Paired devices no longer reconnect over and over once the computer's certificate has expired.
+
 ## CodeConnect 0.19.41
 
 - An Antigravity permission card shows the command or file it asks about, as a Claude Code card does, instead of
