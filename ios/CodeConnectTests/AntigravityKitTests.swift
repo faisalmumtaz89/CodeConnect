@@ -392,7 +392,7 @@ final class AntigravityKitTests: XCTestCase {
         XCTAssertEqual(AgentKind.opencode.compactCommand(using: ocDesc), "/compact")
 
         for wire in [
-            "opencode", "hermes", "omp", "grok", "kimi", "copilot", "droid", "qwen-code", "devin",
+            "opencode", "hermes", "omp", "grok", "copilot", "droid", "qwen-code", "devin",
         ] {
             let decoded = try JSONDecoder().decode(AgentKind.self, from: Data("\"\(wire)\"".utf8))
             XCTAssertTrue(decoded.isAcp, "\(wire) must decode as ACP")
@@ -465,28 +465,13 @@ final class AntigravityKitTests: XCTestCase {
         closedDraft.tap(option: 0, of: 0, in: parsedQ)
         XCTAssertEqual(closedDraft.answer(for: 0, in: parsedQ), QuestionAnswer(selected: [0]))
 
-        // Verified ACP approval cards with `summary`/`target` render their summary, never `unverifiableCodexLine`.
-        let kimiInput: JSONValue = .object(["summary": .string("Edit src/main.rs")])
-        let kimiDisplay = "Edit\n\(kimiInput.canonicalJSONString)"
-        let kimiDraft = ApprovalCard(
-            requestID: "req-kimi", payloadHash: "", toolName: "Edit", toolInput: kimiInput,
-            displayText: kimiDisplay, permissionSuggestions: nil, permissionMode: nil, risk: nil,
-            questionHold: .held)
-        let kimiCard = ApprovalCard(
-            requestID: kimiDraft.requestID, payloadHash: kimiDraft.sha256OfDisplayText,
-            toolName: kimiDraft.toolName, toolInput: kimiDraft.toolInput,
-            displayText: kimiDraft.displayText, permissionSuggestions: nil, permissionMode: nil,
-            risk: nil, questionHold: .held)
-        XCTAssertEqual(kimiCard.primaryText(verification: kimiCard.verification, agent: .kimi), "Edit src/main.rs")
-
-        // All 10 ACP providers match Rust `AcpSpec` names and fallback `compactCommand` values.
+        // Every ACP provider matches Rust `AcpSpec` names and fallback `compactCommand` values.
         let expectedAcp: [(AgentKind, String, String, String?)] = [
             (.antigravity, "Antigravity", "Antigravity", "/compact"),
             (.opencode, "OpenCode", "OpenCode", "/compact"),
             (.hermes, "Hermes", "Hermes", "/compress"),
             (.omp, "OMP", "Oh My Pi", "/compact"),
             (.grok, "Grok", "Grok", "/compact"),
-            (.kimi, "Kimi", "Kimi Code", "/compact"),
             (.copilot, "Copilot", "GitHub Copilot", "/compact"),
             (.droid, "Droid", "Factory Droid", nil),
             (.qwenCode, "Qwen Code", "Qwen Code", "/compress"),

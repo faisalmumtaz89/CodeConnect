@@ -300,7 +300,7 @@ public struct AgentDescriptor: Codable, Sendable, Hashable, Identifiable {
 public enum AgentKind: Sendable, Hashable {
     case claude
     case codex
-    /// Any known ACP-hosted agent (`antigravity`, `opencode`, `hermes`, `omp`, `grok`, `kimi`,
+    /// Any known ACP-hosted agent (`antigravity`, `opencode`, `hermes`, `omp`, `grok`,
     /// `copilot`, `droid`, `qwen-code`, `devin`), which the computer runs on its agent host as it
     /// runs Claude Code. Unknown wire names decode as `.unsupported`.
     case acp(String)
@@ -312,7 +312,6 @@ public enum AgentKind: Sendable, Hashable {
     public static let hermes: AgentKind = .acp("hermes")
     public static let omp: AgentKind = .acp("omp")
     public static let grok: AgentKind = .acp("grok")
-    public static let kimi: AgentKind = .acp("kimi")
     public static let copilot: AgentKind = .acp("copilot")
     public static let droid: AgentKind = .acp("droid")
     public static let qwenCode: AgentKind = .acp("qwen-code")
@@ -376,7 +375,7 @@ public enum AgentKind: Sendable, Hashable {
         if let descriptor { return descriptor.compactCommand }
         switch self {
         case .claude, .acp("antigravity"), .acp("opencode"), .acp("omp"), .acp("grok"),
-            .acp("kimi"), .acp("copilot"), .acp("devin"):
+            .acp("copilot"), .acp("devin"):
             return "/compact"
         case .acp("hermes"), .acp("qwen-code"):
             return "/compress"
@@ -402,7 +401,6 @@ public enum AgentKind: Sendable, Hashable {
         case .acp("grok"): return Mark(symbol: "bolt", size: 8.5)
         case .acp("opencode"): return Mark(symbol: "terminal", size: 8)
         case .acp("hermes"): return Mark(symbol: "paperplane", size: 8)
-        case .acp("kimi"): return Mark(symbol: "moon.stars", size: 8.5)
         case .acp("droid"): return Mark(symbol: "cpu", size: 8.5)
         case .acp("qwen-code"): return Mark(symbol: "wand.and.stars", size: 8.5)
         case .acp("devin"): return Mark(symbol: "hammer", size: 8.5)

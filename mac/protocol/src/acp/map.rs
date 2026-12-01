@@ -754,10 +754,6 @@ mod tests {
                         (Some(15_400), Some(500_000))
                     );
                 }
-                AcpProvider::Kimi => {
-                    assert_eq!(tr["status"], "failed");
-                    assert_eq!(tr["aggregated_output"], "missing target");
-                }
                 AcpProvider::Devin => {
                     assert_eq!(tr["status"], "completed");
                     assert_eq!(tr["aggregated_output"], "README.md\n# Updated\n");

@@ -9,7 +9,6 @@ pub mod devin;
 pub mod droid;
 pub mod grok;
 pub mod hermes;
-pub mod kimi;
 pub mod omp;
 pub mod opencode;
 pub mod qwen_code;
