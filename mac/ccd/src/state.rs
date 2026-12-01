@@ -236,6 +236,47 @@ pub struct Daemon {
     pub(crate) account_facts: crate::accounts::Facts,
     /// The accounts listing, sent once whenever it changes, for each connection that reads accounts to push.
     pub(crate) accounts_tx: broadcast::Sender<protocol::ws::ServerMessage>,
+    /// Explicit override for the shadow checkpoint root directory (used by tests to isolate
+    /// `<root>/checkpoints/*.git` without touching global `HOME`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) checkpoints_root_override: std::sync::OnceLock<std::path::PathBuf>,
+    /// Bounded FIFO queue of pre-turn git working-tree snapshots awaiting binding onto their
+    /// published `UserMessage` checkpoint row (`(session_uid, key) -> StagedSnapshotSlot`).
+    /// Never held across an `.await`.
+    staged_snapshots: StagedSnapshotQueue,
+}
+
+type StagedSnapshotQueue =
+    Arc<std::sync::Mutex<std::collections::VecDeque<((String, String), StagedSnapshotSlot)>>>;
+
+/// Slot in [`Daemon::staged_snapshots`]: claiming `InFlight` before releasing the mutex prevents
+/// concurrent retries with the same `(session_uid, key)` from running a second capture, overwriting
+/// the pinned pre-turn shadow ref, OR leapfrogging ahead of the active capture before it completes.
+enum StagedSnapshotSlot {
+    InFlight(tokio::sync::watch::Sender<bool>),
+    Ready(crate::checkpoints::CapturedSnapshot),
+}
+
+/// Cancel-safe RAII guard that removes an `InFlight` slot (dropping its `watch::Sender` and waking
+/// any waiting duplicate callers immediately) if `stage_pre_turn_snapshot` errors, skips capture, or
+/// is cancelled mid-capture.
+struct InFlightSnapshotGuard {
+    queue: StagedSnapshotQueue,
+    uid: String,
+    key: String,
+    armed: bool,
+}
+
+impl Drop for InFlightSnapshotGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|((u, k), slot)| {
+            !(u == &self.uid && k == &self.key && matches!(slot, StagedSnapshotSlot::InFlight(_)))
+        });
+    }
 }
 
 /// **What the Claude-only gate found** — see [`Daemon::refuse_unless_claude`].
@@ -590,6 +631,8 @@ impl Daemon {
             sign_ins: Arc::default(),
             account_facts: crate::accounts::Facts::default(),
             accounts_tx: broadcast::channel(16).0,
+            checkpoints_root_override: std::sync::OnceLock::new(),
+            staged_snapshots: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         })
     }
 
@@ -1231,6 +1274,14 @@ impl Daemon {
             }
         }
         drop(inner);
+        self.bind_staged_snapshots(session_uid, events).await;
+        if events.iter().any(|e| e.kind == EventKind::SessionEnd) {
+            self.evict_staged_snapshots(session_uid);
+        } else if events.iter().any(|e| e.kind == EventKind::TurnComplete) {
+            // Once Turn #1 finishes, an unconsumed `"codex-start"` snapshot must never mis-bind
+            // onto a later Codex turn.
+            self.drop_staged_snapshot(session_uid, "codex-start");
+        }
         for event in events {
             if event.kind != EventKind::ApprovalResolved {
                 continue;
@@ -1251,6 +1302,220 @@ impl Daemon {
         {
             self.refresh_tree(session_uid);
         }
+    }
+
+    /// State root holding `checkpoints/<hash>.git` shadow bare repositories.
+    pub(crate) fn checkpoints_root(&self) -> std::path::PathBuf {
+        if let Some(root) = self.checkpoints_root_override.get() {
+            return root.clone();
+        }
+        if let Some((root, _)) = self.relaunch_from.get() {
+            return root.clone();
+        }
+        protocol::root_dir()
+    }
+
+    /// Best-effort pre-turn working-tree snapshot captured into the isolated shadow bare repo
+    /// and staged in memory until the corresponding `UserMessage` event is published.
+    ///
+    /// Atomically reserves an `InFlight` slot (with a `watch` completion signal) before spawning
+    /// git so a concurrent retry with the same `(session_uid, key)` waits until the active capture
+    /// finishes (never leapfrogging into prompt dispatch or overwriting the pinned pre-turn shadow
+    /// ref) and then returns `false`. Lock order: caller may hold `session_control_gate`, MUST NOT
+    /// hold `move_gate`, `publish_gate`, or `inner`. Returns `true` iff this call inserted a new
+    /// ready slot.
+    pub(crate) async fn stage_pre_turn_snapshot(
+        &self,
+        session_uid: &str,
+        cwd: &str,
+        key: &str,
+    ) -> bool {
+        const MAX_STAGED_SNAPSHOTS: usize = 128;
+        if key.is_empty() {
+            return false;
+        }
+        let existing_waiter = {
+            let mut guard = self.staged_snapshots.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, slot)) = guard
+                .iter()
+                .find(|((uid, k), _)| uid == session_uid && k == key)
+            {
+                match slot {
+                    StagedSnapshotSlot::InFlight(tx) => Some(tx.subscribe()),
+                    StagedSnapshotSlot::Ready(_) => return false,
+                }
+            } else {
+                // Evict the oldest `Ready` slot first so active `InFlight` waiters are preserved.
+                while guard.len() >= MAX_STAGED_SNAPSHOTS {
+                    if let Some(pos) = guard
+                        .iter()
+                        .position(|(_, s)| matches!(s, StagedSnapshotSlot::Ready(_)))
+                    {
+                        guard.remove(pos);
+                    } else {
+                        break;
+                    }
+                }
+                let (tx, _) = tokio::sync::watch::channel(false);
+                guard.push_back((
+                    (session_uid.to_string(), key.to_string()),
+                    StagedSnapshotSlot::InFlight(tx),
+                ));
+                None
+            }
+        };
+        if let Some(mut rx) = existing_waiter {
+            let _ = rx.wait_for(|&done| done).await;
+            return false;
+        }
+        let mut inflight_guard = InFlightSnapshotGuard {
+            queue: Arc::clone(&self.staged_snapshots),
+            uid: session_uid.to_string(),
+            key: key.to_string(),
+            armed: true,
+        };
+        if !crate::checkpoints::looks_like_git_worktree(cwd).await {
+            return false;
+        }
+        let git_gate = self.git_gate(cwd).await;
+        let _git = git_gate.lock().await;
+        let captured = crate::checkpoints::capture_snapshot(
+            &self.checkpoints_root(),
+            cwd,
+            session_uid,
+            key,
+            self.config.git_bin.as_deref(),
+            crate::checkpoints::AUTO_CAPTURE_TIMEOUT,
+        )
+        .await;
+        drop(_git);
+        match captured {
+            Ok(snap) => {
+                let mut guard = self.staged_snapshots.lock().unwrap_or_else(|e| e.into_inner());
+                inflight_guard.armed = false;
+                if let Some((_, slot)) = guard
+                    .iter_mut()
+                    .find(|((uid, k), _)| uid == session_uid && k == key)
+                {
+                    let prev = std::mem::replace(slot, StagedSnapshotSlot::Ready(snap));
+                    if let StagedSnapshotSlot::InFlight(tx) = prev {
+                        let _ = tx.send(true);
+                    }
+                    true
+                } else {
+                    // Explicitly evicted/dropped while capture was running (e.g., `SessionEnd` or
+                    // `delete_exited_session`); do NOT resurrect it.
+                    false
+                }
+            }
+            Err(err) => {
+                crate::log_warn!("{session_uid}: pre-turn code snapshot skipped: {err:#}");
+                false
+            }
+        }
+    }
+
+    /// Drop a single staged pre-turn snapshot (for example when a send is refused before dispatch).
+    pub(crate) fn drop_staged_snapshot(&self, session_uid: &str, key: &str) {
+        let mut guard = self.staged_snapshots.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|((uid, k), _)| !(uid == session_uid && k == key));
+    }
+
+    /// Drop every staged pre-turn snapshot belonging to `session_uid`.
+    fn evict_staged_snapshots(&self, session_uid: &str) {
+        let mut guard = self.staged_snapshots.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|((uid, _), _)| uid != session_uid);
+    }
+
+    /// Pop and durably bind any ready staged pre-turn snapshots matching published checkpointable
+    /// `UserMessage` events (ignoring slash commands and mail wakes so they never steal Turn #1's
+    /// `"codex-start"` snapshot).
+    async fn bind_staged_snapshots(&self, session_uid: &str, events: &[Event]) {
+        if !events
+            .iter()
+            .any(|event| event.kind == EventKind::UserMessage)
+        {
+            return;
+        }
+        let to_bind: Vec<(u64, crate::checkpoints::CapturedSnapshot)> = {
+            let mut guard = self.staged_snapshots.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_empty() {
+                return;
+            }
+            let mut popped = Vec::new();
+            for event in events {
+                if event.kind != EventKind::UserMessage
+                    || !matches!(event.source, Source::Daemon | Source::Codex)
+                    || event.payload.get("command").is_some()
+                {
+                    continue;
+                }
+                let Some(text) = event.payload["text"].as_str() else {
+                    continue;
+                };
+                if !Self::is_checkpointable_prompt(text) {
+                    continue;
+                }
+                let exact_key = event.source_event_id.as_deref().and_then(|id| {
+                    id.strip_prefix("say:")
+                        .or_else(|| id.strip_prefix("start:"))
+                });
+                let pos = exact_key
+                    .and_then(|key| {
+                        guard.iter().position(|((uid, k), slot)| {
+                            uid == session_uid
+                                && k == key
+                                && matches!(slot, StagedSnapshotSlot::Ready(_))
+                        })
+                    })
+                    .or_else(|| {
+                        (event.source == Source::Codex).then(|| {
+                            guard.iter().position(|((uid, k), slot)| {
+                                uid == session_uid
+                                    && k == "codex-start"
+                                    && matches!(slot, StagedSnapshotSlot::Ready(_))
+                            })
+                        })?
+                    });
+                if let Some(idx) = pos {
+                    if let Some((_, StagedSnapshotSlot::Ready(snap))) = guard.remove(idx) {
+                        popped.push((event.seq, snap));
+                    }
+                }
+            }
+            popped
+        };
+        for (seq, snap) in to_bind {
+            if let Err(err) = self
+                .db
+                .bind_checkpoint_snapshot(
+                    session_uid.to_string(),
+                    seq,
+                    snap.worktree_root,
+                    snap.head_oid,
+                    snap.tree_oid,
+                )
+                .await
+            {
+                crate::log_warn!(
+                    "{session_uid}: failed to bind code snapshot onto checkpoint seq {seq}: {err:#}"
+                );
+            }
+        }
+    }
+
+    /// True if `text` is a substantive prompt eligible for automatic rewind checkpointing
+    /// (mirrors `store.rs::append_in_tx`).
+    pub(crate) fn is_checkpointable_prompt(text: &str) -> bool {
+        let trimmed = text.trim();
+        if trimmed.is_empty() || protocol::ipc::is_mail_nudge(text) {
+            return false;
+        }
+        let first = trimmed.split_whitespace().next().unwrap_or("");
+        !matches!(
+            first.to_ascii_lowercase().as_str(),
+            "/compact" | "/clear" | "/compress"
+        )
     }
 
     /// Cap a single payload so one enormous tool response cannot bloat the log
@@ -2952,78 +3217,102 @@ impl Daemon {
             .await
             .read_owned()
             .await;
-        let moving = self.move_guard(&session.uid).await;
-        // One deadline for a message's relaunch, a move's end of the old app-server included: a move's runs from the
-        // message's arrival, within the apps' wait for an answer, so one that cannot start is refused, nothing sent,
-        // before they stop waiting.
-        let mut deadline = tokio::time::Instant::now() + crate::start_session::START_TIMEOUT;
-        let mut engine = match self.inner.lock().await.host_links.get(&session.uid) {
-            Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
-            _ => None,
+        // Once the user composes a follow-up prompt, any unconsumed initial `"codex-start"`
+        // snapshot can never belong to a later turn.
+        self.drop_staged_snapshot(&session.uid, "codex-start");
+        let snapshot_key = (!recorded && Self::is_checkpointable_prompt(&text))
+            .then(|| crate::claude_host::send_uuid(&session.uid, request_id));
+        let staged_now = match snapshot_key.as_deref() {
+            Some(key) => {
+                self.stage_pre_turn_snapshot(&session.uid, &row.cwd, key)
+                    .await
+            }
+            None => false,
         };
-        if let Some(commands) = engine.clone() {
-            if moving.is_some() {
-                let (reply, told) = tokio::sync::oneshot::channel();
-                let running = commands
-                    .send(crate::codex_host::LinkCommand::TurnRunning(reply))
-                    .is_err()
-                    || told.await.unwrap_or(true);
-                // A message the ledger holds is answered from it, and moves nothing.
-                if !recorded && crate::switch::moves(self, &session.uid, request_id, running).await
-                {
-                    deadline = arrived + crate::claude_host::RELAUNCH_WAIT;
-                    if !crate::switch::ended_for_move(self, &session.uid, deadline).await {
-                        return refuse(crate::claude_host::STILL_ENDING.into());
+        let result = async {
+            let moving = self.move_guard(&session.uid).await;
+            // One deadline for a message's relaunch, a move's end of the old app-server included: a move's runs from the
+            // message's arrival, within the apps' wait for an answer, so one that cannot start is refused, nothing sent,
+            // before they stop waiting.
+            let mut deadline = tokio::time::Instant::now() + crate::start_session::START_TIMEOUT;
+            let mut engine = match self.inner.lock().await.host_links.get(&session.uid) {
+                Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
+                _ => None,
+            };
+            if let Some(commands) = engine.clone() {
+                if moving.is_some() {
+                    let (reply, told) = tokio::sync::oneshot::channel();
+                    let running = commands
+                        .send(crate::codex_host::LinkCommand::TurnRunning(reply))
+                        .is_err()
+                        || told.await.unwrap_or(true);
+                    // A message the ledger holds is answered from it, and moves nothing.
+                    if !recorded
+                        && crate::switch::moves(self, &session.uid, request_id, running).await
+                    {
+                        deadline = arrived + crate::claude_host::RELAUNCH_WAIT;
+                        if !crate::switch::ended_for_move(self, &session.uid, deadline).await {
+                            return refuse(crate::claude_host::STILL_ENDING.into());
+                        }
+                        engine = None;
                     }
-                    engine = None;
                 }
             }
-        }
-        if let Some(commands) = engine {
-            return Daemon::compose_result(
-                self.compose_on_engine(&commands, &session.uid, request_id, text, claimed_hash)
+            if let Some(commands) = engine {
+                return Daemon::compose_result(
+                    self.compose_on_engine(&commands, &session.uid, request_id, text, claimed_hash)
+                        .await,
+                );
+            }
+            if let Some(recorded) = self
+                .settled_compose(&row.session_uid, request_id, &claimed_hash)
+                .await
+            {
+                return recorded;
+            }
+            let in_flight = matches!(
+                self.db
+                    .mutation_status(
+                        crate::store::OPERATION_COMPOSE,
+                        session.uid.clone(),
+                        request_id.to_string(),
+                    )
                     .await,
+                Ok(Some(state)) if state.status == crate::store::AnswerStatus::Applying
+                    && state.claimed.claimed_hash == claimed_hash
             );
-        }
-        if let Some(recorded) = self
-            .settled_compose(&row.session_uid, request_id, &claimed_hash)
-            .await
-        {
-            return recorded;
-        }
-        let in_flight = matches!(
-            self.db
-                .mutation_status(
-                    crate::store::OPERATION_COMPOSE,
-                    session.uid.clone(),
-                    request_id.to_string(),
-                )
-                .await,
-            Ok(Some(state)) if state.status == crate::store::AnswerStatus::Applying
-                && state.claimed.claimed_hash == claimed_hash
-        );
-        if in_flight {
-            return ComposeResult::Indeterminate {
-                reason: crate::codex_refusals::COMPOSE_ALREADY_SENT_UNKNOWN.into(),
+            if in_flight {
+                return ComposeResult::Indeterminate {
+                    reason: crate::codex_refusals::COMPOSE_ALREADY_SENT_UNKNOWN.into(),
+                };
+            }
+            let (reply, told) = tokio::sync::oneshot::channel();
+            let ask = crate::codex_host::ComposeAsk {
+                request_id: request_id.to_string(),
+                text,
+                claimed_hash,
+                reply,
             };
+            // A run its switch ended, moved or failed: its relaunch has the move's deadline, from the message's arrival.
+            if crate::switch::switched(self, &session.uid).await {
+                deadline = arrived + crate::claude_host::RELAUNCH_WAIT;
+            }
+            if crate::codex_host::relaunch(self, &session.uid, ask, deadline).await {
+                return Daemon::compose_result(
+                    self.engine_report(&session.uid, request_id, told).await,
+                );
+            }
+            refuse(crate::codex_refusals::ENGINE_NO_CONNECTION.into())
         }
-        let (reply, told) = tokio::sync::oneshot::channel();
-        let ask = crate::codex_host::ComposeAsk {
-            request_id: request_id.to_string(),
-            text,
-            claimed_hash,
-            reply,
-        };
-        // A run its switch ended, moved or failed: its relaunch has the move's deadline, from the message's arrival.
-        if crate::switch::switched(self, &session.uid).await {
-            deadline = arrived + crate::claude_host::RELAUNCH_WAIT;
+        .await;
+        // Drop only on definitive refusal: on `Duplicate`/`Indeterminate`, the winning send or a
+        // late-confirming turn may still publish `say:<uuid>` and consume this `Ready` snapshot.
+        if staged_now && matches!(result, ComposeResult::Rejected { .. }) {
+            if let Some(key) = snapshot_key.as_deref() {
+                self.drop_staged_snapshot(&session.uid, key);
+            }
         }
-        if crate::codex_host::relaunch(self, &session.uid, ask, deadline).await {
-            return Daemon::compose_result(
-                self.engine_report(&session.uid, request_id, told).await,
-            );
-        }
-        refuse(crate::codex_refusals::ENGINE_NO_CONNECTION.into())
+        result
     }
 
     /// An engine run's message, handed to its link
@@ -3585,7 +3874,7 @@ impl Daemon {
                 ),
             };
         }
-        let session_uid = match self.resolve(session_ref).await {
+        let (session_uid, session_cwd) = match self.resolve(session_ref).await {
             // **Refused here, on the row the resolver already read**, before the
             // host writes its durable claim. See [`Daemon::shared_ledgers_admit`]
             // for what a rolled-back daemon does to a `text_mutations` row it finds.
@@ -3599,7 +3888,7 @@ impl Daemon {
                     ),
                 }
             }
-            Ok(row) => row.session_uid,
+            Ok(row) => (row.session_uid, row.cwd),
             Err(err) => {
                 return SendTextResult::Refused {
                     reason: format!("{err}"),
@@ -3640,51 +3929,83 @@ impl Daemon {
             .await
             .read_owned()
             .await;
-        let _moving = self.move_guard(&session_uid).await;
-        match self.db.hosted_link(session_uid.clone()).await {
-            Ok(Some(linked)) => {
-                // The files are the message's from here, before anything is said. A message the
-                // ledger already holds claimed them when it was first sent, and is answered from
-                // its record, after a restart too.
-                let recorded = match &identity {
-                    Some((request_id, _)) => matches!(
-                        self.db.send_request_ids(session_uid.clone()).await,
-                        Ok(ids) if ids.contains(request_id)
-                    ),
-                    None => false,
-                };
-                let text = if recorded {
-                    text
-                } else {
-                    match self.claim_uploads(connection, &session_uid, attachments, text) {
-                        Ok(text) => text,
-                        Err(reason) => return SendTextResult::Refused { reason },
-                    }
-                };
-                crate::claude_host::send_text(
-                    self,
-                    &session_uid,
-                    linked.lifecycle,
-                    crate::claude_host::Message {
-                        text,
-                        identity,
-                        submit,
-                        arrived,
-                    },
-                )
-                .await
+        let recorded = match &identity {
+            Some((request_id, _)) => matches!(
+                self.db.send_request_ids(session_uid.clone()).await,
+                Ok(ids) if ids.contains(request_id)
+            ),
+            None => false,
+        };
+        let snapshot_key = match &identity {
+            Some((request_id, _))
+                if submit
+                    && !recorded
+                    && (Self::is_checkpointable_prompt(&text)
+                        || (text.trim().is_empty() && !attachments.is_empty())) =>
+            {
+                Some(crate::claude_host::send_uuid(&session_uid, request_id))
             }
-            Ok(None) => SendTextResult::Refused {
-                reason: "Only a session CodeConnect started takes messages; nothing was sent."
-                    .into(),
-            },
-            Err(err) => {
-                crate::log_error!("send_text for {session_uid}: could not read its run: {err:#}");
-                SendTextResult::Refused {
-                    reason: "This computer could not read the session; nothing was sent.".into(),
+            _ => None,
+        };
+        let staged_now = match snapshot_key.as_deref() {
+            Some(key) => {
+                self.stage_pre_turn_snapshot(&session_uid, &session_cwd, key)
+                    .await
+            }
+            None => false,
+        };
+        let result = async {
+            let _moving = self.move_guard(&session_uid).await;
+            match self.db.hosted_link(session_uid.clone()).await {
+                Ok(Some(linked)) => {
+                    // The files are the message's from here, before anything is said. A message the
+                    // ledger already holds claimed them when it was first sent, and is answered from
+                    // its record, after a restart too.
+                    let text = if recorded {
+                        text
+                    } else {
+                        match self.claim_uploads(connection, &session_uid, attachments, text) {
+                            Ok(text) => text,
+                            Err(reason) => return SendTextResult::Refused { reason },
+                        }
+                    };
+                    crate::claude_host::send_text(
+                        self,
+                        &session_uid,
+                        linked.lifecycle,
+                        crate::claude_host::Message {
+                            text,
+                            identity,
+                            submit,
+                            arrived,
+                        },
+                    )
+                    .await
+                }
+                Ok(None) => SendTextResult::Refused {
+                    reason: "Only a session CodeConnect started takes messages; nothing was sent."
+                        .into(),
+                },
+                Err(err) => {
+                    crate::log_error!(
+                        "send_text for {session_uid}: could not read its run: {err:#}"
+                    );
+                    SendTextResult::Refused {
+                        reason: "This computer could not read the session; nothing was sent."
+                            .into(),
+                    }
                 }
             }
         }
+        .await;
+        // Drop only on definitive refusal: on `Duplicate`/`Indeterminate`, the winning send or a
+        // late-confirming host outcome may still publish `say:<uuid>` and consume this snapshot.
+        if staged_now && matches!(result, SendTextResult::Refused { .. }) {
+            if let Some(key) = snapshot_key.as_deref() {
+                self.drop_staged_snapshot(&session_uid, key);
+            }
+        }
+        result
     }
 
     /// `text` with `attachments`' paths, once `connection` has handed them to this message
@@ -5638,6 +5959,19 @@ impl Daemon {
                 self.push_gate.evict_session(session_uid);
                 self.uploads
                     .remove_session(&crate::uploads::root(), session_uid);
+                self.evict_staged_snapshots(session_uid);
+                if let Err(err) = crate::checkpoints::prune_session_refs(
+                    &self.checkpoints_root(),
+                    session_uid,
+                    self.config.git_bin.as_deref(),
+                    crate::checkpoints::AUTO_CAPTURE_TIMEOUT,
+                )
+                .await
+                {
+                    crate::log_warn!(
+                        "deleted session {session_uid}: could not prune shadow checkpoint refs: {err:#}"
+                    );
+                }
                 protocol::ws::DeleteSessionResult::Deleted { events }
             }
             // The store's word for it, carried through rather than flattened.
@@ -5686,11 +6020,28 @@ impl Daemon {
                 .collect()
         };
         let removed = self.db.prune_exited_sessions(protect, dry_run).await?;
-        if !dry_run {
+        if !dry_run && !removed.is_empty() {
+            let ckpt_root = self.checkpoints_root();
+            let mut pruned_uids = Vec::with_capacity(removed.len());
             for row in &removed {
                 self.push_gate.evict_session(&row.session_uid);
                 self.uploads
                     .remove_session(&crate::uploads::root(), &row.session_uid);
+                self.evict_staged_snapshots(&row.session_uid);
+                pruned_uids.push(row.session_uid.clone());
+            }
+            if let Err(err) = crate::checkpoints::prune_sessions_refs(
+                &ckpt_root,
+                &pruned_uids,
+                self.config.git_bin.as_deref(),
+                crate::checkpoints::AUTO_CAPTURE_TIMEOUT,
+            )
+            .await
+            {
+                crate::log_warn!(
+                    "prune: could not prune shadow checkpoint refs for {} session(s): {err:#}",
+                    pruned_uids.len()
+                );
             }
         }
         if !removed.is_empty() && !dry_run {
@@ -21196,6 +21547,273 @@ mod tests {
         })
         .await
         .expect("concurrent Rewind and Archive must never AB-BA deadlock");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn staged_pre_turn_snapshot_binds_on_publish_and_prunes_on_delete() {
+        let base = std::env::temp_dir().join(format!(
+            "cc-state-ckpt-{}",
+            protocol::uid::new().unwrap()
+        ));
+        let ckpt_root = base.join("cc-root");
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = crate::git::git_bin(None).expect("git installed");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "Test"][..],
+            &["config", "user.email", "test@local"][..],
+        ] {
+            let status = std::process::Command::new(&git)
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        std::fs::write(repo.join("app.txt"), "before-turn\n").unwrap();
+        let status = std::process::Command::new(&git)
+            .arg("-C")
+            .arg(&repo)
+            .args(["add", "."])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let status = std::process::Command::new(&git)
+            .arg("-C")
+            .arg(&repo)
+            .args(["commit", "-qm", "init"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let daemon = test_daemon();
+        daemon.checkpoints_root_override.set(ckpt_root.clone()).unwrap();
+
+        // 1. Claude-style session: staged under `uuid` binds onto `say:<uuid>` UserMessage.
+        let uid = "01STATECKPT000000000000001";
+        let cwd = repo.to_str().unwrap();
+        daemon
+            .store
+            .begin_run(
+                &SessionRow {
+                    session_uid: uid.into(),
+                    session_id: uid.into(),
+                    cwd: cwd.into(),
+                    claude_session_id: None,
+                    transcript_path: None,
+                    lifecycle: Lifecycle::Live,
+                    created_at: protocol::time::now_rfc3339(),
+                    updated_at: protocol::time::now_rfc3339(),
+                    agent: protocol::agent::AgentKind::Claude,
+                    codex_thread_id: None,
+                },
+                "start-claude-1",
+                None,
+                None,
+            )
+            .unwrap();
+
+        let uuid = crate::claude_host::send_uuid(uid, "req-1");
+        assert!(daemon.stage_pre_turn_snapshot(uid, cwd, &uuid).await);
+        // Idempotent retry staging returns false without overwriting.
+        assert!(!daemon.stage_pre_turn_snapshot(uid, cwd, &uuid).await);
+
+        let user_ev = PendingEvent::new(
+            &SessionKey::new(uid, uid),
+            EventKind::UserMessage,
+            serde_json::json!({ "text": "Refactor app.txt" }),
+            Source::Daemon,
+        )
+        .with_source_event_id(format!("say:{uuid}"));
+        let filed = daemon
+            .ingest(user_ev)
+            .await
+            .unwrap()
+            .expect("UserMessage event must be filed");
+        let seq = filed.seq;
+
+        let cp = daemon
+            .store
+            .get_prompt_checkpoint(uid, seq)
+            .unwrap()
+            .expect("auto-checkpoint row must exist");
+        let snap_tree = cp
+            .snapshot_tree_oid
+            .as_deref()
+            .expect("staged snapshot must bind onto checkpoint on publish");
+        assert_eq!(snap_tree.len(), 40);
+        assert!(cp.worktree_root.is_some());
+        assert!(cp.head_oid.is_some());
+
+        // 2. Concurrent duplicate `stage_pre_turn_snapshot` calls with the same `(uid, key)`:
+        //    hold `git_gate` so Caller 1 is paused in `InFlight`, proving Caller 2 waits on the
+        //    `InFlight` completion signal rather than leapfrogging into dispatch early.
+        let dup_key = crate::claude_host::send_uuid(uid, "req-concurrent");
+        let gate = daemon.git_gate(cwd).await;
+        let hold = gate.lock().await;
+        let d1 = Arc::clone(&daemon);
+        let k1 = dup_key.clone();
+        let cwd1 = cwd.to_string();
+        let t1 = tokio::spawn(async move { d1.stage_pre_turn_snapshot(uid, &cwd1, &k1).await });
+        // Give `t1` a moment to reserve the `InFlight` slot and block on `git_gate`.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let d2 = Arc::clone(&daemon);
+        let k2 = dup_key.clone();
+        let cwd2 = cwd.to_string();
+        let mut t2 = tokio::spawn(async move { d2.stage_pre_turn_snapshot(uid, &cwd2, &k2).await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), &mut t2)
+                .await
+                .is_err(),
+            "duplicate caller must wait for InFlight capture rather than leapfrogging"
+        );
+        drop(hold);
+        let r_a = t1.await.unwrap();
+        let r_b = t2.await.unwrap();
+        assert!(r_a, "first caller must win the InFlight slot and complete Ready");
+        assert!(!r_b, "duplicate caller must return false after waiting");
+        // Verify the Ready snapshot immediately binds onto `say:<dup_key>`.
+        let dup_ev = daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(uid, uid),
+                    EventKind::UserMessage,
+                    serde_json::json!({ "text": "Concurrent retry prompt" }),
+                    Source::Daemon,
+                )
+                .with_source_event_id(format!("say:{dup_key}")),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let dup_cp = daemon.store.get_prompt_checkpoint(uid, dup_ev.seq).unwrap().unwrap();
+        assert_eq!(dup_cp.snapshot_tree_oid.as_deref(), Some(snap_tree));
+
+        // 3. Codex-style session: a mail wake (`is_mail_nudge`) MUST NOT steal `"codex-start"`,
+        //    so the real Turn #1 `Source::Codex` UserMessage binds `snap_tree` cleanly!
+        let codex_uid = "01STATECKPT000000000000002";
+        daemon
+            .store
+            .begin_run(
+                &SessionRow {
+                    session_uid: codex_uid.into(),
+                    session_id: codex_uid.into(),
+                    cwd: cwd.into(),
+                    claude_session_id: None,
+                    transcript_path: None,
+                    lifecycle: Lifecycle::Live,
+                    created_at: protocol::time::now_rfc3339(),
+                    updated_at: protocol::time::now_rfc3339(),
+                    agent: protocol::agent::AgentKind::Codex,
+                    codex_thread_id: Some("thr-1".into()),
+                },
+                "start-codex-1",
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            daemon
+                .stage_pre_turn_snapshot(codex_uid, cwd, "codex-start")
+                .await
+        );
+        // Mail wake arrives first — must be ignored by `bind_staged_snapshots`.
+        let wake_ev = PendingEvent::new(
+            &SessionKey::new(codex_uid, codex_uid),
+            EventKind::UserMessage,
+            serde_json::json!({ "text": protocol::ipc::mail_nudge(true) }),
+            Source::Codex,
+        )
+        .with_source_event_id("item:wake-0")
+        .with_turn_id(Some("turn-wake".into()));
+        daemon.ingest(wake_ev).await.unwrap();
+
+        let codex_ev = PendingEvent::new(
+            &SessionKey::new(codex_uid, codex_uid),
+            EventKind::UserMessage,
+            serde_json::json!({ "text": "Initial codex prompt" }),
+            Source::Codex,
+        )
+        .with_source_event_id("item:msg-1")
+        .with_turn_id(Some("turn-1".into()));
+        let codex_filed = daemon
+            .ingest(codex_ev)
+            .await
+            .unwrap()
+            .expect("Codex UserMessage must be filed");
+        let codex_cp = daemon
+            .store
+            .get_prompt_checkpoint(codex_uid, codex_filed.seq)
+            .unwrap()
+            .expect("codex checkpoint must exist");
+        assert_eq!(codex_cp.snapshot_tree_oid.as_deref(), Some(snap_tree));
+
+        // 4. An unconsumed `"codex-start"` snapshot is evicted on `TurnComplete` so it can NEVER
+        //    mis-bind onto a later Codex turn.
+        assert!(
+            daemon
+                .stage_pre_turn_snapshot(codex_uid, cwd, "codex-start")
+                .await
+        );
+        daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(codex_uid, codex_uid),
+                    EventKind::TurnComplete,
+                    serde_json::json!({}),
+                    Source::Codex,
+                )
+                .with_source_event_id("tc:1"),
+            )
+            .await
+            .unwrap();
+        let later_ev = daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(codex_uid, codex_uid),
+                    EventKind::UserMessage,
+                    serde_json::json!({ "text": "Second turn prompt" }),
+                    Source::Codex,
+                )
+                .with_source_event_id("item:msg-2")
+                .with_turn_id(Some("turn-2".into())),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let later_cp = daemon
+            .store
+            .get_prompt_checkpoint(codex_uid, later_ev.seq)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            later_cp.snapshot_tree_oid, None,
+            "TurnComplete must evict unconsumed codex-start snapshot"
+        );
+
+        // 5. Deleting the exited session sweeps its shadow checkpoint refs cleanly.
+        daemon
+            .store
+            .set_lifecycle(uid, Lifecycle::Exited)
+            .unwrap();
+        let deleted = daemon.delete_exited_session(uid).await.unwrap();
+        assert!(matches!(
+            deleted,
+            protocol::ws::DeleteSessionResult::Deleted { .. }
+        ));
+        let leftover = crate::checkpoints::prune_session_refs(
+            &ckpt_root,
+            uid,
+            None,
+            Duration::from_secs(15),
+        )
+        .await
+        .unwrap();
+        assert_eq!(leftover, 0, "delete_exited_session must have pruned all shadow refs");
 
         let _ = std::fs::remove_dir_all(&base);
     }

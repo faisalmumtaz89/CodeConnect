@@ -215,6 +215,13 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
     {
         crate::log_error!("{uid}: could not keep its models for its settings: {err:#}");
     }
+    let staged_start = if crate::state::Daemon::is_checkpointable_prompt(run.prompt) {
+        daemon
+            .stage_pre_turn_snapshot(&uid, run.cwd, "codex-start")
+            .await
+    } else {
+        false
+    };
     let deadline = Instant::now() + timeout;
     let mut launched = None;
     let dir = crate::claude_host::run_dir(run.root, &uid);
@@ -250,6 +257,9 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
             }
         }
         Err(detail) => {
+            if staged_start {
+                daemon.drop_staged_snapshot(&uid, "codex-start");
+            }
             if let Err(err) = daemon
                 .db
                 .set_lifecycle(uid.clone(), Lifecycle::Failed)
@@ -350,6 +360,7 @@ async fn first_send(daemon: Arc<Daemon>, client: Client, send: FirstSend) {
     };
     match sent {
         Err(_) => {
+            daemon.drop_staged_snapshot(&uid, "codex-start");
             drop(client);
             stop(&uid, send.leader, send.boot).await;
         }
@@ -370,7 +381,9 @@ async fn first_send(daemon: Arc<Daemon>, client: Client, send: FirstSend) {
             )
             .await;
         }
-        Ok(_) => {}
+        Ok(_) => {
+            daemon.drop_staged_snapshot(&uid, "codex-start");
+        }
     }
 }
 

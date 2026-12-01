@@ -13,6 +13,7 @@
 mod accounts;
 mod apns;
 mod apns_sender;
+mod checkpoints;
 mod claude_host;
 mod codex_adapter;
 mod codex_approval;

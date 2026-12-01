@@ -2283,6 +2283,228 @@ async fn run_child(
     })
 }
 
+/// Raw-byte output of an exact git child ([`run_exact`]).
+///
+/// Unlike [`Output`], `stdout` preserves raw bytes verbatim (no lossy UTF-8 decoding) and
+/// `ok` is strictly `false` whenever `stdout_truncated` is `true` — a truncated blob, tree
+/// listing, or ref check is never treated as success.
+pub(crate) struct ExactOutput {
+    pub ok: bool,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+    #[allow(dead_code)]
+    pub stdout_truncated: bool,
+    #[allow(dead_code)]
+    pub code: Option<i32>,
+}
+
+/// Inherited git environment overrides that must be scrubbed before running isolated checkpoint
+/// or repository-geometry commands so ambient `GIT_DIR` / `GIT_WORK_TREE` / `GIT_OBJECT_DIRECTORY`
+/// variables can never redirect reads or pollute a user's `.git/objects`.
+pub(crate) const SCRUBBED_GIT_ENVS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_TEMPLATE_DIR",
+    "GIT_NAMESPACE",
+];
+
+/// Construct the isolated git `Command` used by [`run_exact`], scrubbing every variable in
+/// [`SCRUBBED_GIT_ENVS`] before applying `envs`.
+pub(crate) fn build_exact_git_command(
+    git: &Path,
+    cwd: Option<&Path>,
+    args: &[&str],
+    envs: &[(&str, &std::ffi::OsStr)],
+    has_stdin: bool,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(git);
+    if let Some(dir) = cwd {
+        command.arg("-C").arg(dir);
+    }
+    for var in SCRUBBED_GIT_ENVS {
+        command.env_remove(var);
+    }
+    // Always disable hooks, fsmonitor, untrackedCache, and ext:: protocols so a hostile
+    // repository config cannot run arbitrary code during checkpoint/restore inspection.
+    command
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "-c",
+            "protocol.ext.allow=never",
+            "-c",
+            "core.quotePath=false",
+        ])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_PAGER", "cat")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    for (k, v) in envs {
+        command.env(k, v);
+    }
+    if has_stdin {
+        command.stdin(std::process::Stdio::piped());
+    } else {
+        command.stdin(std::process::Stdio::null());
+    }
+    command
+}
+
+/// Run a git subprocess with exact argv, optional `-C <cwd>`, custom environment overrides,
+/// optional `stdin_bytes` written concurrently with stdout/stderr reads, and a hard timeout +
+/// stdout cap. Always scrubs inherited `GIT_*` overrides and disables terminal prompts, pagers,
+/// optional locks, hooks, fsmonitor, untracked cache, and external protocols.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_exact(
+    git: &Path,
+    cwd: Option<&Path>,
+    args: &[&str],
+    envs: &[(&str, &std::ffi::OsStr)],
+    stdin_bytes: Option<&[u8]>,
+    timeout: Duration,
+    stdout_cap: usize,
+) -> Result<ExactOutput> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut command = build_exact_git_command(git, cwd, args, envs, stdin_bytes.is_some());
+
+    let mut child = crate::spawn::spawn(&mut command)
+        .with_context(|| format!("running exact git {}", args.join(" ")))?;
+    let stdout = child.stdout.take().context("git stdout was not piped")?;
+    let stderr = child.stderr.take().context("git stderr was not piped")?;
+    let mut stdin = if stdin_bytes.is_some() {
+        Some(child.stdin.take().context("git stdin was not piped")?)
+    } else {
+        None
+    };
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    // Drain stderr past `MAX_STDERR_BYTES` (`drain = true`) so verbose git warnings never trigger
+    // `SIGPIPE` on a healthy child while still bounding memory.
+    let mut err_task = tokio::spawn(read_capped(stderr, MAX_STDERR_BYTES, true));
+
+    let in_fut = async move {
+        if let (Some(bytes), Some(mut pipe)) = (stdin_bytes, stdin.take()) {
+            pipe.write_all(bytes).await?;
+            pipe.shutdown().await?;
+        }
+        Ok::<(), std::io::Error>(())
+    };
+    let out_fut = read_capped(stdout, stdout_cap.saturating_add(1), false);
+    tokio::pin!(in_fut);
+    tokio::pin!(out_fut);
+
+    let io_res = tokio::time::timeout_at(deadline, async {
+        let mut stdin_res: Option<std::io::Result<()>> = None;
+        let out_res = loop {
+            tokio::select! {
+                res = &mut out_fut => {
+                    break res;
+                }
+                res = &mut in_fut, if stdin_res.is_none() => {
+                    stdin_res = Some(res);
+                }
+            }
+        };
+        let out_bytes = out_res?;
+        if out_bytes.len() > stdout_cap {
+            // Stop immediately rather than waiting for stdin/stderr to drain until `deadline`.
+            return Ok::<(Vec<u8>, Vec<u8>, Option<std::io::Error>, bool), std::io::Error>((
+                out_bytes,
+                Vec::new(),
+                None,
+                true,
+            ));
+        }
+        if stdin_res.is_none() {
+            stdin_res = Some(in_fut.await);
+        }
+        let err_bytes = match (&mut err_task).await {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(err)) => return Err(err),
+            Err(join_err) => {
+                return Err(std::io::Error::other(format!(
+                    "git stderr reader panicked: {join_err}"
+                )));
+            }
+        };
+        let stdin_err = stdin_res.and_then(Result::err);
+        Ok((out_bytes, err_bytes, stdin_err, false))
+    })
+    .await;
+
+    let (mut out_bytes, err_bytes, stdin_err, stdout_truncated) = match io_res {
+        Ok(Ok(tuple)) => tuple,
+        Ok(Err(err)) => {
+            err_task.abort();
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(err).with_context(|| format!("reading git {}", args.join(" ")));
+        }
+        Err(_) => {
+            err_task.abort();
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            anyhow::bail!("git {} timed out", args.join(" "));
+        }
+    };
+
+    if stdout_truncated {
+        err_task.abort();
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        out_bytes.truncate(stdout_cap);
+        return Ok(ExactOutput {
+            ok: false,
+            stdout: out_bytes,
+            stderr: String::new(),
+            stdout_truncated: true,
+            code: None,
+        });
+    }
+
+    let status = match tokio::time::timeout_at(deadline, child.wait()).await {
+        Ok(status) => status.ok(),
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            anyhow::bail!("git {} timed out waiting for exit", args.join(" "));
+        }
+    };
+
+    let mut stderr_text = String::from_utf8_lossy(&err_bytes).into_owned();
+    let stdin_ok = stdin_err.is_none();
+    if let Some(err) = stdin_err {
+        if stderr_text.is_empty() {
+            stderr_text = format!("writing git stdin failed: {err}");
+        }
+    }
+
+    Ok(ExactOutput {
+        ok: stdin_ok && status.is_some_and(|s| s.success()),
+        stdout: out_bytes,
+        stderr: stderr_text,
+        stdout_truncated: false,
+        code: status.and_then(|s| s.code()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

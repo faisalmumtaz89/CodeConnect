@@ -247,12 +247,27 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
         Ok(None) => daemon.refresh_tree(&uid),
         Err(err) => return failed(format!("could not record the session: {err:#}")),
     }
+    // When `run.worktree.is_some()`, `run.cwd` is still the parent/main repo (Claude creates the
+    // linked worktree only after spawn and reports its path via `Signal::Cwd`). Never snapshot the
+    // parent repo onto Turn #1 of a brand-new linked worktree.
+    let staged_start = if run.worktree.is_none()
+        && crate::state::Daemon::is_checkpointable_prompt(run.prompt)
+    {
+        daemon
+            .stage_pre_turn_snapshot(&uid, run.cwd, &start_uuid)
+            .await
+    } else {
+        false
+    };
     let deadline = Instant::now() + timeout;
     let begun = match bring_up(daemon, &uid, &start_uuid, &start, &run, deadline, false).await {
         Ok(begun) => begun,
         // Before `start` no claude can exist (the host exits by itself at 30 s), so the
         // run has failed.
         Err(detail) => {
+            if staged_start {
+                daemon.drop_staged_snapshot(&uid, &start_uuid);
+            }
             if let Err(err) = daemon
                 .db
                 .set_lifecycle(uid.clone(), Lifecycle::Failed)
@@ -1194,14 +1209,17 @@ async fn link(
                     OutcomeStatus::Done => (Lifecycle::Live, Ok(())),
                     // claude never took a refused relaunch's message, so the run stays
                     // relaunchable rather than failing.
-                    OutcomeStatus::Refused => (
-                        if relaunched.is_some() {
-                            Lifecycle::Exited
-                        } else {
-                            Lifecycle::Failed
-                        },
-                        Err(detail.unwrap_or_else(|| "the agent host refused the start".into())),
-                    ),
+                    OutcomeStatus::Refused => {
+                        daemon.drop_staged_snapshot(&uid, &start_uuid);
+                        (
+                            if relaunched.is_some() {
+                                Lifecycle::Exited
+                            } else {
+                                Lifecycle::Failed
+                            },
+                            Err(detail.unwrap_or_else(|| "the agent host refused the start".into())),
+                        )
+                    }
                 };
                 // A relaunch's message names the command it is to claude, as any message does.
                 let command = relaunched.as_ref().and_then(|_| {
