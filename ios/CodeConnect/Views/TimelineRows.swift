@@ -653,6 +653,12 @@ struct RunRow: View {
                             .ccType(CC.type.reading)
                             .lineLimit(2)
                             .opacity(run.isLive && dim ? 0.5 : 1)
+                        // Settled with every call finished well: the Mac's check.
+                        if !run.isLive && run.succeeded {
+                            CCIcon("check", size: 12, weight: .semibold)
+                                .foregroundStyle(CC.text.tertiary)
+                                .accessibilityHidden(true)
+                        }
                         CCIcon(run.isOpen ? "caret-down" : "caret-right", size: 12, weight: .semibold)
                             .foregroundStyle(CC.text.tertiary)
                     }
