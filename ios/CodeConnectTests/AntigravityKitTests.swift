@@ -93,6 +93,27 @@ final class AntigravityKitTests: XCTestCase {
         XCTAssertNotNil(AppModel.decisionMismatch(decision: .allow, agent: .antigravity, answersApprovalsByHook: false))
     }
 
+    /// agy's two card shapes as ccd filed them in a real run (0.19.39, 2026-12-01): a command, titled by its own
+    /// command line with the command in `CommandLine`, and a file edit, its file in `Path`. Each matches its hash and
+    /// its rendering, so the card shows what will run, as a Claude card does, and never the unverifiable sentence.
+    func testAnAntigravityCardShowsTheCommandOrFileItAsksAbout() throws {
+        let command = #"""
+            {"display_text": "ls -la && ls -la fx 2>/dev/null || true\n{\"CommandLine\":\"ls -la && ls -la fx 2>/dev/null || true\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"List directory contents\"}", "generation": 0, "identity_bound": true, "payload_hash": "a8b932d69e234a246d186cf2a0fee9bd3286aac36f8ad41784f1ab30a8223c4f", "question_hold": "held", "request_id": "bfefbfe2-93aa-4bd9-9b48-2649bd2c02bc/1", "risk": {"class": "medium"}, "tool_input": {"CommandLine": "ls -la && ls -la fx 2>/dev/null || true", "WaitMsBeforeAsync": 5000, "toolSummary": "List directory contents"}, "tool_name": "ls -la && ls -la fx 2>/dev/null || true"}
+            """#
+        let edit = #"""
+            {"display_text": "File notes/README.md\n{\"Path\":\"/private/tmp/ccln.hnWsma/h/fx-antigravity/notes/README.md\",\"Replacement\":\"# notes\\nseen 2\",\"Target\":\"# notes\"}", "generation": 0, "identity_bound": true, "payload_hash": "99d638c2f1869a4d36f6dc80f5bf4e6e160101cef83ef7b890a7df55e0c738cb", "question_hold": "held", "request_id": "bfefbfe2-93aa-4bd9-9b48-2649bd2c02bc/13", "risk": {"class": "medium"}, "tool_input": {"Path": "/private/tmp/ccln.hnWsma/h/fx-antigravity/notes/README.md", "Replacement": "# notes\nseen 2", "Target": "# notes"}, "tool_name": "File notes/README.md"}
+            """#
+        for (frame, shown) in [
+            (command, "ls -la && ls -la fx 2>/dev/null || true"),
+            (edit, "/private/tmp/ccln.hnWsma/h/fx-antigravity/notes/README.md"),
+        ] {
+            let card = try JSONDecoder().decode(ApprovalCard.self, from: Data(frame.utf8))
+            XCTAssertTrue(card.verification.hashMatchesDisplayText, shown)
+            XCTAssertTrue(card.verification.renderMatchesDisplayText, shown)
+            XCTAssertEqual(card.primaryText(verification: card.verification, agent: .antigravity), shown)
+        }
+    }
+
     /// Every known agent's Allow-or-Deny card takes a Deny's words: Claude's in the denial, Codex's and Antigravity's as
     /// the next message. An agent this build can't drive takes none.
     func testEveryKnownAgentsCardTakesADenysWords() {
