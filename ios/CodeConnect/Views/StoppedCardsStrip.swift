@@ -113,6 +113,13 @@ struct StoppedCardsStrip: View {
                 .ccType(CC.type.footnote)
                 .buttonStyle(.plain)
                 .frame(minHeight: CC.size.hitTarget)
+                // An edit the reply box refuses says why here, under the editor still open.
+                if let reason = reasons[id] {
+                    Text(reason)
+                        .ccType(CC.type.footnote)
+                        .foregroundStyle(CC.color.warning)
+                        .accessibilityIdentifier("session.stopped.reason.\(id)")
+                }
             }
             .padding(.horizontal, 14)
             .padding(.top, CC.space.sm)
@@ -130,6 +137,7 @@ struct StoppedCardsStrip: View {
                         Text(reason)
                             .ccType(CC.type.footnote)
                             .foregroundStyle(CC.color.warning)
+                            .accessibilityIdentifier("session.stopped.reason.\(id)")
                     }
                 }
                 CCAdaptiveSpacer(minLength: CC.space.xs)

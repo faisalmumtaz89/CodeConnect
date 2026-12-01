@@ -86,4 +86,25 @@ final class StoppedCardsUITests: XCTestCase {
         expectation(for: gone, evaluatedWith: app.staticTexts["session.stopped.words.fx-stop-1"])
         waitForExpectations(timeout: 10)
     }
+
+    /// Words an edit sends that the reply box would refuse (a settings command) are refused with the reply box's
+    /// reason, shown under the open editor, not only once it is closed.
+    func testAnEditsRefusalShowsUnderItsField() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "timeline", "-CC_DEEPLINK", "codeconnect://session/fx-7", "-CC_FIXTURE_TWO_STOPPED", "YES",
+            "-cc.debug.sendText", "sent", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+        ]
+        app.launch()
+        let edit = app.buttons["session.stopped.edit.fx-stop-1"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 20), "the first card's Edit")
+        edit.tap()
+        let field = app.descendants(matching: .any)["session.stopped.field.fx-stop-1"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "the card's field")
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 30) + "/model")
+        app.buttons["session.stopped.editSend.fx-stop-1"].tap()
+        let reason = app.staticTexts["session.stopped.reason.fx-stop-1"]
+        XCTAssertTrue(reason.waitForExistence(timeout: 10), "the refusal's reason")
+        XCTAssertTrue(field.exists, "under the editor, still open")
+    }
 }
