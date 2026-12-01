@@ -7,13 +7,13 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 
 use crate::acp::common::{effort_rank, flatten_select_options};
-use crate::acp::elicit::{project_acp_form, validate_unique_labels, ReplyCodec};
+use crate::acp::elicit::{project_acp_form, project_permission_question};
 use crate::acp::spec::{
     AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, ModelDiscoverySpec, NotTrustedPolicy,
     ProjectedInteraction, RpcError,
 };
 use crate::acp::AcpProvider;
-use crate::host::{Account, InitializeAnswer, PermissionRequest, ASK_USER_QUESTION};
+use crate::host::{Account, InitializeAnswer};
 
 pub const SPEC: AcpSpec = AcpSpec {
     wire_name: "antigravity",
@@ -25,7 +25,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     version_args: &["--version"],
     // `agy` reports no `--version` (`start_session.rs` caches its offer by binary size/mtime
     // and wire compatibility is gated by ACP `protocolVersion == 1`).
-    min_version: None,
+    min_versions: &[],
     home_install_dirs: &[".local/bin"],
     static_env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
     scrub_env: &[],
@@ -33,8 +33,8 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_home_flag: Some("--gemini-dir"),
     client_info: None,
     capabilities: AcpCapabilities {
-        // Keep false in Phase 1.1 so existing golden `acp.test.ts` initialize assertion stays byte-identical;
-        // Phase 1.2 enables elicitation handling explicitly alongside updated host tests.
+        // Antigravity handles forms via `interaction_*` permission requests; keep `elicitation`
+        // omitted on `initialize` to stay byte-compatible with existing `agy` handshake expectations.
         advertise_elicitation_form: false,
         client_capability_meta: &[],
         prefer_resume: true,
@@ -166,79 +166,20 @@ fn custom_request(
         return project_acp_form(tool_use_id, params, "action", false, strip).map(Some);
     }
     if method == "session/request_permission" {
-        let tc = &params["toolCall"];
-        let call_id = tc.get("toolCallId").and_then(Value::as_str).unwrap_or("");
+        let call_id = params
+            .get("toolCall")
+            .and_then(|tc| tc.get("toolCallId"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if call_id.starts_with("interaction_") {
-            let options = params
-                .get("options")
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    RpcError::invalid_params("interaction permission missing options")
-                })?;
-            let mut option_ids = Vec::new();
-            let mut labels = Vec::new();
-            let mut reject_option_id = None;
-            for opt in options {
-                let Some(oid) = opt
-                    .get("optionId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                else {
-                    continue;
-                };
-                if reject_option_id.is_none()
-                    && opt.get("kind").and_then(Value::as_str) == Some("reject_once")
-                {
-                    reject_option_id = Some(oid.to_string());
-                }
-                let label = opt
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| oid.trim());
-                option_ids.push(oid.to_string());
-                labels.push(label.to_string());
-            }
-            if option_ids.is_empty() {
-                return Err(RpcError::invalid_params(
-                    "interaction question has no options",
-                ));
-            }
-            validate_unique_labels(
-                labels.iter().map(String::as_str),
+            return project_permission_question(
+                tool_use_id,
+                params,
+                "Question",
+                "Antigravity has a question",
                 "antigravity interaction question",
-            )?;
-            let ui_options: Vec<Value> = labels
-                .into_iter()
-                .map(|label| json!({ "label": label }))
-                .collect();
-            let question = tc
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Antigravity has a question");
-            return Ok(Some(ProjectedInteraction {
-                request: PermissionRequest {
-                    tool_use_id: tool_use_id.to_string(),
-                    tool_name: ASK_USER_QUESTION.to_string(),
-                    input: json!({
-                        "questions": [{
-                            "question": question,
-                            "header": "Question",
-                            "multiSelect": false,
-                            "allowOther": false,
-                            "options": ui_options,
-                        }]
-                    }),
-                    options: json!({}),
-                },
-                codec: ReplyCodec::SinglePermissionOption {
-                    option_ids,
-                    reject_option_id,
-                },
-            }));
+            )
+            .map(Some);
         }
     }
     Ok(None)
@@ -259,6 +200,7 @@ fn is_dummy_question_count(msg: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::ASK_USER_QUESTION;
 
     #[test]
     fn dummy_question_count_boilerplate_is_stripped_even_with_whitespace() {

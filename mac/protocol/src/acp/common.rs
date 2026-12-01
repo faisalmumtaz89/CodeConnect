@@ -4,6 +4,11 @@ use serde_json::{json, Value};
 
 use crate::host::{Account, InitializeAnswer};
 
+/// ACP standard `session/list` pagination request parameter (`"cursor"`).
+pub const SESSION_LIST_PAGE_KEY: &str = "cursor";
+/// ACP standard `session/list` pagination response field (`"nextCursor"`).
+pub const SESSION_LIST_NEXT_PAGE_KEY: &str = "nextCursor";
+
 /// CodeConnect's own `codeconnect mcp` bridge tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailTool {
@@ -85,13 +90,25 @@ pub fn flatten_select_options(options: &[Value]) -> Vec<&Value> {
     leaves
 }
 
-/// Count the flattened leaf options advertised by a single ACP `SessionConfigOption`.
+/// Count the flattened leaf options advertised by a single ACP `SessionConfigOption` without
+/// allocating an intermediate vector.
 pub fn config_option_leaf_count(option: &Value) -> usize {
-    option
-        .get("options")
-        .and_then(Value::as_array)
-        .map(|arr| flatten_select_options(arr).len())
-        .unwrap_or(0)
+    let Some(options) = option.get("options").and_then(Value::as_array) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for entry in options {
+        if let Some(group_items) = entry.get("options").and_then(Value::as_array) {
+            for leaf in group_items {
+                if leaf.get("value").and_then(Value::as_str).is_some() {
+                    count += 1;
+                }
+            }
+        } else if entry.get("value").and_then(Value::as_str).is_some() {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Generic ACP menu extractor covering both `configOptions` (category-based, flattening grouped
@@ -148,10 +165,9 @@ pub fn default_extract_menus(_init: &Value, opening: &Value) -> InitializeAnswer
             .into_iter()
             .flatten()
             .filter_map(|m| {
-                let value = m
-                    .get("modelId")
-                    .or_else(|| m.get("id"))
-                    .and_then(Value::as_str)?;
+                let value = ["modelId", "id"].into_iter().find_map(|k| {
+                    m.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
+                })?;
                 let name = m.get("name").and_then(Value::as_str).unwrap_or(value);
                 Some(json!({
                     "value": value,
@@ -210,6 +226,195 @@ pub fn find_config_id_by_category(config_options: &Value, category: &str) -> Opt
         })
         .max_by_key(|&(_, count)| count)
         .map(|(id, _)| id.to_string())
+}
+
+/// Extract text from a standard ACP `ToolCallContent` text block
+/// (`{ "type": "content", "content": { "type": "text", "text": "..." } }`).
+pub fn content_text(block: &Value) -> Option<&str> {
+    if block.get("type").and_then(Value::as_str) != Some("content") {
+        return None;
+    }
+    let inner = block.get("content")?;
+    if inner.get("type").and_then(Value::as_str) != Some("text") {
+        return None;
+    }
+    inner.get("text").and_then(Value::as_str)
+}
+
+/// Remove matching text blocks from `update["content"]` in-place while leaving all non-text blocks
+/// (e.g. diffs, images, terminal blocks) untouched.
+pub fn retain_content_excluding_text(update: &mut Value, exclude: impl Fn(&str) -> bool) {
+    if let Some(arr) = update.get_mut("content").and_then(Value::as_array_mut) {
+        arr.retain(|block| match content_text(block) {
+            Some(text) => !exclude(text),
+            None => true,
+        });
+    }
+}
+
+/// Extract deduplicated non-empty file paths from `toolCall.locations` (or `diff` content blocks
+/// as fallback) in O(N) time while preserving first-seen order.
+pub fn extract_location_paths(update: &serde_json::Map<String, Value>) -> Option<Vec<String>> {
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut paths = Vec::new();
+    if let Some(arr) = update.get("locations").and_then(Value::as_array) {
+        for loc in arr {
+            if let Some(path) = loc
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if seen.insert(path) {
+                    paths.push(path.to_string());
+                }
+            }
+        }
+    }
+    if paths.is_empty() {
+        if let Some(arr) = update.get("content").and_then(Value::as_array) {
+            for item in arr {
+                if item.get("type").and_then(Value::as_str) == Some("diff") {
+                    if let Some(path) = item
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if seen.insert(path) {
+                            paths.push(path.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (!paths.is_empty()).then_some(paths)
+}
+
+/// Strictly parse a decimal signed integer (`^-?\d+$`), rejecting leading `+`, whitespace, or
+/// non-ASCII digits.
+pub fn parse_strict_i64(s: &str) -> Option<i64> {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i64>().ok()
+}
+
+/// Return a prefix of `s` containing at most `max_chars` Unicode scalar values, sliced cleanly on
+/// a UTF-8 char boundary without allocating.
+pub fn truncate_char_count(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => &s[..byte_idx],
+        None => s,
+    }
+}
+
+/// Collect clean non-empty leaf strings from a JSON value without gluing JSON punctuation (`[`,
+/// `{`, `"`) onto command tokens, bounded by depth and total bytes.
+fn collect_clean_leaves(
+    value: &Value,
+    depth: u32,
+    max_bytes: usize,
+    out: &mut Vec<String>,
+    total_bytes: &mut usize,
+) {
+    const MAX_DEPTH: u32 = 8;
+    if depth > MAX_DEPTH || *total_bytes >= max_bytes {
+        return;
+    }
+    match value {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let remaining = max_bytes.saturating_sub(*total_bytes);
+            if remaining == 0 {
+                return;
+            }
+            if trimmed.len() <= remaining {
+                *total_bytes += trimmed.len();
+                out.push(trimmed.to_string());
+            } else {
+                // Slice cleanly on a UTF-8 char boundary.
+                let mut end = remaining;
+                while end > 0 && !trimmed.is_char_boundary(end) {
+                    end -= 1;
+                }
+                if end > 0 {
+                    *total_bytes += end;
+                    out.push(trimmed[..end].to_string());
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_clean_leaves(item, depth + 1, max_bytes, out, total_bytes);
+                if *total_bytes >= max_bytes {
+                    break;
+                }
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                collect_clean_leaves(v, depth + 1, max_bytes, out, total_bytes);
+                if *total_bytes >= max_bytes {
+                    break;
+                }
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// Merge `extra_summary` ahead of any existing `summary` field in `obj` without dropping or
+/// mangling existing values:
+///   * Absent / `null` / empty / duplicate string -> sets `"summary"` cleanly to `extra_summary`.
+///   * Non-empty distinct string -> prepends `extra_summary` ahead of `existing` separated by `\n`.
+///   * Non-string value (array/object/etc.) -> preserves the original verbatim in `"raw_summary"`
+///     (never overwriting a pre-existing `"raw_summary"` — merging both into an array instead) and
+///     extracts clean leaf strings separated by `\n` so tokenizers never see glued JSON brackets.
+pub fn merge_permission_summary(obj: &mut serde_json::Map<String, Value>, extra_summary: String) {
+    const MAX_LEAF_BYTES: usize = 16 * 1024;
+    match obj.remove("summary") {
+        None | Some(Value::Null) => {
+            obj.insert("summary".into(), Value::String(extra_summary));
+        }
+        Some(Value::String(existing)) => {
+            let trimmed = existing.trim();
+            let merged = if trimmed.is_empty() || trimmed == extra_summary {
+                extra_summary
+            } else {
+                format!("{extra_summary}\n{existing}")
+            };
+            obj.insert("summary".into(), Value::String(merged));
+        }
+        Some(other_val) => {
+            let mut leaves = Vec::new();
+            let mut total = 0usize;
+            collect_clean_leaves(&other_val, 0, MAX_LEAF_BYTES, &mut leaves, &mut total);
+            match obj.remove("raw_summary") {
+                None => {
+                    obj.insert("raw_summary".into(), other_val);
+                }
+                Some(Value::Array(mut prev)) => {
+                    prev.push(other_val);
+                    obj.insert("raw_summary".into(), Value::Array(prev));
+                }
+                Some(prev) => {
+                    obj.insert("raw_summary".into(), Value::Array(vec![prev, other_val]));
+                }
+            }
+            let merged = if leaves.is_empty() {
+                extra_summary
+            } else {
+                format!("{extra_summary}\n{}", leaves.join("\n"))
+            };
+            obj.insert("summary".into(), Value::String(merged));
+        }
+    }
 }
 
 #[cfg(test)]

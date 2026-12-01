@@ -4,12 +4,28 @@
 //! import or reference any sibling provider module or `AcpProvider::<Other>`.
 
 pub mod antigravity;
+pub mod copilot;
+pub mod devin;
+pub mod droid;
+pub mod hermes;
+pub mod kimi;
+pub mod omp;
+pub mod opencode;
+pub mod qwen_code;
 
 /// Canonical module filename stem for each compiled [`crate::acp::AcpProvider`].
 /// Exhaustive match guarantees every variant maps to its exact file under `src/acp/providers/`.
 pub const fn provider_file_stem(provider: crate::acp::AcpProvider) -> &'static str {
     match provider {
         crate::acp::AcpProvider::Antigravity => "antigravity",
+        crate::acp::AcpProvider::OpenCode => "opencode",
+        crate::acp::AcpProvider::Hermes => "hermes",
+        crate::acp::AcpProvider::Omp => "omp",
+        crate::acp::AcpProvider::Kimi => "kimi",
+        crate::acp::AcpProvider::Copilot => "copilot",
+        crate::acp::AcpProvider::Droid => "droid",
+        crate::acp::AcpProvider::QwenCode => "qwen_code",
+        crate::acp::AcpProvider::Devin => "devin",
     }
 }
 
@@ -234,13 +250,36 @@ mod tests {
                 _ => {}
             }
 
+            let raw_tok = tokens[i].as_str();
+            let tok = raw_tok.strip_prefix("r#").unwrap_or(raw_tok);
+
             // Forbid `include!(...)` macros which could inline a sibling provider source file.
-            if tokens[i] == "include" && tokens.get(i + 1).map(String::as_str) == Some("!") {
+            if tok == "include" && tokens.get(i + 1).map(String::as_str) == Some("!") {
                 return Err(format!("{own_stem}.rs must not use include! macros"));
             }
 
+            // Forbid `type <Ident> = ... AcpProvider ...;` alias bypasses.
+            // Match raw keyword `"type"` (never `r#type`, which is an ordinary identifier).
+            if raw_tok == "type" {
+                let start = i;
+                while i < tokens.len() && tokens[i] != ";" {
+                    i += 1;
+                }
+                let stmt = &tokens[start..i];
+                if stmt
+                    .iter()
+                    .any(|t| t.strip_prefix("r#").unwrap_or(t) == "AcpProvider")
+                {
+                    return Err(format!(
+                        "{own_stem}.rs must not create a type alias for AcpProvider"
+                    ));
+                }
+                i += 1;
+                continue;
+            }
+
             // Forbid `#[path = ...]` and `#[cfg_attr(..., path = ...)]` (outer or inner `#![...]`).
-            if tokens[i] == "#" {
+            if raw_tok == "#" {
                 let open_bracket = if tokens.get(i + 1).map(String::as_str) == Some("[") {
                     Some(i + 1)
                 } else if tokens.get(i + 1).map(String::as_str) == Some("!")
@@ -254,7 +293,7 @@ mod tests {
                     let mut depth = 1usize;
                     let mut j = start_b + 1;
                     while j < tokens.len() && depth > 0 {
-                        match tokens[j].as_str() {
+                        match tokens[j].strip_prefix("r#").unwrap_or(&tokens[j]) {
                             "[" => depth += 1,
                             "]" => depth -= 1,
                             "path"
@@ -274,29 +313,33 @@ mod tests {
             }
 
             // Inspect complete `use ...;` statements (handles grouped `{a, b}`, wildcards `*`,
-            // aliases `as P`, and arbitrary whitespace around `::`).
-            if tokens[i] == "use" {
+            // aliases `as P`, raw identifiers `r#...`, and arbitrary whitespace around `::`).
+            // Match raw keyword `"use"` (never `r#use`, which is an ordinary identifier).
+            if raw_tok == "use" {
                 let start = i;
                 while i < tokens.len() && tokens[i] != ";" {
                     i += 1;
                 }
                 let stmt = &tokens[start..i];
-                let reaches_providers_ns = stmt.iter().any(|t| t == "providers")
+                fn norm(t: &str) -> &str {
+                    t.strip_prefix("r#").unwrap_or(t)
+                }
+                let reaches_providers_ns = stmt.iter().any(|t| norm(t) == "providers")
                     || max_super_depth_in_use(stmt) > mod_depth;
-                let mentions_enum = stmt.iter().any(|t| t == "AcpProvider");
+                let mentions_enum = stmt.iter().any(|t| norm(t) == "AcpProvider");
                 if (reaches_providers_ns || mentions_enum) && stmt.iter().any(|t| t == "*") {
                     return Err(format!(
                         "{own_stem}.rs must not wildcard-import from sibling providers or AcpProvider"
                     ));
                 }
-                if (reaches_providers_ns || mentions_enum) && stmt.iter().any(|t| t == "as") {
+                if (reaches_providers_ns || mentions_enum) && stmt.iter().any(|t| norm(t) == "as") {
                     return Err(format!(
                         "{own_stem}.rs must not alias providers namespace or AcpProvider"
                     ));
                 }
                 if reaches_providers_ns {
                     for &sib in sibling_stems {
-                        if stmt.iter().any(|t| t == sib) {
+                        if stmt.iter().any(|t| norm(t) == sib) {
                             return Err(format!(
                                 "{own_stem}.rs must not import sibling provider module `{sib}`"
                             ));
@@ -305,7 +348,7 @@ mod tests {
                 }
                 if mentions_enum {
                     for &var in other_variants {
-                        if stmt.iter().any(|t| t == var) {
+                        if stmt.iter().any(|t| norm(t) == var) {
                             return Err(format!(
                                 "{own_stem}.rs must not import sibling variant `AcpProvider::{var}`"
                             ));
@@ -317,9 +360,9 @@ mod tests {
             }
 
             // Catch inline path expressions `providers :: <sibling>`.
-            if tokens[i] == "providers" && tokens.get(i + 1).map(String::as_str) == Some("::") {
-                if let Some(next) = tokens.get(i + 2) {
-                    if sibling_stems.contains(&next.as_str()) {
+            if tok == "providers" && tokens.get(i + 1).map(String::as_str) == Some("::") {
+                if let Some(next) = tokens.get(i + 2).map(|t| t.strip_prefix("r#").unwrap_or(t)) {
+                    if sibling_stems.contains(&next) {
                         return Err(format!(
                             "{own_stem}.rs must not reference sibling provider `{next}`"
                         ));
@@ -328,7 +371,7 @@ mod tests {
             }
 
             // Catch inline path expressions `super :: ... :: <sibling>` when ascending past `mod_depth`.
-            if tokens[i] == "super" && tokens.get(i + 1).map(String::as_str) == Some("::") {
+            if tok == "super" && tokens.get(i + 1).map(String::as_str) == Some("::") {
                 let mut super_count = 0usize;
                 let mut j = i;
                 while tokens.get(j).map(String::as_str) == Some("super")
@@ -338,8 +381,8 @@ mod tests {
                     j += 2;
                 }
                 if super_count > mod_depth {
-                    if let Some(next) = tokens.get(j) {
-                        if sibling_stems.contains(&next.as_str()) {
+                    if let Some(next) = tokens.get(j).map(|t| t.strip_prefix("r#").unwrap_or(t)) {
+                        if sibling_stems.contains(&next) {
                             return Err(format!(
                                 "{own_stem}.rs must not reference sibling provider `{next}`"
                             ));
@@ -351,10 +394,10 @@ mod tests {
             }
 
             // Catch `AcpProvider :: <OtherVariant>` (safe against unrelated types like `std::io::Cursor`
-            // because `use ...::AcpProvider as ...` aliasing is already forbidden above).
-            if tokens[i] == "AcpProvider" && tokens.get(i + 1).map(String::as_str) == Some("::") {
-                if let Some(next) = tokens.get(i + 2) {
-                    if next != own_variant && other_variants.contains(&next.as_str()) {
+            // because `use ...::AcpProvider as ...` and `type P = AcpProvider` are both forbidden above).
+            if tok == "AcpProvider" && tokens.get(i + 1).map(String::as_str) == Some("::") {
+                if let Some(next) = tokens.get(i + 2).map(|t| t.strip_prefix("r#").unwrap_or(t)) {
+                    if next != own_variant && other_variants.contains(&next) {
                         return Err(format!(
                             "{own_stem}.rs must not reference sibling variant `AcpProvider::{next}`"
                         ));
@@ -367,26 +410,37 @@ mod tests {
         Ok(())
     }
 
+    fn collect_rs_files_recursive(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir)
+            .expect("providers dir readable")
+            .filter_map(Result::ok)
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs_files_recursive(&path, out);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
     /// Structural isolation guard: fails CI if any provider file imports or references another
     /// provider module or variant, ensuring upstream churn in one CLI can never silently couple
     /// into another provider.
     #[test]
     fn provider_files_never_reference_sibling_providers() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/acp/providers");
-        let entries: Vec<_> = std::fs::read_dir(&dir)
-            .expect("providers dir exists")
-            .filter_map(Result::ok)
-            .filter(|e| {
-                let name = e.file_name();
-                let s = name.to_string_lossy();
-                s.ends_with(".rs") && s != "mod.rs"
-            })
+        let mut all_files = Vec::new();
+        collect_rs_files_recursive(&dir, &mut all_files);
+        let provider_files: Vec<_> = all_files
+            .into_iter()
+            .filter(|p| p != &dir.join("mod.rs"))
             .collect();
 
         assert_eq!(
-            entries.len(),
+            provider_files.len(),
             AcpProvider::ALL.len(),
-            "every AcpProvider variant must have exactly one isolated file under src/acp/providers/"
+            "every AcpProvider variant must have exactly one isolated flat file under src/acp/providers/"
         );
 
         let all_stems: Vec<&str> = AcpProvider::ALL
@@ -454,14 +508,19 @@ mod tests {
         // Evasion attempts that MUST be caught (both top-level and inside nested `mod tests`):
         let evasions = [
             "use super::cursor;",
+            "use super::r#cursor;",
             "use super::{antigravity, cursor};",
             "use super::*;",
             "use super as P; fn f() { let _ = P::cursor::SPEC; }",
             "use crate::acp::providers as p; fn f() { let _ = p::cursor::SPEC; }",
+            "use crate::acp::r#providers::r#cursor;",
             "use crate::acp::AcpProvider::*;",
             "use crate::acp::AcpProvider::{Antigravity, Grok};",
             "use crate::acp::AcpProvider as P; fn f() { let _ = P::Grok; }",
+            "type P = crate::acp::AcpProvider; fn f() { let _ = P::Grok; }",
+            "fn f() { let _ = r#AcpProvider::r#Grok; }",
             "fn f() { let _ = super :: cursor :: SPEC; }",
+            "fn f() { let _ = super :: r#cursor :: SPEC; }",
             "#[path = \"cursor.rs\"] mod sneaky;",
             "#[cfg_attr(all(), path = \"cursor.rs\")] mod sneaky;",
             "include!(\"cursor.rs\");",
@@ -471,6 +530,8 @@ mod tests {
             "#[cfg(test)] mod tests { use super::{kind, super::cursor}; }",
             "#[cfg(test)] mod tests { fn f() { let _ = super::super::cursor::SPEC; } }",
             "#[cfg(test)] mod tests { fn f() { let _ = crate::acp::AcpProvider::Grok; } }",
+            "fn f(r#type: ()) { use super::cursor; }",
+            "fn f(r#use: ()) { use super::cursor; }",
         ];
         for bad in evasions {
             assert!(

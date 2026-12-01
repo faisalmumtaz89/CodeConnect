@@ -29,8 +29,10 @@ pub struct AcpSpec {
     /// Arguments used to check CLI version (default `&["--version"]`; Hermes uses `&["acp", "--version"]`
     /// because bare `--version` triggers a network check).
     pub version_args: &'static [&'static str],
-    /// Minimum verified CLI semver `(major, minor, patch)`, if known.
-    pub min_version: Option<(u32, u32, u32)>,
+    /// Minimum verified CLI semver floors `(major, minor, patch)`, ordered by ascending major
+    /// version (one floor per supported release line, e.g. `&[(1, 18, 31), (2, 0, 14)]`).
+    /// Empty slice skips CLI version probing.
+    pub min_versions: &'static [(u32, u32, u32)],
     /// Extra directories relative to `$HOME` where the CLI installer drops its binary.
     pub home_install_dirs: &'static [&'static str],
     /// Static environment variables always injected into the ACP child process.
@@ -80,7 +82,7 @@ impl AcpSpec {
             binary_aliases: &[],
             acp_args: &["acp"],
             version_args: &["--version"],
-            min_version: None,
+            min_versions: &[],
             home_install_dirs: &[".local/bin"],
             static_env: &[],
             scrub_env: &[],

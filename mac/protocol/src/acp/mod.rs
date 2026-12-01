@@ -22,17 +22,43 @@ use spec::AcpSpec;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AcpProvider {
     Antigravity,
+    OpenCode,
+    Hermes,
+    Omp,
+    Kimi,
+    Copilot,
+    Droid,
+    QwenCode,
+    Devin,
 }
 
 impl AcpProvider {
     /// Every compiled ACP provider in display/probe order.
-    pub const ALL: &'static [AcpProvider] = &[AcpProvider::Antigravity];
+    pub const ALL: &'static [AcpProvider] = &[
+        AcpProvider::Antigravity,
+        AcpProvider::OpenCode,
+        AcpProvider::Hermes,
+        AcpProvider::Omp,
+        AcpProvider::Kimi,
+        AcpProvider::Copilot,
+        AcpProvider::Droid,
+        AcpProvider::QwenCode,
+        AcpProvider::Devin,
+    ];
 
     /// Return the static specification and pure dialect hooks for this provider.
     #[deny(unreachable_patterns)]
     pub const fn spec(self) -> &'static AcpSpec {
         match self {
             AcpProvider::Antigravity => &providers::antigravity::SPEC,
+            AcpProvider::OpenCode => &providers::opencode::SPEC,
+            AcpProvider::Hermes => &providers::hermes::SPEC,
+            AcpProvider::Omp => &providers::omp::SPEC,
+            AcpProvider::Kimi => &providers::kimi::SPEC,
+            AcpProvider::Copilot => &providers::copilot::SPEC,
+            AcpProvider::Droid => &providers::droid::SPEC,
+            AcpProvider::QwenCode => &providers::qwen_code::SPEC,
+            AcpProvider::Devin => &providers::devin::SPEC,
         }
     }
 
@@ -87,6 +113,27 @@ mod tests {
             assert!(!s.binary_aliases.is_empty());
             assert_eq!(s.binary_aliases[0], s.binary_name);
             assert!(!s.acp_args.is_empty());
+            if !s.min_versions.is_empty() {
+                assert!(
+                    !s.version_args.is_empty(),
+                    "{} declares min_versions without version_args",
+                    s.wire_name
+                );
+                for pair in s.min_versions.windows(2) {
+                    assert!(
+                        pair[0].0 < pair[1].0,
+                        "{} min_versions must be strictly ascending by major version",
+                        s.wire_name
+                    );
+                }
+            }
+            if !s.capabilities.supports_mcp_bridge {
+                assert!(
+                    s.mcp_tool_prefixes.is_empty(),
+                    "{} disables supports_mcp_bridge so mcp_tool_prefixes must be empty",
+                    s.wire_name
+                );
+            }
             assert!(wire_names.insert(s.wire_name), "duplicate wire_name {}", s.wire_name);
             assert!(display_names.insert(s.display_name), "duplicate display_name {}", s.display_name);
             assert_eq!(AcpProvider::from_wire(s.wire_name), Some(provider));

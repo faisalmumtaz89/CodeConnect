@@ -62,7 +62,23 @@ impl ParsedVersion {
     }
 }
 
-/// Resolve the runnable binary for an ACP provider using a pre-fetched login-shell `PATH`.
+/// Select the applicable minimum version floor from `floors` (ordered by ascending major version):
+/// the last floor with `floor.major <= version.major`, or the first floor for older majors.
+pub(crate) fn minimum_floor_for(
+    version: (u32, u32, u32),
+    floors: &[(u32, u32, u32)],
+) -> Option<(u32, u32, u32)> {
+    floors
+        .iter()
+        .rev()
+        .find(|&&(maj, _, _)| maj <= version.0)
+        .or_else(|| floors.first())
+        .copied()
+}
+
+/// Resolve the runnable binary for an ACP provider using a pre-fetched login-shell `PATH` and
+/// optional pre-resolved `launcher` path (avoiding repeated `current_exe`/`canonicalize` syscalls
+/// across a multi-agent probe wave).
 ///
 /// When `configured` is explicitly set (`Some`), fails closed on that exact path without
 /// falling back to `PATH` or default install locations.
@@ -71,12 +87,14 @@ pub(crate) fn binary_path_in(
     environment: &HashMap<OsString, OsString>,
     configured: Option<&str>,
     login_path: Option<&str>,
+    launcher: Option<&Path>,
 ) -> Option<PathBuf> {
-    let launcher = crate::state::codex_launcher().ok();
+    let owned_launcher = launcher.is_none().then(|| crate::state::codex_launcher().ok()).flatten();
+    let launcher_ref = launcher.or(owned_launcher.as_deref());
     if let Some(explicit) = configured {
         return protocol::claude_bin::first_runnable(
             vec![PathBuf::from(explicit)],
-            launcher.as_deref(),
+            launcher_ref,
         );
     }
     let home = home_in(environment);
@@ -96,7 +114,7 @@ pub(crate) fn binary_path_in(
     }
     protocol::claude_bin::first_runnable(
         not_installed_in_tests(candidates, None),
-        launcher.as_deref(),
+        launcher_ref,
     )
 }
 
@@ -107,10 +125,10 @@ pub(crate) async fn binary_path(
     configured: Option<&str>,
 ) -> Option<PathBuf> {
     if configured.is_some() {
-        return binary_path_in(spec, environment, configured, None);
+        return binary_path_in(spec, environment, configured, None, None);
     }
     let login_path = login_shell_path(environment).await;
-    binary_path_in(spec, environment, configured, login_path.as_deref())
+    binary_path_in(spec, environment, configured, login_path.as_deref(), None)
 }
 
 /// Enforce [`AcpSpec::not_trusted_policy`]. Must be checked both before worktree creation and
@@ -129,16 +147,66 @@ pub(crate) fn check_trust(spec: &AcpSpec, trust: Trust) -> Result<(), (StartFail
     Ok(())
 }
 
-/// Verify the CLI version at `path` against `spec.min_version` using `spec.version_args`.
-/// Returns `Ok(None)` immediately (with zero subprocess spawn) when `spec.min_version` is `None`.
+/// Verify the CLI version at `path` against `spec.min_versions` using `spec.version_args`.
+/// Returns `Ok(None)` immediately (with zero subprocess spawn) when `spec.min_versions` is empty.
 pub(crate) async fn version_check(
     spec: &AcpSpec,
     environment: &HashMap<OsString, OsString>,
     path: &Path,
 ) -> Result<Option<String>, (StartFailure, String)> {
-    let Some(floor) = spec.min_version else {
+    version_check_cached(spec, None, environment, path).await
+}
+
+/// Same as [`version_check`], optionally consulting and populating [`KnownAgents`]'s
+/// `(path, size, mtime)`-keyed parsed-version cache so repeated availability probes avoid spawning
+/// interactive login shells for unchanged binaries. Transient unread/timeout failures are never
+/// cached.
+pub(crate) async fn version_check_cached(
+    spec: &AcpSpec,
+    known: Option<&KnownAgents>,
+    environment: &HashMap<OsString, OsString>,
+    path: &Path,
+) -> Result<Option<String>, (StartFailure, String)> {
+    if spec.min_versions.is_empty() {
         return Ok(None);
+    }
+    let agent = AgentKind::Acp(spec.provider);
+    let fingerprint = known.map(|_| binary_fingerprint(path, None));
+    let parsed = if let (Some(k), Some(fp)) = (known, fingerprint.as_deref()) {
+        if let Some(cached) = k.cached_version(&agent, fp) {
+            cached
+        } else {
+            let fresh = read_cli_version(spec, environment, path).await?;
+            k.keep_version(&agent, fp, fresh.clone());
+            fresh
+        }
+    } else {
+        read_cli_version(spec, environment, path).await?
     };
+
+    if let Some(floor) = minimum_floor_for(parsed.number, spec.min_versions) {
+        if !parsed.meets_floor(floor) {
+            let (major, minor, patch) = floor;
+            return Err((
+                StartFailure::LaunchFailed,
+                format!(
+                    "{} {} on {} is older than {major}.{minor}.{patch}, the oldest \
+                     CodeConnect works with.",
+                    spec.product_name,
+                    parsed.raw,
+                    this_computer()
+                ),
+            ));
+        }
+    }
+    Ok(Some(parsed.raw))
+}
+
+async fn read_cli_version(
+    spec: &AcpSpec,
+    environment: &HashMap<OsString, OsString>,
+    path: &Path,
+) -> Result<ParsedVersion, (StartFailure, String)> {
     let unread = || {
         crate::log_warn!(
             "{} at {} did not report its version",
@@ -168,24 +236,10 @@ pub(crate) async fn version_check(
         .ok_or_else(unread)?;
     let stdout = String::from_utf8_lossy(&said.stdout);
     let stderr = String::from_utf8_lossy(&said.stderr);
-    let parsed = after_sentinel(&stdout, VERSION_SENTINEL)
+    after_sentinel(&stdout, VERSION_SENTINEL)
         .and_then(parse_semver_in)
         .or_else(|| after_sentinel(&stderr, VERSION_SENTINEL).and_then(parse_semver_in))
-        .ok_or_else(unread)?;
-    if !parsed.meets_floor(floor) {
-        let (major, minor, patch) = floor;
-        return Err((
-            StartFailure::LaunchFailed,
-            format!(
-                "{} {} on {} is older than {major}.{minor}.{patch}, the oldest \
-                 CodeConnect works with.",
-                spec.product_name,
-                parsed.raw,
-                this_computer()
-            ),
-        ));
-    }
-    Ok(Some(parsed.raw))
+        .ok_or_else(unread)
 }
 
 /// Resolve and version-check an ACP provider binary without yet evaluating folder trust
@@ -221,7 +275,7 @@ pub(crate) async fn preflight(
 }
 
 /// Probe availability and optional at-rest model list for an ACP provider using a pre-fetched
-/// login-shell `PATH`.
+/// login-shell `PATH` and optional pre-resolved launcher path.
 pub(crate) async fn probe_availability(
     provider: AcpProvider,
     known: &KnownAgents,
@@ -229,6 +283,7 @@ pub(crate) async fn probe_availability(
     account: Option<&crate::accounts::AccountEnv>,
     configured: Option<&str>,
     login_path: Option<&str>,
+    launcher: Option<&Path>,
 ) -> AgentAvailability {
     let spec = provider.spec();
     let agent = AgentKind::Acp(provider);
@@ -239,10 +294,10 @@ pub(crate) async fn probe_availability(
         models: Vec::new(),
         signed_in: None,
     };
-    let Some(path) = binary_path_in(spec, environment, configured, login_path) else {
+    let Some(path) = binary_path_in(spec, environment, configured, login_path, launcher) else {
         return unavailable(missing(&agent).1);
     };
-    let version = match version_check(spec, environment, &path).await {
+    let version = match version_check_cached(spec, Some(known), environment, &path).await {
         Ok(version) => version,
         Err((_, detail)) => return unavailable(detail),
     };
@@ -323,9 +378,9 @@ fn scrubbed_agent_command(
     agent_command(&env_copy, None, &arg_refs)
 }
 
-/// Run `command` with a timeout and per-stream byte cap (`max_bytes`). If either stdout or
-/// stderr exceeds `max_bytes` or the child exceeds `wait`, terminates the entire process group
-/// via [`end_agent`] and returns `None`.
+/// Run `command` with a timeout and per-stream byte cap (`max_bytes`). Uses `tokio::try_join!` so
+/// if either stream overflows `max_bytes`, the sibling reader is cancelled immediately and the
+/// entire process group is terminated via [`end_agent`] without waiting for `wait`.
 async fn bounded_agent_output(
     mut command: tokio::process::Command,
     wait: Duration,
@@ -334,29 +389,27 @@ async fn bounded_agent_output(
     async fn read_capped<R: AsyncRead + Unpin>(
         pipe: Option<R>,
         max_bytes: usize,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Vec<u8>, ()> {
         let Some(pipe) = pipe else {
-            return Some(Vec::new());
+            return Ok(Vec::new());
         };
         let mut buf = Vec::new();
         let mut limited = pipe.take((max_bytes as u64).saturating_add(1));
-        limited.read_to_end(&mut buf).await.ok()?;
+        limited.read_to_end(&mut buf).await.map_err(|_| ())?;
         if buf.len() > max_bytes {
-            return None;
+            return Err(());
         }
-        Some(buf)
+        Ok(buf)
     }
 
     let mut child = crate::spawn::spawn(&mut command).ok()?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let ran = tokio::time::timeout(wait, async {
-        let (stdout, stderr) = tokio::join!(
+        let (stdout, stderr) = tokio::try_join!(
             read_capped(stdout, max_bytes),
             read_capped(stderr, max_bytes)
-        );
-        let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
-            return None;
-        };
+        )
+        .ok()?;
         let status = child.wait().await.ok()?;
         Some(std::process::Output {
             status,
@@ -741,19 +794,19 @@ mod tests {
         // 1. Falls back to home_install_dirs when PATH has nothing.
         let installed = make_executable(&home.join(".test-acp/bin"), "test-acp-alt", "exit 0");
         assert_eq!(
-            binary_path_in(&spec, &env, None, Some(path_dir.to_str().unwrap())),
+            binary_path_in(&spec, &env, None, Some(path_dir.to_str().unwrap()), None),
             Some(installed)
         );
 
         // 2. PATH alias beats home_install_dirs, and primary alias beats secondary alias.
         let alt_on_path = make_executable(&path_dir, "test-acp-alt", "exit 0");
         assert_eq!(
-            binary_path_in(&spec, &env, None, Some(path_dir.to_str().unwrap())),
+            binary_path_in(&spec, &env, None, Some(path_dir.to_str().unwrap()), None),
             Some(alt_on_path)
         );
         let primary_on_path = make_executable(&path_dir, "test-acp", "exit 0");
         assert_eq!(
-            binary_path_in(&spec, &env, None, Some(path_dir.to_str().unwrap())),
+            binary_path_in(&spec, &env, None, Some(path_dir.to_str().unwrap()), None),
             Some(primary_on_path)
         );
 
@@ -764,7 +817,8 @@ mod tests {
                 &spec,
                 &env,
                 Some(custom.to_str().unwrap()),
-                Some(path_dir.to_str().unwrap())
+                Some(path_dir.to_str().unwrap()),
+                None,
             ),
             Some(custom)
         );
@@ -776,7 +830,8 @@ mod tests {
                 &spec,
                 &env,
                 Some(missing_custom.to_str().unwrap()),
-                Some(path_dir.to_str().unwrap())
+                Some(path_dir.to_str().unwrap()),
+                None,
             ),
             None
         );
@@ -798,8 +853,20 @@ mod tests {
         assert!(check_trust(&spec, Trust::NotTrusted).is_ok());
     }
 
+    #[test]
+    fn minimum_floor_for_handles_multi_release_line_floors() {
+        let floors = &[(1, 18, 31), (2, 0, 14)];
+        assert_eq!(minimum_floor_for((0, 9, 0), floors), Some((1, 18, 31)));
+        assert_eq!(minimum_floor_for((1, 18, 30), floors), Some((1, 18, 31)));
+        assert_eq!(minimum_floor_for((1, 18, 31), floors), Some((1, 18, 31)));
+        assert_eq!(minimum_floor_for((2, 0, 13), floors), Some((2, 0, 14)));
+        assert_eq!(minimum_floor_for((2, 0, 14), floors), Some((2, 0, 14)));
+        assert_eq!(minimum_floor_for((3, 0, 0), floors), Some((2, 0, 14)));
+        assert_eq!(minimum_floor_for((1, 0, 0), &[]), None);
+    }
+
     #[tokio::test]
-    async fn version_check_enforces_floor_shell_banner_isolation_equals_in_path_and_output_cap() {
+    async fn version_check_enforces_floors_caching_shell_banner_isolation_and_immediate_flood_abort() {
         let tmp = TestDir::new("ver");
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -814,24 +881,48 @@ mod tests {
 
         let mut spec = base_test_spec();
         spec.version_args = &["acp", "--version"];
-        spec.min_version = Some((1, 2, 0));
+        spec.min_versions = &[(1, 2, 0), (2, 0, 14)];
         spec.scrub_env = &["SECRET_SCRUB"];
         spec.static_env = &[("STATIC_FLAG", "ok")];
 
+        let count_file = tmp.path().join("ver-calls.txt");
         // Passing binary inside a directory containing `=` verifies `/usr/bin/env` does NOT
         // treat the binary path as an env assignment and hijack onto `extra_args[0]`.
         let good = make_executable(
             &tmp.path().join("v=1"),
             "good-bin",
-            r#"
+            &format!(
+                r#"
+echo x >> "{}"
 if [ "$1" != "acp" ] || [ "$2" != "--version" ]; then exit 2; fi
 if [ -n "$SECRET_SCRUB" ]; then echo "leaked"; exit 3; fi
 if [ "$STATIC_FLAG" != "ok" ]; then echo "missing static"; exit 4; fi
 echo "test-acp v1.2.5"
 "#,
+                count_file.display()
+            ),
         );
-        let ver = version_check(&spec, &env, &good).await.unwrap();
+        let known = KnownAgents::default();
+        let ver = version_check_cached(&spec, Some(&known), &env, &good)
+            .await
+            .unwrap();
         assert_eq!(ver.as_deref(), Some("1.2.5"));
+        // Second cached check must not spawn `good-bin` again.
+        let ver2 = version_check_cached(&spec, Some(&known), &env, &good)
+            .await
+            .unwrap();
+        assert_eq!(ver2.as_deref(), Some("1.2.5"));
+        assert_eq!(
+            std::fs::read_to_string(&count_file).unwrap().lines().count(),
+            1,
+            "second version_check_cached must hit KnownAgents cache"
+        );
+
+        // Broken 2.0.13 fails the 2.x release-line floor (2.0.14) even though > 1.2.0.
+        let bad_v2 = make_executable(tmp.path(), "bad-v2", "echo 'test-acp 2.0.13'");
+        let err = version_check(&spec, &env, &bad_v2).await.unwrap_err();
+        assert_eq!(err.0, StartFailure::LaunchFailed);
+        assert!(err.1.contains("older than 2.0.14"), "{}", err.1);
 
         // Pre-release at floor fails closed.
         let pre = make_executable(tmp.path(), "pre-bin", "echo 'test-acp 1.2.0-rc.1'");
@@ -845,17 +936,24 @@ echo "test-acp v1.2.5"
         assert_eq!(err.0, StartFailure::LaunchFailed);
         assert!(err.1.contains("didn’t report its version"), "{}", err.1);
 
-        // Hostile CLI flooding stdout beyond MAX_VERSION_OUTPUT_BYTES is capped & terminated cleanly.
+        // Hostile CLI flooding stdout while holding stderr open is aborted immediately via
+        // `tokio::try_join!` rather than waiting for the 10s PROBE_TIMEOUT.
         let flood = make_executable(
             tmp.path(),
             "flood-bin",
-            "dd if=/dev/zero bs=65536 count=8 2>/dev/null | tr '\\0' 'A'",
+            "dd if=/dev/zero bs=65536 count=8 2>/dev/null | tr '\\0' 'A'; sleep 30",
         );
+        let started = std::time::Instant::now();
         let err = version_check(&spec, &env, &flood).await.unwrap_err();
         assert_eq!(err.0, StartFailure::LaunchFailed);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "flooding child should abort immediately via try_join!, took {:?}",
+            started.elapsed()
+        );
 
-        // When min_version is None, version_check skips spawning completely.
-        spec.min_version = None;
+        // When min_versions is empty, version_check skips spawning completely.
+        spec.min_versions = &[];
         let never_run = make_executable(tmp.path(), "never-run", "exit 99");
         assert_eq!(version_check(&spec, &env, &never_run).await.unwrap(), None);
     }

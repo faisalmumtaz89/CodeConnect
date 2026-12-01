@@ -1101,7 +1101,9 @@ async fn link(
                 let will_open_join = match (
                     &joining,
                     message
-                        .pointer("/params/update/sessionUpdate")
+                        .get("params")
+                        .and_then(|p| p.get("update"))
+                        .and_then(|u| u.get("sessionUpdate"))
                         .and_then(serde_json::Value::as_str),
                 ) {
                     (None, Some("agent_message_chunk" | "agent_thought_chunk")) => true,
@@ -1238,19 +1240,21 @@ async fn link(
                 if said
                     .as_ref()
                     .is_err_and(|why| why == "Authentication required")
-                    && agent_named(&daemon, &uid).await == "Antigravity"
                 {
-                    let account = launched_on.clone().flatten();
-                    daemon
-                        .agents
-                        .forget(&AgentKind::ANTIGRAVITY, account.as_deref());
-                    daemon.account_facts.forget(
-                        &account.unwrap_or_else(|| {
-                            crate::accounts::default_key(&AgentKind::ANTIGRAVITY)
-                        }),
-                    );
-                    let daemon = Arc::clone(&daemon);
-                    tokio::spawn(async move { crate::start_session::refresh_facts(&daemon).await });
+                    if let Some(provider) =
+                        acp_provider.filter(|p| p.spec().capabilities.has_account_facts)
+                    {
+                        let agent_kind = AgentKind::Acp(provider);
+                        let account = launched_on.clone().flatten();
+                        daemon.agents.forget(&agent_kind, account.as_deref());
+                        daemon.account_facts.forget(
+                            &account.unwrap_or_else(|| crate::accounts::default_key(&agent_kind)),
+                        );
+                        let daemon = Arc::clone(&daemon);
+                        tokio::spawn(async move {
+                            crate::start_session::refresh_facts(&daemon).await
+                        });
+                    }
                 }
                 let initialize = match initialize.as_ref().map(serde_json::to_string).transpose() {
                     Ok(initialize) => initialize,

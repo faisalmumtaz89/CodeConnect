@@ -2358,6 +2358,8 @@ pub(crate) fn capabilities(
     // choose between registering a bare token and enrolling for a credential,
     // and two flags derived independently could tell it to do both or neither.
     let mode = daemon.push.mode();
+    let supported_agents = daemon.supported_agents();
+    let supports_codex = supported_agents.contains(&protocol::agent::AgentKind::Codex);
     Capabilities {
         // True: an answer reaches the agent through its run's host, and one
         // that cannot be handed over is refused rather than dropped.
@@ -2403,15 +2405,11 @@ pub(crate) fn capabilities(
         // fleet and true for a Codex run that cannot be stopped — see
         // `Capabilities::codex_interrupt`, which names what a client must add to it to
         // know whether one particular session can be stopped right now.
-        codex_interrupt: daemon
-            .supported_agents()
-            .contains(&protocol::agent::AgentKind::Codex),
+        codex_interrupt: supports_codex,
         // Composed from the same fact and carrying the same caveat: it says this build
         // understands the message, never that a particular session can be composed to.
         // See `Capabilities::codex_compose`.
-        codex_compose: daemon
-            .supported_agents()
-            .contains(&protocol::agent::AgentKind::Codex),
+        codex_compose: supports_codex,
         // **Omitted while the phone can do nothing with it.** This used to read
         // "omitted while it would only say Claude", and the set is no longer only
         // Claude: `supported_agents()` admits Codex now that a coordinator can
@@ -2461,8 +2459,7 @@ pub(crate) fn capabilities(
         conflicts: paired,
         // Descriptors for every agent this daemon can host (minor 75), derived from the same
         // `supported_agents()` list that gates IPC and session starts.
-        agents: daemon
-            .supported_agents()
+        agents: supported_agents
             .iter()
             .filter_map(protocol::ws::AgentDescriptor::for_agent)
             .collect(),
@@ -6802,7 +6799,7 @@ mod tests {
         }
         // The accounts the check was made on, one per agent the phone can start.
         server.daemon.agents.set(
-            vec![None, None, None],
+            vec![None; 2 + protocol::acp::AcpProvider::ALL.len()],
             vec![
                 AgentAvailability {
                     agent: AgentKind::Claude,

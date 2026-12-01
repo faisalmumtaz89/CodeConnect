@@ -1,0 +1,7 @@
+{"jsonrpc":"2.0","id":2,"result":{"sessionId":"agy-s1","configOptions":[{"id":"model","category":"model","currentValue":"gemini-4","options":[{"value":"gemini-4","name":"Gemini 4"}]},{"id":"mode","category":"mode","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]}],"models":{"availableModels":[{"modelId":"gemini-4-low"},{"modelId":"gemini-4-high"}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Checking repo layout."}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"tool_call","toolCallId":"tc-agy-1","kind":"read","title":"Read Cargo.toml","rawInput":{"path":"Cargo.toml"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-agy-1","kind":"read","status":"completed","content":[{"type":"content","content":{"type":"text","text":"[workspace]\nmembers = [\"protocol\"]"}}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Workspace verified."}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"usage_update","used":4200,"size":200000}}}
+{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}

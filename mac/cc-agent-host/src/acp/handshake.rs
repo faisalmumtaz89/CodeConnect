@@ -322,8 +322,28 @@ pub(super) async fn open_acp_session(
         ("session/new", false)
     };
 
+    // When reopening moves a session into the caller's cwd, query `session/list` (bounded
+    // pagination with page-token cycle protection) and reopen in the session's listed folder if found.
+    let reopen_cwd = if let Some(resume_id) = options.resume.as_deref() {
+        let can_list = capability_enabled(
+            agent_caps
+                .and_then(|a| a.get("sessionCapabilities"))
+                .and_then(|s| s.get("list")),
+        );
+        if spec.capabilities.reopen_moves_session && can_list {
+            lookup_listed_session_folder(state_rc, binary, resume_id).await?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let mut opening = Map::new();
-    opening.insert("cwd".into(), Value::String(options.cwd.clone()));
+    opening.insert(
+        "cwd".into(),
+        Value::String(reopen_cwd.unwrap_or_else(|| options.cwd.clone())),
+    );
     if spec.capabilities.supports_mcp_bridge {
         let mcp_env = mcp_server_env(std::env::var(protocol::ENV_SESSION_UID).ok().as_deref());
         opening.insert(
@@ -403,9 +423,15 @@ pub(super) async fn open_acp_session(
     let extract = spec.hooks.extract_menus.unwrap_or(default_extract_menus);
     let mut init_menus = extract(init_result, open_result);
     filter_withheld_commands(&mut init_menus.commands, spec.withheld_commands);
-    let already_on_model = options.model.as_deref().is_some_and(|m| {
-        spec.capabilities.launches_with_model && open_result_has_model(open_result, m)
-    });
+    let already_on_model = options.resume.is_none()
+        && options
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .is_some_and(|m| {
+                spec.capabilities.launches_with_model && open_result_has_model(open_result, m)
+            });
 
     {
         let mut st = state_rc.borrow_mut();
@@ -430,4 +456,66 @@ pub(super) async fn open_acp_session(
     }
 
     Ok(init_menus)
+}
+
+/// Bounded paginated `session/list` lookup used before reopening a session on providers whose
+/// `session/load`/`session/resume` relocates the session into the caller's `cwd`.
+async fn lookup_listed_session_folder(
+    state_rc: &Rc<RefCell<HostState>>,
+    binary: &str,
+    session_id: &str,
+) -> Result<Option<String>, String> {
+    use protocol::acp::common::{SESSION_LIST_NEXT_PAGE_KEY, SESSION_LIST_PAGE_KEY};
+    const MAX_LIST_PAGES: usize = 64;
+    let mut page_token: Option<String> = None;
+    let mut seen_tokens = std::collections::HashSet::new();
+    for _ in 0..MAX_LIST_PAGES {
+        let params = match &page_token {
+            Some(tok) => json!({ SESSION_LIST_PAGE_KEY: tok }),
+            None => json!({}),
+        };
+        let list_rx = {
+            let mut st = state_rc.borrow_mut();
+            let crate::Driver::Acp(drv) = &mut st.driver else {
+                return Err("session ended".into());
+            };
+            if drv.phase == AcpPhase::Ended || drv.stdin_closed {
+                return Err(format!("{binary} ended"));
+            }
+            drv.rpc_call("session/list", params)
+        };
+        let reply = list_rx.await.map_err(|_| format!("{binary} ended"))?;
+        if let Some(err) = reply.get("error") {
+            let msg = err
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{binary} refused session/list"));
+            return Err(msg);
+        }
+        let result = reply.get("result").unwrap_or(&Value::Null);
+        if let Some(sessions) = result.get("sessions").and_then(Value::as_array) {
+            for entry in sessions {
+                if entry.get("sessionId").and_then(Value::as_str) == Some(session_id) {
+                    if let Some(cwd) = entry
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        return Ok(Some(cwd.to_string()));
+                    }
+                }
+            }
+        }
+        let next = result
+            .get(SESSION_LIST_NEXT_PAGE_KEY)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        match next {
+            Some(tok) if seen_tokens.insert(tok.clone()) => page_token = Some(tok),
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
 }

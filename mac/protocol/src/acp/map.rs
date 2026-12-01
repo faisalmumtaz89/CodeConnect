@@ -67,12 +67,17 @@ fn read_with_spec<'a>(
         let is_tool_update = message.get("method").and_then(Value::as_str) == Some("session/update")
             && matches!(
                 message
-                    .pointer("/params/update/sessionUpdate")
+                    .get("params")
+                    .and_then(|p| p.get("update"))
+                    .and_then(|u| u.get("sessionUpdate"))
                     .and_then(Value::as_str),
                 Some("tool_call" | "tool_call_update")
             );
         if is_tool_update {
-            if let Some(update) = message.pointer_mut("/params/update") {
+            if let Some(update) = message
+                .get_mut("params")
+                .and_then(|p| p.get_mut("update"))
+            {
                 norm(update);
             }
         }
@@ -371,32 +376,46 @@ fn default_tool_name(update: &Value) -> Option<&str> {
 }
 
 /// A finished tool's result: its status, and what it printed or wrote as text (reading `content`
-/// first, with fallback to normalized `rawOutput` for providers like Grok that omit `content`).
+/// text blocks first, falling back to normalized `rawOutput` whenever no text block is present —
+/// even when `diff` blocks remain in `content` — then appending any `diff` blocks).
 fn result(spec: &AcpSpec, update: &Value, call: &str) -> Option<Value> {
     let status = update.get("status").and_then(Value::as_str)?;
     if status != "completed" && status != "failed" {
         return None;
     }
-    let mut output: Vec<String> = update["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| match item["type"].as_str() {
-            Some("content") => item["content"]["text"].as_str().map(str::to_string),
-            // A new file's diff has no old text: its path and its whole new text.
-            Some("diff") => Some(format!(
-                "{}\n{}",
-                item["path"].as_str().unwrap_or_default(),
-                item["newText"].as_str().unwrap_or_default()
-            )),
-            _ => None,
-        })
-        .collect();
+    let mut text_output: Vec<String> = Vec::new();
+    let mut diff_output: Vec<String> = Vec::new();
+    if let Some(items) = update.get("content").and_then(Value::as_array) {
+        for item in items {
+            match item.get("type").and_then(Value::as_str) {
+                Some("content") => {
+                    if let Some(t) = item
+                        .get("content")
+                        .and_then(|c| c.get("text"))
+                        .and_then(Value::as_str)
+                    {
+                        text_output.push(t.to_string());
+                    }
+                }
+                // A new file's diff has no old text: its path and its whole new text.
+                Some("diff") => {
+                    diff_output.push(format!(
+                        "{}\n{}",
+                        item.get("path").and_then(Value::as_str).unwrap_or_default(),
+                        item.get("newText")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
 
-    if output.is_empty() {
+    if text_output.is_empty() {
         if let Some(raw) = update.get("rawOutput") {
             match raw {
-                Value::String(s) if !s.is_empty() => output.push(s.clone()),
+                Value::String(s) if !s.is_empty() => text_output.push(s.clone()),
                 Value::Object(obj) => {
                     // Pick at most one primary output alias and one error alias so overlapping
                     // fields (e.g. `stdout` + `output`) are never duplicated.
@@ -404,14 +423,14 @@ fn result(spec: &AcpSpec, update: &Value, call: &str) -> Option<Value> {
                         .iter()
                         .find_map(|k| obj.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
                     {
-                        output.push(primary.to_string());
+                        text_output.push(primary.to_string());
                     }
                     if let Some(err_out) = ["stderr", "error"]
                         .iter()
                         .find_map(|k| obj.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
                     {
-                        if output.first().map(String::as_str) != Some(err_out) {
-                            output.push(err_out.to_string());
+                        if text_output.first().map(String::as_str) != Some(err_out) {
+                            text_output.push(err_out.to_string());
                         }
                     }
                 }
@@ -420,11 +439,18 @@ fn result(spec: &AcpSpec, update: &Value, call: &str) -> Option<Value> {
         }
     }
 
+    text_output.extend(diff_output);
+    let aggregated = match text_output.len() {
+        0 => String::new(),
+        1 => text_output.into_iter().next().unwrap_or_default(),
+        _ => text_output.join("\n"),
+    };
+
     let mut payload = json!({
         "tool_use_id": call,
         "tool": update.get("kind").and_then(Value::as_str).unwrap_or("other"),
         "status": status,
-        "aggregated_output": output.join("\n"),
+        "aggregated_output": aggregated,
     });
     if let Some(name) = resolve_tool_name(spec, update) {
         payload["tool_name"] = name.into();
@@ -511,6 +537,43 @@ mod tests {
     }
 
     #[test]
+    fn diff_content_block_does_not_suppress_normalized_raw_output() {
+        // Copilot / Qwen strip duplicate text blocks while retaining `diff` blocks alongside
+        // normalized `rawOutput.{stdout,stderr}`. Both normalized output and diff must survive.
+        let mut msg = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-diff",
+                    "status": "failed",
+                    "rawOutput": {
+                        "type": "shell_result",
+                        "output": "partial",
+                        "exitCode": null,
+                        "error": "timed out"
+                    },
+                    "content": [
+                        { "type": "content", "content": { "type": "text", "text": "Command: run\nExit Code: null" } },
+                        { "type": "diff", "path": "a.rs", "newText": "fn main() {}" }
+                    ]
+                }
+            }
+        });
+        let Read::Events(events) =
+            read(AcpProvider::QwenCode, &session(), "r1", 4, None, &mut msg)
+        else {
+            panic!("expected events");
+        };
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].payload["aggregated_output"],
+            "partial\ntimed out\na.rs\nfn main() {}"
+        );
+    }
+
+    #[test]
     fn dialect_hooks_mutate_in_place_and_propagate_auth_required() {
         fn norm(u: &mut Value) {
             u["toolCallId"] = json!("normalized-id");
@@ -576,5 +639,117 @@ mod tests {
             ]}
         ]);
         assert_eq!(settings(&opts), Some(json!({ "effort": "high" })));
+    }
+
+    #[test]
+    fn every_provider_fixture_replays_cleanly_through_map() {
+        let fixtures_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/acp");
+        for &provider in AcpProvider::ALL {
+            let wire = provider.wire_name();
+            let path = fixtures_dir.join(format!("{wire}.jsonl"));
+            let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+                panic!("missing ACP transcript fixture {}: {e}", path.display())
+            });
+            let mut saw_settings = false;
+            let mut saw_tool_call = false;
+            let mut saw_tool_result = false;
+            let mut saw_chunk = false;
+            let mut saw_turn_complete = false;
+            let mut saw_usage = None;
+            let mut tool_call_event = None;
+            let mut tool_result_event = None;
+
+            for (idx, line) in raw.lines().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let mut msg: Value = serde_json::from_str(line).unwrap_or_else(|e| {
+                    panic!("{wire}.jsonl line {}: invalid JSON: {e}", idx + 1)
+                });
+                if let Some(u) = usage_of(provider, &msg) {
+                    saw_usage = Some(u);
+                }
+                match read(provider, &session(), "run-1", idx as u64, Some("turn-1"), &mut msg) {
+                    Read::Chunk { text, .. } => {
+                        assert!(!text.is_empty());
+                        saw_chunk = true;
+                    }
+                    Read::Events(events) => {
+                        for ev in events {
+                            match ev.kind {
+                                EventKind::Other(ref k) if k == ACP_SETTINGS => saw_settings = true,
+                                EventKind::ToolCall => {
+                                    saw_tool_call = true;
+                                    tool_call_event = Some(ev.payload);
+                                }
+                                EventKind::ToolResult => {
+                                    saw_tool_result = true;
+                                    tool_result_event = Some(ev.payload);
+                                }
+                                EventKind::TurnComplete => saw_turn_complete = true,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+
+            assert!(saw_settings, "{wire} fixture missing opening settings");
+            assert!(saw_tool_call, "{wire} fixture missing ToolCall");
+            assert!(saw_tool_result, "{wire} fixture missing ToolResult");
+            assert!(saw_chunk, "{wire} fixture missing text chunk");
+            assert!(saw_turn_complete, "{wire} fixture missing TurnComplete");
+
+            let tc = tool_call_event.expect("tool call");
+            let tr = tool_result_event.expect("tool result");
+            match provider {
+                AcpProvider::Antigravity => {
+                    assert_eq!(tr["status"], "completed");
+                    assert_eq!(
+                        tr["aggregated_output"],
+                        "[workspace]\nmembers = [\"protocol\"]"
+                    );
+                    assert_eq!(saw_usage, Some((4200, 200000)));
+                }
+                AcpProvider::Copilot => {
+                    assert_eq!(tr["status"], "completed");
+                    assert_eq!(tr["aggregated_output"], "test result: ok. 12 passed");
+                }
+                AcpProvider::Droid => {
+                    assert_eq!(tr["status"], "failed");
+                    assert_eq!(tr["aggregated_output"], "fatal: not a git repository");
+                }
+                AcpProvider::Kimi => {
+                    assert_eq!(tr["status"], "failed");
+                    assert_eq!(tr["aggregated_output"], "missing target");
+                }
+                AcpProvider::Devin => {
+                    assert_eq!(tr["status"], "completed");
+                    assert_eq!(tr["aggregated_output"], "README.md\n# Updated\n");
+                }
+                AcpProvider::OpenCode => {
+                    assert_eq!(tr["status"], "completed");
+                    assert_eq!(tr["aggregated_output"], "src/lib.rs:2");
+                }
+                AcpProvider::Omp => {
+                    assert_eq!(tr["status"], "completed");
+                    assert_eq!(tr["aggregated_output"], "0 warnings");
+                }
+                AcpProvider::Hermes => {
+                    assert_eq!(tc["tool_name"], "terminal");
+                    assert_eq!(tc["tool_input"], json!({ "command": "ls -la" }));
+                    assert_eq!(tr["status"], "completed");
+                    assert_eq!(tr["aggregated_output"], "Cargo.toml\nsrc");
+                }
+                AcpProvider::QwenCode => {
+                    assert_eq!(tc["tool_name"], "run_shell_command");
+                    // Fixture carries a non-empty preparing placeholder; `normalize_tool_update`
+                    // must strip it so `tool_input` becomes empty `{}`.
+                    assert_eq!(tc["tool_input"], json!({}));
+                    assert_eq!(tr["status"], "completed");
+                    assert_eq!(tr["aggregated_output"], "4 passed");
+                }
+            }
+        }
     }
 }
