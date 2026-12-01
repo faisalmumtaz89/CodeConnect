@@ -1,0 +1,992 @@
+//! Provider-agnostic ACP binary resolution, version checks, trust preflight, and at-rest
+//! availability/model probing for `ccd`.
+//!
+//! Every rule here is driven strictly by [`AcpSpec`] (zero hardcoded provider branches):
+//!   * Binary lookup fails closed on an explicit `config.json` path (no silent fallback to
+//!     `PATH`); otherwise it searches every alias in `spec.binary_aliases` along a single
+//!     pre-fetched login-shell `PATH`, then `spec.home_install_dirs` under `$HOME` and
+//!     standard Homebrew/local fallbacks.
+//!   * Version verification runs `spec.version_args` (e.g. `--version` or `acp --version`)
+//!     under `spec.scrub_env` + `spec.static_env` via `/usr/bin/env` + `/bin/sh -c 'exec "$@"'`
+//!     with sentinel isolation (ignoring login-shell startup banners), bounded stdout/stderr
+//!     capture, forward semver scanning, and SemVer pre-release ordering.
+//!   * Trust preflight enforces [`NotTrustedPolicy::RefuseUntrusted`] before spawning.
+//!   * Availability probing honors [`ModelDiscoverySpec`]: `LiveSessionOnly` never spawns
+//!     `session/new` at rest; `InitializeOnly` runs a bounded session-free `initialize`
+//!     (`protocolVersion == 1`) plus optional read-only model-listing RPC, cached by
+//!     `(path, size, mtime, version)`.
+
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use protocol::acp::common::default_extract_menus;
+use protocol::acp::spec::{AcpSpec, ModelDiscoverySpec, NotTrustedPolicy};
+use protocol::acp::AcpProvider;
+use protocol::agent::AgentKind;
+use protocol::host::Trust;
+use protocol::ws::{AgentAvailability, AgentModel, StartFailure, StartSessionResult};
+use serde_json::{json, Map, Value};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+
+use crate::start_session::{
+    agent_command, agy_offer, end_agent, home_in, login_shell_path, missing,
+    not_installed_in_tests, path_hits, startable, this_computer, KnownAgents, Offer, PROBE_TIMEOUT,
+};
+
+/// Upper bound on a single JSON-RPC line read during an at-rest `InitializeOnly` probe (2 MiB).
+const MAX_PROBE_LINE_BYTES: usize = 2 * 1024 * 1024;
+/// Most non-matching lines skipped while waiting for one JSON-RPC reply during an at-rest probe.
+const MAX_PROBE_SKIPPED_LINES: usize = 128;
+/// Upper bound on bytes read from each stream (`stdout`, `stderr`) during `version_check` (256 KiB).
+const MAX_VERSION_OUTPUT_BYTES: usize = 256 * 1024;
+/// Sentinel printed to stdout and stderr right before exec'ing the target CLI in `version_check`
+/// so login-shell startup banners (e.g. `nvm use`) are discarded before semver parsing.
+const VERSION_SENTINEL: &str = "__CC_ACP_VERSION_BEGIN__";
+
+/// Parsed SemVer triple + pre-release flag + display string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedVersion {
+    pub(crate) number: (u32, u32, u32),
+    pub(crate) is_prerelease: bool,
+    pub(crate) raw: String,
+}
+
+impl ParsedVersion {
+    /// SemVer 2.0.0 §11.3: a pre-release `X.Y.Z-alpha` is strictly lower than release `X.Y.Z`,
+    /// whereas build metadata `X.Y.Z+build` does not lower precedence.
+    pub(crate) fn meets_floor(&self, floor: (u32, u32, u32)) -> bool {
+        self.number > floor || (self.number == floor && !self.is_prerelease)
+    }
+}
+
+/// Resolve the runnable binary for an ACP provider using a pre-fetched login-shell `PATH`.
+///
+/// When `configured` is explicitly set (`Some`), fails closed on that exact path without
+/// falling back to `PATH` or default install locations.
+pub(crate) fn binary_path_in(
+    spec: &AcpSpec,
+    environment: &HashMap<OsString, OsString>,
+    configured: Option<&str>,
+    login_path: Option<&str>,
+) -> Option<PathBuf> {
+    let launcher = crate::state::codex_launcher().ok();
+    if let Some(explicit) = configured {
+        return protocol::claude_bin::first_runnable(
+            vec![PathBuf::from(explicit)],
+            launcher.as_deref(),
+        );
+    }
+    let home = home_in(environment);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for alias in spec.binary_aliases {
+        candidates.extend(path_hits(login_path, &home, alias));
+    }
+    for dir in spec.home_install_dirs {
+        for alias in spec.binary_aliases {
+            candidates.push(home.join(dir).join(alias));
+        }
+    }
+    for system_dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        for alias in spec.binary_aliases {
+            candidates.push(Path::new(system_dir).join(alias));
+        }
+    }
+    protocol::claude_bin::first_runnable(
+        not_installed_in_tests(candidates, None),
+        launcher.as_deref(),
+    )
+}
+
+/// Resolve the runnable binary for an ACP provider by fetching the login-shell `PATH` once.
+pub(crate) async fn binary_path(
+    spec: &AcpSpec,
+    environment: &HashMap<OsString, OsString>,
+    configured: Option<&str>,
+) -> Option<PathBuf> {
+    if configured.is_some() {
+        return binary_path_in(spec, environment, configured, None);
+    }
+    let login_path = login_shell_path(environment).await;
+    binary_path_in(spec, environment, configured, login_path.as_deref())
+}
+
+/// Enforce [`AcpSpec::not_trusted_policy`]. Must be checked both before worktree creation and
+/// again if `run_folder` lowers `trust` to [`Trust::NotTrusted`], as well as on relaunch.
+pub(crate) fn check_trust(spec: &AcpSpec, trust: Trust) -> Result<(), (StartFailure, String)> {
+    if trust == Trust::NotTrusted && spec.not_trusted_policy == NotTrustedPolicy::RefuseUntrusted {
+        return Err((
+            StartFailure::LaunchFailed,
+            format!(
+                "{} cannot run in an untrusted folder because it may load repository-local \
+                 tools or configuration. Trust the folder first to start {}.",
+                spec.product_name, spec.product_name
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Verify the CLI version at `path` against `spec.min_version` using `spec.version_args`.
+/// Returns `Ok(None)` immediately (with zero subprocess spawn) when `spec.min_version` is `None`.
+pub(crate) async fn version_check(
+    spec: &AcpSpec,
+    environment: &HashMap<OsString, OsString>,
+    path: &Path,
+) -> Result<Option<String>, (StartFailure, String)> {
+    let Some(floor) = spec.min_version else {
+        return Ok(None);
+    };
+    let unread = || {
+        crate::log_warn!(
+            "{} at {} did not report its version",
+            spec.product_name,
+            path.display()
+        );
+        (
+            StartFailure::LaunchFailed,
+            format!(
+                "{} on {} didn’t report its version.",
+                spec.product_name,
+                this_computer()
+            ),
+        )
+    };
+    let extra: Vec<OsString> = spec.version_args.iter().map(OsString::from).collect();
+    let mut command =
+        scrubbed_agent_command(spec, environment, path, &extra, Some(VERSION_SENTINEL));
+    command
+        .current_dir(home_in(environment))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let said = bounded_agent_output(command, PROBE_TIMEOUT, MAX_VERSION_OUTPUT_BYTES)
+        .await
+        .filter(|output| output.status.success())
+        .ok_or_else(unread)?;
+    let stdout = String::from_utf8_lossy(&said.stdout);
+    let stderr = String::from_utf8_lossy(&said.stderr);
+    let parsed = after_sentinel(&stdout, VERSION_SENTINEL)
+        .and_then(parse_semver_in)
+        .or_else(|| after_sentinel(&stderr, VERSION_SENTINEL).and_then(parse_semver_in))
+        .ok_or_else(unread)?;
+    if !parsed.meets_floor(floor) {
+        let (major, minor, patch) = floor;
+        return Err((
+            StartFailure::LaunchFailed,
+            format!(
+                "{} {} on {} is older than {major}.{minor}.{patch}, the oldest \
+                 CodeConnect works with.",
+                spec.product_name,
+                parsed.raw,
+                this_computer()
+            ),
+        ));
+    }
+    Ok(Some(parsed.raw))
+}
+
+/// Resolve and version-check an ACP provider binary without yet evaluating folder trust
+/// (used by `relaunch`, which computes lowered folder trust after reading the saved run row).
+pub(crate) async fn preflight_binary_and_version(
+    provider: AcpProvider,
+    environment: &HashMap<OsString, OsString>,
+    configured: Option<&str>,
+) -> Result<PathBuf, (StartFailure, String)> {
+    let spec = provider.spec();
+    let agent = AgentKind::Acp(provider);
+    let path = binary_path(spec, environment, configured)
+        .await
+        .ok_or_else(|| missing(&agent))?;
+    version_check(spec, environment, &path).await?;
+    Ok(path)
+}
+
+/// Full start preflight for an ACP provider: trust policy, binary resolution, and version floor.
+pub(crate) async fn preflight(
+    provider: AcpProvider,
+    environment: &HashMap<OsString, OsString>,
+    configured: Option<&str>,
+    trust: Trust,
+) -> Result<PathBuf, StartSessionResult> {
+    let spec = provider.spec();
+    if let Err((reason, detail)) = check_trust(spec, trust) {
+        return Err(StartSessionResult::Failed { reason, detail });
+    }
+    preflight_binary_and_version(provider, environment, configured)
+        .await
+        .map_err(|(reason, detail)| StartSessionResult::Failed { reason, detail })
+}
+
+/// Probe availability and optional at-rest model list for an ACP provider using a pre-fetched
+/// login-shell `PATH`.
+pub(crate) async fn probe_availability(
+    provider: AcpProvider,
+    known: &KnownAgents,
+    environment: &HashMap<OsString, OsString>,
+    account: Option<&crate::accounts::AccountEnv>,
+    configured: Option<&str>,
+    login_path: Option<&str>,
+) -> AgentAvailability {
+    let spec = provider.spec();
+    let agent = AgentKind::Acp(provider);
+    let unavailable = |detail: String| AgentAvailability {
+        agent: agent.clone(),
+        available: false,
+        detail: Some(detail),
+        models: Vec::new(),
+        signed_in: None,
+    };
+    let Some(path) = binary_path_in(spec, environment, configured, login_path) else {
+        return unavailable(missing(&agent).1);
+    };
+    let version = match version_check(spec, environment, &path).await {
+        Ok(version) => version,
+        Err((_, detail)) => return unavailable(detail),
+    };
+    match spec.model_discovery {
+        ModelDiscoverySpec::AntigravityOffer => {
+            let offer = agy_offer(known, environment, &path, account)
+                .await
+                .unwrap_or_default();
+            startable(&agent, offer.signed_in, offer.models, &this_computer())
+        }
+        ModelDiscoverySpec::LiveSessionOnly => {
+            startable(&agent, None, Vec::new(), &this_computer())
+        }
+        ModelDiscoverySpec::InitializeOnly { list_models_method } => {
+            let offer = initialize_only_offer(
+                spec,
+                known,
+                environment,
+                &path,
+                version.as_deref(),
+                list_models_method,
+            )
+            .await
+            .unwrap_or_default();
+            startable(&agent, offer.signed_in, offer.models, &this_computer())
+        }
+    }
+}
+
+/// Build an [`agent_command`] for `spec` with `spec.scrub_env` removed both from `environment`
+/// and post-login-shell via `/usr/bin/env -u`, and `spec.static_env` applied via `/usr/bin/env`.
+///
+/// Always invokes the target binary through `/bin/sh -c 'exec "$@"'` after `/usr/bin/env` so a
+/// binary path containing `=` or starting with `-` can never be misinterpreted by POSIX/BSD/GNU
+/// `env(1)` as an environment assignment or flag. When `sentinel` is `Some(marker)`, prints the
+/// marker line to both stdout and stderr immediately before `exec "$@"` so login-shell startup
+/// output is unambiguously separated from the CLI's own output.
+fn scrubbed_agent_command(
+    spec: &AcpSpec,
+    environment: &HashMap<OsString, OsString>,
+    path: &Path,
+    extra_args: &[OsString],
+    sentinel: Option<&str>,
+) -> tokio::process::Command {
+    let mut env_copy = environment.clone();
+    for key in spec.scrub_env {
+        env_copy.remove(OsStr::new(key));
+    }
+    let mut owned_args: Vec<OsString> = Vec::new();
+    let needs_env = !spec.scrub_env.is_empty() || !spec.static_env.is_empty();
+    if needs_env {
+        owned_args.push(OsString::from("/usr/bin/env"));
+        for key in spec.scrub_env {
+            owned_args.push(OsString::from("-u"));
+            owned_args.push(OsString::from(key));
+        }
+        for (k, v) in spec.static_env {
+            owned_args.push(OsString::from(format!("{k}={v}")));
+        }
+    }
+    if let Some(marker) = sentinel {
+        owned_args.push(OsString::from("/bin/sh"));
+        owned_args.push(OsString::from("-c"));
+        owned_args.push(OsString::from(
+            "printf '%s\\n' \"$1\"; printf '%s\\n' \"$1\" >&2; shift; exec \"$@\"",
+        ));
+        owned_args.push(OsString::from("codeconnect-env"));
+        owned_args.push(OsString::from(marker));
+    } else if needs_env {
+        owned_args.push(OsString::from("/bin/sh"));
+        owned_args.push(OsString::from("-c"));
+        owned_args.push(OsString::from("exec \"$@\""));
+        owned_args.push(OsString::from("codeconnect-env"));
+    }
+    owned_args.push(path.as_os_str().to_os_string());
+    owned_args.extend(extra_args.iter().cloned());
+    let arg_refs: Vec<&OsStr> = owned_args.iter().map(OsString::as_os_str).collect();
+    agent_command(&env_copy, None, &arg_refs)
+}
+
+/// Run `command` with a timeout and per-stream byte cap (`max_bytes`). If either stdout or
+/// stderr exceeds `max_bytes` or the child exceeds `wait`, terminates the entire process group
+/// via [`end_agent`] and returns `None`.
+async fn bounded_agent_output(
+    mut command: tokio::process::Command,
+    wait: Duration,
+    max_bytes: usize,
+) -> Option<std::process::Output> {
+    async fn read_capped<R: AsyncRead + Unpin>(
+        pipe: Option<R>,
+        max_bytes: usize,
+    ) -> Option<Vec<u8>> {
+        let Some(pipe) = pipe else {
+            return Some(Vec::new());
+        };
+        let mut buf = Vec::new();
+        let mut limited = pipe.take((max_bytes as u64).saturating_add(1));
+        limited.read_to_end(&mut buf).await.ok()?;
+        if buf.len() > max_bytes {
+            return None;
+        }
+        Some(buf)
+    }
+
+    let mut child = crate::spawn::spawn(&mut command).ok()?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let ran = tokio::time::timeout(wait, async {
+        let (stdout, stderr) = tokio::join!(
+            read_capped(stdout, max_bytes),
+            read_capped(stderr, max_bytes)
+        );
+        let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+            return None;
+        };
+        let status = child.wait().await.ok()?;
+        Some(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        })
+    })
+    .await;
+    match ran {
+        Ok(Some(output)) => Some(output),
+        Ok(None) | Err(_) => {
+            end_agent(&mut child).await;
+            None
+        }
+    }
+}
+
+/// Stable cache fingerprint for a probed binary (path + size + mtime + reported version).
+fn binary_fingerprint(path: &Path, version: Option<&str>) -> String {
+    let meta = std::fs::metadata(path)
+        .map(|meta| format!("{} {:?}", meta.len(), meta.modified().ok()))
+        .unwrap_or_default();
+    match version {
+        Some(v) => format!("{} {meta} {v}", path.display()),
+        None => format!("{} {meta}", path.display()),
+    }
+}
+
+/// Session-free ACP `initialize` probe (plus optional read-only `list_models_method` RPC),
+/// cached in `known` by binary fingerprint. Never calls `session/new` or `authenticate`.
+async fn initialize_only_offer(
+    spec: &AcpSpec,
+    known: &KnownAgents,
+    environment: &HashMap<OsString, OsString>,
+    path: &Path,
+    version: Option<&str>,
+    list_models_method: Option<&str>,
+) -> Option<Offer> {
+    let agent = AgentKind::Acp(spec.provider);
+    let fingerprint = binary_fingerprint(path, version);
+    if let Some(kept) = known.offered(&agent, None, &fingerprint) {
+        return Some(kept);
+    }
+    let acp_args: Vec<OsString> = spec.acp_args.iter().map(OsString::from).collect();
+    let mut command = scrubbed_agent_command(spec, environment, path, &acp_args, None);
+    command
+        .current_dir(home_in(environment))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = crate::spawn::spawn(&mut command).ok()?;
+    let asked = async {
+        let mut stdin = child.stdin.take()?;
+        let mut reader = BufReader::new(child.stdout.take()?);
+        let init_params = build_probe_init_params(spec);
+        let init_reply = probe_rpc(&mut stdin, &mut reader, 1, "initialize", init_params).await?;
+        let init_result = init_reply.get("result").filter(|v| v.is_object())?;
+        if init_result.get("protocolVersion").and_then(Value::as_i64) != Some(1) {
+            return None;
+        }
+        let extra_result = match list_models_method {
+            Some(method) => probe_rpc(&mut stdin, &mut reader, 2, method, json!({}))
+                .await
+                .and_then(|reply| reply.get("result").cloned())
+                .unwrap_or(Value::Null),
+            None => Value::Null,
+        };
+        let extract = spec.hooks.extract_menus.unwrap_or(default_extract_menus);
+        let menus = extract(init_result, &extra_result);
+        let models: Vec<AgentModel> = menus
+            .models
+            .iter()
+            .filter_map(|entry| {
+                let value = entry
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())?
+                    .to_string();
+                let label = entry
+                    .get("displayName")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| value.clone());
+                let detail = entry
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                Some(AgentModel {
+                    value,
+                    label,
+                    detail,
+                })
+            })
+            .collect();
+        Some(Offer {
+            models,
+            signed_in: None,
+            tier: None,
+            menu: Vec::new(),
+        })
+    };
+    let offer = tokio::time::timeout(PROBE_TIMEOUT, asked)
+        .await
+        .ok()
+        .flatten();
+    end_agent(&mut child).await;
+    if let Some(offer) = &offer {
+        if !offer.models.is_empty() {
+            known.keep(&agent, None, &fingerprint, offer.clone());
+        }
+    }
+    offer
+}
+
+fn build_probe_init_params(spec: &AcpSpec) -> Value {
+    let mut client_caps = Map::new();
+    client_caps.insert(
+        "fs".into(),
+        json!({ "readTextFile": false, "writeTextFile": false }),
+    );
+    client_caps.insert("terminal".into(), json!(false));
+    if spec.capabilities.advertise_elicitation_form {
+        client_caps.insert("elicitation".into(), json!({ "form": {} }));
+    }
+    if !spec.capabilities.client_capability_meta.is_empty() {
+        let mut meta = Map::new();
+        for (k, v) in spec.capabilities.client_capability_meta {
+            meta.insert((*k).to_string(), Value::Bool(*v));
+        }
+        client_caps.insert("_meta".into(), Value::Object(meta));
+    }
+    let mut params = Map::new();
+    params.insert("protocolVersion".into(), json!(1));
+    params.insert("clientCapabilities".into(), Value::Object(client_caps));
+    if let Some((name, version)) = spec.client_info {
+        params.insert(
+            "clientInfo".into(),
+            json!({ "name": name, "version": version }),
+        );
+    }
+    Value::Object(params)
+}
+
+async fn probe_rpc<R: AsyncRead + Unpin>(
+    stdin: &mut tokio::process::ChildStdin,
+    reader: &mut BufReader<R>,
+    id: u64,
+    method: &str,
+    params: Value,
+) -> Option<Value> {
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params,
+    });
+    let mut line = serde_json::to_string(&request).ok()?;
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).await.ok()?;
+    stdin.flush().await.ok()?;
+
+    for _ in 0..MAX_PROBE_SKIPPED_LINES {
+        let raw = read_bounded_line(reader, MAX_PROBE_LINE_BYTES).await?;
+        if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+            if value["id"] == id && value.get("method").is_none_or(Value::is_null) {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+/// Read one `\n`-terminated line up to `max_bytes` from `reader`, returning `None` on EOF,
+/// I/O error, or oversized line (preventing unbounded memory growth on hostile/broken stdout).
+async fn read_bounded_line<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    max_bytes: usize,
+) -> Option<String> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf().await.ok()?;
+        if available.is_empty() {
+            return (!buf.is_empty()).then(|| String::from_utf8_lossy(&buf).into_owned());
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if buf.len().saturating_add(pos) > max_bytes {
+                return None;
+            }
+            buf.extend_from_slice(&available[..pos]);
+            reader.consume(pos + 1);
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return Some(String::from_utf8_lossy(&buf).into_owned());
+        }
+        let len = available.len();
+        if buf.len().saturating_add(len) > max_bytes {
+            return None;
+        }
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+}
+
+/// Return the slice strictly after the first exact `sentinel` line, discarding any earlier
+/// login-shell startup banners.
+fn after_sentinel<'a>(text: &'a str, sentinel: &str) -> Option<&'a str> {
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        offset += line.len();
+        if trimmed == sentinel {
+            return Some(&text[offset..]);
+        }
+    }
+    None
+}
+
+/// Extract the first semantic version `(major, minor, patch)` from CLI version output (scanning
+/// forward so the CLI's own leading version line wins over trailing runtime/update lines).
+pub(crate) fn parse_semver_in(text: &str) -> Option<ParsedVersion> {
+    text.lines().find_map(|line| {
+        line.split_whitespace().find_map(|word| {
+            parse_semver_token(word)
+                .or_else(|| {
+                    word.rsplit_once('/')
+                        .and_then(|(_, tail)| {
+                            parse_semver_token(tail).or_else(|| {
+                                tail.rsplit_once(':')
+                                    .and_then(|(_, t2)| parse_semver_token(t2))
+                            })
+                        })
+                })
+                .or_else(|| {
+                    word.rsplit_once(':')
+                        .and_then(|(_, tail)| parse_semver_token(tail))
+                })
+        })
+    })
+}
+
+fn parse_semver_token(token: &str) -> Option<ParsedVersion> {
+    let trimmed = token
+        .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\''))
+        .trim_end_matches('.');
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let without_build = stripped
+        .split_once('+')
+        .map_or(stripped, |(before_build, _)| before_build);
+    let (core, is_prerelease) = match without_build.split_once('-') {
+        Some((head, pre)) if !pre.is_empty() => (head, true),
+        Some(_) => return None,
+        None => (without_build, false),
+    };
+    let mut parts = core.split('.');
+    let major = parse_ascii_u32(parts.next()?)?;
+    let minor = parse_ascii_u32(parts.next()?)?;
+    let patch = parse_ascii_u32(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(ParsedVersion {
+        number: (major, minor, patch),
+        is_prerelease,
+        raw: stripped.to_string(),
+    })
+}
+
+fn parse_ascii_u32(segment: &str) -> Option<u32> {
+    if segment.is_empty() || !segment.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    segment.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::acp::spec::AcpHooks;
+    use protocol::host::InitializeAnswer;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "cc-acp-probe-{tag}-{}",
+                protocol::uid::new().unwrap()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_executable(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    fn test_env(home: &Path) -> HashMap<OsString, OsString> {
+        let mut env = HashMap::new();
+        env.insert(OsString::from("HOME"), home.as_os_str().to_os_string());
+        env.insert(OsString::from("SHELL"), OsString::from("/bin/sh"));
+        env.insert(
+            OsString::from("PATH"),
+            OsString::from("/usr/bin:/bin:/usr/local/bin"),
+        );
+        env
+    }
+
+    fn base_test_spec() -> AcpSpec {
+        let mut spec = AcpSpec::base(AcpProvider::Antigravity);
+        spec.wire_name = "test-acp";
+        spec.display_name = "TestACP";
+        spec.product_name = "Test ACP";
+        spec.binary_name = "test-acp";
+        spec.binary_aliases = &["test-acp", "test-acp-alt"];
+        spec.home_install_dirs = &[".test-acp/bin", ".local/bin"];
+        spec
+    }
+
+    #[test]
+    fn parse_semver_scans_forward_handles_delimiters_and_prerelease_ordering() {
+        // Multi-line output: leading CLI version wins over trailing runtime/update version.
+        let v = parse_semver_in("my-cli 0.4.0\nNode.js v22.11.0\nUpdate available: 0.9.0")
+            .unwrap();
+        assert_eq!(v.number, (0, 4, 0));
+        assert!(!v.is_prerelease);
+        assert!(!v.meets_floor((0, 5, 0)));
+
+        // Pre-release at floor is strictly below release floor; build metadata meets floor.
+        let pre = parse_semver_in("hermes-acp v1.2.0-rc.1 (commit abc)").unwrap();
+        assert_eq!(pre.number, (1, 2, 0));
+        assert!(pre.is_prerelease);
+        assert!(!pre.meets_floor((1, 2, 0)));
+        assert!(pre.meets_floor((1, 1, 9)));
+
+        let build = parse_semver_in("hermes-acp 1.2.0+build.5").unwrap();
+        assert!(!build.is_prerelease);
+        assert!(build.meets_floor((1, 2, 0)));
+
+        // Combined slash + colon delimiter and trailing sentence period.
+        assert_eq!(parse_semver_in("pkg/cli:2.0.10").unwrap().number, (2, 0, 10));
+        assert_eq!(
+            parse_semver_in("running version 1.2.3.").unwrap().number,
+            (1, 2, 3)
+        );
+        assert_eq!(parse_semver_in("no version here 1.2"), None);
+    }
+
+    #[test]
+    fn binary_path_in_fails_closed_on_missing_configured_and_honors_alias_priority() {
+        let tmp = TestDir::new("path");
+        let home = tmp.path().join("home");
+        let path_dir = tmp.path().join("bin");
+        let env = test_env(&home);
+        let spec = base_test_spec();
+
+        // 1. Falls back to home_install_dirs when PATH has nothing.
+        let installed = make_executable(&home.join(".test-acp/bin"), "test-acp-alt", "exit 0");
+        assert_eq!(
+            binary_path_in(&spec, &env, None, Some(path_dir.to_str().unwrap())),
+            Some(installed)
+        );
+
+        // 2. PATH alias beats home_install_dirs, and primary alias beats secondary alias.
+        let alt_on_path = make_executable(&path_dir, "test-acp-alt", "exit 0");
+        assert_eq!(
+            binary_path_in(&spec, &env, None, Some(path_dir.to_str().unwrap())),
+            Some(alt_on_path)
+        );
+        let primary_on_path = make_executable(&path_dir, "test-acp", "exit 0");
+        assert_eq!(
+            binary_path_in(&spec, &env, None, Some(path_dir.to_str().unwrap())),
+            Some(primary_on_path)
+        );
+
+        // 3. Explicit configured path beats PATH when runnable.
+        let custom = make_executable(&tmp.path().join("custom"), "my-bin", "exit 0");
+        assert_eq!(
+            binary_path_in(
+                &spec,
+                &env,
+                Some(custom.to_str().unwrap()),
+                Some(path_dir.to_str().unwrap())
+            ),
+            Some(custom)
+        );
+
+        // 4. Explicit configured path that is missing NEVER silently falls back to PATH.
+        let missing_custom = tmp.path().join("custom/does-not-exist");
+        assert_eq!(
+            binary_path_in(
+                &spec,
+                &env,
+                Some(missing_custom.to_str().unwrap()),
+                Some(path_dir.to_str().unwrap())
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn check_trust_refuses_untrusted_only_when_policy_is_refuse_untrusted() {
+        let mut spec = base_test_spec();
+        spec.not_trusted_policy = NotTrustedPolicy::RefuseUntrusted;
+        assert!(check_trust(&spec, Trust::Trusted).is_ok());
+        let err = check_trust(&spec, Trust::NotTrusted).unwrap_err();
+        assert_eq!(err.0, StartFailure::LaunchFailed);
+        assert!(err.1.contains("untrusted folder"), "{}", err.1);
+
+        spec.not_trusted_policy = NotTrustedPolicy::Isolate {
+            extra_args: &[],
+            extra_env: &[],
+        };
+        assert!(check_trust(&spec, Trust::NotTrusted).is_ok());
+    }
+
+    #[tokio::test]
+    async fn version_check_enforces_floor_shell_banner_isolation_equals_in_path_and_output_cap() {
+        let tmp = TestDir::new("ver");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // Login-shell startup noise containing a high semver (like `nvm use`) must NOT spoof version.
+        std::fs::write(
+            home.join(".profile"),
+            "echo 'Now using node v22.11.0'\necho 'nvm 9.9.9' >&2\n",
+        )
+        .unwrap();
+        let mut env = test_env(&home);
+        env.insert(OsString::from("SECRET_SCRUB"), OsString::from("leaked"));
+
+        let mut spec = base_test_spec();
+        spec.version_args = &["acp", "--version"];
+        spec.min_version = Some((1, 2, 0));
+        spec.scrub_env = &["SECRET_SCRUB"];
+        spec.static_env = &[("STATIC_FLAG", "ok")];
+
+        // Passing binary inside a directory containing `=` verifies `/usr/bin/env` does NOT
+        // treat the binary path as an env assignment and hijack onto `extra_args[0]`.
+        let good = make_executable(
+            &tmp.path().join("v=1"),
+            "good-bin",
+            r#"
+if [ "$1" != "acp" ] || [ "$2" != "--version" ]; then exit 2; fi
+if [ -n "$SECRET_SCRUB" ]; then echo "leaked"; exit 3; fi
+if [ "$STATIC_FLAG" != "ok" ]; then echo "missing static"; exit 4; fi
+echo "test-acp v1.2.5"
+"#,
+        );
+        let ver = version_check(&spec, &env, &good).await.unwrap();
+        assert_eq!(ver.as_deref(), Some("1.2.5"));
+
+        // Pre-release at floor fails closed.
+        let pre = make_executable(tmp.path(), "pre-bin", "echo 'test-acp 1.2.0-rc.1'");
+        let err = version_check(&spec, &env, &pre).await.unwrap_err();
+        assert_eq!(err.0, StartFailure::LaunchFailed);
+        assert!(err.1.contains("older than 1.2.0"), "{}", err.1);
+
+        // Broken CLI printing no version fails closed even though `.profile` printed `v22.11.0`.
+        let broken = make_executable(tmp.path(), "broken-bin", "echo 'hello world'");
+        let err = version_check(&spec, &env, &broken).await.unwrap_err();
+        assert_eq!(err.0, StartFailure::LaunchFailed);
+        assert!(err.1.contains("didn’t report its version"), "{}", err.1);
+
+        // Hostile CLI flooding stdout beyond MAX_VERSION_OUTPUT_BYTES is capped & terminated cleanly.
+        let flood = make_executable(
+            tmp.path(),
+            "flood-bin",
+            "dd if=/dev/zero bs=65536 count=8 2>/dev/null | tr '\\0' 'A'",
+        );
+        let err = version_check(&spec, &env, &flood).await.unwrap_err();
+        assert_eq!(err.0, StartFailure::LaunchFailed);
+
+        // When min_version is None, version_check skips spawning completely.
+        spec.min_version = None;
+        let never_run = make_executable(tmp.path(), "never-run", "exit 99");
+        assert_eq!(version_check(&spec, &env, &never_run).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn initialize_only_probe_checks_protocol_version_null_method_and_caches_by_path() {
+        let tmp = TestDir::new("init");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let env = test_env(&home);
+        let count_file = tmp.path().join("calls.txt");
+
+        let bin = make_executable(
+            tmp.path(),
+            "probe-acp",
+            &format!(
+                r#"
+echo x >> "{}"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"session/new"'*) exit 99 ;;
+    *'"method":"initialize"'*)
+      echo '{{"jsonrpc":"2.0","id":1,"method":null,"result":{{"protocolVersion":1,"_meta":{{"models":["m1"]}}}}}}'
+      ;;
+    *'"method":"custom/list_models"'*)
+      echo '{{"jsonrpc":"2.0","id":2,"result":{{"models":[{{"value":"","displayName":"Blank"}},{{"value":"model-a","displayName":"Model A","description":"Fast"}}]}}}}'
+      exit 0
+      ;;
+  esac
+done
+"#,
+                count_file.display()
+            ),
+        );
+
+        fn extract(_init: &Value, extra: &Value) -> InitializeAnswer {
+            InitializeAnswer {
+                commands: Vec::new(),
+                models: extra["models"].as_array().cloned().unwrap_or_default(),
+                account: protocol::host::Account { api_provider: None },
+                claude_code_version: None,
+                modes: Vec::new(),
+            }
+        }
+
+        let mut spec = base_test_spec();
+        spec.acp_args = &["acp"];
+        spec.model_discovery = ModelDiscoverySpec::InitializeOnly {
+            list_models_method: Some("custom/list_models"),
+        };
+        spec.hooks = AcpHooks {
+            extract_menus: Some(extract),
+            ..AcpHooks::NONE
+        };
+
+        let known = KnownAgents::default();
+        let first = initialize_only_offer(
+            &spec,
+            &known,
+            &env,
+            &bin,
+            None,
+            Some("custom/list_models"),
+        )
+        .await
+        .expect("probe returns models");
+        assert_eq!(first.models.len(), 1, "empty value model must be skipped");
+        assert_eq!(first.models[0].value, "model-a");
+        assert_eq!(first.models[0].label, "Model A");
+        assert_eq!(first.models[0].detail.as_deref(), Some("Fast"));
+
+        // Second probe on the same binary hits cache without spawning again.
+        let second = initialize_only_offer(
+            &spec,
+            &known,
+            &env,
+            &bin,
+            None,
+            Some("custom/list_models"),
+        )
+        .await
+        .expect("cached probe returns models");
+        assert_eq!(second, first);
+        let calls = std::fs::read_to_string(&count_file).unwrap();
+        assert_eq!(calls.lines().count(), 1, "second call must hit cache");
+
+        // Incompatible protocolVersion != 1 fails closed.
+        let wrong_proto = make_executable(
+            tmp.path(),
+            "proto2-acp",
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2}}'
+      exit 0
+      ;;
+  esac
+done
+"#,
+        );
+        assert!(
+            initialize_only_offer(
+                &spec,
+                &KnownAgents::default(),
+                &env,
+                &wrong_proto,
+                None,
+                Some("custom/list_models"),
+            )
+            .await
+            .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn read_bounded_line_rejects_oversized_lines() {
+        let big = format!("{}\n", "a".repeat(256));
+        let mut reader = BufReader::new(big.as_bytes());
+        assert!(read_bounded_line(&mut reader, 64).await.is_none());
+
+        let small = "hello\r\nworld\n";
+        let mut reader = BufReader::new(small.as_bytes());
+        assert_eq!(
+            read_bounded_line(&mut reader, 64).await.as_deref(),
+            Some("hello")
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 64).await.as_deref(),
+            Some("world")
+        );
+        assert_eq!(read_bounded_line(&mut reader, 64).await, None);
+    }
+}

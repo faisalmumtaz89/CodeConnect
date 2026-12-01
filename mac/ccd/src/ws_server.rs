@@ -2491,6 +2491,13 @@ pub(crate) fn capabilities(
         conflicts: paired,
         // What became of a message a Stop cancelled: said by a paired device, as sending is.
         settle_not_sent: paired,
+        // Descriptors for every agent this daemon can host (minor 76), derived from the same
+        // `supported_agents()` list that gates IPC and session starts.
+        agents: daemon
+            .supported_agents()
+            .iter()
+            .filter_map(protocol::ws::AgentDescriptor::for_agent)
+            .collect(),
     }
 }
 

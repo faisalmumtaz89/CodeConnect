@@ -1072,7 +1072,13 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     older app draws nothing for it) once per message, the first settle standing; [`ws::Capabilities::settle_not_sent`] says it takes them. A Claude turn's `turn_complete` carries
 ///     claude's `terminal_reason` (`aborted_streaming` or `aborted_tools` for a turn a Stop ended). A daemon below 75
 ///     sends neither.
-pub const PROTOCOL_MINOR: u32 = 75;
+///   * `76` — **Dynamic agent descriptors for modular ACP providers.**
+///
+///     [`ws::Capabilities::agents`] carries an [`ws::AgentDescriptor`] for each agent this daemon can host
+///     (display/product names, [`ws::AgentProtocol`], account/sign-in/MCP/trust capabilities, safe permission modes,
+///     and optional compact command) so clients render any compiled ACP provider without hardcoded agent switches.
+///     Absent on daemons below 76.
+pub const PROTOCOL_MINOR: u32 = 76;
 
 #[cfg(test)]
 mod ledger_tests {

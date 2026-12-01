@@ -1139,6 +1139,11 @@ impl Daemon {
                     .turn_running(row.session_uid.clone())
                     .await
                     .unwrap_or(true),
+                (protocol::agent::AgentKind::Acp(_), _) => self
+                    .db
+                    .acp_turn_running(row.session_uid.clone())
+                    .await
+                    .unwrap_or(true),
                 _ => true,
             },
             _ => false,
@@ -9974,14 +9979,50 @@ mod tests {
             let dir = run_in_a_repository_as(
                 &daemon,
                 uid,
-                protocol::agent::AgentKind::ANTIGRAVITY,
+                protocol::agent::AgentKind::Unsupported("other".into()),
                 lifecycle,
             );
             std::fs::write(dir.join("a.txt"), "a\n").unwrap();
-            let answer = daemon.git_action(uid, "r-agy", &commit("m")).await;
+            let answer = daemon.git_action(uid, "r-other", &commit("m")).await;
             assert_eq!(answer == refused(code::BUSY), busy, "{answer:?}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+
+        // An ACP run blocks commits while a turn is open and allows them once the turn ends.
+        let acp_uid = "01K1B3XQ8ZC0DE5FGH7JKMNP11";
+        let dir = run_in_a_repository_as(
+            &daemon,
+            acp_uid,
+            protocol::agent::AgentKind::ANTIGRAVITY,
+            Lifecycle::Live,
+        );
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        daemon
+            .ingest(crate::claude_host::person_row(acp_uid, "t1", "hi", None, None))
+            .await
+            .unwrap();
+        assert_eq!(
+            daemon.git_action(acp_uid, "r-acp-busy", &commit("m")).await,
+            refused(code::BUSY)
+        );
+        daemon
+            .ingest(
+                PendingEvent::new(
+                    &SessionKey::new(acp_uid, acp_uid),
+                    EventKind::TurnComplete,
+                    serde_json::json!({"stop_reason": "end_turn"}),
+                    Source::Acp,
+                )
+                .with_source_event_id("start/turn/1")
+                .with_turn_id(Some("t1".into())),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            daemon.git_action(acp_uid, "r-acp-idle", &commit("m")).await,
+            protocol::ws::GitActionResult::Done { .. }
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn turn_started(daemon: &Arc<Daemon>, uid: &str, kind: EventKind) -> PendingEvent {

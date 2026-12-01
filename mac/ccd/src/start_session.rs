@@ -44,7 +44,7 @@ const MAX_WORKTREE_NAME_BYTES: usize = 64;
 const BRANCH_READS_AT_ONCE: usize = 8;
 
 /// How long the login shell and the launcher may take to say an agent is there.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// An account request answered. A change it made (anything but a listing) is pushed as that same listing, naming
 /// no request; a sign-in's end is pushed when its login ends.
@@ -55,11 +55,31 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
         message,
         ClientMessage::SignInAccount { .. } | ClientMessage::RemoveAccount { .. }
     );
+    let configured_for = |agent: &AgentKind| -> Result<Option<&str>, ()> {
+        if daemon.config.has_explicit_agent_bin(agent) && daemon.config.agent_bin(agent).is_none() {
+            Err(())
+        } else {
+            Ok(daemon.config.agent_bin(agent))
+        }
+    };
     let (codex, claude, agy) = if runs_agent {
+        let login_path = login_shell_path(&environment).await;
+        let login_path = login_path.as_deref();
         (
-            codex_path(&environment, daemon.config.codex_bin.as_deref()).await,
-            claude_path(&environment, daemon.config.claude_bin.as_deref()).await,
-            agy_path(&environment, daemon.config.agy_bin.as_deref()).await,
+            configured_for(&AgentKind::Codex)
+                .ok()
+                .and_then(|bin| codex_path_in(&environment, bin, login_path)),
+            configured_for(&AgentKind::Claude)
+                .ok()
+                .and_then(|bin| claude_path_in(&environment, bin, login_path)),
+            configured_for(&AgentKind::ANTIGRAVITY).ok().and_then(|bin| {
+                crate::acp_probe::binary_path_in(
+                    protocol::acp::AcpProvider::Antigravity.spec(),
+                    &environment,
+                    bin,
+                    login_path,
+                )
+            }),
         )
     } else {
         (None, None, None)
@@ -104,7 +124,10 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
         }
         // Antigravity's one sign-in: what it said of itself, and its offer to a start, are its old sign-in's.
         ClientMessage::SignInAgent { request_id, agent } => {
-            let agy = agy_path(&environment, daemon.config.agy_bin.as_deref()).await;
+            let agy = match configured_for(&AgentKind::ANTIGRAVITY) {
+                Ok(bin) => agy_path(&environment, bin).await,
+                Err(()) => None,
+            };
             let ended = Arc::clone(daemon);
             crate::accounts::sign_in_agent(
                 &daemon.store,
@@ -142,7 +165,10 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
             .0
         }
         ClientMessage::SignOutAgent { request_id, agent } => {
-            let agy = agy_path(&environment, daemon.config.agy_bin.as_deref()).await;
+            let agy = match configured_for(&AgentKind::ANTIGRAVITY) {
+                Ok(bin) => agy_path(&environment, bin).await,
+                Err(()) => None,
+            };
             let reply = crate::accounts::sign_out_agent(
                 &daemon.store,
                 &daemon.account_facts,
@@ -276,9 +302,29 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
         return;
     }
     let environment = phone_environment();
-    let codex = codex_path(&environment, daemon.config.codex_bin.as_deref()).await;
-    let claude = claude_path(&environment, daemon.config.claude_bin.as_deref()).await;
-    let agy = agy_path(&environment, daemon.config.agy_bin.as_deref()).await;
+    let configured_for = |agent: &AgentKind| -> Result<Option<&str>, ()> {
+        if daemon.config.has_explicit_agent_bin(agent) && daemon.config.agent_bin(agent).is_none() {
+            Err(())
+        } else {
+            Ok(daemon.config.agent_bin(agent))
+        }
+    };
+    let login_path = login_shell_path(&environment).await;
+    let login_path = login_path.as_deref();
+    let codex = configured_for(&AgentKind::Codex)
+        .ok()
+        .and_then(|bin| codex_path_in(&environment, bin, login_path));
+    let claude = configured_for(&AgentKind::Claude)
+        .ok()
+        .and_then(|bin| claude_path_in(&environment, bin, login_path));
+    let agy = configured_for(&AgentKind::ANTIGRAVITY).ok().and_then(|bin| {
+        crate::acp_probe::binary_path_in(
+            protocol::acp::AcpProvider::Antigravity.spec(),
+            &environment,
+            bin,
+            login_path,
+        )
+    });
     if let Some(asked) = signed {
         let agents = crate::accounts::Agents {
             codex: codex.as_deref(),
@@ -402,8 +448,22 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
     push_accounts(daemon).await;
 }
 
-/// The agents the phone can start. An app that does not know one leaves it out of its menu.
-const AGENTS: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Codex, AgentKind::ANTIGRAVITY];
+/// The core agents always listed in `Projects.agents` even when uninstalled so setup guidance
+/// and existing client expectations stay unchanged.
+const CORE_AGENTS: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Codex, AgentKind::ANTIGRAVITY];
+
+/// Every agent the phone can probe and start, in display order: Claude, Codex, then every
+/// compiled ACP provider (starting with Antigravity).
+fn all_agents() -> Vec<AgentKind> {
+    let mut agents = vec![AgentKind::Claude, AgentKind::Codex];
+    agents.extend(
+        protocol::acp::AcpProvider::ALL
+            .iter()
+            .copied()
+            .map(AgentKind::Acp),
+    );
+    agents
+}
 
 /// The answer to a `get_project_git`, `list_folder`, `create_folder`,
 /// `start_session` or one of the folder-trust frames. A `list_projects` is answered
@@ -551,27 +611,25 @@ pub async fn answer(
                     );
                     daemon.starts.once(&request_id, start).await
                 }
-                AgentKind::Acp(provider) => match provider {
-                    protocol::acp::AcpProvider::Antigravity => {
-                        let start = hosted_start(
-                            AgentKind::Acp(provider),
-                            daemon,
-                            crate::state::codex_launcher(),
-                            &state_dir,
-                            &request_id,
-                            &path,
-                            prompt,
-                            worktree.as_ref(),
-                            model.as_deref(),
-                            &environment,
-                            account.as_ref(),
-                            trust,
-                            attachments,
-                            None,
-                        );
-                        daemon.starts.once(&request_id, start).await
-                    }
-                },
+                AgentKind::Acp(provider) => {
+                    let start = hosted_start(
+                        AgentKind::Acp(provider),
+                        daemon,
+                        crate::state::codex_launcher(),
+                        &state_dir,
+                        &request_id,
+                        &path,
+                        prompt,
+                        worktree.as_ref(),
+                        model.as_deref(),
+                        &environment,
+                        account.as_ref(),
+                        trust,
+                        attachments,
+                        None,
+                    );
+                    daemon.starts.once(&request_id, start).await
+                }
                 AgentKind::Unsupported(name) => failed(
                     StartFailure::LaunchFailed,
                     format!("{name} cannot be started from the phone"),
@@ -617,7 +675,7 @@ pub struct KnownAgents {
     offers: Mutex<HashMap<String, (String, Offer)>>,
 }
 
-/// Each agent's account a check was made on, in [`AGENTS`]' order; None is its Default.
+/// Each agent's account a check was made on, in [`all_agents`]' order; None is its Default.
 type Selections = Vec<Option<String>>;
 
 impl KnownAgents {
@@ -633,7 +691,7 @@ impl KnownAgents {
     }
 
     /// What `agent` offered on `account` at `version`, if that is the version it was asked at.
-    fn offered(
+    pub(crate) fn offered(
         &self,
         agent: &AgentKind,
         account: Option<&crate::accounts::AccountEnv>,
@@ -653,7 +711,7 @@ impl KnownAgents {
         offers.remove(&account_key(agent, account));
     }
 
-    fn keep(
+    pub(crate) fn keep(
         &self,
         agent: &AgentKind,
         account: Option<&crate::accounts::AccountEnv>,
@@ -681,10 +739,15 @@ fn account_key(agent: &AgentKind, account: Option<&str>) -> String {
 /// Each agent's account its starts use now, read once: the accounts a check is made on.
 fn active_accounts(daemon: &Daemon) -> Vec<Option<crate::accounts::AccountEnv>> {
     let root = protocol::root_dir();
-    AGENTS
+    all_agents()
         .iter()
-        .map(
-            |agent| match crate::accounts::AccountEnv::active(&daemon.store, &root, agent) {
+        .map(|agent| {
+            if let AgentKind::Acp(provider) = agent {
+                if !provider.spec().capabilities.supports_accounts {
+                    return None;
+                }
+            }
+            match crate::accounts::AccountEnv::active(&daemon.store, &root, agent) {
                 Ok(account) => account,
                 Err(err) => {
                     crate::log_error!(
@@ -693,8 +756,8 @@ fn active_accounts(daemon: &Daemon) -> Vec<Option<crate::accounts::AccountEnv>> 
                     );
                     None
                 }
-            },
-        )
+            }
+        })
         .collect()
 }
 
@@ -721,29 +784,48 @@ async fn check_and_keep(
     checked
 }
 
+/// Whether `entry` belongs in `ServerMessage::Projects.agents`: the core three are always listed;
+/// additional ACP providers are included only when installed or explicitly configured in
+/// `config.agent_bins` so uninstalled agents do not clutter the phone menu.
+fn include_in_projects(entry: &AgentAvailability, config: &protocol::config::Config) -> bool {
+    CORE_AGENTS.contains(&entry.agent)
+        || entry.available
+        || config.has_explicit_agent_bin(&entry.agent)
+}
+
 async fn check_agents(
     known: &KnownAgents,
     environment: &HashMap<OsString, OsString>,
     accounts: &[Option<crate::accounts::AccountEnv>],
     config: &protocol::config::Config,
 ) -> Vec<AgentAvailability> {
-    futures_util::future::join_all(AGENTS.iter().zip(accounts).map(|(agent, account)| async move {
-        if config.has_explicit_agent_bin(agent) && config.agent_bin(agent).is_none() {
-            return AgentAvailability {
-                agent: agent.clone(),
-                available: false,
-                detail: Some(format!(
-                    "the configured agent_bins path for {} is not a valid absolute file path",
-                    agent.product_name()
-                )),
-                models: Vec::new(),
-                signed_in: None,
-            };
+    let agents = all_agents();
+    let login_path = login_shell_path(environment).await;
+    let login_path = login_path.as_deref();
+    let results = futures_util::future::join_all(agents.iter().enumerate().map(|(idx, agent)| {
+        let account = accounts.get(idx).and_then(Option::as_ref);
+        async move {
+            if config.has_explicit_agent_bin(agent) && config.agent_bin(agent).is_none() {
+                return AgentAvailability {
+                    agent: agent.clone(),
+                    available: false,
+                    detail: Some(format!(
+                        "the configured agent_bins path for {} is not a valid absolute file path",
+                        agent.product_name()
+                    )),
+                    models: Vec::new(),
+                    signed_in: None,
+                };
+            }
+            let configured = config.agent_bin(agent);
+            agent_availability_in(agent, known, environment, account, configured, login_path).await
         }
-        let configured = config.agent_bin(agent);
-        agent_availability(agent, known, environment, account.as_ref(), configured).await
     }))
-    .await
+    .await;
+    results
+        .into_iter()
+        .filter(|entry| include_in_projects(entry, config))
+        .collect()
 }
 
 /// Starts already asked for, by `request_id`: in memory, so a repeat on this
@@ -1056,12 +1138,12 @@ async fn hosted_start(
     if let Some(refusal) = refusal(path, prompt) {
         return refusal;
     }
-    // The start path's answer; the folder the run runs in can only lower it (below). Antigravity
-    // asks no folder-trust question (row 5), so it runs Trusted unless the person explicitly
-    // answered NotTrusted for this folder (honoring both worktree hook isolation and the host's
-    // Trust::Trusted gate on `msg_sessions` auto-allow).
-    let trust = if agent == AgentKind::ANTIGRAVITY {
-        if declined(&daemon.db, Path::new(path)).await {
+    // The start path's answer; the folder the run runs in can only lower it (below). Providers
+    // that ask no folder-trust question (Antigravity, row 5) run Trusted unless the caller
+    // explicitly passed NotTrusted (e.g. a child run spawned from an untrusted parent repo) or
+    // the person previously answered NotTrusted for this folder.
+    let trust = if !agent.asks_folder_trust() {
+        if trust == Some(Trust::NotTrusted) || declined(&daemon.db, Path::new(path)).await {
             Trust::NotTrusted
         } else {
             Trust::Trusted
@@ -1088,13 +1170,12 @@ async fn hosted_start(
         (_, bin) => bin,
     };
     let binary = match agent {
-        AgentKind::ANTIGRAVITY => match agy_path(environment, configured_bin).await {
-            Some(path) => path,
-            None => {
-                let (reason, detail) = missing(&agent);
-                return failed(reason, detail);
+        AgentKind::Acp(provider) => {
+            match crate::acp_probe::preflight(provider, environment, configured_bin, trust).await {
+                Ok(path) => path,
+                Err(refusal) => return refusal,
             }
-        },
+        }
         AgentKind::Claude => match claude_preflight(environment, account, configured_bin).await {
             Ok(ready) => ready.path,
             Err(refusal) => return refusal,
@@ -1133,7 +1214,7 @@ async fn hosted_start(
     let (cwd, new_worktree) = match worktree {
         None => (path.to_string(), None),
         // Claude makes its own (`--worktree`), and its checkout runs none of the repository's hooks
-        // (claude 2.1.332); agy has no such flag, so ccd makes one for it as for Codex.
+        // (claude 2.1.332); ACP agents have no such flag, so ccd makes one for them as for Codex.
         Some(StartWorktree::New { name }) if !agent.is_acp() => {
             match check_worktree_name(name) {
                 Ok(()) => (path.to_string(), Some(name.as_str())),
@@ -1168,6 +1249,11 @@ async fn hosted_start(
     } else {
         trust
     };
+    if let AgentKind::Acp(provider) = agent {
+        if let Err((reason, detail)) = crate::acp_probe::check_trust(provider.spec(), trust) {
+            return failed(reason, detail);
+        }
+    }
     crate::claude_host::start(
         daemon,
         crate::claude_host::Run {
@@ -1520,7 +1606,7 @@ pub(crate) async fn start_started(
             )
             .await
         }
-        AgentKind::Claude | AgentKind::Acp(protocol::acp::AcpProvider::Antigravity) => {
+        AgentKind::Claude | AgentKind::Acp(_) => {
             hosted_start(
                 agent,
                 daemon,
@@ -1775,14 +1861,36 @@ async fn folder_exists(path: &str) -> bool {
 }
 
 /// Whether `agent` can start here, and what it offers a start: Claude Code as
-/// [`claude_probe`] finds it, Codex as [`codex_probe`] does, `configured` being that
-/// agent's binary from config.json.
+/// [`claude_probe`] finds it, Codex as [`codex_probe`] does, ACP providers as
+/// [`crate::acp_probe::probe_availability`] does, `configured` being that agent's binary from
+/// config.json.
+#[cfg_attr(not(test), allow(dead_code))]
 async fn agent_availability(
     agent: &AgentKind,
     known: &KnownAgents,
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
     configured: Option<&str>,
+) -> AgentAvailability {
+    let login_path = login_shell_path(environment).await;
+    agent_availability_in(
+        agent,
+        known,
+        environment,
+        account,
+        configured,
+        login_path.as_deref(),
+    )
+    .await
+}
+
+async fn agent_availability_in(
+    agent: &AgentKind,
+    known: &KnownAgents,
+    environment: &HashMap<OsString, OsString>,
+    account: Option<&crate::accounts::AccountEnv>,
+    configured: Option<&str>,
+    login_path: Option<&str>,
 ) -> AgentAvailability {
     let unavailable = |detail: String| AgentAvailability {
         agent: agent.clone(),
@@ -1792,19 +1900,19 @@ async fn agent_availability(
         signed_in: None,
     };
     match agent {
-        // Antigravity is startable where an agy is found, with what agy offers.
-        AgentKind::Acp(protocol::acp::AcpProvider::Antigravity) => {
-            match agy_path(environment, configured).await {
-                Some(agy) => {
-                    let offer = agy_offer(known, environment, &agy, account)
-                        .await
-                        .unwrap_or_default();
-                    startable(agent, offer.signed_in, offer.models, &this_computer())
-                }
-                None => unavailable(missing(agent).1),
-            }
+        AgentKind::Acp(provider) => {
+            crate::acp_probe::probe_availability(
+                *provider,
+                known,
+                environment,
+                account,
+                configured,
+                login_path,
+            )
+            .await
         }
-        AgentKind::Claude => match claude_probe(environment, account, configured).await {
+        AgentKind::Claude => match claude_probe_in(environment, account, configured, login_path).await
+        {
             Err((_, detail)) => unavailable(detail),
             Ok(ready) => startable(
                 agent,
@@ -1813,7 +1921,7 @@ async fn agent_availability(
                 &this_computer(),
             ),
         },
-        AgentKind::Codex => match codex_probe(environment, configured).await {
+        AgentKind::Codex => match codex_probe_in(environment, configured, login_path).await {
             Err((_, detail)) => unavailable(detail),
             Ok(ready) => {
                 let offer = offer(
@@ -1890,7 +1998,7 @@ pub(crate) async fn claude_preflight(
 
 /// The computer the refusals name: its name as the system shows it, or "this
 /// computer". Each sentence states the fact only; what to do about it is the app's.
-fn this_computer() -> String {
+pub(crate) fn this_computer() -> String {
     crate::machine::computer_name().unwrap_or_else(|| "this computer".to_string())
 }
 
@@ -1901,7 +2009,7 @@ fn signed_out(agent: &AgentKind, computer: &str) -> String {
 
 /// What the list says of an agent a start can run: its models and its sign-in, and,
 /// signed out, the sentence its start is refused with.
-fn startable(
+pub(crate) fn startable(
     agent: &AgentKind,
     signed_in: Option<bool>,
     models: Vec<AgentModel>,
@@ -1924,8 +2032,17 @@ async fn claude_probe(
     account: Option<&crate::accounts::AccountEnv>,
     claude_bin: Option<&str>,
 ) -> Result<ReadyClaude, (StartFailure, String)> {
-    let path = claude_path(environment, claude_bin)
-        .await
+    let login_path = login_shell_path(environment).await;
+    claude_probe_in(environment, account, claude_bin, login_path.as_deref()).await
+}
+
+async fn claude_probe_in(
+    environment: &HashMap<OsString, OsString>,
+    account: Option<&crate::accounts::AccountEnv>,
+    claude_bin: Option<&str>,
+    login_path: Option<&str>,
+) -> Result<ReadyClaude, (StartFailure, String)> {
+    let path = claude_path_in(environment, claude_bin, login_path)
         .ok_or_else(|| missing(&AgentKind::Claude))?;
     let version = version_at_floor(environment, &AgentKind::Claude, &path, CLAUDE_FLOOR).await?;
     let signed_in = start_signed_in(environment, account, &path).await;
@@ -1943,15 +2060,23 @@ pub(crate) async fn codex_probe(
     environment: &HashMap<OsString, OsString>,
     codex_bin: Option<&str>,
 ) -> Result<ReadyCodex, (StartFailure, String)> {
-    let path = codex_path(environment, codex_bin)
-        .await
+    let login_path = login_shell_path(environment).await;
+    codex_probe_in(environment, codex_bin, login_path.as_deref()).await
+}
+
+async fn codex_probe_in(
+    environment: &HashMap<OsString, OsString>,
+    codex_bin: Option<&str>,
+    login_path: Option<&str>,
+) -> Result<ReadyCodex, (StartFailure, String)> {
+    let path = codex_path_in(environment, codex_bin, login_path)
         .ok_or_else(|| missing(&AgentKind::Codex))?;
     let version = version_at_floor(environment, &AgentKind::Codex, &path, CODEX_FLOOR).await?;
     Ok(ReadyCodex { path, version })
 }
 
 /// The refusal for an agent found nowhere.
-fn missing(agent: &AgentKind) -> (StartFailure, String) {
+pub(crate) fn missing(agent: &AgentKind) -> (StartFailure, String) {
     (
         StartFailure::AgentMissing,
         format!("{} isn’t installed on {}.", product(agent), this_computer()),
@@ -2011,16 +2136,17 @@ async fn version_at_floor(
 /// Where the claude a start runs is, from [`protocol::claude_bin`]'s list with the login
 /// shell's `PATH`: config.json's `claude_bin`, every `claude` on that `PATH`, then the
 /// well-known install locations; the first that is a program and not the launcher itself.
-async fn claude_path(
+fn claude_path_in(
     environment: &HashMap<OsString, OsString>,
     claude_bin: Option<&str>,
+    login_path: Option<&str>,
 ) -> Option<PathBuf> {
     let home = home_in(environment);
-    let path_hits = login_path_hits(environment, &home, "claude").await;
+    let hits = path_hits(login_path, &home, "claude");
     let launcher = crate::state::codex_launcher().ok();
     protocol::claude_bin::first_runnable(
         not_installed_in_tests(
-            protocol::claude_bin::candidates(claude_bin, &home, path_hits),
+            protocol::claude_bin::candidates(claude_bin, &home, hits),
             claude_bin,
         ),
         launcher.as_deref(),
@@ -2030,7 +2156,10 @@ async fn claude_path(
 /// `candidates` as a run takes them; in a test, only the one it names (`configured`) and one in a temporary folder
 /// (its rig: its own home, or a folder of its own it put on `PATH`): never the computer's install locations, a
 /// person's own home, nor a system folder a login shell's `PATH` adds, so no test runs an agent installed there.
-fn not_installed_in_tests(candidates: Vec<PathBuf>, configured: Option<&str>) -> Vec<PathBuf> {
+pub(crate) fn not_installed_in_tests(
+    candidates: Vec<PathBuf>,
+    configured: Option<&str>,
+) -> Vec<PathBuf> {
     #[cfg(test)]
     let candidates = candidates
         .into_iter()
@@ -2063,12 +2192,21 @@ pub(crate) async fn codex_path(
     environment: &HashMap<OsString, OsString>,
     codex_bin: Option<&str>,
 ) -> Option<PathBuf> {
+    let login_path = login_shell_path(environment).await;
+    codex_path_in(environment, codex_bin, login_path.as_deref())
+}
+
+fn codex_path_in(
+    environment: &HashMap<OsString, OsString>,
+    codex_bin: Option<&str>,
+    login_path: Option<&str>,
+) -> Option<PathBuf> {
     let home = home_in(environment);
-    let path_hits = login_path_hits(environment, &home, "codex").await;
+    let hits = path_hits(login_path, &home, "codex");
     let launcher = crate::state::codex_launcher().ok();
     protocol::claude_bin::first_runnable(
         not_installed_in_tests(
-            protocol::codex_bin::candidates(codex_bin, &home, path_hits),
+            protocol::codex_bin::candidates(codex_bin, &home, hits),
             codex_bin,
         ),
         launcher.as_deref(),
@@ -2081,11 +2219,12 @@ pub(crate) async fn agy_path(
     environment: &HashMap<OsString, OsString>,
     agy_bin: Option<&str>,
 ) -> Option<PathBuf> {
-    let home = home_in(environment);
-    let mut candidates: Vec<PathBuf> = agy_bin.map(PathBuf::from).into_iter().collect();
-    candidates.extend(login_path_hits(environment, &home, "agy").await);
-    candidates.push(home.join(".local/bin/agy"));
-    protocol::claude_bin::first_runnable(not_installed_in_tests(candidates, agy_bin), None)
+    crate::acp_probe::binary_path(
+        protocol::acp::AcpProvider::Antigravity.spec(),
+        environment,
+        agy_bin,
+    )
+    .await
 }
 
 /// The `gh` a run's Changes panel reads GitHub with: config `gh_bin`, else the first on the
@@ -2100,13 +2239,11 @@ pub(crate) async fn gh_path(
     protocol::claude_bin::first_runnable(not_installed_in_tests(candidates, gh_bin), None)
 }
 
-/// Every `name` on the `PATH` the user's login shell in `environment` sets up, in
-/// its order.
-async fn login_path_hits(
+/// The `PATH` the user's login shell in `environment` sets up, read once so a probe wave can
+/// search every agent's binaries in-process without spawning one login shell per provider.
+pub(crate) async fn login_shell_path(
     environment: &HashMap<OsString, OsString>,
-    home: &Path,
-    name: &str,
-) -> Vec<PathBuf> {
+) -> Option<String> {
     probe_output(
         environment,
         None,
@@ -2119,8 +2256,24 @@ async fn login_path_hits(
     .await
     .filter(|output| output.status.success())
     .and_then(|output| last_line(&output.stdout))
-    .map(|path| protocol::claude_bin::hits_on(OsStr::new(&path), Some(home), name))
-    .unwrap_or_default()
+}
+
+/// Every `name` on a previously resolved login-shell `PATH`, in its order.
+pub(crate) fn path_hits(login_path: Option<&str>, home: &Path, name: &str) -> Vec<PathBuf> {
+    login_path
+        .map(|path| protocol::claude_bin::hits_on(OsStr::new(path), Some(home), name))
+        .unwrap_or_default()
+}
+
+/// Every `name` on the `PATH` the user's login shell in `environment` sets up, in
+/// its order.
+async fn login_path_hits(
+    environment: &HashMap<OsString, OsString>,
+    home: &Path,
+    name: &str,
+) -> Vec<PathBuf> {
+    let login_path = login_shell_path(environment).await;
+    path_hits(login_path.as_deref(), home, name)
 }
 
 /// The start sign-in checks running now, one per claude, environment and account. `auth status` starts the whole
@@ -2237,7 +2390,7 @@ async fn probe_output(
 }
 
 /// The home folder `environment` names, else this daemon's.
-fn home_in(environment: &HashMap<OsString, OsString>) -> PathBuf {
+pub(crate) fn home_in(environment: &HashMap<OsString, OsString>) -> PathBuf {
     environment
         .get(OsStr::new("HOME"))
         .map(PathBuf::from)
@@ -2285,7 +2438,7 @@ async fn claude_models(
 /// What an agent offers a start: the models it lists, and whether it is signed in.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Offer {
-    models: Vec<AgentModel>,
+    pub(crate) models: Vec<AgentModel>,
     pub(crate) signed_in: Option<bool>,
     /// Antigravity's plan, as agy names it (`_meta.antigravity.tier.name`); none for any other agent, and when agy
     /// names none.
@@ -2293,7 +2446,7 @@ pub(crate) struct Offer {
     /// Codex's own entries for those models, as `model/list` gives them, their efforts
     /// among them: what a Codex run started on this answer keeps for its settings menu
     /// ([`crate::codex_host::Run::models`]). Empty for Claude.
-    menu: Vec<serde_json::Value>,
+    pub(crate) menu: Vec<serde_json::Value>,
 }
 
 /// What the codex at `codex`, at `version`, offers a start.
@@ -4636,6 +4789,46 @@ mod tests {
         assert_eq!(
             rig.start_answering(&path, None).await,
             StartSessionResult::NeedsTrust { path: real }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explicit_not_trusted_start_for_a_no_trust_question_agent_is_never_escalated() {
+        let rig = counting("agy-not-trusted");
+        let path = rig.project();
+        let started = rig
+            .start_request(
+                "r-not-trusted",
+                AgentKind::ANTIGRAVITY,
+                &path,
+                "fix the tests",
+                None,
+                Some(Trust::NotTrusted),
+            )
+            .await;
+        assert!(reached(&started), "{started:?}");
+        let run = rig
+            .db
+            .hosted_run_for_request("r-not-trusted".into())
+            .await
+            .unwrap()
+            .expect("hosted run row recorded");
+        let linked = rig
+            .db
+            .hosted_link(run.session_uid)
+            .await
+            .unwrap()
+            .expect("hosted link row recorded");
+        let start_json = linked.start.expect("start line recorded");
+        let protocol::host::ToHost::Start { options, .. } =
+            serde_json::from_str::<protocol::host::ToHost>(&start_json).unwrap()
+        else {
+            panic!("expected ToHost::Start: {start_json}");
+        };
+        assert_eq!(
+            options.trust,
+            Trust::NotTrusted,
+            "explicit Trust::NotTrusted must never be escalated to Trusted"
         );
     }
 
@@ -7709,6 +7902,69 @@ esac"#;
         assert!(
             probe_slowest < Duration::from_millis(400),
             "a probe took {probe_slowest:?}: held by a child started beside it"
+        );
+    }
+
+    #[test]
+    fn projects_agents_filter_keeps_core_three_installed_and_explicitly_configured_agents() {
+        let mut config = protocol::config::Config::default();
+        let avail = |agent: AgentKind, available: bool| AgentAvailability {
+            agent,
+            available,
+            detail: None,
+            models: Vec::new(),
+            signed_in: None,
+        };
+        // Core 3 are always kept even when uninstalled.
+        assert!(include_in_projects(&avail(AgentKind::Claude, false), &config));
+        assert!(include_in_projects(&avail(AgentKind::Codex, false), &config));
+        assert!(include_in_projects(
+            &avail(AgentKind::ANTIGRAVITY, false),
+            &config
+        ));
+        // Non-core agents are excluded when uninstalled and unconfigured,
+        // included when installed OR explicitly configured in agent_bins.
+        let extra = AgentKind::Unsupported("extra-acp".into());
+        assert!(!include_in_projects(&avail(extra.clone(), false), &config));
+        assert!(include_in_projects(&avail(extra.clone(), true), &config));
+        config
+            .agent_bins
+            .insert("extra-acp".into(), "relative/bad/path".into());
+        assert!(include_in_projects(&avail(extra, false), &config));
+    }
+
+    #[tokio::test]
+    async fn check_agents_fetches_login_shell_path_only_once_per_wave() {
+        let root = std::env::temp_dir().join(format!(
+            "cc-check-agents-{}",
+            protocol::uid::new().unwrap()
+        ));
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let counter = root.join("shell-calls.txt");
+        // `/bin/sh -lc` executes `$HOME/.profile` on every login-shell spawn.
+        std::fs::write(
+            home.join(".profile"),
+            format!("echo call >> \"{}\"\n", counter.display()),
+        )
+        .unwrap();
+
+        let mut env = HashMap::new();
+        env.insert(OsString::from("HOME"), home.as_os_str().to_os_string());
+        env.insert(OsString::from("SHELL"), OsString::from("/bin/sh"));
+        env.insert(OsString::from("PATH"), OsString::from("/usr/bin:/bin"));
+
+        let accounts: Vec<Option<crate::accounts::AccountEnv>> =
+            all_agents().iter().map(|_| None).collect();
+        let config = protocol::config::Config::default();
+        let listed = check_agents(&KnownAgents::default(), &env, &accounts, &config).await;
+        let calls = std::fs::read_to_string(&counter).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(listed.len(), 3, "core three are always listed");
+        assert_eq!(
+            calls.lines().count(),
+            1,
+            "check_agents must spawn the login shell at most once to read PATH across all agents"
         );
     }
 }

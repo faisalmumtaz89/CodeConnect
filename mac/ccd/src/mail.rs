@@ -475,10 +475,10 @@ impl Daemon {
         if from.computer.is_empty() && target.session_uid == from.uid {
             return refuse("that is this session's own address".into());
         }
-        if let AgentKind::Unsupported(agent) = &target.agent {
+        if !target.agent.supports_mcp_bridge() {
             return refuse(format!(
                 "{label} runs {}, which takes no messages",
-                display(agent)
+                display(target.agent.as_str())
             ));
         }
         let intake = MailIntake {
@@ -937,8 +937,7 @@ impl Daemon {
             .await?
             .into_iter()
             .filter(|(row, _)| {
-                Some(row.session_uid.as_str()) != except_uid
-                    && !matches!(row.agent, AgentKind::Unsupported(_))
+                Some(row.session_uid.as_str()) != except_uid && row.agent.supports_mcp_bridge()
             })
             .map(|(row, _)| {
                 let project = crate::state::project_in(&repos, &row);

@@ -590,6 +590,7 @@ fn capabilities() -> Capabilities {
         git_actions: Vec::new(),
         conflicts: false,
         settle_not_sent: false,
+        agents: Vec::new(),
     }
 }
 

@@ -2072,6 +2072,11 @@ pub struct Capabilities {
     /// `false`: an older daemon answers it with `bad_request`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub settle_not_sent: bool,
+    /// **Descriptors for the agents this daemon can host** (minor 76), so clients can render
+    /// names, capabilities, safe permission modes, and compact commands for any compiled ACP
+    /// provider dynamically instead of hardcoding agent switches. Absent on daemons below 76.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentDescriptor>,
 }
 
 /// What became of a message a Stop cancelled ([`ClientMessage::SettleNotSent`]).
@@ -2090,6 +2095,98 @@ impl NotSentSettled {
         match self {
             Self::Sent => "sent",
             Self::Deleted => "deleted",
+        }
+    }
+}
+
+/// Underlying transport protocol a daemon uses to host an agent (minor 76).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentProtocol {
+    ClaudeSdk,
+    CodexAppServer,
+    Acp,
+}
+
+/// Static capability descriptor for an agent this daemon can host (minor 76), advertised in
+/// [`Capabilities::agents`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDescriptor {
+    /// Canonical wire identifier (e.g. `"claude"`, `"codex"`, `"antigravity"`, `"opencode"`).
+    pub id: crate::agent::AgentKind,
+    /// Short human-facing name for sentences (e.g. `"Claude"`, `"Antigravity"`, `"OpenCode"`).
+    pub display_name: String,
+    /// Product name for start menus and setup views (e.g. `"Claude Code"`, `"Qwen Code"`).
+    pub product_name: String,
+    /// Underlying integration protocol.
+    pub protocol: AgentProtocol,
+    /// Whether this daemon supports multi-account switching for this agent.
+    #[serde(default)]
+    pub supports_accounts: bool,
+    /// Whether this daemon supports in-app agent sign-in/sign-out for this agent.
+    #[serde(default)]
+    pub supports_agent_sign_in: bool,
+    /// Whether this agent supports the CodeConnect MCP bridge (e.g. `msg_sessions`).
+    #[serde(default)]
+    pub supports_mcp_bridge: bool,
+    /// Whether starting a session in a new folder asks the folder-trust question.
+    #[serde(default)]
+    pub asks_folder_trust: bool,
+    /// Permission mode IDs that still ask before destructive actions; any other mode requires confirmation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub safe_modes: Vec<String>,
+    /// Slash command sent for context compaction, if supported (e.g. `"/compact"`, `"/compress"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_command: Option<String>,
+}
+
+impl AgentDescriptor {
+    /// Build the authoritative descriptor for a known [`crate::agent::AgentKind`], reading all
+    /// ACP provider metadata directly from [`crate::acp::AcpProvider::spec`]. Returns `None` for
+    /// [`crate::agent::AgentKind::Unsupported`].
+    pub fn for_agent(agent: &crate::agent::AgentKind) -> Option<Self> {
+        use crate::agent::AgentKind;
+        match agent {
+            AgentKind::Claude => Some(Self {
+                id: AgentKind::Claude,
+                display_name: agent.display_name().to_string(),
+                product_name: agent.product_name().to_string(),
+                protocol: AgentProtocol::ClaudeSdk,
+                supports_accounts: true,
+                supports_agent_sign_in: false,
+                supports_mcp_bridge: agent.supports_mcp_bridge(),
+                asks_folder_trust: agent.asks_folder_trust(),
+                safe_modes: vec!["default".into(), "acceptEdits".into(), "plan".into()],
+                compact_command: Some("/compact".into()),
+            }),
+            AgentKind::Codex => Some(Self {
+                id: AgentKind::Codex,
+                display_name: agent.display_name().to_string(),
+                product_name: agent.product_name().to_string(),
+                protocol: AgentProtocol::CodexAppServer,
+                supports_accounts: true,
+                supports_agent_sign_in: false,
+                supports_mcp_bridge: agent.supports_mcp_bridge(),
+                asks_folder_trust: agent.asks_folder_trust(),
+                safe_modes: vec!["auto".into(), "read-only".into(), "plan".into()],
+                compact_command: None,
+            }),
+            AgentKind::Acp(provider) => {
+                let spec = provider.spec();
+                Some(Self {
+                    id: AgentKind::Acp(*provider),
+                    display_name: spec.display_name.to_string(),
+                    product_name: spec.product_name.to_string(),
+                    protocol: AgentProtocol::Acp,
+                    supports_accounts: spec.capabilities.supports_accounts,
+                    supports_agent_sign_in: spec.capabilities.supports_agent_sign_in,
+                    supports_mcp_bridge: spec.capabilities.supports_mcp_bridge,
+                    asks_folder_trust: spec.capabilities.asks_folder_trust,
+                    safe_modes: spec.safe_modes.iter().map(|s| (*s).to_string()).collect(),
+                    compact_command: spec.compact_command.map(str::to_string),
+                })
+            }
+            AgentKind::Unsupported(_) => None,
         }
     }
 }
@@ -3193,9 +3290,13 @@ mod tests {
             crate::PROTOCOL_MINOR >= 75,
             "settling the messages a Stop cancelled (`settle_not_sent`) is minor 75"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 76,
+            "dynamic agent descriptors (`Capabilities::agents`) for modular ACP providers are minor 76"
+        );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 75);
+        assert_eq!(crate::PROTOCOL_MINOR, 76);
     }
 
     /// **The tags, pinned on this side too.**
@@ -3917,6 +4018,7 @@ mod tests {
             ],
             conflicts: true,
             settle_not_sent: true,
+            agents: Vec::new(),
         }
     }
 
@@ -4009,6 +4111,51 @@ mod tests {
         // A non-empty list (once a second agent can be driven) serializes.
         let s = serde_json::to_string(&capabilities_fixture()).unwrap();
         assert!(s.contains(r#""supported_agents":["claude"]"#), "{s}");
+    }
+
+    #[test]
+    fn capabilities_agents_defaults_empty_and_round_trips_descriptors() {
+        let older = serde_json::json!({
+            "can_approve_reliably": true,
+            "send_text": true,
+            "push": false,
+            "tls": true
+        });
+        let caps: Capabilities = serde_json::from_value(older).expect("decodes");
+        assert!(caps.agents.is_empty());
+
+        let floor = capabilities_fixture();
+        let encoded_empty = serde_json::to_string(&floor).unwrap();
+        assert!(
+            !encoded_empty.contains(r#""agents""#),
+            "empty agents list must be omitted: {encoded_empty}"
+        );
+
+        let mut with_agents = capabilities_fixture();
+        with_agents.agents = [
+            crate::agent::AgentKind::Claude,
+            crate::agent::AgentKind::Codex,
+            crate::agent::AgentKind::ANTIGRAVITY,
+        ]
+        .iter()
+        .filter_map(AgentDescriptor::for_agent)
+        .collect();
+        assert_eq!(with_agents.agents.len(), 3);
+        assert!(
+            AgentDescriptor::for_agent(&crate::agent::AgentKind::Unsupported("future".into()))
+                .is_none()
+        );
+        let agy = &with_agents.agents[2];
+        assert_eq!(agy.id, crate::agent::AgentKind::ANTIGRAVITY);
+        assert_eq!(agy.protocol, AgentProtocol::Acp);
+        assert!(agy.supports_accounts);
+        assert!(agy.supports_agent_sign_in);
+        assert!(agy.supports_mcp_bridge);
+        assert!(!agy.asks_folder_trust);
+
+        let wire = serde_json::to_string(&with_agents).unwrap();
+        let round_tripped: Capabilities = serde_json::from_str(&wire).unwrap();
+        assert_eq!(round_tripped.agents, with_agents.agents);
     }
 
     #[test]
