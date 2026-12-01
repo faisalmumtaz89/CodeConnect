@@ -107,4 +107,31 @@ final class StoppedCardsUITests: XCTestCase {
         XCTAssertTrue(reason.waitForExistence(timeout: 10), "the refusal's reason")
         XCTAssertTrue(field.exists, "under the editor, still open")
     }
+
+    /// The card being edited is settled from another device and the strip empties; a card that comes after it can be
+    /// edited and sent: nothing of the old edit holds it. `fx-7` under `-CC_FIXTURE_CARD_RETURNS`, its last three
+    /// events held for the test's `late-<i>` signals.
+    func testACardAfterAnEmptiedStripCanBeEdited() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CC_FIXTURE", "timeline", "-CC_DEEPLINK", "codeconnect://session/fx-7", "-CC_FIXTURE_CARD_RETURNS", "YES",
+            "-CC_FIXTURE_LATE_EVENTS", "3", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+        ]
+        let signals = FixtureSignals()
+        signals.arm(app)
+        app.launch()
+        let edit = app.buttons["session.stopped.edit.fx-stop-1"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 20), "the card's Edit")
+        edit.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["session.stopped.field.fx-stop-1"].waitForExistence(timeout: 5))
+        signals.send("late-1")
+        let strip = app.descendants(matching: .any)["session.stopped"]
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: strip)
+        waitForExpectations(timeout: 10)
+        signals.send("late-2")
+        signals.send("late-3")
+        let next = app.buttons["session.stopped.edit.fx-stop-3"]
+        XCTAssertTrue(next.waitForExistence(timeout: 10), "the new card")
+        XCTAssertTrue(next.isEnabled, "its Edit, with no edit left open")
+    }
 }

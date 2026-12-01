@@ -1430,6 +1430,20 @@ enum Fixtures {
             // `-CC_FIXTURE_PLAIN_CONVERSATION YES`: `fx-7` ends on its last finished turn, without the stopped
             // follow-up, for the website's picture of a conversation.
             if UserDefaults.standard.bool(forKey: "CC_FIXTURE_PLAIN_CONVERSATION") { return Array(events.dropLast(2)) }
+            // `-CC_FIXTURE_CARD_RETURNS YES`: `fx-7`'s one card is settled from another device, then a follow-up a
+            // later Stop kept arrives as a new card: three events at its end, for `-CC_FIXTURE_LATE_EVENTS 3`.
+            if UserDefaults.standard.bool(forKey: "CC_FIXTURE_CARD_RETURNS") {
+                return events + [
+                    event("fx-7", 18, 20, "send_not_sent_settled", "daemon",
+                          "{\"request_id\":\"fx-stop-1\",\"how\":\"deleted\"}"),
+                    event("fx-7", 19, 10, "user_message", "hook",
+                          "{\"type\":\"user\",\"request_id\":\"fx-stop-3\","
+                              + "\"message\":{\"role\":\"user\",\"content\":\(quoted("and run the tests"))}}"),
+                    event("fx-7", 20, 9, "notification", "daemon",
+                          "{\"notification_type\":\"send_not_sent\",\"request_id\":\"fx-stop-3\","
+                              + "\"reason\":\"stopped\",\"message\":\"Not sent: stopped\"}"),
+                ]
+            }
             // `-CC_FIXTURE_TWO_STOPPED YES`: a turn the person stopped, as Claude files one: it read a file, ran a
             // command that failed and one still running, took two follow-ups, then ended aborted; a Stop's notices for
             // both follow-ups in the order they were sent. Its calls fold into one run ("· 1 failed"), its end reads

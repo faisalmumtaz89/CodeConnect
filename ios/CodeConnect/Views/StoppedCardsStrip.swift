@@ -9,8 +9,9 @@ struct StoppedCardsStrip: View {
     let model: AppModel
     let key: String
 
-    /// The card being edited, by request id, and its words as edited.
-    @State private var editing: String?
+    /// The card opened to edit, by request id, and its words as edited. An edit counts only while its card is shown
+    /// (`editing`): one settled from another device leaves none open, whatever comes next.
+    @State private var editingID: String?
     @State private var draft = ""
     /// Cards whose send is on its way, and why one that went did not land. One sent or deleted and not yet settled is
     /// the Kit's to say (`AppModel.isSettling`).
@@ -43,10 +44,6 @@ struct StoppedCardsStrip: View {
             .disabled(model.isCatchingUp)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("session.stopped")
-            .onChange(of: cards.map(\.requestID)) { _, ids in
-                if let editing, !ids.contains(editing) { self.editing = nil }
-                reasons = reasons.filter { ids.contains($0.key) }
-            }
         }
     }
 
@@ -103,7 +100,7 @@ struct StoppedCardsStrip: View {
                     .accessibilityIdentifier("session.stopped.field.\(id)")
                 HStack(spacing: CC.space.md) {
                     Spacer(minLength: 0)
-                    Button("Cancel") { editing = nil }
+                    Button("Cancel") { editingID = nil }
                         .accessibilityIdentifier("session.stopped.cancel.\(id)")
                     Button("Send") { send(card, text: draft) }
                         .fontWeight(.semibold)
@@ -146,7 +143,7 @@ struct StoppedCardsStrip: View {
                     // One card is edited at a time.
                     iconButton("pencil-simple", label: "Edit", id: "session.stopped.edit.\(id)") {
                         draft = card.text
-                        editing = id
+                        editingID = id
                     }
                     .disabled(editing != nil)
                     iconButton("x", label: "Delete", id: "session.stopped.delete.\(id)") {
@@ -167,13 +164,17 @@ struct StoppedCardsStrip: View {
             .accessibilityAction(named: "Edit") {
                 guard editing == nil, !waits(card) else { return }
                 draft = card.text
-                editing = id
+                editingID = id
             }
             .accessibilityAction(named: "Delete") {
                 guard !waits(card) else { return }
                 Task { await model.deleteStopped(card, from: key) }
             }
         }
+    }
+
+    private var editing: String? {
+        editingID.flatMap { id in model.stoppedCards(for: key).contains { $0.requestID == id } ? id : nil }
     }
 
     private func waits(_ card: StoppedCards.Card) -> Bool {
@@ -200,7 +201,7 @@ struct StoppedCardsStrip: View {
             let attempt = await model.sendStopped(card, text: text, to: key)
             busy.remove(id)
             if attempt.landed {
-                if editing == id { editing = nil }
+                if editingID == id { editingID = nil }
             } else {
                 reasons[id] = ComposeProse.note(attempt)?.text
             }
