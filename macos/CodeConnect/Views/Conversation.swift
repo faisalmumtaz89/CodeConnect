@@ -15,6 +15,7 @@ import SwiftUI
 struct Conversation: View {
     let model: AppModel
     let key: String
+    var onRewind: ((UInt64) -> Void)? = nil
     @Environment(Machines.self) private var machines
     @Environment(\.openSession) private var openSession
     @Environment(RowMenu.self) private var rowMenu
@@ -32,7 +33,7 @@ struct Conversation: View {
                     TimelineBuilder.withoutMailRows(TimelineBuilder.drawn(shown?.timeline ?? [], keepingMail: true))),
                 agent: model.shownSummary(for: key)?.agent),
             drawnThrough: shown?.drawnThrough ?? 0, gap: shown?.gap, tail: tail, latest: latest, machines: machines,
-            openSession: openSession, rowMenu: rowMenu,
+            openSession: openSession, rowMenu: rowMenu, onRewind: onRewind,
             metricsVersion: store.metricsVersion, agentsShown: agentsShown,
             isDark: store.activeIsDark, increasedContrast: store.effectiveIncreasedContrast)
             .overlay {
@@ -141,6 +142,8 @@ struct ConversationRow: View {
     let model: AppModel
     /// The session it is in.
     let key: String
+    /// Fired when the reader asks to rewind the session back to a user prompt (`item.seq`).
+    var onRewind: ((UInt64) -> Void)? = nil
 
     var body: some View {
         if case .approval(let approval) = item.content, approval.isPending, !RequestBlock.asksToStart(approval) {
@@ -160,7 +163,9 @@ struct ConversationRow: View {
             if let main = item.briefFrom {
                 BriefBox(text: text, mainUID: main, id: "session.brief.\(item.id)")
             } else {
-                Prompt(text: text, isCommand: isCommand, notSent: item.notSent)
+                let rewindAction: (() -> Void)? =
+                    (!isCommand && !item.notSent) ? onRewind.map { callback in { callback(item.seq) } } : nil
+                Prompt(text: text, isCommand: isCommand, notSent: item.notSent, onRewind: rewindAction)
             }
         case .agentMessage(let text, let isInterrupted):
             Prose(text: text, isInterrupted: isInterrupted)
@@ -216,6 +221,8 @@ private struct Prompt: View {
     let text: String
     let isCommand: Bool
     let notSent: Bool
+    var onRewind: (() -> Void)? = nil
+    @State private var hovering = false
 
     var body: some View {
         let sent = AttachedFiles.split(text)
@@ -230,6 +237,35 @@ private struct Prompt: View {
                 .font(Theme.ui(12))
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if let onRewind, hovering {
+                Button(action: onRewind) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Rewind")
+                            .font(Theme.ui(11, .medium))
+                    }
+                    .foregroundStyle(Theme.text2)
+                    .padding(.horizontal, 7)
+                    .frame(height: 20)
+                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.buttonBorder))
+                }
+                .buttonStyle(.hover(radius: 5, id: "prompt.rewind"))
+                .help(RewindWords.actionTitle)
+                .padding(5)
+                .accessibilityLabel(RewindWords.actionTitle)
+                .accessibilityIdentifier("prompt.rewind")
+            }
+        }
+        .onHover { hovering = $0 }
+        .contextMenu {
+            if let onRewind {
+                Button(RewindWords.actionTitle, action: onRewind)
+            }
+        }
+        .modifier(MacPromptRewindAccessibilityAction(onRewind: onRewind))
     }
 
     private func block(_ text: String) -> some View {
@@ -243,6 +279,18 @@ private struct Prompt: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+    }
+}
+
+private struct MacPromptRewindAccessibilityAction: ViewModifier {
+    let onRewind: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let onRewind {
+            content.accessibilityAction(named: RewindWords.actionTitle, onRewind)
+        } else {
+            content
+        }
     }
 }
 

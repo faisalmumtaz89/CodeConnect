@@ -1159,6 +1159,21 @@ public enum TimelineBuilder {
             // ccd's own notice that it woke a Claude run for its mail; its message is the wake line, which is ccd's
             // words to the agent, not the reader's, so the row is the one a Codex wake draws.
             return .mailWake
+        case EngineNotice.rewound:
+            let codeReverted = event.payload["code_reverted"]?.boolValue ?? false
+            let fidelity = event.payload["fidelity"]?.stringValue.map(RewindFidelity.init(wire:))
+            let detail: String? = fidelity?.isReplaySeed == true ? RewindFidelity.replaySeedNote : nil
+            return NoticeItem(
+                kind: .other, symbol: "clock-counter-clockwise",
+                title: RewindWords.rewoundNoticeTitle(codeReverted: codeReverted),
+                detail: detail, severity: .info)
+        case EngineNotice.codeRevertUndone:
+            let restored = event.payload["restored_files"]?.intValue
+            return NoticeItem(
+                kind: .other, symbol: "clock-counter-clockwise",
+                title: "Code revert undone",
+                detail: restored.map(RewindWords.restoredFilesDetail),
+                severity: .info)
         default:
             return NoticeItem(
                 kind: .other,

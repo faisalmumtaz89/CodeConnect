@@ -313,6 +313,10 @@ public final class DaemonConnection {
     /// has to be kept exact.
     private struct Waiter<T> {
         let ticket: UInt64
+        /// For session-scoped mutations (such as rewind), the exact `session_id` the
+        /// request was sent for. Preserved on tombstones so late or spoofed cross-session
+        /// replies never consume a tombstone or settle a retried waiter.
+        let expectedSession: String?
         var continuation: CheckedContinuation<T, Error>?
     }
 
@@ -335,6 +339,9 @@ public final class DaemonConnection {
     private var composeWaiters: [String: [Waiter<ComposeResult>]] = [:]
     private var putFileWaiters: [String: [Waiter<PutFileResult>]] = [:]
     private var settingWaiters: [String: [Waiter<SettingResult>]] = [:]
+    private var previewRewindWaiters: [String: [Waiter<PreviewRewindResult>]] = [:]
+    private var rewindWaiters: [String: [Waiter<RewindResult>]] = [:]
+    private var undoCodeRevertWaiters: [String: [Waiter<UndoCodeRevertResult>]] = [:]
     /// Which session each in-flight mutation was sent for, so the echoed
     /// `session_id` on its result can be checked rather than trusted.
     private var mutationSessions: [String: String] = [:]
@@ -344,6 +351,9 @@ public final class DaemonConnection {
     /// produces traffic — and a fresh `lastContactAt` — every few seconds.
     private static let pingInterval: Duration = .seconds(10)
     private static let requestTimeout: Duration = .seconds(20)
+    private static let previewRewindTimeout: Duration = .seconds(30)
+    /// Rewinding can stop/restart an agent host and check out a shadow-git tree snapshot.
+    private static let rewindTimeout: Duration = .seconds(90)
     /// How long a commit is waited for: the computer gives staging and the commit 120 s each, for the repository's
     /// hooks, then names and counts it.
     static let commitTimeout: Duration = .seconds(300)
@@ -1445,6 +1455,74 @@ public final class DaemonConnection {
                 attachments: attachments))
     }
 
+    // MARK: - Rewind (minor 75)
+
+    /// Dry-run preview of rewinding `session` back to `promptSeq` (minor 75).
+    /// No frame leaves unless the daemon advertised `rewind`.
+    public func previewRewind(
+        session: String, requestID: String, promptSeq: UInt64
+    ) async throws -> PreviewRewindResult {
+        guard capabilities?.supportsRewind == true else {
+            throw ConnectionError.incompatible(
+                "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) has an older CodeConnect that cannot rewind sessions. Update CodeConnect on it, then try again."
+            )
+        }
+        return try await request(
+            key: requestID,
+            store: \.previewRewindWaiters,
+            send: .previewRewind(session: session, requestID: requestID, promptSeq: promptSeq),
+            timeout: Self.previewRewindTimeout,
+            expectedSession: session)
+    }
+
+    /// Rewind `session` back to `promptSeq` (minor 75). Idempotent per `(session, requestID)`.
+    /// No frame leaves unless the daemon advertised `rewind`.
+    public func rewind(
+        session: String,
+        requestID: String,
+        promptSeq: UInt64,
+        mode: RewindMode,
+        editedPrompt: String? = nil,
+        expectedEpoch: UInt64? = nil
+    ) async throws -> RewindResult {
+        guard capabilities?.supportsRewind == true else {
+            throw ConnectionError.incompatible(
+                "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) has an older CodeConnect that cannot rewind sessions. Update CodeConnect on it, then try again."
+            )
+        }
+        if let editedPrompt, editedPrompt.utf8.count > Wire.maxComposeBytes {
+            throw ConnectionError.transport(
+                "Message too long (\(editedPrompt.utf8.count) bytes; limit \(Wire.maxComposeBytes))."
+            )
+        }
+        return try await request(
+            key: requestID,
+            store: \.rewindWaiters,
+            send: .rewind(
+                session: session, requestID: requestID, promptSeq: promptSeq, mode: mode,
+                editedPrompt: editedPrompt, expectedEpoch: expectedEpoch),
+            timeout: Self.rewindTimeout,
+            expectedSession: session)
+    }
+
+    /// 1-click Undo Code Revert for a prior `codeAndConversation` rewind (minor 75).
+    /// No frame leaves unless the daemon advertised `rewind`.
+    public func undoCodeRevert(
+        session: String, requestID: String, opID: String
+    ) async throws -> UndoCodeRevertResult {
+        guard capabilities?.supportsRewind == true else {
+            throw ConnectionError.incompatible(
+                "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) has an older CodeConnect that cannot undo a code revert. Update CodeConnect on it, then try again."
+            )
+        }
+        return try await request(
+            key: requestID,
+            store: \.undoCodeRevertWaiters,
+            send: .undoCodeRevert(session: session, requestID: requestID, opID: opID),
+            timeout: Self.rewindTimeout,
+            expectedSession: session)
+    }
+
     private typealias WaiterTable<T> = ReferenceWritableKeyPath<
         DaemonConnection, [String: [Waiter<T>]]
     >
@@ -1453,7 +1531,11 @@ public final class DaemonConnection {
     /// `send_text_result` carries only a `session_id`, so in both
     /// cases replies for one key arrive in the order the requests were sent.
     private func request<T: Sendable>(
-        key: String, store: WaiterTable<T>, send message: ClientMessage, timeout: Duration = requestTimeout
+        key: String,
+        store: WaiterTable<T>,
+        send message: ClientMessage,
+        timeout: Duration = requestTimeout,
+        expectedSession: String? = nil
     ) async throws -> T {
         guard phase.isConnected else { throw ConnectionError.notConnected }
         // One live request per key, enforced here rather than trusted to every
@@ -1471,7 +1553,7 @@ public final class DaemonConnection {
 
         return try await withCheckedThrowingContinuation { continuation in
             self[keyPath: store][key, default: []].append(
-                Waiter(ticket: ticket, continuation: continuation))
+                Waiter(ticket: ticket, expectedSession: expectedSession, continuation: continuation))
             Task { [weak self] in
                 guard let self else { return }
                 do {
@@ -1498,6 +1580,33 @@ public final class DaemonConnection {
     /// discarded so everything behind it stays correctly aligned.
     private func deliver<T: Sendable>(store: WaiterTable<T>, key: String, value: T) {
         guard var queue = self[keyPath: store][key], !queue.isEmpty else { return }
+        let waiter = queue.removeFirst()
+        self[keyPath: store][key] = queue.isEmpty ? nil : queue
+        waiter.continuation?.resume(returning: value)
+    }
+
+    /// Fail-closed delivery for session-bound mutations (rewind family).
+    /// Validates both the envelope `session_id` and any payload `session_uid` against the
+    /// head waiter's `expectedSession` (retained on tombstones too), rejecting mismatched
+    /// frames without consuming tombstones or settling a retried waiter.
+    private func deliverChecked<T: Sendable>(
+        store: WaiterTable<T>,
+        key: String,
+        sessionID: String,
+        payloadSessionUID: String? = nil,
+        kind: String,
+        value: T
+    ) {
+        guard var queue = self[keyPath: store][key], !queue.isEmpty else { return }
+        guard let expected = queue[0].expectedSession else { return }
+        let payloadMatches = payloadSessionUID.map { $0 == expected } ?? true
+        guard expected == sessionID, payloadMatches else {
+            unreadableFrame =
+                "\(HostDevice.current.computer("The computer", named: helloAck?.machineName)) answered this \(HostDevice.current.name)’s \(kind) for one session with another session’s "
+                + "result. It was ignored."
+            unreadableFrameAt = Date()
+            return
+        }
         let waiter = queue.removeFirst()
         self[keyPath: store][key] = queue.isEmpty ? nil : queue
         waiter.continuation?.resume(returning: value)
@@ -1598,6 +1707,18 @@ public final class DaemonConnection {
         let settings = settingWaiters
         settingWaiters = [:]
         for queue in settings.values { for w in queue { w.continuation?.resume(throwing: error) } }
+
+        let rewindPreviews = previewRewindWaiters
+        previewRewindWaiters = [:]
+        for queue in rewindPreviews.values { for w in queue { w.continuation?.resume(throwing: error) } }
+
+        let rewinds = rewindWaiters
+        rewindWaiters = [:]
+        for queue in rewinds.values { for w in queue { w.continuation?.resume(throwing: error) } }
+
+        let undoReverts = undoCodeRevertWaiters
+        undoCodeRevertWaiters = [:]
+        for queue in undoReverts.values { for w in queue { w.continuation?.resume(throwing: error) } }
     }
 
     /// Why this `hello_ack` cannot be accepted, or `nil` when it can. Pure,
@@ -1738,6 +1859,22 @@ public final class DaemonConnection {
             guard acceptMutationResult(sessionID: sessionID, requestID: requestID, kind: "setting")
             else { break }
             deliver(store: \.settingWaiters, key: requestID, value: result)
+        case .previewRewindResult(let sessionID, let requestID, let result):
+            let payloadUID: String? =
+                if case .ok(let preview) = result { preview.sessionUID } else { nil }
+            deliverChecked(
+                store: \.previewRewindWaiters, key: requestID, sessionID: sessionID,
+                payloadSessionUID: payloadUID, kind: "rewind preview", value: result)
+        case .rewindResult(let sessionID, let requestID, let result):
+            let payloadUID: String? =
+                if case .applied(_, let appliedUID, _, _, _, _, _, _) = result { appliedUID } else { nil }
+            deliverChecked(
+                store: \.rewindWaiters, key: requestID, sessionID: sessionID,
+                payloadSessionUID: payloadUID, kind: "rewind", value: result)
+        case .undoCodeRevertResult(let sessionID, let requestID, let result):
+            deliverChecked(
+                store: \.undoCodeRevertWaiters, key: requestID, sessionID: sessionID,
+                kind: "undo code revert", value: result)
         case .error(let code, let message):
             lastErrorMessage = "\(message) (\(code))"
             lastErrorAt = Date()

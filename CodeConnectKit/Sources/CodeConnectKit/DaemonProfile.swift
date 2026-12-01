@@ -140,6 +140,10 @@ public struct DaemonProfile: Sendable, Hashable {
     /// ones; without it the app backfills and loads the whole log.
     public var pagesHistory: Bool { capabilities?.historyPages == true }
 
+    /// **The daemon supports session rewind** (`rewind`, minor 75, paired devices only):
+    /// `preview_rewind`, `rewind`, `undo_code_revert`, and cut-aware `history` pagination.
+    public var supportsRewind: Bool { capabilities?.supportsRewind == true }
+
     /// Why Codex's controls are absent on a daemon that is otherwise working,
     /// or nil when they are not. One sentence, so the two flags cannot produce
     /// two different accounts of one old Mac.

@@ -982,6 +982,9 @@ struct SessionDetailView: View {
     @State private var confirmingEndRun = false
     /// Why End run did not go through, in the computer's words: said once.
     @State private var endRunNote: String?
+    /// Prompt seq the reader asked to rewind back to; non-nil opens `RewindSessionSheet`.
+    @State private var rewindTarget: RewindTarget?
+    @State private var undoRevertError: String?
     @State private var appearedAt = Date()
     /// The composer's focus, owned here rather than inside the bar: the
     /// timeline gives the keyboard back on a tap of its own.
@@ -1006,6 +1009,7 @@ struct SessionDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             startedByStrip
+            undoCodeRevertStrip
             // **The header is the bar.** The session's title and where it runs are the bar's title, its changes and
             // the rest one tap away at its end, so the conversation starts where the bar stops. What the header
             // carried only sometimes — a Codex turn's Stop, the permission note, an ended run's resume command —
@@ -1016,7 +1020,9 @@ struct SessionDetailView: View {
                 SessionTimeline(
                     key: key, tailWatch: tailWatch,
                     openApproval: $openApproval, showLinkDetail: $showLinkDetail,
-                    composerFocused: $composerFocused
+                    composerFocused: $composerFocused,
+                    onRewind: model.canRewind(sessionKey: key)
+                        ? { seq in rewindTarget = RewindTarget(seq: seq) } : nil
                 )
                 .onAppear { openWantedApproval() }
             } else if model.resolveSessionKey(reference: key) == key {
@@ -1110,6 +1116,11 @@ struct SessionDetailView: View {
                 .environment(model)
                 .ccFittedSheet()
         }
+        .sheet(item: $rewindTarget) { target in
+            RewindSessionSheet(sessionKey: key, promptSeq: target.seq)
+                .environment(model)
+                .ccTallSheet()
+        }
         .ccConfirmation(isPresented: $showClearConfirm) {
             CCConfirmation(
                 title: ClearConfirmation.ask.title, message: ClearConfirmation.ask.message,
@@ -1133,6 +1144,11 @@ struct SessionDetailView: View {
             CCConfirmation(
                 title: FleetWords.endFailedTitle, message: note,
                 answers: [.init(title: "OK", kind: .ok, id: "endRun.ok")])
+        }
+        .ccConfirmation($undoRevertError) { note in
+            CCConfirmation(
+                title: "Couldn’t undo code revert", message: note,
+                answers: [.init(title: "OK", kind: .ok, id: "undoCodeRevert.ok")])
         }
         .sheet(item: $openApproval) { approval in
             // `openApproval` is only the sheet's IDENTITY (and a last-known
@@ -1351,6 +1367,61 @@ struct SessionDetailView: View {
             .accessibilityLabel(StartAskWords.startedByHeader(title))
             .accessibilityHint("Opens that session")
             .accessibilityIdentifier("session-started-by")
+        }
+    }
+
+    /// Persistent 1-click Undo Code Revert strip whenever a pre-revert backup snapshot is available.
+    @ViewBuilder
+    private var undoCodeRevertStrip: some View {
+        if let undo = model.undoCodeRevertState(for: key) {
+            HStack(spacing: CC.space.sm) {
+                CCIcon("clock-counter-clockwise", size: 14, weight: .semibold)
+                    .foregroundStyle(CC.color.warning)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: CC.space.xxs) {
+                    Text(RewindWords.undoBannerTitle)
+                        .ccType(CC.type.footnote.weight(.semibold))
+                        .foregroundStyle(CC.text.primary)
+                    Text(RewindWords.undoBannerSubtitle)
+                        .ccType(CC.type.footnote)
+                        .foregroundStyle(CC.text.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: CC.space.xs)
+                CCButton(
+                    RewindWords.undoButtonTitle,
+                    variant: .secondary,
+                    size: .sm,
+                    isLoading: model.isUndoingCodeRevert(for: key)
+                ) {
+                    performUndoCodeRevert(undo)
+                }
+                .accessibilityIdentifier("session-undo-code-revert")
+            }
+            .padding(.horizontal, CC.space.md)
+            .padding(.vertical, CC.space.sm)
+            .background(CC.color.surface)
+            .overlay(alignment: .bottom) { CCHairline() }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("session-undo-code-revert-banner")
+        }
+    }
+
+    private func performUndoCodeRevert(_ undo: UndoCodeRevertState) {
+        guard !model.isUndoingCodeRevert(for: key) else { return }
+        Task {
+            do {
+                switch try await model.undoCodeRevert(sessionKey: key, opID: undo.opID) {
+                case .applied, .duplicate:
+                    break
+                case .refused(let reason), .failed(let reason):
+                    undoRevertError = reason
+                case .unknown(let status):
+                    undoRevertError = "Unrecognised response status: \(status)"
+                }
+            } catch {
+                undoRevertError = error.localizedDescription
+            }
         }
     }
 
@@ -1675,6 +1746,7 @@ private struct SessionTimeline: View {
     @Binding var openApproval: ApprovalItem?
     @Binding var showLinkDetail: Bool
     var composerFocused: FocusState<Bool>.Binding
+    var onRewind: ((UInt64) -> Void)? = nil
 
     @Environment(AppModel.self) private var model
     /// Every tool label's width in this timeline, so every command beside one
@@ -1764,7 +1836,8 @@ private struct SessionTimeline: View {
                                 // the away guard this instant, or an event
                                 // landing in the next 400ms scrolls the reader
                                 // through the whole message they just opened.
-                                onExpand: { tailWatch.open() }
+                                onExpand: { tailWatch.open() },
+                                onRewind: onRewind
                             ) { approval in
                                 openApproval = approval
                             }
@@ -2520,5 +2593,447 @@ private struct EndedLine: View {
         .background(CC.color.bg)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session-ended-line")
+    }
+}
+
+private struct RewindTarget: Identifiable {
+    let seq: UInt64
+    var id: UInt64 { seq }
+}
+
+/// Dry-run preview and confirmation sheet for rewinding a session back to `promptSeq` (minor 75).
+///
+/// Always fetches `preview_rewind` first, shows an explicit honest banner whenever fidelity is
+/// `.replaySeed` ("Starts a new session with prior context."), disables `Code & conversation` with
+/// the daemon's verbatim reason when unavailable, and lets the reader edit or clear the prompt to
+/// re-send after rewinding.
+private struct RewindSessionSheet: View {
+    let sessionKey: String
+    let promptSeq: UInt64
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    private enum PreviewPhase {
+        case loading
+        case loaded(RewindPreview)
+        case refused(String)
+        case rewoundPromptNotSent(String)
+    }
+
+    @State private var phase: PreviewPhase = .loading
+    @State private var mode: RewindMode = .conversationOnly
+    @State private var editedPrompt = ""
+    @State private var previewEpoch: UInt64?
+    @State private var requestID = "rw-" + UUID().uuidString
+    @State private var submitting = false
+    @State private var submitError: String?
+
+    private var promptByteCount: Int { editedPrompt.utf8.count }
+
+    private var isPreviewStale: Bool {
+        guard let previewEpoch else { return false }
+        return model.currentRewindEpoch(for: sessionKey) > previewEpoch
+    }
+
+    private var promptTooLongReason: String? {
+        guard promptByteCount > Wire.maxComposeBytes else { return nil }
+        return "Prompt is too long (\(promptByteCount) bytes; limit \(Wire.maxComposeBytes))."
+    }
+
+    private func confirmDisabledReason(for preview: RewindPreview) -> CCDisabledReason? {
+        if isPreviewStale {
+            return CCDisabledReason("This session was rewound elsewhere. Refresh the preview first.")
+        }
+        if let tooLong = promptTooLongReason { return CCDisabledReason(tooLong) }
+        if mode == .codeAndConversation, let reason = preview.codeRevert.unavailableReason {
+            return CCDisabledReason(reason)
+        }
+        return nil
+    }
+
+    var body: some View {
+        CCSheetChrome(
+            RewindWords.sheetTitle,
+            onClose: submitting ? nil : { dismiss() }
+        ) {
+            VStack(spacing: 0) {
+                switch phase {
+                case .loading:
+                    VStack(spacing: CC.space.sm) {
+                        ProgressView()
+                            .tint(CC.text.secondary)
+                        Text("Checking rewind impact…")
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(CC.text.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(CC.space.xl)
+                case .refused(let reason):
+                    VStack(alignment: .leading, spacing: CC.space.md) {
+                        HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
+                            CCIcon("warning", size: 14, weight: .semibold)
+                                .foregroundStyle(CC.color.warning)
+                                .accessibilityHidden(true)
+                            Text(reason)
+                                .ccType(CC.type.reading)
+                                .foregroundStyle(CC.text.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(CC.space.md)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(CC.color.surface, in: RoundedRectangle(cornerRadius: CC.radius.md))
+                        .overlay(RoundedRectangle(cornerRadius: CC.radius.md).strokeBorder(CC.color.border))
+                        Spacer(minLength: 0)
+                        HStack(spacing: CC.space.sm) {
+                            CCButton("Refresh", variant: .secondary, fullWidth: true) {
+                                Task { await loadPreview() }
+                            }
+                            CCButton("Close", variant: .secondary, fullWidth: true) { dismiss() }
+                        }
+                    }
+                    .padding(CC.space.md)
+                case .rewoundPromptNotSent(let unsent):
+                    VStack(alignment: .leading, spacing: CC.space.md) {
+                        HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
+                            CCIcon("warning", size: 14, weight: .semibold)
+                                .foregroundStyle(CC.color.warning)
+                                .accessibilityHidden(true)
+                            Text(
+                                "The session rewound, but your edited prompt couldn’t be sent. It has been restored to an empty composer — you can also copy it below."
+                            )
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(CC.text.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(CC.space.sm)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(CC.color.muted(.warning), in: RoundedRectangle(cornerRadius: CC.radius.md))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: CC.radius.md)
+                                .strokeBorder(CC.color.warning.opacity(0.4))
+                        )
+
+                        ScrollView {
+                            Text(verbatim: unsent)
+                                .ccType(CC.type.reading)
+                                .foregroundStyle(CC.text.primary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(CC.space.sm)
+                        .background(CC.color.surfaceRaised, in: RoundedRectangle(cornerRadius: CC.radius.md))
+                        .overlay(RoundedRectangle(cornerRadius: CC.radius.md).strokeBorder(CC.color.border))
+
+                        CCButton("Done", variant: .primary, fullWidth: true) { dismiss() }
+                            .accessibilityIdentifier("rewind-done-unsent")
+                    }
+                    .padding(CC.space.md)
+                case .loaded(let preview):
+                    loadedContent(preview)
+                }
+            }
+            .interactiveDismissDisabled(submitting)
+            .task(id: promptSeq) {
+                await loadPreview()
+            }
+            .onChange(of: mode) { _, _ in
+                requestID = "rw-" + UUID().uuidString
+                submitError = nil
+            }
+            .onChange(of: editedPrompt) { _, _ in
+                requestID = "rw-" + UUID().uuidString
+                submitError = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func loadedContent(_ preview: RewindPreview) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: CC.space.md) {
+                if isPreviewStale {
+                    HStack(spacing: CC.space.sm) {
+                        CCIcon("warning", size: 14, weight: .semibold)
+                            .foregroundStyle(CC.color.warning)
+                            .accessibilityHidden(true)
+                        Text("This session was rewound elsewhere.")
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(CC.text.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: CC.space.xs)
+                        CCButton("Refresh", variant: .secondary, size: .sm) {
+                            Task { await loadPreview() }
+                        }
+                        .disabled(submitting)
+                    }
+                    .padding(CC.space.sm)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(CC.color.muted(.warning), in: RoundedRectangle(cornerRadius: CC.radius.md))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: CC.radius.md)
+                            .strokeBorder(CC.color.warning.opacity(0.4))
+                    )
+                }
+
+                if let banner = preview.replaySeedBanner {
+                    HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
+                        CCIcon("warning", size: 14, weight: .semibold)
+                            .foregroundStyle(CC.color.warning)
+                            .accessibilityHidden(true)
+                        Text(banner)
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(CC.text.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(CC.space.sm)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(CC.color.muted(.warning), in: RoundedRectangle(cornerRadius: CC.radius.md))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: CC.radius.md)
+                            .strokeBorder(CC.color.warning.opacity(0.4))
+                    )
+                    .accessibilityIdentifier("rewind-replay-seed-notice")
+                }
+
+                CCSectionHeader("What to revert")
+                VStack(spacing: 0) {
+                    modeOption(
+                        title: RewindWords.conversationOnlyTitle,
+                        detail: RewindWords.conversationOnlyDetail,
+                        selected: mode == .conversationOnly,
+                        unavailableReason: nil,
+                        id: "rewind-mode-conversation"
+                    ) {
+                        mode = .conversationOnly
+                    }
+                    CCHairline()
+                    modeOption(
+                        title: RewindWords.codeAndConversationTitle,
+                        detail: RewindWords.codeAndConversationDetail,
+                        selected: mode == .codeAndConversation,
+                        unavailableReason: preview.codeRevert.unavailableReason,
+                        id: "rewind-mode-code"
+                    ) {
+                        if preview.codeRevert.isAvailable {
+                            mode = .codeAndConversation
+                        }
+                    }
+                }
+                .background(CC.color.surface, in: RoundedRectangle(cornerRadius: CC.radius.md))
+                .overlay(RoundedRectangle(cornerRadius: CC.radius.md).strokeBorder(CC.color.border))
+
+                CCSectionHeader("Impact")
+                VStack(alignment: .leading, spacing: CC.space.xs) {
+                    Text(RewindWords.hiddenEventsSummary(preview.affectedEvents))
+                        .ccType(CC.type.footnote)
+                        .foregroundStyle(CC.text.secondary)
+                    if mode == .codeAndConversation {
+                        if preview.affectedFiles.isEmpty {
+                            Text("No files changed since this prompt.")
+                                .ccType(CC.type.footnote)
+                                .foregroundStyle(CC.text.tertiary)
+                        } else {
+                            let displayed = Array(preview.affectedFiles.prefix(20))
+                            VStack(alignment: .leading, spacing: CC.space.xxs) {
+                                ForEach(displayed, id: \.self) { path in
+                                    Text(verbatim: path)
+                                        .ccType(CC.type.monoSmall)
+                                        .foregroundStyle(CC.text.primary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                if preview.affectedFiles.count > displayed.count {
+                                    Text("+\(preview.affectedFiles.count - displayed.count) more files")
+                                        .ccType(CC.type.footnote)
+                                        .foregroundStyle(CC.text.tertiary)
+                                }
+                            }
+                            .padding(.top, CC.space.xxs)
+                        }
+                    }
+                }
+                .padding(CC.space.sm)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(CC.color.surface, in: RoundedRectangle(cornerRadius: CC.radius.md))
+                .overlay(RoundedRectangle(cornerRadius: CC.radius.md).strokeBorder(CC.color.border))
+
+                HStack {
+                    CCSectionHeader(RewindWords.promptSectionTitle)
+                    Spacer(minLength: CC.space.xs)
+                    if !editedPrompt.isEmpty {
+                        Button("Clear") { editedPrompt = "" }
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(CC.text.secondary)
+                            .buttonStyle(.plain)
+                            .disabled(submitting)
+                    }
+                }
+                VStack(alignment: .leading, spacing: CC.space.xs) {
+                    TextField(
+                        "Leave empty to stop before this prompt",
+                        text: $editedPrompt,
+                        axis: .vertical
+                    )
+                    .lineLimit(3...8)
+                    .ccType(CC.type.reading)
+                    .foregroundStyle(CC.text.primary)
+                    .disabled(submitting)
+                    .padding(CC.space.sm)
+                    .background(CC.color.surfaceRaised, in: RoundedRectangle(cornerRadius: CC.radius.md))
+                    .overlay(RoundedRectangle(cornerRadius: CC.radius.md).strokeBorder(CC.color.border))
+                    .accessibilityIdentifier("rewind-prompt-editor")
+
+                    Text(RewindWords.promptHint)
+                        .ccType(CC.type.footnote)
+                        .foregroundStyle(CC.text.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let submitError {
+                    HStack(alignment: .top, spacing: CC.space.sm) {
+                        Text(submitError)
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(CC.color.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: CC.space.xs)
+                        CCButton("Refresh", variant: .secondary, size: .sm) {
+                            Task { await loadPreview() }
+                        }
+                        .disabled(submitting)
+                    }
+                    .padding(CC.space.sm)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(CC.color.muted(.danger), in: RoundedRectangle(cornerRadius: CC.radius.md))
+                    .accessibilityIdentifier("rewind-submit-error")
+                }
+            }
+            .padding(CC.space.md)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+
+        VStack(spacing: 0) {
+            CCHairline()
+            HStack(alignment: .top, spacing: CC.space.sm) {
+                CCButton("Cancel", variant: .secondary, fullWidth: true) {
+                    dismiss()
+                }
+                .disabled(submitting)
+                .accessibilityIdentifier("rewind-cancel")
+
+                CCButton(
+                    "Rewind",
+                    variant: mode == .codeAndConversation ? .destructive : .primary,
+                    fullWidth: true,
+                    isLoading: submitting,
+                    disabledReason: confirmDisabledReason(for: preview)
+                ) {
+                    confirmRewind()
+                }
+                .accessibilityIdentifier("rewind-confirm")
+            }
+            .padding(CC.space.md)
+        }
+        .background(CC.color.bg)
+    }
+
+    private func modeOption(
+        title: String,
+        detail: String,
+        selected: Bool,
+        unavailableReason: String?,
+        id: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let disabled = unavailableReason != nil || submitting
+        return Button(action: action) {
+            HStack(alignment: .top, spacing: CC.space.sm) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 16))
+                    .foregroundStyle(
+                        disabled ? CC.text.disabled : selected ? CC.color.accent : CC.text.tertiary)
+                    .padding(.top, 2)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: CC.space.xxs) {
+                    Text(title)
+                        .ccType(CC.type.callout.weight(.semibold))
+                        .foregroundStyle(disabled ? CC.text.disabled : CC.text.primary)
+                    Text(unavailableReason ?? detail)
+                        .ccType(CC.type.footnote)
+                        .foregroundStyle(unavailableReason != nil ? CC.color.warning : CC.text.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(CC.space.sm)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityIdentifier(id)
+    }
+
+    private func loadPreview() async {
+        phase = .loading
+        submitError = nil
+        requestID = "rw-" + UUID().uuidString
+        previewEpoch = model.currentRewindEpoch(for: sessionKey)
+        do {
+            switch try await model.previewRewind(sessionKey: sessionKey, promptSeq: promptSeq) {
+            case .ok(let preview):
+                editedPrompt = preview.promptText
+                mode = .conversationOnly
+                phase = .loaded(preview)
+            case .refused(let reason):
+                phase = .refused(reason)
+            case .unknown(let status):
+                phase = .refused("Unrecognised rewind preview status: \(status)")
+            }
+        } catch {
+            phase = .refused(error.localizedDescription)
+        }
+    }
+
+    private func confirmRewind() {
+        guard !submitting else { return }
+        submitting = true
+        submitError = nil
+        let activeRequestID = requestID
+        let submittedPrompt = editedPrompt
+        let hasPromptToSend = !submittedPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        Task {
+            defer { submitting = false }
+            do {
+                switch try await model.executeRewind(
+                    sessionKey: sessionKey,
+                    promptSeq: promptSeq,
+                    mode: mode,
+                    editedPrompt: submittedPrompt,
+                    expectedEpoch: previewEpoch,
+                    requestID: activeRequestID
+                ) {
+                case .applied(_, _, _, _, _, _, _, let editedPromptSent):
+                    if hasPromptToSend, !editedPromptSent {
+                        phase = .rewoundPromptNotSent(submittedPrompt)
+                    } else {
+                        dismiss()
+                    }
+                case .duplicate:
+                    dismiss()
+                case .refused(let reason):
+                    submitError = reason
+                    requestID = "rw-" + UUID().uuidString
+                case .failed(let reason):
+                    submitError = reason
+                    requestID = "rw-" + UUID().uuidString
+                case .unknown(let status):
+                    submitError = "Unrecognised rewind status: \(status)"
+                }
+            } catch {
+                // Keep `requestID` unchanged on transport/timeout errors so a retry stays idempotent.
+                submitError = error.localizedDescription
+            }
+        }
     }
 }

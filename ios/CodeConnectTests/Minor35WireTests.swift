@@ -104,3 +104,588 @@ final class Minor35WireTests: XCTestCase {
         }
     }
 }
+
+/// **Session rewind and 1-click Undo Code Revert (minor 75).**
+///
+/// Verifies exact parity with `mac/protocol/src/{rewind,ws,event}.rs`: interval-folding cut
+/// algebra (including `UInt64.max` boundaries), minor-75 wire encoding/decoding + forward-compat
+/// `.unknown` arms, hard capability transmission gates, cut-aware `SessionState` pruning/paging
+/// without false `GapNotice.sequenceJump`, honest `ReplaySeed` notices, and `AppModel` sync.
+@MainActor
+final class RewindTests: XCTestCase {
+
+    private let uid = "01K1B3XQ8ZC0DE5FGH7JKMNPQR"
+
+    private func decodeServer(_ json: String) throws -> ServerMessage {
+        try JSONDecoder().decode(ServerMessage.self, from: Data(json.utf8))
+    }
+
+    private func encodedJSON(_ message: ClientMessage) throws -> [String: JSONValue] {
+        let data = try JSONEncoder().encode(message)
+        return try XCTUnwrap(
+            try JSONDecoder().decode(JSONValue.self, from: data).objectValue)
+    }
+
+    private func event(
+        seq: UInt64,
+        kind: String = "user_message",
+        payload: String = #"{"text":"hello"}"#,
+        source: String = "daemon"
+    ) throws -> Event {
+        let raw = """
+        {
+          "seq": \(seq),
+          "session_uid": "\(uid)",
+          "session_id": "\(uid)",
+          "ts": "2026-11-30T10:00:\(String(format: "%02d", Int(seq % 60)))Z",
+          "kind": "\(kind)",
+          "payload": \(payload),
+          "source": "\(source)"
+        }
+        """
+        return try JSONDecoder().decode(Event.self, from: Data(raw.utf8))
+    }
+
+    // MARK: - Cut algebra parity with protocol/src/rewind.rs
+
+    func testNormalizeCutsSortsMergesAdjacentAndOverlappingAndDropsInvalid() throws {
+        let invalidZero = try JSONDecoder().decode(
+            RewindCut.self, from: Data(#"{"from_seq":0,"through_seq":3}"#.utf8))
+        let invalidReversed = try JSONDecoder().decode(
+            RewindCut.self, from: Data(#"{"from_seq":10,"through_seq":8}"#.utf8))
+        let cuts = RewindCut.normalize([
+            invalidZero,
+            invalidReversed,
+            try XCTUnwrap(RewindCut(fromSeq: 20, throughSeq: 25)),
+            try XCTUnwrap(RewindCut(fromSeq: 5, throughSeq: 8)),
+            try XCTUnwrap(RewindCut(fromSeq: 9, throughSeq: 12)),
+            try XCTUnwrap(RewindCut(fromSeq: 7, throughSeq: 10)),
+            try XCTUnwrap(RewindCut(fromSeq: 25, throughSeq: 30)),
+        ])
+        XCTAssertEqual(cuts, [
+            try XCTUnwrap(RewindCut(fromSeq: 5, throughSeq: 12)),
+            try XCTUnwrap(RewindCut(fromSeq: 20, throughSeq: 30)),
+        ])
+        XCTAssertNil(RewindCut(fromSeq: 0, throughSeq: 5))
+        XCTAssertNil(RewindCut(fromSeq: 8, throughSeq: 7))
+    }
+
+    func testCutVisibilityCursorsAndUInt64MaxBoundaries() throws {
+        let cuts = RewindCut.normalize([
+            try XCTUnwrap(RewindCut(fromSeq: 3, throughSeq: 6)),
+            try XCTUnwrap(RewindCut(fromSeq: 10, throughSeq: 12)),
+        ])
+        XCTAssertFalse(RewindCut.isCut(cuts, seq: 0))
+        XCTAssertFalse(RewindCut.isCut(cuts, seq: 2))
+        for s: UInt64 in 3...6 { XCTAssertTrue(RewindCut.isCut(cuts, seq: s)) }
+        XCTAssertFalse(RewindCut.isCut(cuts, seq: 7))
+        for s: UInt64 in 10...12 { XCTAssertTrue(RewindCut.isCut(cuts, seq: s)) }
+
+        XCTAssertEqual(RewindCut.firstVisibleAfter(cuts, afterSeq: 1), 2)
+        XCTAssertEqual(RewindCut.firstVisibleAfter(cuts, afterSeq: 2), 7)
+        XCTAssertEqual(RewindCut.firstVisibleAfter(cuts, afterSeq: 4), 7)
+        XCTAssertEqual(RewindCut.firstVisibleAfter(cuts, afterSeq: 9), 13)
+
+        XCTAssertEqual(RewindCut.lastVisibleBefore(cuts, beforeSeq: 1), nil)
+        XCTAssertEqual(RewindCut.lastVisibleBefore(cuts, beforeSeq: 7), 2)
+        XCTAssertEqual(RewindCut.lastVisibleBefore(cuts, beforeSeq: 13), 9)
+        XCTAssertEqual(RewindCut.countVisible(in: cuts, from: 1, through: 14), 7)
+        XCTAssertEqual(RewindCut.countVisible(in: cuts, from: 3, through: 12), 3)
+
+        // Leading cut [1, 5] leaves nothing visible before 6.
+        let leading = RewindCut.normalize([try XCTUnwrap(RewindCut(fromSeq: 1, throughSeq: 5))])
+        XCTAssertNil(RewindCut.lastVisibleBefore(leading, beforeSeq: 6))
+        XCTAssertEqual(RewindCut.lastVisibleBefore(leading, beforeSeq: 7), 6)
+
+        // UInt64.max boundaries without overflow or off-by-one.
+        let high = RewindCut.normalize([
+            try XCTUnwrap(RewindCut(fromSeq: UInt64.max - 5, throughSeq: UInt64.max - 2)),
+            try XCTUnwrap(RewindCut(fromSeq: UInt64.max - 1, throughSeq: UInt64.max)),
+        ])
+        XCTAssertEqual(high, [try XCTUnwrap(RewindCut(fromSeq: UInt64.max - 5, throughSeq: UInt64.max))])
+        XCTAssertTrue(RewindCut.isCut(high, seq: UInt64.max))
+        XCTAssertFalse(RewindCut.isCut(high, seq: UInt64.max - 6))
+        XCTAssertEqual(RewindCut.firstVisibleAfter(high, afterSeq: UInt64.max - 6), UInt64.max)
+        XCTAssertEqual(RewindCut.trailingCutThrough(high, afterSeq: UInt64.max - 6), UInt64.max)
+        XCTAssertEqual(RewindCut.trailingCutThrough(high, afterSeq: UInt64.max), UInt64.max)
+        XCTAssertEqual(RewindCut.lastVisibleBefore(high, beforeSeq: UInt64.max), UInt64.max - 6)
+        XCTAssertEqual(RewindCut.countVisible(in: high, from: UInt64.max - 7, through: UInt64.max), 2)
+        XCTAssertEqual(RewindCut.countVisible(in: high, from: UInt64.max - 5, through: UInt64.max), 0)
+    }
+
+    // MARK: - Minor-75 wire encoding and decoding
+
+    func testClientMessageRewindAndSkipCutEncoding() throws {
+        let histSkip = try encodedJSON(
+            .history(session: uid, beforeSeq: 50, limit: 100, requestID: "h-1", skipCut: true))
+        XCTAssertEqual(histSkip["type"]?.stringValue, "history")
+        XCTAssertEqual(histSkip["skip_cut"]?.boolValue, true)
+        XCTAssertEqual(histSkip.count, 6)
+
+        let histRaw = try encodedJSON(
+            .history(session: uid, beforeSeq: 50, limit: 100, requestID: "h-2", skipCut: false))
+        XCTAssertNil(histRaw["skip_cut"])
+        XCTAssertEqual(histRaw.count, 5)
+
+        let preview = try encodedJSON(.previewRewind(session: uid, requestID: "p-1", promptSeq: 7))
+        XCTAssertEqual(preview["type"]?.stringValue, "preview_rewind")
+        XCTAssertEqual(preview["session_id"]?.stringValue, uid)
+        XCTAssertEqual(preview["request_id"]?.stringValue, "p-1")
+        XCTAssertEqual(preview["prompt_seq"]?.intValue, 7)
+
+        let rewind = try encodedJSON(
+            .rewind(
+                session: uid, requestID: "r-1", promptSeq: 7, mode: .codeAndConversation,
+                editedPrompt: "Try again", expectedEpoch: 2))
+        XCTAssertEqual(rewind["type"]?.stringValue, "rewind")
+        XCTAssertEqual(rewind["mode"]?.stringValue, "code_and_conversation")
+        XCTAssertEqual(rewind["edited_prompt"]?.stringValue, "Try again")
+        XCTAssertEqual(rewind["expected_epoch"]?.intValue, 2)
+
+        let rewindBare = try encodedJSON(
+            .rewind(
+                session: uid, requestID: "r-2", promptSeq: 7, mode: .conversationOnly,
+                editedPrompt: nil, expectedEpoch: nil))
+        XCTAssertNil(rewindBare["edited_prompt"])
+        XCTAssertNil(rewindBare["expected_epoch"])
+
+        let undo = try encodedJSON(.undoCodeRevert(session: uid, requestID: "u-1", opID: "op-9"))
+        XCTAssertEqual(undo["type"]?.stringValue, "undo_code_revert")
+        XCTAssertEqual(undo["op_id"]?.stringValue, "op-9")
+    }
+
+    func testServerMessageRewindResultsAndSessionSummaryRoundTrip() throws {
+        let previewFrame = try decodeServer("""
+        {
+          "type": "preview_rewind_result",
+          "session_id": "\(uid)",
+          "request_id": "p-1",
+          "result": {
+            "status": "ok",
+            "preview": {
+              "session_uid": "\(uid)",
+              "prompt_seq": 5,
+              "prompt_text": "Fix auth",
+              "fidelity": "replay_seed",
+              "fidelity_note": "Starts a new session with prior context.",
+              "code_revert": {"status": "unavailable", "reason": "Working tree is not a git repository."},
+              "affected_files": ["src/auth.rs"],
+              "affected_events": 12,
+              "requires_confirm": true
+            }
+          }
+        }
+        """)
+        guard case .previewRewindResult(let sid, let rid, .ok(let preview)) = previewFrame else {
+            return XCTFail("expected previewRewindResult.ok")
+        }
+        XCTAssertEqual(sid, uid)
+        XCTAssertEqual(rid, "p-1")
+        XCTAssertEqual(preview.fidelity, .replaySeed)
+        XCTAssertEqual(preview.replaySeedBanner, RewindFidelity.replaySeedNote)
+        XCTAssertEqual(preview.codeRevert.unavailableReason, "Working tree is not a git repository.")
+        XCTAssertEqual(preview.affectedFiles, ["src/auth.rs"])
+        XCTAssertEqual(preview.affectedEvents, 12)
+
+        let appliedFrame = try decodeServer("""
+        {
+          "type": "rewind_result",
+          "session_id": "\(uid)",
+          "request_id": "r-1",
+          "result": {
+            "status": "applied",
+            "op_id": "op-1",
+            "session_uid": "\(uid)",
+            "rewind_epoch": 3,
+            "cut": {"from_seq": 5, "through_seq": 18},
+            "fidelity": "exact",
+            "code_reverted": true,
+            "undo_available": true,
+            "edited_prompt_sent": false
+          }
+        }
+        """)
+        guard case .rewindResult(_, _, .applied(let opID, _, let epoch, let cut, let fidelity, let codeReverted, let undoAvail, let sent)) = appliedFrame else {
+            return XCTFail("expected rewindResult.applied")
+        }
+        XCTAssertEqual(opID, "op-1")
+        XCTAssertEqual(epoch, 3)
+        XCTAssertEqual(cut, RewindCut(fromSeq: 5, throughSeq: 18))
+        XCTAssertEqual(fidelity, .exact)
+        XCTAssertTrue(codeReverted)
+        XCTAssertTrue(undoAvail)
+        XCTAssertFalse(sent)
+
+        let undoFrame = try decodeServer("""
+        {
+          "type": "undo_code_revert_result",
+          "session_id": "\(uid)",
+          "request_id": "u-1",
+          "result": {"status": "applied", "op_id": "op-1", "restored_files": 4}
+        }
+        """)
+        guard case .undoCodeRevertResult(_, _, .applied(let uOp, let restored)) = undoFrame else {
+            return XCTFail("expected undoCodeRevertResult.applied")
+        }
+        XCTAssertEqual(uOp, "op-1")
+        XCTAssertEqual(restored, 4)
+
+        // Forward-compatible unknown arms never drop the frame.
+        let unknownFrame = try decodeServer("""
+        {"type":"rewind_result","session_id":"\(uid)","request_id":"r-x","result":{"status":"future_status"}}
+        """)
+        guard case .rewindResult(_, _, .unknown(let status)) = unknownFrame else {
+            return XCTFail("expected unknown status")
+        }
+        XCTAssertEqual(status, "future_status")
+
+        // SessionSummary with minor-75 fields round-trips cleanly through Codable (EventCache fleet.json).
+        let summaryJSON = """
+        {
+          "session_uid": "\(uid)",
+          "session_id": "\(uid)",
+          "cwd": "/tmp/repo",
+          "lifecycle": "live",
+          "link": "attached",
+          "last_seq": 21,
+          "created_at": "2026-11-30T10:00:00Z",
+          "updated_at": "2026-11-30T10:05:00Z",
+          "active_cuts": [{"from_seq": 5, "through_seq": 18}],
+          "rewind_epoch": 2,
+          "rewind": {
+            "available": true,
+            "fidelity": "exact",
+            "undo_code_revert": {
+              "op_id": "op-1",
+              "target_prompt_seq": 5,
+              "created_at": "2026-11-30T10:05:00Z",
+              "backup_available": true
+            }
+          }
+        }
+        """
+        let summary = try JSONDecoder().decode(SessionSummary.self, from: Data(summaryJSON.utf8))
+        XCTAssertEqual(summary.activeCuts, [try XCTUnwrap(RewindCut(fromSeq: 5, throughSeq: 18))])
+        XCTAssertEqual(summary.rewindEpoch, 2)
+        XCTAssertEqual(summary.rewind?.available, true)
+        XCTAssertEqual(summary.rewind?.undoCodeRevert?.opID, "op-1")
+        let encodedSummary = try JSONEncoder().encode(summary)
+        let roundTripped = try JSONDecoder().decode(SessionSummary.self, from: encodedSummary)
+        XCTAssertEqual(roundTripped, summary)
+    }
+
+    // MARK: - Hard capability transmission gate
+
+    func testRewindMessagesOnlyLeaveWhenCapabilityIsAdvertised() async throws {
+        for advertised in [false, true] {
+            let model = AppModel(
+                cache: EventCache(),
+                codexSpentLedger: CodexSpentLedger(
+                    defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
+            model.connection.simulateConnectedForTesting()
+            model.connection.simulateCapabilitiesForTesting(
+                Capabilities(
+                    canApproveReliably: true, sendText: true,
+                    extra: ["rewind": .bool(advertised)]),
+                minor: advertised ? 75 : 74)
+            var sent: [ClientMessage] = []
+            model.connection.sendStub = { [weak connection = model.connection] message in
+                sent.append(message)
+                switch message {
+                case .previewRewind(let session, let requestID, let promptSeq):
+                    connection?.injectForTesting(
+                        .previewRewindResult(
+                            sessionID: session,
+                            requestID: requestID,
+                            result: .ok(preview: RewindPreview(
+                                sessionUID: session, promptSeq: promptSeq, promptText: "hi",
+                                fidelity: .exact, codeRevert: .available, affectedEvents: 2))))
+                case .undoCodeRevert(let session, let requestID, let opID):
+                    connection?.injectForTesting(
+                        .undoCodeRevertResult(
+                            sessionID: session,
+                            requestID: requestID,
+                            result: .applied(opID: opID, restoredFiles: 1)))
+                default:
+                    break
+                }
+            }
+            do {
+                let preview = try await model.previewRewind(sessionKey: uid, promptSeq: 2)
+                XCTAssertTrue(advertised, "preview_rewind left without capability")
+                if case .ok(let p) = preview { XCTAssertEqual(p.promptSeq, 2) } else { XCTFail() }
+                let undo = try await model.undoCodeRevert(sessionKey: uid, opID: "op-1")
+                if case .applied(_, let count) = undo { XCTAssertEqual(count, 1) } else { XCTFail() }
+                XCTAssertEqual(sent.count, 2)
+            } catch {
+                XCTAssertFalse(advertised, "unexpected error when rewind advertised: \(error)")
+                XCTAssertTrue(sent.isEmpty, "frame left without rewind capability")
+            }
+        }
+    }
+
+    // MARK: - Cut-aware SessionState & TimelineBuilder notices
+
+    func testLiveRewoundNoticePrunesExcisedEventsWithoutFalseGapAndRendersReplaySeedDetail() throws {
+        let state = SessionState(sessionKey: uid, recordsReviewMarks: false)
+        state.ingest(try event(seq: 1, kind: "user_message", payload: #"{"text":"turn 1"}"#))
+        state.ingest(try event(seq: 2, kind: "agent_message", payload: #"{"text":"reply 1"}"#))
+        state.ingest(try event(seq: 3, kind: "user_message", payload: #"{"text":"turn 2"}"#))
+        state.ingest(try event(seq: 4, kind: "agent_message", payload: #"{"text":"reply 2"}"#))
+        state.rebuildNow()
+        XCTAssertEqual(state.events.map(\.seq), [1, 2, 3, 4])
+
+        // Rewind cuts [3, 4] and appends a `rewound` notification at seq 5.
+        let rewoundPayload = """
+        {
+          "notification_type": "rewound",
+          "op_id": "op-1",
+          "target_prompt_seq": 3,
+          "rewind_epoch": 1,
+          "cut": {"from_seq": 3, "through_seq": 4},
+          "mode": "code_and_conversation",
+          "fidelity": "replay_seed",
+          "code_reverted": true,
+          "undo_available": true
+        }
+        """
+        state.ingest(try event(seq: 5, kind: "notification", payload: rewoundPayload))
+        state.rebuildNow()
+
+        XCTAssertEqual(state.events.map(\.seq), [1, 2, 5])
+        XCTAssertEqual(state.rewindEpoch, 1)
+        XCTAssertEqual(state.activeCuts, [try XCTUnwrap(RewindCut(fromSeq: 3, throughSeq: 4))])
+        XCTAssertNil(state.gap, "jumping past a committed rewind cut must never raise a false sequenceJump gap")
+
+        // Stale epoch snapshot from an older `sessions` poll must be ignored.
+        XCTAssertFalse(state.syncRewindState(activeCuts: [], rewindEpoch: 0))
+        XCTAssertEqual(state.rewindEpoch, 1)
+        XCTAssertEqual(state.activeCuts, [try XCTUnwrap(RewindCut(fromSeq: 3, throughSeq: 4))])
+
+        // Notice row carries both the code+conversation title and the honest ReplaySeed detail.
+        let notice = state.timeline.compactMap { item -> NoticeItem? in
+            if case .notice(let n) = item.content { return n }
+            return nil
+        }.last
+        XCTAssertEqual(notice?.title, "Rewound code and conversation")
+        XCTAssertEqual(notice?.detail, RewindFidelity.replaySeedNote)
+
+        // Undo code revert notice renders cleanly with restored file count.
+        let undoPayload = #"{"notification_type":"code_revert_undone","op_id":"op-1","restored_files":3}"#
+        state.ingest(try event(seq: 6, kind: "notification", payload: undoPayload))
+        state.rebuildNow()
+        let undoNotice = state.timeline.compactMap { item -> NoticeItem? in
+            if case .notice(let n) = item.content { return n }
+            return nil
+        }.last
+        XCTAssertEqual(undoNotice?.title, "Code revert undone")
+        XCTAssertEqual(undoNotice?.detail, "3 files restored")
+    }
+
+    func testCutAwareWindowCoverageAndLeadingCutPagination() throws {
+        let state = SessionState(sessionKey: uid, recordsReviewMarks: false)
+        _ = state.syncRewindState(
+            activeCuts: [try XCTUnwrap(RewindCut(fromSeq: 3, throughSeq: 5))],
+            rewindEpoch: 1)
+        for s: UInt64 in [1, 2, 6, 7] {
+            state.ingest(try event(seq: s))
+        }
+        state.rebuildNow()
+
+        // applyWindow recognises [1, 2, 6, 7] as a complete cut-aware window instead of wiping it.
+        let after = state.applyWindow(daemonLast: 7, keepEarlier: false)
+        XCTAssertEqual(after, 7)
+        XCTAssertEqual(state.events.map(\.seq), [1, 2, 6, 7])
+        XCTAssertFalse(state.hasEarlierVisibleHistory)
+        XCTAssertFalse(state.headTruncated)
+
+        // Leading cut [1, 5] below windowStart=6 means there is no earlier visible history to page.
+        let leadingState = SessionState(sessionKey: uid, recordsReviewMarks: false)
+        _ = leadingState.syncRewindState(
+            activeCuts: [try XCTUnwrap(RewindCut(fromSeq: 1, throughSeq: 5))],
+            rewindEpoch: 1)
+        leadingState.ingest(try event(seq: 6))
+        leadingState.rebuildNow()
+        _ = leadingState.applyWindow(daemonLast: 600, keepEarlier: false)
+        let page = leadingState.beginPage(skipCut: true)
+        XCTAssertNotNil(page)
+        // Simulate history_end landing at seq 6 where [1, 5] is cut.
+        leadingState.endHistory(requestID: try XCTUnwrap(page?.id), firstSeq: 6, failed: false)
+        XCTAssertFalse(leadingState.hasEarlierVisibleHistory)
+        XCTAssertFalse(leadingState.headTruncated)
+        XCTAssertNil(leadingState.beginPage(skipCut: true))
+    }
+
+    func testEmptySkipCutHistoryEndTerminatesWithoutLoopingAndPreservesConcurrentUnseenCuts() throws {
+        // 1. Concurrent unseen leading cut: daemon answers `history(before_seq: 101, skip_cut: true)`
+        //    with zero events and `HistoryEnd(first_seq: 101, error: nil)`. Must stop paging immediately.
+        let emptyHead = SessionState(sessionKey: uid, recordsReviewMarks: false)
+        _ = emptyHead.applyWindow(daemonLast: 600, keepEarlier: false)
+        let page1 = try XCTUnwrap(emptyHead.beginPage(skipCut: true))
+        XCTAssertEqual(page1.beforeSeq, 101)
+        emptyHead.endHistory(requestID: page1.id, firstSeq: 101, failed: false)
+        XCTAssertEqual(emptyHead.windowStart, 1)
+        XCTAssertFalse(emptyHead.hasEarlierVisibleHistory)
+        XCTAssertFalse(emptyHead.pagesBackOnItsOwn)
+        XCTAssertNil(emptyHead.beginPage(skipCut: true))
+
+        // 2. Concurrent unseen mid-stream cut [400, 600]: client has `activeCuts == []` while
+        //    `history(before_seq: 601, limit: 500, skip_cut: true)` streams 1...399.
+        //    All 399 visible events must be retained without silently dropping 1...100.
+        let unseenCut = SessionState(sessionKey: uid, recordsReviewMarks: false)
+        _ = unseenCut.applyWindow(daemonLast: 1100, keepEarlier: false)
+        let page2 = try XCTUnwrap(unseenCut.beginPage(skipCut: true))
+        XCTAssertEqual(page2.beforeSeq, 601)
+        for s: UInt64 in 1...399 {
+            unseenCut.ingest(try event(seq: s))
+        }
+        unseenCut.endHistory(requestID: page2.id, firstSeq: 1, failed: false)
+        XCTAssertEqual(unseenCut.windowStart, 1)
+        XCTAssertEqual(unseenCut.events.first?.seq, 1)
+        XCTAssertEqual(unseenCut.events.count, 399)
+
+        // 3. Concurrent mid-page rewind cutting [51, 1000] arrives after events 51...550 buffered
+        //    into `pageBuffer` and before `history_end(first_seq: 51)` lands. `applyActiveCuts`
+        //    empties `pageBuffer`, and `endHistory` must advance `windowStart` to 51 (NOT 1)
+        //    so visible pre-cut events 1...50 remain pageable.
+        let midPageCut = SessionState(sessionKey: uid, recordsReviewMarks: false)
+        _ = midPageCut.applyWindow(daemonLast: 1050, keepEarlier: false)
+        let page3 = try XCTUnwrap(midPageCut.beginPage(skipCut: true))
+        XCTAssertEqual(page3.beforeSeq, 551)
+        for s: UInt64 in 51...550 {
+            midPageCut.ingest(try event(seq: s))
+        }
+        let midCut = try XCTUnwrap(RewindCut(fromSeq: 51, throughSeq: 1050))
+        _ = midPageCut.applyRewindCut(midCut, epoch: 1)
+        midPageCut.endHistory(requestID: page3.id, firstSeq: 51, failed: false)
+        XCTAssertEqual(midPageCut.windowStart, 51)
+        XCTAssertTrue(midPageCut.hasEarlierVisibleHistory)
+        XCTAssertTrue(midPageCut.pagesBackOnItsOwn)
+        XCTAssertEqual(midPageCut.beginPage(skipCut: true)?.beforeSeq, 51)
+    }
+
+    func testLoadCachedPrunedFlagAndUnloadedHydrationGuard() throws {
+        let fresh = SessionState(sessionKey: uid, recordsReviewMarks: false)
+        XCTAssertFalse(fresh.hasHydratedState)
+        _ = fresh.syncRewindState(
+            activeCuts: [try XCTUnwrap(RewindCut(fromSeq: 2, throughSeq: 3))],
+            rewindEpoch: 1)
+        // Syncing metadata alone onto an unloaded state must NOT mark it hydrated (prevents cache wipe).
+        XCTAssertFalse(fresh.hasHydratedState)
+
+        let cached = EventCache.CachedEvents(
+            events: [try event(seq: 1), try event(seq: 2), try event(seq: 3), try event(seq: 4)],
+            cachedAt: Date())
+        let pruned = fresh.loadCached(cached)
+        XCTAssertTrue(pruned)
+        XCTAssertTrue(fresh.hasHydratedState)
+        XCTAssertEqual(fresh.events.map(\.seq), [1, 4])
+    }
+
+    func testExecuteRewindRestoresUnsentPromptAndAdvancesEpochForBackToBackRewind() async throws {
+        let model = AppModel(
+            cache: EventCache(),
+            codexSpentLedger: CodexSpentLedger(
+                defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
+        model.connection.simulateConnectedForTesting()
+        model.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]),
+            minor: 75)
+        model.connection.injectForTesting(.event(try event(seq: 1, kind: "user_message", payload: #"{"text":"turn 1"}"#)))
+        model.connection.injectForTesting(.event(try event(seq: 2, kind: "user_message", payload: #"{"text":"turn 2"}"#)))
+
+        var observedEpochs: [UInt64?] = []
+        var callCount = 0
+        model.connection.sendStub = { [weak connection = model.connection] message in
+            guard case .rewind(let session, let requestID, let promptSeq, _, _, let expectedEpoch) = message else {
+                return
+            }
+            observedEpochs.append(expectedEpoch)
+            callCount += 1
+            let nextEpoch = UInt64(callCount)
+            let cut = RewindCut(fromSeq: promptSeq, throughSeq: promptSeq)!
+            // First rewind simulates `edited_prompt_sent: false`; second simulates `true`.
+            connection?.injectForTesting(
+                .rewindResult(
+                    sessionID: session,
+                    requestID: requestID,
+                    result: .applied(
+                        opID: "op-\(callCount)",
+                        sessionUID: session,
+                        rewindEpoch: nextEpoch,
+                        cut: cut,
+                        fidelity: .exact,
+                        codeReverted: false,
+                        undoAvailable: false,
+                        editedPromptSent: callCount != 1)))
+        }
+
+        // First rewind: `edited_prompt_sent == false` must hand unsent text to `composerRestore[uid]`.
+        _ = try await model.executeRewind(
+            sessionKey: uid, promptSeq: 2, mode: .conversationOnly,
+            editedPrompt: "Keep this draft")
+        XCTAssertEqual(model.composerRestore[uid], "Keep this draft")
+        XCTAssertEqual(model.currentRewindEpoch(for: uid), 1)
+        model.consumeComposerRestore(for: uid)
+        XCTAssertNil(model.composerRestore[uid])
+
+        // Second rewind immediately (before any `sessions` poll arrives) must fence against epoch 1, not 0.
+        _ = try await model.executeRewind(
+            sessionKey: uid, promptSeq: 1, mode: .conversationOnly,
+            editedPrompt: "Sent cleanly")
+        XCTAssertEqual(observedEpochs, [0, 1])
+        XCTAssertNil(model.composerRestore[uid], "sent prompt must not populate composerRestore")
+        XCTAssertEqual(model.currentRewindEpoch(for: uid), 2)
+    }
+
+    func testUndoCodeRevertReusesRequestIDAcrossTransportRetryAndCrossSessionSpoofIsRejected() async throws {
+        let model = AppModel(
+            cache: EventCache(),
+            codexSpentLedger: CodexSpentLedger(
+                defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
+        model.connection.simulateConnectedForTesting()
+        model.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]),
+            minor: 75)
+
+        var seenUndoIDs: [String] = []
+        var attempt = 0
+        model.connection.sendStub = { [weak connection = model.connection] message in
+            guard case .undoCodeRevert(let session, let requestID, let opID) = message else { return }
+            seenUndoIDs.append(requestID)
+            attempt += 1
+            if attempt == 1 {
+                throw ConnectionError.transport("transient disconnect")
+            }
+            if attempt == 2 {
+                // Inject a spoofed cross-session reply FIRST; deliverChecked must ignore it
+                // and still deliver the real reply for `session`.
+                connection?.injectForTesting(
+                    .undoCodeRevertResult(
+                        sessionID: "other-session-uid",
+                        requestID: requestID,
+                        result: .refused(reason: "spoofed")))
+                connection?.injectForTesting(
+                    .undoCodeRevertResult(
+                        sessionID: session,
+                        requestID: requestID,
+                        result: .applied(opID: opID, restoredFiles: 2)))
+            }
+        }
+
+        do {
+            _ = try await model.undoCodeRevert(sessionKey: uid, opID: "op-42")
+            XCTFail("expected transient error on attempt 1")
+        } catch {}
+
+        let result = try await model.undoCodeRevert(sessionKey: uid, opID: "op-42")
+        guard case .applied(let opID, let restored) = result else {
+            return XCTFail("expected .applied after spoofed reply was rejected")
+        }
+        XCTAssertEqual(opID, "op-42")
+        XCTAssertEqual(restored, 2)
+        XCTAssertEqual(seenUndoIDs.count, 2)
+        XCTAssertEqual(seenUndoIDs[0], seenUndoIDs[1], "retry after transport error must reuse stable requestID")
+        XCTAssertNotNil(model.connection.unreadableFrame, "cross-session spoof must be reported")
+    }
+}

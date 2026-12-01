@@ -38,6 +38,8 @@ struct TimelineRow: View {
     /// Fired the instant a long message expands: the reader has chosen to
     /// read history, and the screen's tail-following must know *now*.
     var onExpand: (() -> Void)? = nil
+    /// Fired when the reader asks to rewind the session back to a user prompt (`item.seq`).
+    var onRewind: ((UInt64) -> Void)? = nil
     let onOpenApproval: (ApprovalItem) -> Void
 
     var body: some View {
@@ -46,7 +48,11 @@ struct TimelineRow: View {
             if let main = item.briefFrom {
                 BriefBox(text: text, mainUID: main, date: item.date, id: "session.brief.\(item.id)")
             } else {
-                UserMessageRow(text: text, date: item.date, isCommand: isCommand, notSent: item.notSent)
+                let rewindAction: (() -> Void)? =
+                    (!isCommand && !item.notSent) ? onRewind.map { callback in { callback(item.seq) } } : nil
+                UserMessageRow(
+                    text: text, date: item.date, isCommand: isCommand, notSent: item.notSent,
+                    onRewind: rewindAction)
             }
         case .agentMessage(let text, let isInterrupted):
             AgentMessageRow(
@@ -160,6 +166,8 @@ struct UserMessageRow: View {
     /// The daemon told us a Stop cancelled this send: the row reads "Not sent:
     /// stopped" and its words are handed back to the composer.
     var notSent: Bool = false
+    /// Rewind this session back to this prompt when available.
+    var onRewind: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: CC.space.xxs) {
@@ -173,6 +181,19 @@ struct UserMessageRow: View {
                         .foregroundStyle(CC.color.warning)
                 }
                 Spacer(minLength: CC.space.xs)
+                if let onRewind {
+                    Button(action: onRewind) {
+                        HStack(spacing: CC.space.xxs) {
+                            CCIcon("clock-counter-clockwise", size: 11, weight: .medium)
+                            Text("Rewind")
+                                .ccType(CC.type.micro)
+                        }
+                        .foregroundStyle(CC.text.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(RewindWords.actionTitle)
+                    .accessibilityIdentifier("user-message-rewind")
+                }
                 Text(date, format: .dateTime.hour().minute())
                     .ccType(CC.type.monoSmall)
                     .foregroundStyle(CC.text.tertiary)
@@ -204,8 +225,28 @@ struct UserMessageRow: View {
                 SentAttachments(paths: parts.paths)
             }
         }
+        .contextMenu {
+            if let onRewind {
+                Button(action: onRewind) {
+                    Label(RewindWords.actionTitle, image: "clock-counter-clockwise")
+                }
+            }
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(notSent ? "You said: \(text). Not sent: stopped." : "You said: \(text)")
+        .modifier(UserMessageRewindAccessibilityAction(onRewind: onRewind))
+    }
+}
+
+private struct UserMessageRewindAccessibilityAction: ViewModifier {
+    let onRewind: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let onRewind {
+            content.accessibilityAction(named: RewindWords.actionTitle, onRewind)
+        } else {
+            content
+        }
     }
 }
 

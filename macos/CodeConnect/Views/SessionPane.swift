@@ -16,6 +16,10 @@ struct SessionPane: View {
     /// How tall the limit band stands over the box (none while the run is at no limit): a request shares the half pane
     /// with it too.
     @State private var limitHeight: CGFloat = 0
+    /// How tall the persistent Undo Code Revert band stands over the box when available.
+    @State private var undoHeight: CGFloat = 0
+    /// Prompt seq the reader asked to rewind back to; non-nil opens `MacRewindSheet`.
+    @State private var rewindTarget: MacRewindTarget?
     /// The reply field (or its command list) holds the keyboard.
     @FocusedValue(\.composerHoldsEscape) private var composerHolds
     @FocusedValue(\.changesFieldFocused) private var changesFieldFocused
@@ -37,7 +41,11 @@ struct SessionPane: View {
             VStack(spacing: 0) {
                 // Hidden only while covered, and on the conversation alone: an explicit `accessibilityHidden(false)` on
                 // the stack would stand over the reply box's own hiding while a request has its place.
-                Conversation(model: model, key: row.id)
+                Conversation(
+                    model: model, key: row.id,
+                    onRewind: model.canRewind(sessionKey: row.id)
+                        ? { seq in rewindTarget = MacRewindTarget(seq: seq) } : nil
+                )
                     .opacity(inPlace ? 0 : 1)
                     .allowsHitTesting(!inPlace)
                     .disabled(inPlace)
@@ -54,6 +62,9 @@ struct SessionPane: View {
             .padding(.trailing, changesOpen && !inPlace ? 1 + Self.panelWidth : 0)
             .overlay(alignment: .trailing) { if changesOpen { changes } }
         }
+        .sheet(item: $rewindTarget) { target in
+            MacRewindSheet(model: model, sessionKey: row.id, promptSeq: target.seq)
+        }
         #if DEBUG
             .task { if RenderWindow.opensChanges { changesOpen = true } }
         #endif
@@ -69,8 +80,10 @@ struct SessionPane: View {
         .onChange(of: agentsShown) { _, shown in if shown { model.markReviewed(row.id) } }
     }
 
-    /// The limit band, what waits on you and the reply box, under the conversation.
+    /// The undo-revert band, limit band, what waits on you and the reply box, under the conversation.
     @ViewBuilder private var foot: some View {
+        UndoCodeRevertBand(model: model, key: row.id)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { undoHeight = $0 }
         LimitBand(model: model, key: row.id)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { limitHeight = $0 }
         // What waits on you sits at the foot, outside the conversation's scroll, in at most half the pane with
@@ -79,10 +92,10 @@ struct SessionPane: View {
         // lets go (a hunk's comment field, which holds Esc too, is not the reply's). Once a request has the box,
         // the field can't take the keyboard back, so what holds it then is the request's own field.
         PendingRequests(
-            model: model, key: row.id, maxHeight: max(0, size.height / 2 - replyHeight - limitHeight),
+            model: model, key: row.id, maxHeight: max(0, size.height / 2 - replyHeight - limitHeight - undoHeight),
             held: composerHolds == true && changesFieldFocused != true && !boxTaken,
             keysElsewhere: adding.map { $0.wrappedValue != nil } ?? false || setup.shown || changesFieldFocused == true
-                || covered == true)
+                || covered == true || rewindTarget != nil)
         // Standing aside, the reply box stays mounted: its words, its last outcome and a send on its way are
         // kept. It takes no room, no click, no keyboard (Tab can't reach it) and no reading. Not clipped: its
         // command list opens above it.
@@ -311,6 +324,547 @@ extension CodexProse.CodexTone {
         case .success: "checkmark.circle"
         case .warning: "exclamationmark.circle"
         case .danger: "xmark.circle"
+        }
+    }
+}
+
+private struct MacRewindTarget: Identifiable {
+    let seq: UInt64
+    var id: UInt64 { seq }
+}
+
+/// Persistent 1-click Undo Code Revert band over the reply box whenever a backup snapshot is
+/// available to restore after a `codeAndConversation` rewind (minor 75).
+private struct UndoCodeRevertBand: View {
+    let model: AppModel
+    let key: String
+    @State private var errorMessage: String?
+
+    var body: some View {
+        if let undo = model.undoCodeRevertState(for: key) {
+            let undoing = model.isUndoingCodeRevert(for: key)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.uturn.backward.circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.amber)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(RewindWords.undoBannerTitle)
+                            .font(Theme.ui(12.5, .medium))
+                            .foregroundStyle(Theme.text)
+                        Text(RewindWords.undoBannerSubtitle)
+                            .font(Theme.ui(11.5))
+                            .foregroundStyle(Theme.text2)
+                    }
+                    Spacer(minLength: 12)
+                    ActionButton(
+                        title: undoing ? "Undoing…" : RewindWords.undoButtonTitle,
+                        key: nil,
+                        prominent: false,
+                        small: true,
+                        id: "session.undoCodeRevert"
+                    ) {
+                        performUndo(undo)
+                    }
+                    .disabled(undoing)
+                }
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(Theme.ui(11.5))
+                        .foregroundStyle(Theme.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("session.undoCodeRevert.error")
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
+            .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+            .padding(.horizontal, 4)
+            .onConversationColumn()
+            .onChange(of: undo.opID) { _, _ in
+                errorMessage = nil
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("session.undoCodeRevert.band")
+        }
+    }
+
+    private func performUndo(_ undo: UndoCodeRevertState) {
+        guard !model.isUndoingCodeRevert(for: key) else { return }
+        errorMessage = nil
+        Task {
+            do {
+                switch try await model.undoCodeRevert(sessionKey: key, opID: undo.opID) {
+                case .applied, .duplicate:
+                    break
+                case .refused(let reason), .failed(let reason):
+                    errorMessage = reason
+                case .unknown(let status):
+                    errorMessage = "Unrecognised response status: \(status)"
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// Dry-run preview and confirmation sheet for rewinding a session on macOS (minor 75).
+private struct MacRewindSheet: View {
+    let model: AppModel
+    let sessionKey: String
+    let promptSeq: UInt64
+
+    @Environment(\.dismiss) private var dismiss
+
+    private enum PreviewPhase {
+        case loading
+        case loaded(RewindPreview)
+        case refused(String)
+        case rewoundPromptNotSent(String)
+    }
+
+    @State private var phase: PreviewPhase = .loading
+    @State private var mode: RewindMode = .conversationOnly
+    @State private var editedPrompt = ""
+    @State private var previewEpoch: UInt64?
+    @State private var requestID = "rw-" + UUID().uuidString
+    @State private var submitting = false
+    @State private var submitError: String?
+
+    private var promptByteCount: Int { editedPrompt.utf8.count }
+
+    private var isPreviewStale: Bool {
+        guard let previewEpoch else { return false }
+        return model.currentRewindEpoch(for: sessionKey) > previewEpoch
+    }
+
+    private var promptTooLongReason: String? {
+        guard promptByteCount > Wire.maxComposeBytes else { return nil }
+        return "Prompt is too long (\(promptByteCount) bytes; limit \(Wire.maxComposeBytes))."
+    }
+
+    private func blockedReason(for preview: RewindPreview) -> String? {
+        if isPreviewStale {
+            return "This session was rewound elsewhere. Refresh the preview before continuing."
+        }
+        if let tooLong = promptTooLongReason { return tooLong }
+        if mode == .codeAndConversation, let reason = preview.codeRevert.unavailableReason {
+            return reason
+        }
+        return nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(RewindWords.sheetTitle)
+                    .font(Theme.ui(15, .semibold))
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 8)
+                Button {
+                    if !submitting { dismiss() }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.text3)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.hover(radius: 5, bare: true, id: "rewind.close"))
+                .disabled(submitting)
+                .accessibilityLabel("Close")
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+
+            switch phase {
+            case .loading:
+                VStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Checking rewind impact…")
+                        .font(Theme.ui(12))
+                        .foregroundStyle(Theme.text2)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(28)
+            case .refused(let reason):
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "exclamationmark.circle")
+                            .foregroundStyle(Theme.amber)
+                            .accessibilityHidden(true)
+                        Text(reason)
+                            .font(Theme.ui(13))
+                            .foregroundStyle(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+                    Spacer(minLength: 0)
+                    HStack {
+                        Spacer()
+                        ActionButton(title: "Refresh", key: nil, prominent: false, id: "rewind.refresh.refused") {
+                            Task { await loadPreview() }
+                        }
+                        ActionButton(title: "Close", key: "Esc", prominent: false, id: "rewind.close.refused") {
+                            dismiss()
+                        }
+                    }
+                }
+                .padding(20)
+            case .rewoundPromptNotSent(let unsent):
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Theme.amber)
+                            .accessibilityHidden(true)
+                        Text(
+                            "The session rewound, but your edited prompt couldn’t be sent. It has been restored to an empty reply box — you can also copy it below."
+                        )
+                        .font(Theme.ui(12.5))
+                        .foregroundStyle(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.amber.opacity(0.35)))
+
+                    ScrollView {
+                        Text(verbatim: unsent)
+                            .font(Theme.reading(13))
+                            .foregroundStyle(Theme.text)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(10)
+                    .frame(maxHeight: 160)
+                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+
+                    Spacer(minLength: 0)
+                    HStack {
+                        Spacer()
+                        ActionButton(title: "Done", key: "Esc", prominent: true, id: "rewind.done.unsent") {
+                            dismiss()
+                        }
+                    }
+                }
+                .padding(20)
+            case .loaded(let preview):
+                loadedBody(preview)
+            }
+        }
+        .frame(minWidth: 460, idealWidth: 500, maxWidth: 560, minHeight: 360)
+        .background(Theme.window)
+        .interactiveDismissDisabled(submitting)
+        .task(id: promptSeq) {
+            await loadPreview()
+        }
+        .onChange(of: mode) { _, _ in
+            requestID = "rw-" + UUID().uuidString
+            submitError = nil
+        }
+        .onChange(of: editedPrompt) { _, _ in
+            requestID = "rw-" + UUID().uuidString
+            submitError = nil
+        }
+        .onExitCommand {
+            if !submitting { dismiss() }
+        }
+    }
+
+    @ViewBuilder
+    private func loadedBody(_ preview: RewindPreview) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if isPreviewStale {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.amber)
+                            .accessibilityHidden(true)
+                        Text("This session was rewound elsewhere.")
+                            .font(Theme.ui(12, .medium))
+                            .foregroundStyle(Theme.text)
+                        Spacer(minLength: 8)
+                        ActionButton(title: "Refresh", key: nil, prominent: false, small: true, id: "rewind.refresh.stale") {
+                            Task { await loadPreview() }
+                        }
+                        .disabled(submitting)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.amber.opacity(0.35)))
+                }
+
+                if let banner = preview.replaySeedBanner {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.amber)
+                            .accessibilityHidden(true)
+                        Text(banner)
+                            .font(Theme.ui(12.5, .medium))
+                            .foregroundStyle(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.amber.opacity(0.35)))
+                    .accessibilityIdentifier("rewind.replaySeedNotice")
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("What to revert")
+                        .font(Theme.ui(11.5, .semibold))
+                        .foregroundStyle(Theme.text3)
+                    VStack(spacing: 0) {
+                        modeRow(
+                            title: RewindWords.conversationOnlyTitle,
+                            detail: RewindWords.conversationOnlyDetail,
+                            selected: mode == .conversationOnly,
+                            unavailableReason: nil,
+                            id: "rewind.mode.conversation"
+                        ) {
+                            mode = .conversationOnly
+                        }
+                        Rectangle().fill(Theme.hairline).frame(height: 1)
+                        modeRow(
+                            title: RewindWords.codeAndConversationTitle,
+                            detail: RewindWords.codeAndConversationDetail,
+                            selected: mode == .codeAndConversation,
+                            unavailableReason: preview.codeRevert.unavailableReason,
+                            id: "rewind.mode.code"
+                        ) {
+                            if preview.codeRevert.isAvailable {
+                                mode = .codeAndConversation
+                            }
+                        }
+                    }
+                    .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Impact")
+                        .font(Theme.ui(11.5, .semibold))
+                        .foregroundStyle(Theme.text3)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(RewindWords.hiddenEventsSummary(preview.affectedEvents))
+                            .font(Theme.ui(12))
+                            .foregroundStyle(Theme.text2)
+                        if mode == .codeAndConversation {
+                            if preview.affectedFiles.isEmpty {
+                                Text("No files changed since this prompt.")
+                                    .font(Theme.ui(12))
+                                    .foregroundStyle(Theme.text3)
+                            } else {
+                                let displayed = Array(preview.affectedFiles.prefix(20))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    ForEach(displayed, id: \.self) { path in
+                                        Text(verbatim: path)
+                                            .font(Theme.mono(11.5))
+                                            .foregroundStyle(Theme.text)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    if preview.affectedFiles.count > displayed.count {
+                                        Text("+\(preview.affectedFiles.count - displayed.count) more files")
+                                            .font(Theme.ui(11.5))
+                                            .foregroundStyle(Theme.text3)
+                                    }
+                                }
+                                .padding(.top, 2)
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(RewindWords.promptSectionTitle)
+                            .font(Theme.ui(11.5, .semibold))
+                            .foregroundStyle(Theme.text3)
+                        Spacer()
+                        if !editedPrompt.isEmpty {
+                            Button("Clear") { editedPrompt = "" }
+                                .buttonStyle(.hover(bare: true, id: "rewind.prompt.clear"))
+                                .font(Theme.ui(11.5))
+                                .foregroundStyle(Theme.text2)
+                                .disabled(submitting)
+                        }
+                    }
+                    TextEditor(text: $editedPrompt)
+                        .font(Theme.reading(13))
+                        .foregroundStyle(Theme.text)
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 72, maxHeight: 140)
+                        .padding(8)
+                        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+                        .disabled(submitting)
+                        .accessibilityIdentifier("rewind.promptEditor")
+                    Text(RewindWords.promptHint)
+                        .font(Theme.ui(11.5))
+                        .foregroundStyle(Theme.text3)
+                }
+
+                if let blocked = blockedReason(for: preview) {
+                    Text(blocked)
+                        .font(Theme.ui(12))
+                        .foregroundStyle(Theme.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let submitError {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(submitError)
+                            .font(Theme.ui(12))
+                            .foregroundStyle(Theme.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        ActionButton(title: "Refresh", key: nil, prominent: false, small: true, id: "rewind.refresh.error") {
+                            Task { await loadPreview() }
+                        }
+                        .disabled(submitting)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityIdentifier("rewind.submitError")
+                }
+            }
+            .padding(20)
+        }
+
+        Rectangle().fill(Theme.hairline).frame(height: 1)
+        HStack(spacing: 10) {
+            Spacer()
+            ActionButton(title: "Cancel", key: "Esc", prominent: false, id: "rewind.cancel") {
+                dismiss()
+            }
+            .disabled(submitting)
+
+            ActionButton(
+                title: submitting ? "Rewinding…" : "Rewind",
+                key: nil,
+                prominent: mode == .conversationOnly,
+                destructive: mode == .codeAndConversation,
+                id: "rewind.confirm"
+            ) {
+                confirmRewind()
+            }
+            .disabled(submitting || blockedReason(for: preview) != nil)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+    }
+
+    private func modeRow(
+        title: String,
+        detail: String,
+        selected: Bool,
+        unavailableReason: String?,
+        id: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let disabled = unavailableReason != nil || submitting
+        return Button(action: action) {
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(disabled ? Theme.text3 : selected ? Theme.accent : Theme.text3)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(Theme.ui(12.5, .medium))
+                        .foregroundStyle(disabled ? Theme.text3 : Theme.text)
+                    Text(unavailableReason ?? detail)
+                        .font(Theme.ui(11.5))
+                        .foregroundStyle(unavailableReason != nil ? Theme.amber : Theme.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityIdentifier(id)
+    }
+
+    private func loadPreview() async {
+        phase = .loading
+        submitError = nil
+        requestID = "rw-" + UUID().uuidString
+        previewEpoch = model.currentRewindEpoch(for: sessionKey)
+        do {
+            switch try await model.previewRewind(sessionKey: sessionKey, promptSeq: promptSeq) {
+            case .ok(let preview):
+                editedPrompt = preview.promptText
+                mode = .conversationOnly
+                phase = .loaded(preview)
+            case .refused(let reason):
+                phase = .refused(reason)
+            case .unknown(let status):
+                phase = .refused("Unrecognised rewind preview status: \(status)")
+            }
+        } catch {
+            phase = .refused(error.localizedDescription)
+        }
+    }
+
+    private func confirmRewind() {
+        guard !submitting else { return }
+        submitting = true
+        submitError = nil
+        let activeRequestID = requestID
+        let submittedPrompt = editedPrompt
+        let hasPromptToSend = !submittedPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        Task {
+            defer { submitting = false }
+            do {
+                switch try await model.executeRewind(
+                    sessionKey: sessionKey,
+                    promptSeq: promptSeq,
+                    mode: mode,
+                    editedPrompt: submittedPrompt,
+                    expectedEpoch: previewEpoch,
+                    requestID: activeRequestID
+                ) {
+                case .applied(_, _, _, _, _, _, _, let editedPromptSent):
+                    if hasPromptToSend, !editedPromptSent {
+                        phase = .rewoundPromptNotSent(submittedPrompt)
+                    } else {
+                        dismiss()
+                    }
+                case .duplicate:
+                    dismiss()
+                case .refused(let reason), .failed(let reason):
+                    submitError = reason
+                    requestID = "rw-" + UUID().uuidString
+                case .unknown(let status):
+                    submitError = "Unrecognised rewind status: \(status)"
+                }
+            } catch {
+                // Keep `requestID` unchanged on transport/timeout errors so a retry stays idempotent.
+                submitError = error.localizedDescription
+            }
         }
     }
 }

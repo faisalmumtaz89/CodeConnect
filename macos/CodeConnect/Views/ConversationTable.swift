@@ -25,6 +25,7 @@ struct ConversationTable: NSViewRepresentable {
     let machines: Machines
     let openSession: OpenSession
     let rowMenu: RowMenu
+    var onRewind: ((UInt64) -> Void)? = nil
     let metricsVersion: UInt64
     let agentsShown: Bool
     let isDark: Bool
@@ -45,7 +46,7 @@ struct ConversationTable: NSViewRepresentable {
         context.coordinator.syncTypography(metricsVersion: metricsVersion, agentsShown: agentsShown)
         context.coordinator.show(
             items, drawnThrough: drawnThrough, gap: gap, model: model, machines: machines, openSession: openSession,
-            rowMenu: rowMenu)
+            rowMenu: rowMenu, onRewind: onRewind)
     }
 
     static func dismantleNSView(_ view: NSScrollView, coordinator: ConversationColumn) { coordinator.detach() }
@@ -71,6 +72,8 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     private var machines: Machines?
     private var openSession = OpenSession { _ in }
     private var rowMenu = RowMenu()
+    private var onRewind: ((UInt64) -> Void)?
+    private var offersRewind = false
     private let key: String
     private let tail: Tail
     /// The way back to the end: assigned from `away` and `arrived` when they change, never read here, so nothing this
@@ -212,12 +215,16 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     /// `apply`: a page above, rows below, rows changed in place, or the rows set afresh.
     func show(
         _ items: [TimelineItem], drawnThrough: UInt64, gap: GapNotice?, model: AppModel, machines: Machines,
-        openSession: OpenSession, rowMenu: RowMenu
+        openSession: OpenSession, rowMenu: RowMenu, onRewind: ((UInt64) -> Void)? = nil
     ) {
         self.model = model
         self.machines = machines
         self.openSession = openSession
         self.rowMenu = rowMenu
+        let nextOffersRewind = onRewind != nil
+        let rewindAvailabilityChanged = nextOffersRewind != offersRewind
+        self.onRewind = onRewind
+        self.offersRewind = nextOffersRewind
         let items = Self.oneWaiting(items)
         // Rows that arrived while the reader was away from the end, as the iPhone counts them.
         if let end, !layout.following { arrived += TimelineEnd.rowsAfter(end, in: items) }
@@ -232,6 +239,9 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         let rows = next.map { entry -> MacColumnLayout.Row in
             let kept = was[entry.place]
             if let kept, kept.item == entry.item, kept.notice == entry.notice {
+                if rewindAvailabilityChanged, case .userMessage? = entry.item?.content {
+                    changed.append(entry.place)
+                }
                 return .init(place: entry.place, height: kept.height, isTimeline: entry.item != nil)
             }
             if kept != nil { changed.append(entry.place) }
@@ -302,7 +312,8 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         let opened = openings[entry.place] ?? RowOpenings()
         openings[entry.place] = opened
         return AnyView(
-            ConversationRow(item: item, model: model, key: key).padding(Self.insets).environment(\.conversationTail, tail)
+            ConversationRow(item: item, model: model, key: key, onRewind: onRewind)
+                .padding(Self.insets).environment(\.conversationTail, tail)
                 .environment(opened).environment(machines).environment(\.openSession, openSession)
                 .environment(rowMenu))
     }

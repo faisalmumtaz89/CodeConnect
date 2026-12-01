@@ -83,6 +83,16 @@ extension JSONValue {
         }
     }
 
+    public var uint64Value: UInt64? {
+        switch self {
+        case .int(let value): return UInt64(exactly: value)
+        case .double(let value):
+            guard value.isFinite, value >= 0, value.rounded() == value else { return nil }
+            return UInt64(exactly: value)
+        default: return nil
+        }
+    }
+
     public var boolValue: Bool? {
         if case .bool(let value) = self { return value }
         return nil
