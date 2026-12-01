@@ -7,7 +7,6 @@ use std::rc::Rc;
 
 use protocol::acp::spec::AcpSpec;
 use protocol::host::{Decision, OutcomeStatus, PermissionRequest, StartOptions};
-use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{oneshot, Notify};
@@ -38,11 +37,6 @@ const BUSY_RETRY_BACKOFF_MS: &[u64] = &[100, 200, 400, 800, 1600];
 pub(super) struct QueuedPrompt {
     pub uuid: String,
     pub text: String,
-}
-
-pub(super) enum EarlyAcp {
-    Raw(Box<RawValue>),
-    Value(Value),
 }
 
 pub(super) enum EarlyOp {
@@ -113,7 +107,7 @@ pub struct AcpDriver {
     pub(super) session_id: Option<String>,
     pub(super) config_state: ConfigState,
     pub(super) early_ops: Vec<EarlyOp>,
-    pub(super) early_acp: Option<Vec<EarlyAcp>>,
+    pub(super) early_acp: Option<Vec<Value>>,
     pub(super) queued_prompts: VecDeque<QueuedPrompt>,
     pub(super) queued_settings: VecDeque<SettingCommand>,
     pub(super) stdin_writes: VecDeque<StdinWrite>,
@@ -269,22 +263,12 @@ impl AcpDriver {
 
     pub(super) fn forward_value(&mut self, link: &mut crate::link::Link, message: Value) {
         if let Some(buf) = self.early_acp.as_mut() {
-            buf.push(EarlyAcp::Value(message));
+            buf.push(message);
         } else {
             link.send(Outgoing::Acp {
                 turn: self.running_turn.clone(),
                 message,
             });
-        }
-    }
-
-    /// Forward a borrowed validated `&RawValue` without allocating a `Box<RawValue>` on live turns;
-    /// only clones to owned `Box<RawValue>` when buffering pre-start messages in `early_acp`.
-    pub(super) fn forward_raw_ref(&mut self, link: &mut crate::link::Link, message: &RawValue) {
-        if let Some(buf) = self.early_acp.as_mut() {
-            buf.push(EarlyAcp::Raw(message.to_owned()));
-        } else {
-            link.send_acp_raw(self.running_turn.as_deref(), message);
         }
     }
 
@@ -680,17 +664,11 @@ where
                             terminal_reason: None,
                         });
                         if let Some(buffered) = drv.early_acp.take() {
-                            for msg in buffered {
-                                match msg {
-                                    EarlyAcp::Raw(raw) => link.send(Outgoing::AcpRaw {
-                                        turn: None,
-                                        message: raw,
-                                    }),
-                                    EarlyAcp::Value(val) => link.send(Outgoing::Acp {
-                                        turn: None,
-                                        message: val,
-                                    }),
-                                }
+                            for message in buffered {
+                                link.send(Outgoing::Acp {
+                                    turn: None,
+                                    message,
+                                });
                             }
                         }
                         if !open_prompt.is_empty() {

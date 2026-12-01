@@ -1,14 +1,11 @@
-//! JSON-RPC stdio transport, zero-AST `RawValue` streaming pass-through, synchronous
+//! JSON-RPC stdio transport, synchronous
 //! `session/load` replay suppression, `config_option_update` tracking, `withheld_commands`
 //! filtering, and flush-ordered stdin writing for ACP children.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use serde::Deserialize;
-use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{oneshot, Notify};
@@ -312,37 +309,6 @@ pub(super) async fn read_acp_reader<R: AsyncRead + Unpin>(
     }
 }
 
-/// Zero-AST JSON-RPC envelope classifier. Deserializing into a struct guarantees the input is a
-/// syntactically valid JSON object while avoiding `serde_json::Value` allocation on every
-/// streaming notification line.
-#[derive(Deserialize)]
-struct EnvelopePeek<'a> {
-    #[serde(default, borrow)]
-    method: Option<&'a RawValue>,
-    #[serde(default, borrow)]
-    id: Option<&'a RawValue>,
-}
-
-/// Zero-AST `session/update` discriminator used exclusively while `session/load` history replay
-/// is in progress.
-#[derive(Deserialize)]
-struct UpdateEnvelopePeek<'a> {
-    #[serde(default, borrow)]
-    params: Option<UpdateParamsPeek<'a>>,
-}
-
-#[derive(Deserialize)]
-struct UpdateParamsPeek<'a> {
-    #[serde(default, borrow)]
-    update: Option<UpdateBodyPeek<'a>>,
-}
-
-#[derive(Deserialize)]
-struct UpdateBodyPeek<'a> {
-    #[serde(default, rename = "sessionUpdate", borrow)]
-    session_update: Option<Cow<'a, str>>,
-}
-
 /// Historical transcript replay updates emitted by ACP agents during `session/load`.
 /// Metadata notifications (`available_commands_update`, `config_option_update`,
 /// `current_mode_update`, `usage_update`) are NOT suppressed so live session menus stay current.
@@ -359,21 +325,12 @@ fn is_load_replay_transcript_update(kind: &str) -> bool {
 }
 
 /// Classify and dispatch a single JSON-RPC line from the ACP child process.
-///
-/// Hot path (streaming notifications without an `id`): zero `serde_json::Value` AST construction
-/// and zero `Box<RawValue>` heap allocation — the borrowed `&RawValue` is serialized straight into
-/// the wire frame. Only rare `config_option_update` and `available_commands_update` (when
-/// `withheld_commands` is non-empty) inspect a parsed `Value`.
 pub(super) fn handle_acp_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
-    let trimmed = text.trim();
-    let Ok(peek) = serde_json::from_str::<EnvelopePeek<'_>>(trimmed) else {
+    let Ok(val) = serde_json::from_str::<Value>(text.trim()) else {
         return;
     };
-
-    let method: Option<Cow<'_, str>> = peek
-        .method
-        .and_then(|raw| serde_json::from_str::<Cow<'_, str>>(raw.get()).ok());
-    let id_raw = peek.id.filter(|raw| raw.get() != "null");
+    let method = val.get("method").and_then(Value::as_str).map(str::to_owned);
+    let has_id = val.get("id").is_some_and(|id| !id.is_null());
 
     let mut st = state_rc.borrow_mut();
     let HostState { link, driver, .. } = &mut *st;
@@ -384,76 +341,47 @@ pub(super) fn handle_acp_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
         return;
     }
 
-    match (method.as_deref(), id_raw) {
+    match (method.as_deref(), has_id) {
         // Agent-to-client RPC request (has both string `method` and non-null `id`).
-        (Some(m), Some(_)) => {
-            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-                return;
-            };
-            handle_agent_request(drv, link, m, val);
-        }
-        // Hot path: streaming notification (has string `method`, no `id`).
-        (Some(m), None) => {
+        (Some(m), true) => handle_agent_request(drv, link, m, val),
+        // Streaming notification (has string `method`, no `id`).
+        (Some(m), false) => {
+            let mut val = val;
             if m == "session/update" {
-                if drv.replaying_load {
-                    if let Ok(upd) = serde_json::from_str::<UpdateEnvelopePeek<'_>>(trimmed) {
-                        if let Some(kind) = upd
-                            .params
-                            .and_then(|p| p.update)
-                            .and_then(|u| u.session_update)
-                        {
-                            if is_load_replay_transcript_update(&kind) {
-                                return;
-                            }
-                        }
-                    }
+                let kind = val
+                    .pointer("/params/update/sessionUpdate")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if drv.replaying_load
+                    && kind
+                        .as_deref()
+                        .is_some_and(is_load_replay_transcript_update)
+                {
+                    return;
                 }
                 // Keep `drv.config_state` synchronized with `config_option_update` notifications
-                // (e.g. during `session/load` or mid-session model changes) with zero cost on
-                // normal token chunks.
-                if trimmed.contains("config_option_update") {
-                    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                        if val
-                            .pointer("/params/update/sessionUpdate")
-                            .and_then(Value::as_str)
-                            == Some("config_option_update")
-                        {
-                            if let Some(opts) = val.pointer("/params/update/configOptions") {
-                                drv.config_state.update_from_config_options(opts);
-                            }
-                        }
+                // (e.g. during `session/load` or mid-session model changes).
+                if kind.as_deref() == Some("config_option_update") {
+                    if let Some(opts) = val.pointer("/params/update/configOptions") {
+                        drv.config_state.update_from_config_options(opts);
                     }
                 }
-                // Enforce `spec.withheld_commands` on streaming `available_commands_update` so
-                // disallowed commands never leave the host.
-                if !drv.spec.withheld_commands.is_empty()
-                    && trimmed.contains("available_commands_update")
-                {
-                    if let Ok(mut val) = serde_json::from_str::<Value>(trimmed) {
-                        if val
-                            .pointer("/params/update/sessionUpdate")
-                            .and_then(Value::as_str)
-                            == Some("available_commands_update")
-                        {
-                            if let Some(arr) = val
-                                .pointer_mut("/params/update/availableCommands")
-                                .and_then(Value::as_array_mut)
-                            {
-                                filter_withheld_commands(arr, drv.spec.withheld_commands);
-                            }
-                            drv.forward_value(link, val);
-                            return;
-                        }
+                // Enforce `spec.withheld_commands` on `available_commands_update` so disallowed
+                // commands never leave the host.
+                if kind.as_deref() == Some("available_commands_update") {
+                    if let Some(arr) = val
+                        .pointer_mut("/params/update/availableCommands")
+                        .and_then(Value::as_array_mut)
+                    {
+                        filter_withheld_commands(arr, drv.spec.withheld_commands);
                     }
                 }
             }
-            if let Ok(raw) = serde_json::from_str::<&RawValue>(trimmed) {
-                drv.forward_raw_ref(link, raw);
-            }
+            drv.forward_value(link, val);
         }
         // JSON-RPC response to one of our outgoing `rpc_call` requests (no string `method`, numeric `id`).
-        (None, Some(raw_id)) => {
-            if let Ok(num_id) = raw_id.get().parse::<i64>() {
+        (None, true) => {
+            if let Some(num_id) = val.get("id").and_then(Value::as_i64) {
                 // Synchronously end `session/load` replay suppression before the next line in the
                 // same read buffer is processed so live post-load updates are never dropped.
                 if drv.load_call_id == Some(num_id) {
@@ -461,12 +389,10 @@ pub(super) fn handle_acp_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
                     drv.replaying_load = false;
                 }
                 if let Some(tx) = drv.calls.remove(&num_id) {
-                    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                        let _ = tx.send(val);
-                    }
+                    let _ = tx.send(val);
                 }
             }
         }
-        (None, None) => {}
+        (None, false) => {}
     }
 }

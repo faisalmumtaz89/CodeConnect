@@ -1,5 +1,5 @@
 //! Tests for `session/load` history replay suppression (including same-burst synchronous clear)
-//! and zero-AST `RawValue` streaming pass-through framing.
+//! and streaming pass-through framing.
 
 use protocol::acp::spec::{AcpCapabilities, AcpSpec};
 use protocol::acp::AcpProvider;
@@ -114,7 +114,7 @@ async fn session_load_suppresses_transcript_replay_but_keeps_metadata_and_same_b
             );
             agent.write_raw(&burst).await;
 
-            // Live turn chunk (raw JSON with Unicode & quotes) MUST arrive via zero-heap `send_acp_raw`.
+            // Live turn chunk (raw JSON with Unicode & quotes) arrives intact.
             let prompt = agent.read_json().await.expect("prompt");
             assert_eq!(prompt["method"], "session/prompt");
             agent
