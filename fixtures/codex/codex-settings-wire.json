@@ -217,6 +217,9 @@
       "value": "full-access"
     },
     "project_label": "project",
+    "rewind": {
+      "available": false
+    },
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "updated_at": "2026-11-15T00:00:00Z"
@@ -390,6 +393,9 @@
       "value": "auto"
     },
     "project_label": "project",
+    "rewind": {
+      "available": false
+    },
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "updated_at": "2026-11-15T00:00:00Z"
@@ -568,6 +574,9 @@
       "value": "auto"
     },
     "project_label": "project",
+    "rewind": {
+      "available": false
+    },
     "session_id": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMNPQR",
     "updated_at": "2026-11-15T00:00:00Z"

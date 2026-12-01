@@ -32,6 +32,7 @@ pub mod ipc;
 pub mod pairing;
 pub mod peer;
 pub mod proc_identity;
+pub mod rewind;
 pub mod risk;
 pub mod sdk_map;
 pub mod secret;
@@ -1077,7 +1078,18 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     (display/product names, [`ws::AgentProtocol`], account/sign-in/MCP/trust capabilities, safe permission modes,
 ///     and optional compact command) so clients render any compiled ACP provider without hardcoded agent switches.
 ///     Absent on daemons below 76.
-pub const PROTOCOL_MINOR: u32 = 76;
+///
+///   * `77` — **Conversation rewind.**
+///
+///     [`ws::Capabilities::rewind`] advertises [`ws::ClientMessage::Rewind`] (answered by
+///     [`ws::ServerMessage::RewindResult`]) for a hosted Claude run and a live Codex run: the
+///     target prompt and everything after it leave the agent's conversation and the timeline, and
+///     the request's `edited_prompt` is sent as the next turn; no file on disk changes.
+///     [`event::SessionSummary`] carries `active_cuts`, `rewind_epoch`, and `rewind`
+///     ([`rewind::SessionRewindState`]); [`ws::ClientMessage::History`] adds `skip_cut` so pages skip excised
+///     spans cleanly while keeping the SQLite event log strictly append-only. A daemon below 77
+///     sends none of these.
+pub const PROTOCOL_MINOR: u32 = 77;
 
 #[cfg(test)]
 mod ledger_tests {

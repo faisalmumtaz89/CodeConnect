@@ -77,6 +77,9 @@
         "value": "default"
       },
       "project_label": "project",
+      "rewind": {
+        "available": false
+      },
       "session_id": "01K1B3XQ8ZC0DE5FGH7L1M1T00",
       "session_uid": "01K1B3XQ8ZC0DE5FGH7L1M1T00",
       "title": "fix the tests",

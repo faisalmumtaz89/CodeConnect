@@ -1087,6 +1087,7 @@ impl Daemon {
     /// the agent. The wake carries nothing of any message. Decided and issued under the run's move gate
     /// ([`Daemon::move_gate`]), so no wake reaches a process a person's message is moving.
     pub(crate) async fn wake_if_due(self: &Arc<Self>, run_uid: &str) {
+        let _control = self.session_control_gate(run_uid).await.read_owned().await;
         let gate = self.move_gate(run_uid).await;
         let _moving = gate.lock().await;
         let claude = match self.db.get_session(run_uid.to_string()).await {

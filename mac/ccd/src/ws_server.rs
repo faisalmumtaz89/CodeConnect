@@ -427,6 +427,9 @@ where
     // Answers worked out off this loop (`list_projects`, `start_session`): they
     // take seconds of shells and git, which the loop must not stand still for.
     let (replies_tx, mut replies) = tokio::sync::mpsc::unbounded_channel::<ServerMessage>();
+    // Bound concurrent off-loop rewind tasks per connection so a noisy client cannot spawn
+    // unbounded provider RPC tasks on the daemon.
+    let rewind_permits = Arc::new(tokio::sync::Semaphore::new(8));
     let mut keepalive = tokio::time::interval(KEEPALIVE);
     keepalive.tick().await; // the first tick completes immediately
                             // The `peers` frame this connection last sent, and the re-reads that keep it
@@ -807,6 +810,58 @@ where
                     continue;
                 }
 
+                // Rewind: off the loop (it runs provider RPCs and holds session_control_gate)
+                // and restricted to paired devices, matching `git_action` and `start_session`.
+                if let ClientMessage::Rewind {
+                    session_id,
+                    request_id,
+                    prompt_seq,
+                    expected_epoch,
+                    edited_prompt,
+                } = parsed
+                {
+                    if device_id.is_none() {
+                        send(
+                            &mut sink,
+                            &refused_rewind(session_id, request_id, REWIND_UNPAIRED),
+                        )
+                        .await?;
+                        continue;
+                    }
+                    let Ok(permit) = Arc::clone(&rewind_permits).try_acquire_owned() else {
+                        send(
+                            &mut sink,
+                            &refused_rewind(
+                                session_id,
+                                request_id,
+                                "too many concurrent rewind requests on this connection",
+                            ),
+                        )
+                        .await?;
+                        continue;
+                    };
+                    let daemon = daemon.clone();
+                    let replies = replies_tx.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let result = daemon
+                            .execute_rewind(
+                                &session_id,
+                                &request_id,
+                                prompt_seq,
+                                expected_epoch,
+                                edited_prompt,
+                            )
+                            .await;
+                        let _ = replies.send(ServerMessage::RewindResult {
+                            session_id,
+                            request_id,
+                            result,
+                        });
+                    });
+                    continue;
+                }
+
                 // Starting, the folder and project frames that choose where, and the
                 // folders' answers to "trust this folder?": any paired device, on any
                 // transport the listener admits, with the authority that saying and
@@ -1172,7 +1227,10 @@ enum Live {
 /// life. A client cannot detect a gap it was never told about, and an event log
 /// whose replay can quietly omit a fact is not a source of truth.
 fn live_delivery(seq: u64, watermark: u64) -> Live {
-    match seq.cmp(&(watermark + 1)) {
+    let Some(next) = watermark.checked_add(1) else {
+        return Live::AlreadySent;
+    };
+    match seq.cmp(&next) {
         std::cmp::Ordering::Equal => Live::Deliver,
         std::cmp::Ordering::Less => Live::AlreadySent,
         std::cmp::Ordering::Greater => Live::Gap,
@@ -1383,6 +1441,7 @@ where
             before_seq,
             limit,
             request_id,
+            skip_cut,
         } => {
             let session_uid = daemon
                 .resolve(&session_id)
@@ -1395,6 +1454,7 @@ where
                 before_seq,
                 limit.min(protocol::ws::MAX_HISTORY_PAGE),
                 request_id,
+                skip_cut,
             ));
         }
         ClientMessage::StopRun {
@@ -1705,8 +1765,49 @@ where
             )
             .await?;
         }
+        ClientMessage::Rewind {
+            session_id,
+            request_id,
+            prompt_seq,
+            expected_epoch,
+            edited_prompt,
+        } => {
+            let reply = if device_id.is_none() {
+                refused_rewind(session_id, request_id, REWIND_UNPAIRED)
+            } else {
+                let result = daemon
+                    .execute_rewind(
+                        &session_id,
+                        &request_id,
+                        prompt_seq,
+                        expected_epoch,
+                        edited_prompt,
+                    )
+                    .await;
+                ServerMessage::RewindResult {
+                    session_id,
+                    request_id,
+                    result,
+                }
+            };
+            send(sink, &reply).await?;
+        }
     }
     Ok(())
+}
+
+/// Why a rewind from a device that is not paired is refused.
+const REWIND_UNPAIRED: &str = "only a paired device may rewind a session";
+
+/// A rewind's refusal, `reason` said as is.
+fn refused_rewind(session_id: String, request_id: String, reason: &str) -> ServerMessage {
+    ServerMessage::RewindResult {
+        session_id,
+        request_id,
+        result: protocol::rewind::RewindResult::Refused {
+            reason: reason.to_string(),
+        },
+    }
 }
 
 /// One `put_file` chunk, from a paired device only, as every frame that changes this computer's
@@ -2126,11 +2227,14 @@ impl Backlog {
         }
         // The page is spent. Read the next one from the watermark now in force,
         // so events the live arm delivered meanwhile are not re-read.
-        let page = daemon
+        let (page, trailing_watermark) = daemon
             .db
-            .events_after(session_uid.clone(), watermark, REPLAY_PAGE)
+            .events_after_visible_with_watermark(session_uid.clone(), watermark, REPLAY_PAGE)
             .await?;
         if page.is_empty() {
+            if trailing_watermark > watermark {
+                watermarks.insert(session_uid.clone(), trailing_watermark);
+            }
             self.sessions.pop_front();
         } else {
             self.page = page.into();
@@ -2171,6 +2275,8 @@ struct HistoryRequest {
     /// Already capped at [`protocol::ws::MAX_HISTORY_PAGE`].
     limit: u32,
     request_id: String,
+    /// Minor 75: when `true`, skip events inside committed rewind cuts.
+    skip_cut: bool,
     /// The page read from the store, oldest first; `None` until it is read.
     page: Option<VecDeque<Event>>,
     /// The lowest seq sent so far.
@@ -2187,6 +2293,7 @@ impl HistoryRequest {
         before_seq: u64,
         limit: u32,
         request_id: String,
+        skip_cut: bool,
     ) -> HistoryRequest {
         let (session_uid, error) = match session_uid {
             Ok(uid) => (uid, None),
@@ -2198,6 +2305,7 @@ impl HistoryRequest {
             before_seq,
             limit,
             request_id,
+            skip_cut,
             page: None,
             first_seq: before_seq,
             error,
@@ -2250,15 +2358,26 @@ impl History {
                 Err(err) => Some(format!("could not read the session: {err}")),
             };
             if request.error.is_none() && request.page.is_none() {
-                match daemon
-                    .db
-                    .events_before(
-                        request.session_uid.clone(),
-                        request.before_seq,
-                        request.limit,
-                    )
-                    .await
-                {
+                let page = if request.skip_cut {
+                    daemon
+                        .db
+                        .events_before_visible(
+                            request.session_uid.clone(),
+                            request.before_seq,
+                            request.limit,
+                        )
+                        .await
+                } else {
+                    daemon
+                        .db
+                        .events_before(
+                            request.session_uid.clone(),
+                            request.before_seq,
+                            request.limit,
+                        )
+                        .await
+                };
+                match page {
                     Ok(page) => request.page = Some(page.into()),
                     Err(err) => {
                         crate::log_error!(
@@ -2495,6 +2614,8 @@ pub(crate) fn capabilities(
             .iter()
             .filter_map(protocol::ws::AgentDescriptor::for_agent)
             .collect(),
+        // Conversation rewind, offered to paired devices only.
+        rewind: paired,
     }
 }
 
@@ -5643,6 +5764,7 @@ mod tests {
             before_seq: 11,
             limit: 500,
             request_id: request_id.into(),
+            skip_cut: false,
         };
         for request_id in ["cut", "queued"] {
             handle_message(
@@ -5744,6 +5866,7 @@ mod tests {
                     before_seq: 11,
                     limit: 500,
                     request_id: request_id.into(),
+                    skip_cut: false,
                 },
             )
             .await
@@ -6395,6 +6518,9 @@ mod tests {
             in_worktree: false,
             repo: None,
             started_by: None,
+            active_cuts: Vec::new(),
+            rewind_epoch: 0,
+            rewind: Default::default(),
         };
         serde_json::json!({
             "hello_ack_capabilities": ack["capabilities"],
@@ -6468,6 +6594,9 @@ mod tests {
                 in_worktree: false,
                 repo: None,
                 started_by: None,
+                active_cuts: Vec::new(),
+                rewind_epoch: 0,
+                rewind: Default::default(),
             }
         };
         serde_json::json!({
@@ -8527,5 +8656,263 @@ mod tests {
             1,
             "Default keeps the account: {default}"
         );
+    }
+
+    #[tokio::test]
+    async fn history_skip_cut_omits_excised_spans_while_legacy_false_preserves_raw_seqs() {
+        let (daemon, _device) = daemon_with_a_device();
+        let uid = seed_backlog(&daemon, 10);
+        let claim = daemon
+            .store
+            .begin_rewind_op(
+                "op-hist-1",
+                &uid,
+                "req-cut-hist",
+                6,
+                protocol::rewind::RewindCut::new(6, 8).unwrap(),
+                0,
+                "2026-11-30T00:00:00Z",
+            )
+            .unwrap();
+        let op = match claim {
+            crate::store_rewind::RewindOpClaim::Claimed(op) => op,
+            other => panic!("expected Claimed, got {other:?}"),
+        };
+        daemon
+            .store
+            .commit_rewind_op_with_cut(&op.op_id, "2026-11-30T00:00:01Z")
+            .unwrap();
+
+        let mut sink = CollectSink::default();
+        let mut watermarks = HashMap::new();
+        let mut backlog = Backlog::default();
+        let mut history = History::default();
+
+        // skip_cut: true skips [6, 8] and returns 10, 9, 5, 4, 3 in ascending order.
+        handle_message(
+            &daemon,
+            &mut sink,
+            &mut watermarks,
+            &mut backlog,
+            &mut history,
+            None,
+            AnsweredOn::Iphone,
+            1,
+            ClientMessage::History {
+                session_id: uid.clone(),
+                before_seq: 11,
+                limit: 5,
+                request_id: "h-cut".into(),
+                skip_cut: true,
+            },
+        )
+        .await
+        .unwrap();
+        while history.in_progress() {
+            history.step(&daemon, &mut sink).await.unwrap();
+        }
+        let visible_seqs: Vec<u64> = sink
+            .0
+            .iter()
+            .filter_map(|msg| match msg {
+                ServerMessage::Event { event } => Some(event.seq),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(visible_seqs, vec![3, 4, 5, 9, 10]);
+
+        // skip_cut: false (minor <75 legacy behavior) returns raw 6..=10.
+        sink.0.clear();
+        handle_message(
+            &daemon,
+            &mut sink,
+            &mut watermarks,
+            &mut backlog,
+            &mut history,
+            None,
+            AnsweredOn::Iphone,
+            1,
+            ClientMessage::History {
+                session_id: uid.clone(),
+                before_seq: 11,
+                limit: 5,
+                request_id: "h-raw".into(),
+                skip_cut: false,
+            },
+        )
+        .await
+        .unwrap();
+        while history.in_progress() {
+            history.step(&daemon, &mut sink).await.unwrap();
+        }
+        let raw_seqs: Vec<u64> = sink
+            .0
+            .iter()
+            .filter_map(|msg| match msg {
+                ServerMessage::Event { event } => Some(event.seq),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(raw_seqs, vec![6, 7, 8, 9, 10]);
+    }
+
+    #[tokio::test]
+    async fn backlog_skips_trailing_cut_and_advances_watermark_for_next_live_event() {
+        let (daemon, _device) = daemon_with_a_device();
+        let uid = seed_backlog(&daemon, 10);
+        // Cut trailing [6, 10] with no seq 11 yet.
+        let op = match daemon
+            .store
+            .begin_rewind_op(
+                "op-tail-1",
+                &uid,
+                "req-cut-tail",
+                6,
+                protocol::rewind::RewindCut::new(6, 10).unwrap(),
+                0,
+                "2026-11-30T00:00:00Z",
+            )
+            .unwrap()
+        {
+            crate::store_rewind::RewindOpClaim::Claimed(op) => op,
+            other => panic!("expected Claimed, got {other:?}"),
+        };
+        daemon
+            .store
+            .commit_rewind_op_with_cut(&op.op_id, "2026-11-30T00:00:01Z")
+            .unwrap();
+
+        let mut sink = CollectSink::default();
+        let mut watermarks = HashMap::new();
+        watermarks.insert(uid.clone(), 0);
+        let mut backlog = Backlog::default();
+        backlog.begin(uid.clone());
+        while backlog.in_progress() {
+            backlog
+                .step(&daemon, &mut sink, &mut watermarks, None)
+                .await
+                .unwrap();
+        }
+        let replayed: Vec<u64> = sink
+            .0
+            .iter()
+            .filter_map(|msg| match msg {
+                ServerMessage::Event { event } => Some(event.seq),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replayed, vec![1, 2, 3, 4, 5]);
+        assert_eq!(
+            watermarks.get(&uid).copied(),
+            Some(10),
+            "watermark must advance past committed trailing cut so seq 11 delivers cleanly"
+        );
+        assert_eq!(live_delivery(11, 10), Live::Deliver);
+    }
+
+    #[tokio::test]
+    async fn rewind_capability_and_handler_enforce_paired_device_authorization() {
+        let (daemon, device) = daemon_with_a_device();
+        assert!(capabilities(&daemon, false, false, true).rewind);
+        assert!(!capabilities(&daemon, false, false, false).rewind);
+
+        let mut sink = CollectSink::default();
+        let mut watermarks = HashMap::new();
+        let mut backlog = Backlog::default();
+        let mut history = History::default();
+        let request = || ClientMessage::Rewind {
+            session_id: "nonexistent".into(),
+            request_id: "r2".into(),
+            prompt_seq: 1,
+            expected_epoch: 0,
+            edited_prompt: "again".into(),
+        };
+        let refused_with = |sink: &CollectSink, words: &str| {
+            assert_eq!(sink.0.len(), 1);
+            assert!(
+                matches!(
+                    &sink.0[0],
+                    ServerMessage::RewindResult {
+                        result: protocol::rewind::RewindResult::Refused { reason },
+                        ..
+                    } if reason.contains(words)
+                ),
+                "{:?}",
+                sink.0
+            );
+        };
+
+        // An unpaired connection (`device_id: None`) is refused with the authorization reason.
+        handle_message(
+            &daemon,
+            &mut sink,
+            &mut watermarks,
+            &mut backlog,
+            &mut history,
+            None,
+            AnsweredOn::Iphone,
+            1,
+            request(),
+        )
+        .await
+        .unwrap();
+        refused_with(&sink, "paired device");
+
+        // A paired connection reaches the daemon's rewind (refusing the unknown session).
+        sink.0.clear();
+        handle_message(
+            &daemon,
+            &mut sink,
+            &mut watermarks,
+            &mut backlog,
+            &mut history,
+            Some(device.as_str()),
+            AnsweredOn::Iphone,
+            1,
+            request(),
+        )
+        .await
+        .unwrap();
+        refused_with(&sink, "no such session");
+    }
+
+    #[tokio::test]
+    async fn subscribe_with_u64_max_after_seq_completes_without_livelock_or_overflow() {
+        let (daemon, _device) = daemon_with_a_device();
+        let uid = seed_backlog(&daemon, 5);
+        let mut sink = CollectSink::default();
+        let mut watermarks = HashMap::new();
+        let mut backlog = Backlog::default();
+        let mut history = History::default();
+
+        handle_message(
+            &daemon,
+            &mut sink,
+            &mut watermarks,
+            &mut backlog,
+            &mut history,
+            None,
+            AnsweredOn::Iphone,
+            1,
+            ClientMessage::Subscribe {
+                session_id: uid.clone(),
+                after_seq: u64::MAX,
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut steps = 0usize;
+        while backlog.in_progress() {
+            steps += 1;
+            assert!(steps <= 5, "Backlog livelocked on after_seq = u64::MAX");
+            backlog
+                .step(&daemon, &mut sink, &mut watermarks, None)
+                .await
+                .unwrap();
+        }
+        assert!(sink.0.is_empty());
+        assert_eq!(watermarks.get(&uid).copied(), Some(u64::MAX));
+        assert_eq!(live_delivery(1, u64::MAX), Live::AlreadySent);
     }
 }

@@ -145,6 +145,10 @@ pub enum ClientMessage {
         before_seq: u64,
         limit: u32,
         request_id: String,
+        /// When true (minor 76), skip events hidden by committed rewind cuts so pagination never
+        /// stalls on an excised span. Absent/false preserves legacy raw-seq pagination.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skip_cut: bool,
     },
     /// Remove one run's record from the Mac.
     ///
@@ -683,6 +687,19 @@ pub enum ClientMessage {
     /// **This computer's CPU, memory and disk, as one sample** (minor 31,
     /// `machine_stats`), answered with one [`ServerMessage::MachineStats`].
     GetMachineStats,
+    /// **Rewind `session_id`'s conversation back to `prompt_seq`** (minor 76, `rewind`), answered
+    /// with [`ServerMessage::RewindResult`]: the prompt and everything after it leave the agent's
+    /// conversation and the timeline; no file on disk changes. Refused while a turn runs or a card
+    /// is open. `expected_epoch` is the [`crate::event::SessionSummary::rewind_epoch`] the device
+    /// saw; `edited_prompt` is sent as the next turn once the cut is committed (empty after
+    /// trimming is refused). Idempotent per `(session_uid, request_id)`.
+    Rewind {
+        session_id: String,
+        request_id: String,
+        prompt_seq: u64,
+        expected_epoch: u64,
+        edited_prompt: String,
+    },
 
     Ping,
 }
@@ -1048,6 +1065,12 @@ pub enum ServerMessage {
         /// one: every connection to it needs a code.
         tagged: bool,
         computers: Vec<PeerComputer>,
+    },
+    /// The answer to [`ClientMessage::Rewind`] (minor 76).
+    RewindResult {
+        session_id: String,
+        request_id: String,
+        result: crate::rewind::RewindResult,
     },
 
     Pong,
@@ -2077,6 +2100,10 @@ pub struct Capabilities {
     /// provider dynamically instead of hardcoding agent switches. Absent on daemons below 76.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<AgentDescriptor>,
+    /// **This daemon honours conversation rewind** ([`ClientMessage::Rewind`], minor 77), to a
+    /// paired device. Absent decodes `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rewind: bool,
 }
 
 /// What became of a message a Stop cancelled ([`ClientMessage::SettleNotSent`]).
@@ -3294,9 +3321,13 @@ mod tests {
             crate::PROTOCOL_MINOR >= 76,
             "dynamic agent descriptors (`Capabilities::agents`) for modular ACP providers are minor 76"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 77,
+            "prompt rewind (`rewind` capability, `active_cuts`, `rewind_epoch`, `skip_cut`) is minor 77"
+        );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 76);
+        assert_eq!(crate::PROTOCOL_MINOR, 77);
     }
 
     /// **The tags, pinned on this side too.**
@@ -4019,6 +4050,7 @@ mod tests {
             conflicts: true,
             settle_not_sent: true,
             agents: Vec::new(),
+            rewind: false,
         }
     }
 
@@ -5658,5 +5690,109 @@ mod tests {
             }
             other => panic!("wrong result: {other:?}"),
         }
+    }
+
+    #[test]
+    fn minor_75_rewind_wire_tags_and_backward_compatibility() {
+        use crate::rewind::{RewindCut, RewindResult};
+
+        // 1. History.skip_cut defaults false for minor <75 clients and is omitted when false.
+        let legacy_hist: ClientMessage = serde_json::from_str(
+            r#"{"type":"history","session_id":"u1","before_seq":10,"limit":50,"request_id":"h1"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            legacy_hist,
+            ClientMessage::History {
+                skip_cut: false,
+                ..
+            }
+        ));
+        let legacy_json = serde_json::to_string(&legacy_hist).unwrap();
+        assert!(!legacy_json.contains("skip_cut"), "{legacy_json}");
+
+        let cut_hist = ClientMessage::History {
+            session_id: "u1".into(),
+            before_seq: 10,
+            limit: 50,
+            request_id: "h2".into(),
+            skip_cut: true,
+        };
+        let cut_json = serde_json::to_string(&cut_hist).unwrap();
+        assert!(cut_json.contains("\"skip_cut\":true"), "{cut_json}");
+
+        // 2. Capabilities.rewind defaults false when absent and is omitted when false.
+        let legacy_caps_json = serde_json::to_string(&capabilities_fixture()).unwrap();
+        assert!(
+            !legacy_caps_json.contains("\"rewind\""),
+            "{legacy_caps_json}"
+        );
+        let legacy_caps: Capabilities = serde_json::from_str(&legacy_caps_json).unwrap();
+        assert!(!legacy_caps.rewind);
+
+        // 3. The client's rewind carries the target prompt, the epoch it saw, and the edited text
+        //    to send after the cut, nothing else.
+        let rewind_req = ClientMessage::Rewind {
+            session_id: "u1".into(),
+            request_id: "r1".into(),
+            prompt_seq: 4,
+            expected_epoch: 0,
+            edited_prompt: "new prompt".into(),
+        };
+        let s = serde_json::to_string(&rewind_req).unwrap();
+        assert_eq!(
+            s,
+            r#"{"type":"rewind","session_id":"u1","request_id":"r1","prompt_seq":4,"expected_epoch":0,"edited_prompt":"new prompt"}"#
+        );
+        assert!(matches!(
+            serde_json::from_str::<ClientMessage>(&s).unwrap(),
+            ClientMessage::Rewind {
+                prompt_seq: 4,
+                expected_epoch: 0,
+                ..
+            }
+        ));
+
+        // 4. Server rewind result message tag round-trips cleanly.
+        let r_res = ServerMessage::RewindResult {
+            session_id: "u1".into(),
+            request_id: "r1".into(),
+            result: RewindResult::Applied {
+                op_id: "op-1".into(),
+                session_uid: "u1".into(),
+                rewind_epoch: 1,
+                cut: RewindCut::new(4, 9).unwrap(),
+                edited_prompt_sent: true,
+            },
+        };
+        let s = serde_json::to_string(&r_res).unwrap();
+        assert!(s.contains("\"type\":\"rewind_result\""), "{s}");
+        let _: ServerMessage = serde_json::from_str(&s).unwrap();
+
+        // 5. StartOptions backward compatibility: resume_session_at / fork_session omitted by default.
+        let start = crate::host::StartOptions {
+            agent: crate::agent::AgentKind::Claude,
+            cwd: "/tmp/p".into(),
+            claude_path: "/usr/bin/claude".into(),
+            permission_mode: None,
+            trust: crate::host::Trust::Trusted,
+            resume: None,
+            resume_session_at: None,
+            fork_session: false,
+            model: None,
+            effort: None,
+            worktree: None,
+            mail: crate::host::McpCommand {
+                command: "/usr/bin/codeconnect".into(),
+                args: vec![],
+            },
+            additional_directories: vec![],
+        };
+        let s = serde_json::to_string(&start).unwrap();
+        assert!(!s.contains("resume_session_at"), "{s}");
+        assert!(!s.contains("fork_session"), "{s}");
+        let decoded: crate::host::StartOptions = serde_json::from_str(&s).unwrap();
+        assert_eq!(decoded.resume_session_at, None);
+        assert!(!decoded.fork_session);
     }
 }

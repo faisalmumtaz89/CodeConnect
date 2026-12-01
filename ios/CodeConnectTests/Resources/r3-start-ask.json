@@ -192,6 +192,9 @@
         "main_path": "/tmp/r3/app",
         "name": "app"
       },
+      "rewind": {
+        "available": false
+      },
       "session_id": "cc-1",
       "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3A0",
       "updated_at": "2026-11-28T12:00:00.000Z"
@@ -211,6 +214,9 @@
       "lifecycle": "live",
       "link": "detached",
       "project_label": "app",
+      "rewind": {
+        "available": false
+      },
       "session_id": "cc-1",
       "session_uid": "01K1B3XQ8ZC0DE5FGH7JKMR3A1",
       "started_by": {

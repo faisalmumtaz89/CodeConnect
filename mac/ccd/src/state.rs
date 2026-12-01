@@ -204,6 +204,10 @@ pub struct Daemon {
     /// One gate per run, held by a person's message to a run with a switch of account from reading the run through
     /// sending it, and by a mail wake from its claim through its issue ([`Daemon::move_gate`]).
     move_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// One per-session read/write control gate ([`Daemon::session_control_gate`]): normal prompts
+    /// and controls hold a shared read lock; rewind holds an exclusive write lock so no concurrent
+    /// send or provider RPC can interleave mid-rewind.
+    session_control_gates: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
     /// One gate per session, held across a hosted run's recorded end and what
     /// follows it ([`Daemon::end_hosted_run`]).
     ///
@@ -668,6 +672,7 @@ impl Daemon {
             start_gate: Mutex::new(()),
             github: crate::github::Reads::default(),
             move_gates: Mutex::new(HashMap::new()),
+            session_control_gates: Mutex::new(HashMap::new()),
             registration_gates: Mutex::new(HashMap::new()),
             #[cfg(test)]
             test_tailnet: std::sync::Mutex::new(None),
@@ -1157,6 +1162,23 @@ impl Daemon {
     /// action's result was read before it. Same eviction rule as [`Daemon::publish_gate`].
     async fn git_gate(&self, cwd: &str) -> Arc<Mutex<()>> {
         git_gate_in(&self.git_gates, cwd).await
+    }
+
+    /// The run `session_uid`'s read/write control gate.
+    ///
+    /// Normal session controls (`send_text`, `compose`, `interrupt`, `stop_run`, `set_setting`,
+    /// `answer`, `git_action`, and `mail::wake_if_due`) hold a shared read guard; rewind holds an
+    /// exclusive write guard. Strictly ordered OUTSIDE `move_gate`,
+    /// `git_gate`, `publish_gate`, and `inner`, and never acquired re-entrantly on the same
+    /// session (`tokio::sync::RwLock` is write-preferring). Same eviction rule as
+    /// [`Daemon::publish_gate`].
+    pub(crate) async fn session_control_gate(
+        &self,
+        session_uid: &str,
+    ) -> Arc<tokio::sync::RwLock<()>> {
+        let mut gates = self.session_control_gates.lock().await;
+        gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+        Arc::clone(gates.entry(session_uid.to_string()).or_default())
     }
 
     /// The run `session_uid`'s move gate (306): a person's message to a run due to move to another account decides
@@ -2299,7 +2321,7 @@ impl Daemon {
     /// recover the distinction from the outside: asking the store a second time to
     /// tell them apart is a race, and treating every error as absence is how a
     /// failing database comes to look like an empty fleet.
-    async fn resolve_optional(&self, reference: &str) -> Result<Option<SessionRow>> {
+    pub(crate) async fn resolve_optional(&self, reference: &str) -> Result<Option<SessionRow>> {
         if protocol::uid::is_well_formed(reference) {
             if let Some(row) = self.db.get_session(reference.to_string()).await? {
                 return Ok(Some(row));
@@ -2707,6 +2729,11 @@ impl Daemon {
                 return refuse(crate::codex_refusals::SESSION_LOOKUP_FAILED.to_string());
             }
         };
+        let _control = self
+            .session_control_gate(&row.session_uid)
+            .await
+            .read_owned()
+            .await;
         let moving = self.move_guard(&row.session_uid).await;
         // A Claude run CodeConnect started: its lifecycle, for its own branch below.
         let mut hosted = None;
@@ -3055,6 +3082,11 @@ impl Daemon {
         // so. A run due to move to another account and certainly quiet is ended by its switch
         // first and relaunched by the message the same way ([`crate::switch::moves`]), all under
         // the run's move gate.
+        let _control = self
+            .session_control_gate(&session.uid)
+            .await
+            .read_owned()
+            .await;
         let moving = self.move_guard(&session.uid).await;
         // One deadline for a message's relaunch, a move's end of the old app-server included: a move's runs from the
         // message's arrival, within the apps' wait for an answer, so one that cannot start is refused, nothing sent,
@@ -3522,6 +3554,11 @@ impl Daemon {
             Ok(uid) => uid,
             Err(reason) => return AnswerResult::Rejected { reason },
         };
+        let _control = self
+            .session_control_gate(&session_uid)
+            .await
+            .read_owned()
+            .await;
         // A `sessions_start` card is ccd's own: no agent holds it ([`crate::starts`]).
         if let Some(result) = crate::starts::answer(
             self,
@@ -3742,6 +3779,11 @@ impl Daemon {
 
         // A Claude run started in an agent host takes the message through its host;
         // no other run has anything to deliver it. Read and sent under the run's move gate while it has a switch.
+        let _control = self
+            .session_control_gate(&session_uid)
+            .await
+            .read_owned()
+            .await;
         let _moving = self.move_guard(&session_uid).await;
         match self.db.hosted_link(session_uid.clone()).await {
             Ok(Some(linked)) => {
@@ -4046,6 +4088,27 @@ impl Daemon {
         let archived = self.db.archived_runs().await?;
         let repos = self.db.run_repos().await?;
         let started = self.db.started_sessions().await?;
+        let active_cuts = self.db.all_active_cuts().await?;
+        let visible_checkpoint_counts = self.db.all_visible_checkpoint_counts().await?;
+        let hosted_rewind_uids = self.db.all_hosted_rewindable_uids().await?;
+        let mut rewindable: HashSet<String> = HashSet::new();
+        for row in &rows {
+            let visible = visible_checkpoint_counts
+                .get(&row.session_uid)
+                .copied()
+                .unwrap_or(0);
+            if self
+                .rewind_available(
+                    row,
+                    archived.contains(&row.session_uid),
+                    visible,
+                    hosted_rewind_uids.contains(&row.session_uid),
+                )
+                .await
+            {
+                rewindable.insert(row.session_uid.clone());
+            }
+        }
         let mut pending_reports: HashSet<String> = HashSet::new();
         // A report that cannot be read is listed as none, and the listing is not kept.
         let mut whole = true;
@@ -4204,6 +4267,8 @@ impl Daemon {
             &repos,
             &started,
             &pending_reports,
+            &active_cuts,
+            &rewindable,
         );
         for session in &mut sessions {
             if let (Some(fact), Some(id)) =
@@ -4355,8 +4420,81 @@ impl Daemon {
                 return refuse("This computer could not read its sessions.");
             }
         };
-        let _moving = self.move_guard(&row.session_uid).await;
-        crate::claude_host::stop_run(self, &row.session_uid).await
+        let _control = self
+            .session_control_gate(&row.session_uid)
+            .await
+            .read_owned()
+            .await;
+        self.stop_run_under_control(&row.session_uid).await
+    }
+
+    /// Stop `session_uid` when the caller already holds `session_control_gate(session_uid)`
+    /// (for example `Daemon::archive` inside `Daemon::git_action`).
+    /// Never re-acquires `session_control_gate` (Tokio's `RwLock` is write-preferring and
+    /// non-re-entrant).
+    pub(crate) async fn stop_run_under_control(
+        self: &Arc<Self>,
+        session_uid: &str,
+    ) -> protocol::ws::StopRunResult {
+        let _moving = self.move_guard(session_uid).await;
+        crate::claude_host::stop_run(self, session_uid).await
+    }
+
+    /// Rewind-internal stop helper that optionally also aborts a hung `Lifecycle::Starting` host
+    /// (while keeping public `ClientMessage::StopRun`'s `Starting` refusal intact).
+    pub(crate) async fn stop_run_for_rewind_under_control(
+        self: &Arc<Self>,
+        session_uid: &str,
+        allow_starting: bool,
+    ) -> protocol::ws::StopRunResult {
+        let _moving = self.move_guard(session_uid).await;
+        crate::claude_host::stop_run_for_rewind(self, session_uid, allow_starting).await
+    }
+
+    /// Clone the live Codex command channel for `session_uid`, if its Codex link is attached.
+    pub(crate) async fn codex_link_commands(
+        &self,
+        session_uid: &str,
+    ) -> Option<tokio::sync::mpsc::UnboundedSender<crate::codex_host::LinkCommand>> {
+        match self.inner.lock().await.host_links.get(session_uid) {
+            Some(HostLink::Codex(_, commands)) => Some(commands.clone()),
+            _ => None,
+        }
+    }
+
+    /// True while any host link (Claude/Antigravity or Codex) is currently attached for
+    /// `session_uid`.
+    pub(crate) async fn has_host_link(&self, session_uid: &str) -> bool {
+        self.inner.lock().await.host_links.contains_key(session_uid)
+    }
+
+    /// True while `session_uid` has any open in-memory pending approval card.
+    pub(crate) async fn has_pending_cards(&self, session_uid: &str) -> bool {
+        self.inner
+            .lock()
+            .await
+            .pending
+            .keys()
+            .any(|(uid, _)| uid == session_uid)
+    }
+
+    /// Rebuild in-memory `session_facts` for `session_uid` from the cut-aware SQLite log so
+    /// rewound model/mode/effort changes never linger in the fleet cache.
+    pub(crate) async fn rebuild_session_facts(&self, session_uid: &str) {
+        match self.db.session_facts(session_uid.to_string()).await {
+            Ok(facts) => {
+                self.inner
+                    .lock()
+                    .await
+                    .session_facts
+                    .insert(session_uid.to_string(), facts);
+            }
+            Err(err) => {
+                crate::log_error!(
+                    "{session_uid}: could not rebuild cut-aware session_facts: {err:#}"
+                );
+            }
+        }
     }
 
     /// [`ClientMessage::SetModel`](protocol::ws::ClientMessage::SetModel) and
@@ -4382,8 +4520,13 @@ impl Daemon {
                 return refuse("This computer could not read its sessions.");
             }
         };
-        // Delivered under the run's move gate, marked or not: a choice and a message that come meanwhile move nothing
-        // until it is answered.
+        // Delivered under the run's control gate then move gate, marked or not: a choice and a
+        // message that come meanwhile move nothing until it is answered, and never race a rewind.
+        let _control = self
+            .session_control_gate(&row.session_uid)
+            .await
+            .read_owned()
+            .await;
         let _moving = self.move_gate(&row.session_uid).await.lock_owned().await;
         if row.agent == protocol::agent::AgentKind::Codex {
             let commands = match self.inner.lock().await.host_links.get(&row.session_uid) {
@@ -5555,6 +5698,8 @@ impl Daemon {
         repos: &HashMap<String, (String, protocol::event::RepoFact)>,
         started: &HashMap<String, (String, String)>,
         pending_reports: &HashSet<String>,
+        active_cuts: &HashMap<String, (u64, Vec<protocol::rewind::RewindCut>)>,
+        rewindable: &HashSet<String>,
     ) -> Vec<SessionSummary> {
         // A started run names the session that started it while that session is listed and not archived.
         let listed: HashSet<String> = rows.iter().map(|row| row.session_uid.clone()).collect();
@@ -5607,6 +5752,10 @@ impl Daemon {
                 .get(&row.session_uid)
                 .filter(|(cwd, _)| *cwd == row.cwd)
                 .map(|(_, repo)| repo.clone());
+            let (rewind_epoch, session_cuts) = active_cuts
+                .get(&row.session_uid)
+                .cloned()
+                .unwrap_or_default();
             out.push(SessionSummary {
                 session_uid: row.session_uid.clone(),
                 session_id: row.session_id.clone(),
@@ -5692,6 +5841,11 @@ impl Daemon {
                         session_uid: main.clone(),
                         report_pending: pending_reports.contains(&row.session_uid),
                     }),
+                active_cuts: session_cuts,
+                rewind_epoch,
+                rewind: protocol::rewind::SessionRewindState {
+                    available: rewindable.contains(&row.session_uid),
+                },
             });
         }
         out
@@ -6234,6 +6388,19 @@ impl Daemon {
             Ok(None) => return refused(code::UNKNOWN_SESSION, None),
             Err(err) => return refused(code::GIT_FAILED, Some(format!("{err:#}"))),
         };
+        // Preserve strict lock order (`session_control_gate` -> `git_gate`) without re-entering
+        // Tokio's write-preferring `RwLock`: when `asking == true`, `Daemon::answer` already holds
+        // `session_control_gate(session_uid).read_owned()`.
+        let _control = if asking {
+            None
+        } else {
+            Some(
+                self.session_control_gate(session_uid)
+                    .await
+                    .read_owned()
+                    .await,
+            )
+        };
         let gate = self.git_gate(&row.cwd).await;
         let _one_at_a_time = gate.lock().await;
         let claimed = crate::store::ClaimedMaterial {
@@ -6601,7 +6768,7 @@ impl Daemon {
             row.lifecycle,
             Lifecycle::Starting | Lifecycle::Live | Lifecycle::Stopping
         ) {
-            match self.stop_run(&row.session_uid).await {
+            match self.stop_run_under_control(&row.session_uid).await {
                 protocol::ws::StopRunResult::Stopping
                 | protocol::ws::StopRunResult::AlreadyEnded => {}
                 protocol::ws::StopRunResult::Refused { reason } => {
@@ -21415,5 +21582,214 @@ mod tests {
         );
         assert!(!menu.modes[0].confirm);
         assert!(menu.modes[1].confirm);
+    }
+
+    #[tokio::test]
+    async fn session_control_gate_allows_concurrent_readers_excludes_writers_and_evicts() {
+        let daemon = daemon_on(Arc::new(Store::open_temp("ctrl-gate")), Config::default());
+        let g1 = daemon.session_control_gate("u-ctrl").await;
+        let g2 = daemon.session_control_gate("u-ctrl").await;
+        assert!(Arc::ptr_eq(&g1, &g2));
+
+        let r1 = g1.clone().read_owned().await;
+        let r2 = g2.clone().read_owned().await;
+        assert!(
+            g1.try_write().is_err(),
+            "writer must wait for active readers"
+        );
+        drop(r1);
+        drop(r2);
+
+        let w = g1.clone().write_owned().await;
+        assert!(g2.try_read().is_err(), "reader must wait for active writer");
+        drop(w);
+        drop(g1);
+        drop(g2);
+
+        // Accessing another session evicts the idle entry.
+        let _other = daemon.session_control_gate("u-other").await;
+        assert!(!daemon
+            .session_control_gates
+            .lock()
+            .await
+            .contains_key("u-ctrl"));
+    }
+
+    #[tokio::test]
+    async fn append_auto_records_prompt_checkpoints_and_sessions_surface_rewind_cuts() {
+        let daemon = daemon_on(Arc::new(Store::open_temp("auto-ckpt")), Config::default());
+        let uid = protocol::uid::new().unwrap();
+        daemon
+            .store
+            .begin_run(
+                &SessionRow {
+                    session_uid: uid.clone(),
+                    session_id: "s-ckpt".into(),
+                    cwd: "/tmp/p".into(),
+                    claude_session_id: Some("cl-1".into()),
+                    transcript_path: None,
+                    lifecycle: Lifecycle::Live,
+                    created_at: protocol::time::now_rfc3339(),
+                    updated_at: protocol::time::now_rfc3339(),
+                    agent: protocol::agent::AgentKind::Claude,
+                    codex_thread_id: None,
+                },
+                &uid,
+                None,
+                None,
+            )
+            .unwrap();
+
+        let p1 = daemon
+            .ingest(crate::claude_host::person_row(
+                &uid,
+                "u-1",
+                "first prompt",
+                Some("req-1"),
+                None,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        // Slash command must NOT create a rewind checkpoint.
+        let _cmd = daemon
+            .ingest(crate::claude_host::person_row(
+                &uid,
+                "u-cmd",
+                "/compact",
+                Some("req-cmd"),
+                Some("compact"),
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        let p2 = daemon
+            .ingest(crate::claude_host::person_row(
+                &uid,
+                "u-2",
+                "second prompt",
+                Some("req-2"),
+                None,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let ckpts = daemon.store.list_visible_checkpoints(&uid).unwrap();
+        assert_eq!(ckpts.len(), 2);
+        assert_eq!(ckpts[0].prompt_seq, p1.seq);
+        assert_eq!(ckpts[0].request_uuid.as_deref(), Some("u-1"));
+        assert_eq!(ckpts[1].prompt_seq, p2.seq);
+        assert_eq!(ckpts[1].request_uuid.as_deref(), Some("u-2"));
+
+        // Commit a cut covering p2 and verify sessions() surfaces active_cuts + rewind_epoch.
+        let op = match daemon
+            .store
+            .begin_rewind_op(
+                "op-auto-1",
+                &uid,
+                "rw-1",
+                p2.seq,
+                protocol::rewind::RewindCut::new(p2.seq, p2.seq).unwrap(),
+                0,
+                "2026-11-30T00:00:00Z",
+            )
+            .unwrap()
+        {
+            crate::store_rewind::RewindOpClaim::Claimed(op) => op,
+            other => panic!("expected Claimed, got {other:?}"),
+        };
+        daemon
+            .store
+            .commit_rewind_op_with_cut(&op.op_id, "2026-11-30T00:00:01Z")
+            .unwrap();
+
+        let summary = summary_of(&daemon, &uid).await;
+        assert_eq!(summary.rewind_epoch, 1);
+        assert_eq!(
+            summary.active_cuts,
+            vec![protocol::rewind::RewindCut {
+                from_seq: p2.seq,
+                through_seq: p2.seq,
+            }]
+        );
+        // After the cut, the next prompt is the second visible checkpoint.
+        let p2_retry = daemon
+            .ingest(crate::claude_host::person_row(
+                &uid,
+                "u-2-retry",
+                "edited second prompt",
+                Some("req-2-retry"),
+                None,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        let after = daemon.store.list_visible_checkpoints(&uid).unwrap();
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[1].prompt_seq, p2_retry.seq);
+    }
+
+    #[tokio::test]
+    async fn session_control_gate_and_git_action_never_deadlock_with_queued_writer() {
+        let _env = crate::ProcessEnvRead::take();
+        let base =
+            std::env::temp_dir().join(format!("cc-lockorder-{}", protocol::uid::new().unwrap()));
+        std::fs::create_dir_all(base.join(".git")).unwrap();
+        let cwd = base.to_string_lossy().into_owned();
+
+        let daemon = daemon_on(Arc::new(Store::open_temp("lock-order")), Config::default());
+        let uid = protocol::uid::new().unwrap();
+        daemon
+            .store
+            .begin_run(
+                &SessionRow {
+                    session_uid: uid.clone(),
+                    session_id: "s-lock".into(),
+                    cwd: cwd.clone(),
+                    claude_session_id: None,
+                    transcript_path: None,
+                    lifecycle: Lifecycle::Exited,
+                    created_at: protocol::time::now_rfc3339(),
+                    updated_at: protocol::time::now_rfc3339(),
+                    agent: protocol::agent::AgentKind::Claude,
+                    codex_thread_id: None,
+                },
+                &uid,
+                None,
+                None,
+            )
+            .unwrap();
+
+        // A reader (like Daemon::answer) holds session_control_gate.read_owned(),
+        // a Rewind writer queues behind it, and the reader calls git_action_as(..., asking=true)
+        // and stop_run_under_control(&uid). Must complete without write-preferring RwLock deadlock.
+        let gate = daemon.session_control_gate(&uid).await;
+        let reader = gate.clone().read_owned().await;
+        let writer_gate = gate.clone();
+        let writer = tokio::spawn(async move {
+            let _w = writer_gate.write_owned().await;
+        });
+        tokio::task::yield_now().await;
+
+        let commit = protocol::ws::GitAction::Commit {
+            message: "msg".into(),
+        };
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            daemon.git_action_as(&uid, "req-ask", &commit, true),
+        )
+        .await
+        .expect("git_action_as(asking=true) must not self-deadlock behind a queued writer");
+        let _ = tokio::time::timeout(Duration::from_secs(5), daemon.stop_run_under_control(&uid))
+            .await
+            .expect("stop_run_under_control must not self-deadlock behind a queued writer");
+        drop(reader);
+        tokio::time::timeout(Duration::from_secs(5), writer)
+            .await
+            .expect("queued writer must acquire once reader drops")
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

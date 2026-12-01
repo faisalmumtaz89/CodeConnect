@@ -393,6 +393,7 @@ where
             before_seq,
             limit,
             request_id,
+            skip_cut: _,
         } => history.ask(HistoryRequest::new(
             fleet.resolve(&session_id),
             session_id,
@@ -528,6 +529,23 @@ where
             )
             .await?
         }
+        ClientMessage::Rewind {
+            session_id,
+            request_id,
+            ..
+        } => {
+            send(
+                sink,
+                &ServerMessage::RewindResult {
+                    session_id,
+                    request_id,
+                    result: protocol::rewind::RewindResult::Refused {
+                        reason: "this demonstration daemon does not support rewind".into(),
+                    },
+                },
+            )
+            .await?
+        }
     }
     Ok(())
 }
@@ -591,6 +609,7 @@ fn capabilities() -> Capabilities {
         conflicts: false,
         settle_not_sent: false,
         agents: Vec::new(),
+        rewind: false,
     }
 }
 

@@ -170,6 +170,9 @@ pub mod notice {
     /// This run read a message ([`crate::ws::MailFact`], minor 74), filed when its read reached it, one per message
     /// in the order read.
     pub const MAIL_RECEIVED: &str = "mail_received";
+    /// This run's conversation was rewound to an earlier prompt (`{op_id, target_prompt_seq, rewind_epoch, cut}`,
+    /// minor 76). No file on disk changes.
+    pub const REWOUND: &str = "rewound";
 }
 
 /// Where a message a run sent stands (minor 74), as the apps say it: the `state` of
@@ -649,6 +652,23 @@ pub struct SessionSummary {
     /// other run, and from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<StartedBy>,
+    /// Canonical sorted, disjoint inclusive sequence intervals logically excised by committed
+    /// rewinds (minor 76). Empty when this run has never been rewound.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_cuts: Vec<crate::rewind::RewindCut>,
+    /// Monotonic counter incremented on every committed rewind of this run (minor 76). A rewind
+    /// names it as `expected_epoch`, so of two devices rewinding at once only one applies. Omitted when 0.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub rewind_epoch: u64,
+    /// Whether this run can be rewound now (minor 76): a hosted Claude run that is live or exited, or a live Codex
+    /// run whose app-server link is attached, with at least one visible prompt, not archived, no turn running and no
+    /// card open (the rule a rewind is refused by). Always sent; absent, from an older daemon, decodes `false`.
+    #[serde(default)]
+    pub rewind: crate::rewind::SessionRewindState,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 /// The session a run was started by ([`SessionSummary::started_by`]).
@@ -991,6 +1011,9 @@ mod tests {
             in_worktree: false,
             repo: None,
             started_by: None,
+            active_cuts: Vec::new(),
+            rewind_epoch: 0,
+            rewind: Default::default(),
         };
         let dead = summary("01K1B3XQ8ZC0DE5FGH7JKMNPQR", Lifecycle::Exited);
         let live = summary("01K1B3XZZZC0DE5FGH7JKMNPQR", Lifecycle::Live);

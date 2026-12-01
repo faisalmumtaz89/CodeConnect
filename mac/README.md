@@ -672,7 +672,7 @@ gate then refuses.
 `codex_compose`, `question_card`, `hook_only_approvals`, `history_pages`, `supported_agents`,
 `can_approve_reliably`, `command_catalog`, `private_transport`, `start_session`,
 `start_worktree`, `browse_folders`, `machine_stats`, `stop_run`, `uploads`, `run_terminal` (a run's
-shell, to a paired device on a private transport only; see [`SECURITY.md`](../SECURITY.md)), `changes`, `git_actions` and `conflicts` so the app disables
+shell, to a paired device on a private transport only; see [`SECURITY.md`](../SECURITY.md)), `changes`, `git_actions`, `conflicts` and `rewind` so the app disables
 affordances it does not see advertised instead of failing at tap time. `push`
 and `push_relay` are one-hot: `push` means this Mac holds an Apple key and talks
 to Apple itself, `push_relay` means it sends through the CodeConnect relay and a
@@ -1857,6 +1857,20 @@ shared `/tmp` is not yours to change.
   the turn, the call withdrawn) leaves them not delivered: expired, their senders told, never
   waking the run again. The card's messages outlive a restart of ccd with the card; a card too
   large to show gives them back.
+* **A session's conversation rewinds to an earlier prompt and sends the edited prompt**
+  (`>= 76`, the `rewind` capability, paired devices only): `rewind {session_id, request_id,
+  prompt_seq, expected_epoch, edited_prompt}` takes that prompt and everything after it out of
+  the agent's conversation and the timeline, then sends `edited_prompt` as the next turn. A
+  hosted Claude run is relaunched as a fork at the prompt before it (`--resume-session-at`,
+  `--fork-session`), or fresh for its first prompt; a live Codex run is reverted in place
+  (`thread/revert`). No file on disk changes. It is refused while a turn runs or a card is open,
+  for any other agent, and when `expected_epoch` is not the run's `rewind_epoch` (another device
+  rewound it first). The result is `applied {op_id, session_uid, rewind_epoch, cut,
+  edited_prompt_sent}`, `duplicate`, `refused` or `failed`; a send that fails after the cut
+  leaves the cut and says `edited_prompt_sent: false`. Nothing is deleted from the log: a
+  committed rewind adds a cut, the run's summary carries `active_cuts`, `rewind_epoch` and
+  `rewind {available}`, a `rewound` notice is filed, and `history` with `skip_cut` pages past
+  cuts. A rewind interrupted by a restart of ccd ends rewound or untouched.
 * **On a Codex run started from an app, Codex asks before each `msg_send` and each
   `msg_read`** until its card is answered "Allow for this session"; `msg_sessions`, marked
   as only reading, runs without a card (codex 0.170.0).

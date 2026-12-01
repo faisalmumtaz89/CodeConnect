@@ -23,6 +23,9 @@
     },
     "project_label": "cc-rig",
     "relaunchable": true,
+    "rewind": {
+      "available": true
+    },
     "session_id": "01K1B3XQ8ZC0DE5FGH7RE1A0CH",
     "session_uid": "01K1B3XQ8ZC0DE5FGH7RE1A0CH",
     "title": "fix the tests",
@@ -101,6 +104,9 @@
       "value": "default"
     },
     "project_label": "cc-rig",
+    "rewind": {
+      "available": false
+    },
     "session_id": "01K1B3XQ8ZC0DE5FGH7RE1A0CH",
     "session_uid": "01K1B3XQ8ZC0DE5FGH7RE1A0CH",
     "title": "fix the tests",

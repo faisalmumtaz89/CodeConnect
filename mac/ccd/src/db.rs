@@ -183,6 +183,7 @@ db_ops! {
 // value. Written out rather than bent into the macro, because a macro contorted
 // to fit every case is harder to read than the six functions it saves.
 impl Db {
+    #[allow(dead_code)] // Used in tests; Backlog uses events_after_visible_with_watermark.
     pub async fn events_after(
         &self,
         session_uid: String,
@@ -193,6 +194,18 @@ impl Db {
             .await
     }
 
+    pub async fn events_after_visible_with_watermark(
+        &self,
+        session_uid: String,
+        after_seq: u64,
+        limit: u32,
+    ) -> Result<(Vec<Event>, u64)> {
+        self.run(move |store| {
+            store.events_after_visible_with_watermark(&session_uid, after_seq, limit)
+        })
+        .await
+    }
+
     pub async fn events_before(
         &self,
         session_uid: String,
@@ -201,6 +214,202 @@ impl Db {
     ) -> Result<Vec<Event>> {
         self.run(move |store| store.events_before(&session_uid, before_seq, limit))
             .await
+    }
+
+    pub async fn events_before_visible(
+        &self,
+        session_uid: String,
+        before_seq: u64,
+        limit: u32,
+    ) -> Result<Vec<Event>> {
+        self.run(move |store| store.events_before_visible(&session_uid, before_seq, limit))
+            .await
+    }
+
+    pub async fn all_active_cuts(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (u64, Vec<protocol::rewind::RewindCut>)>> {
+        self.run(|store| store.all_active_cuts()).await
+    }
+
+    pub async fn all_visible_checkpoint_counts(
+        &self,
+    ) -> Result<std::collections::HashMap<String, u32>> {
+        self.run(|store| store.all_visible_checkpoint_counts())
+            .await
+    }
+
+    pub async fn all_hosted_rewindable_uids(&self) -> Result<std::collections::HashSet<String>> {
+        self.run(|store| store.all_hosted_rewindable_uids()).await
+    }
+
+    pub async fn get_prompt_checkpoint(
+        &self,
+        session_uid: String,
+        prompt_seq: u64,
+    ) -> Result<Option<crate::store_rewind::PromptCheckpointRow>> {
+        self.run(move |store| store.get_prompt_checkpoint(&session_uid, prompt_seq))
+            .await
+    }
+
+    pub async fn list_visible_checkpoints(
+        &self,
+        session_uid: String,
+    ) -> Result<Vec<crate::store_rewind::PromptCheckpointRow>> {
+        self.run(move |store| store.list_visible_checkpoints(&session_uid))
+            .await
+    }
+
+    pub async fn active_cuts(
+        &self,
+        session_uid: String,
+    ) -> Result<Vec<protocol::rewind::RewindCut>> {
+        self.run(move |store| store.active_cuts(&session_uid)).await
+    }
+
+    pub async fn rewind_epoch(&self, session_uid: String) -> Result<u64> {
+        self.run(move |store| store.rewind_epoch(&session_uid))
+            .await
+    }
+
+    pub async fn has_visible_user_message_before(
+        &self,
+        session_uid: String,
+        before_seq: u64,
+    ) -> Result<bool> {
+        self.run(move |store| store.has_visible_user_message_before(&session_uid, before_seq))
+            .await
+    }
+
+    pub async fn session_facts_before(
+        &self,
+        session_uid: String,
+        before_seq: u64,
+    ) -> Result<protocol::facts::SessionFacts> {
+        self.run(move |store| store.session_facts_before(&session_uid, before_seq))
+            .await
+    }
+
+    pub async fn claude_account_candidate_ids(&self, session_uid: String) -> Result<Vec<String>> {
+        self.run(move |store| store.claude_account_candidate_ids(&session_uid))
+            .await
+    }
+
+    pub async fn hosted_rewind_info(
+        &self,
+        session_uid: String,
+    ) -> Result<Option<crate::store_rewind::HostedRewindInfo>> {
+        self.run(move |store| store.hosted_rewind_info(&session_uid))
+            .await
+    }
+
+    pub async fn begin_rewind_relaunch(
+        &self,
+        session_uid: String,
+        start: String,
+        account: Option<String>,
+    ) -> Result<bool> {
+        self.run(move |store| store.begin_rewind_relaunch(&session_uid, &start, account.as_deref()))
+            .await
+    }
+
+    pub async fn restore_run_host_start(
+        &self,
+        session_uid: String,
+        expected_start_uuid: String,
+        prior_start: String,
+    ) -> Result<bool> {
+        self.run(move |store| {
+            store.restore_run_host_start(&session_uid, &expected_start_uuid, &prior_start)
+        })
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn begin_rewind_op(
+        &self,
+        op_id: String,
+        session_uid: String,
+        request_id: String,
+        target_prompt_seq: u64,
+        cut: protocol::rewind::RewindCut,
+        expected_epoch: u64,
+        now: String,
+    ) -> Result<crate::store_rewind::RewindOpClaim> {
+        self.run(move |store| {
+            store.begin_rewind_op(
+                &op_id,
+                &session_uid,
+                &request_id,
+                target_prompt_seq,
+                cut,
+                expected_epoch,
+                &now,
+            )
+        })
+        .await
+    }
+
+    pub async fn update_rewind_op_state(
+        &self,
+        op_id: String,
+        state: crate::store_rewind::RewindOpState,
+        error: Option<String>,
+        now: String,
+    ) -> Result<()> {
+        self.run(move |store| store.update_rewind_op_state(&op_id, state, error.as_deref(), &now))
+            .await
+    }
+
+    pub async fn set_rewind_op_provider_state(
+        &self,
+        op_id: String,
+        provider_state_json: String,
+        now: String,
+    ) -> Result<()> {
+        self.run(move |store| {
+            store.set_rewind_op_provider_state(&op_id, &provider_state_json, &now)
+        })
+        .await
+    }
+
+    pub async fn extend_rewind_op_cut_through(
+        &self,
+        op_id: String,
+        through_seq: u64,
+        now: String,
+    ) -> Result<u64> {
+        self.run(move |store| store.extend_rewind_op_cut_through(&op_id, through_seq, &now))
+            .await
+    }
+
+    pub async fn commit_rewind_op_with_cut(
+        &self,
+        op_id: String,
+        now: String,
+    ) -> Result<crate::store_rewind::RewindOpRow> {
+        self.run(move |store| store.commit_rewind_op_with_cut(&op_id, &now))
+            .await
+    }
+
+    pub async fn get_rewind_op(
+        &self,
+        op_id: String,
+    ) -> Result<Option<crate::store_rewind::RewindOpRow>> {
+        self.run(move |store| store.get_rewind_op(&op_id)).await
+    }
+
+    pub async fn get_rewind_op_by_request(
+        &self,
+        session_uid: String,
+        request_id: String,
+    ) -> Result<Option<crate::store_rewind::RewindOpRow>> {
+        self.run(move |store| store.get_rewind_op_by_request(&session_uid, &request_id))
+            .await
+    }
+
+    pub async fn list_inflight_rewind_ops(&self) -> Result<Vec<crate::store_rewind::RewindOpRow>> {
+        self.run(|store| store.list_inflight_rewind_ops()).await
     }
 
     pub async fn set_lifecycle(&self, session_uid: String, lifecycle: Lifecycle) -> Result<()> {
