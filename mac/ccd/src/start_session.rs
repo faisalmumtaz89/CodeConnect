@@ -1671,27 +1671,33 @@ pub(crate) async fn list_projects(
         }
     };
     let git_bin = daemon.config.git_bin.as_deref();
-    // A few at a time: every git child holds pipes, and two hundred at once
-    // would spend the daemon's descriptors.
-    let projects = futures_util::stream::iter(rows)
-        .map(|row| async move {
-            let exists = Path::new(&row.path).is_dir();
-            let git_branch = if exists {
-                crate::git::branch(&row.path, git_bin, BRANCH_TIMEOUT).await
-            } else {
-                None
-            };
-            Project {
-                name: crate::project_label::project_label(&row.path),
-                path: row.path,
-                last_used: row.last_used,
-                last_agent: row.last_agent,
-                git_branch,
-                exists,
-            }
-        })
-        .buffered(BRANCH_READS_AT_ONCE)
-        .collect::<Vec<_>>();
+    let projects = async {
+        // Every folder is looked at at once, so however many sit on a share that stopped answering, the list waits
+        // [`BRANCH_TIMEOUT`] for them once, and lists them missing.
+        let exists =
+            futures_util::future::join_all(rows.iter().map(|row| folder_exists(&row.path))).await;
+        // A few at a time: every git child holds pipes, and two hundred at once
+        // would spend the daemon's descriptors.
+        futures_util::stream::iter(rows.into_iter().zip(exists))
+            .map(|(row, exists)| async move {
+                let git_branch = if exists {
+                    crate::git::branch(&row.path, git_bin, BRANCH_TIMEOUT).await
+                } else {
+                    None
+                };
+                Project {
+                    name: crate::project_label::project_label(&row.path),
+                    path: row.path,
+                    last_used: row.last_used,
+                    last_agent: row.last_agent,
+                    git_branch,
+                    exists,
+                }
+            })
+            .buffered(BRANCH_READS_AT_ONCE)
+            .collect::<Vec<_>>()
+            .await
+    };
     // Each agent's account, read once for this list: the last check answers only if it was made on these.
     let accounts = active_accounts(daemon);
     let known = daemon.agents.get(&selections(&accounts));
@@ -1718,6 +1724,17 @@ pub(crate) async fn list_projects(
             agents: checked,
         });
     }
+}
+
+/// Whether `path` is a folder: false too when its filesystem has not answered within [`BRANCH_TIMEOUT`], as a share
+/// that stopped answering does not, for as long as it is gone. The stat runs off the runtime, where it may stay stuck.
+async fn folder_exists(path: &str) -> bool {
+    let path = PathBuf::from(path);
+    let looked = tokio::task::spawn_blocking(move || path.is_dir());
+    matches!(
+        tokio::time::timeout(BRANCH_TIMEOUT, looked).await,
+        Ok(Ok(true))
+    )
 }
 
 /// Whether `agent` can start here, and what it offers a start: Claude Code as
