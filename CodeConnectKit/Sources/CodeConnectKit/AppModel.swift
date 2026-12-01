@@ -4281,9 +4281,10 @@ public final class AppModel {
     }
 
     /// Every card's words as one message, in their order, a blank line between them; once they reached the run, every
-    /// card is settled `sent`. Nil with no cards.
+    /// card is settled `sent`. Nil with no cards. A card whose own send went unanswered is left out: its words may
+    /// already be with the agent, and its own retry says.
     public func sendAllStopped(to key: String) async -> ComposeAttempt? {
-        let cards = stoppedCards(for: key).filter { !isSettling($0) }
+        let cards = stoppedCards(for: key).filter { !isSettling($0) && !unansweredCards.contains($0.requestID) }
         guard !cards.isEmpty else { return nil }
         let attempt = await sendCards(cards, text: cards.map(\.text).joined(separator: "\n\n"), to: key)
         if attempt.landed { await settle(cards, .sent, key) }
@@ -4297,11 +4298,23 @@ public final class AppModel {
     private func sendCards(_ cards: [StoppedCards.Card], text: String, to key: String) async -> ComposeAttempt {
         guard !isCatchingUp else { return .refused(Self.catchingUpSentence) }
         let mark = cards.map(\.requestID).joined(separator: "\n")
+        let attempt: ComposeAttempt
         if summary(for: key)?.isCodex == true {
-            return await composeComment(text: text, to: key, card: mark)
+            attempt = await composeComment(text: text, to: key, card: mark)
+        } else {
+            attempt = await send(text: text, to: key, identity: "card-" + CodexHash.afterDeny(card: mark + "\n" + text))
         }
-        return await send(text: text, to: key, identity: "card-" + CodexHash.afterDeny(card: mark + "\n" + text))
+        let ids = cards.map(\.requestID)
+        switch attempt {
+        case .indeterminate, .failed: unansweredCards.formUnion(ids)
+        default: unansweredCards.subtract(ids)
+        }
+        return attempt
     }
+
+    /// Cards whose last send has no answer (unanswered, or failed after it may have left), by request id, until one of
+    /// their sends is answered.
+    private var unansweredCards: Set<String> = []
 
     private static let catchingUpSentence = "Still catching up with the computer; nothing was sent."
 

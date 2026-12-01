@@ -872,6 +872,17 @@ final class CatchUpTests: XCTestCase {
         XCTAssertEqual(wire.settles, ["\(cards[1].requestID) sent", "\(cards[0].requestID) sent"])
     }
 
+    /// **Send all leaves out a card whose own send is unanswered** (attack-codex-r3, 2): A's words may already have
+    /// reached the agent; Send all sends B's alone, and A waits for its own retry.
+    func testSendAllLeavesOutACardWhoseSendIsUnanswered() async throws {
+        let (model, wire, cards) = try await twoStopped()
+        let texts = firstSendUnanswered(model)
+        guard case .indeterminate = await model.sendStopped(cards[0], to: a) else { return XCTFail("A unanswered") }
+        _ = await model.sendAllStopped(to: a)
+        XCTAssertEqual(texts.all, ["and the docs", "and the tests"], "A's words go once")
+        XCTAssertEqual(wire.settles, ["\(cards[1].requestID) sent"])
+    }
+
     /// **A device coming back shows no card until its catch-up has landed** (attack-codex-r1, 2): another device
     /// deleted the card while this one was away. Back, the stopped send and its notice replay before the delete does;
     /// until the delete lands no card stands, and none can be sent.
