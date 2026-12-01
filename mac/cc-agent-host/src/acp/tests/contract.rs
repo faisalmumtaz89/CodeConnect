@@ -170,7 +170,6 @@ const FULL_FEATURE_SPEC: AcpSpec = AcpSpec {
         default_effort_id: "effort",
         use_set_mode_rpc: false,
     },
-    sessionless_requests: &["custom/create_plan", "custom/ask_question"],
     withheld_commands: &["logout", "/bypass"],
     hooks: AcpHooks {
         build_extra_args: Some(synth_build_extra_args),
@@ -613,13 +612,13 @@ async fn elicitation_form_round_trip_accept_decline_cancel_and_secret_rejection(
             assert_eq!(r12["id"], 12);
             assert_eq!(r12["result"], json!({ "action": "decline" }));
 
-            // 4. Valid custom/ask_question (sessionless!) -> answered via custom encoder.
+            // 4. Valid custom/ask_question -> answered via custom encoder.
             agent
                 .write_json(&json!({
                     "jsonrpc": "2.0",
                     "id": 13,
                     "method": "custom/ask_question",
-                    "params": {}
+                    "params": { "sessionId": "s-elicit" }
                 }))
                 .await;
             let r13 = agent.read_json().await.expect("reply 13");
@@ -719,11 +718,11 @@ async fn elicitation_form_round_trip_accept_decline_cancel_and_secret_rejection(
 }
 
 // ---------------------------------------------------------------------------
-// 4. `settle_request` + `sessionless_requests` + strict sessionId + `-32601`
+// 4. `settle_request` + strict sessionId + `-32601`
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn settle_request_sessionless_enforcement_and_method_not_found() {
+async fn settle_request_session_enforcement_and_method_not_found() {
     let frames = run_scripted(
         &FULL_FEATURE_SPEC,
         base_options(Trust::Trusted),
@@ -747,13 +746,13 @@ async fn settle_request_sessionless_enforcement_and_method_not_found() {
                 .await;
             let prompt = agent.read_json().await.expect("prompt");
 
-            // Allowlisted sessionless `custom/create_plan` -> settled immediately + timeline_note.
+            // `custom/create_plan` for the session -> settled immediately + timeline_note.
             agent
                 .write_json(&json!({
                     "jsonrpc": "2.0",
                     "id": 20,
                     "method": "custom/create_plan",
-                    "params": { "plan": "1. Ship Phase 1.2" }
+                    "params": { "sessionId": "s-plan", "plan": "1. Ship Phase 1.2" }
                 }))
                 .await;
             let r20 = agent.read_json().await.expect("r20");

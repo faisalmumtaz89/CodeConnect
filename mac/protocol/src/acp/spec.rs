@@ -59,8 +59,6 @@ pub struct AcpSpec {
     /// Exact server-tool prefixes recognized as CodeConnect's own `codeconnect mcp` bridge
     /// (prevents untrusted third-party MCP servers from spoofing `msg_sessions`).
     pub mcp_tool_prefixes: &'static [&'static str],
-    /// Agent-to-client RPC methods allowed to arrive without `params.sessionId`.
-    pub sessionless_requests: &'static [&'static str],
     /// Slash commands withheld from menus because they subvert host permissions or clear transcripts.
     pub withheld_commands: &'static [&'static str],
     /// Slash command sent for `/compact`, if supported (`None` = no compaction command).
@@ -101,7 +99,6 @@ impl AcpSpec {
                 "codeconnect:",
                 "codeconnect/",
             ],
-            sessionless_requests: &[],
             withheld_commands: &[],
             compact_command: None,
             hooks: AcpHooks::NONE,

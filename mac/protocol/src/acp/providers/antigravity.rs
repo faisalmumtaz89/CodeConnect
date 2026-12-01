@@ -63,7 +63,6 @@ pub const SPEC: AcpSpec = AcpSpec {
     // Antigravity's built-in modes all ask before destructive operations; unknown future modes fail closed.
     safe_modes: &["default", "accept-edits", "auto", "plan"],
     mcp_tool_prefixes: &["mcp_codeconnect_"],
-    sessionless_requests: &[],
     withheld_commands: &["logout"],
     compact_command: Some("/compact"),
     hooks: AcpHooks {

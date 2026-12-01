@@ -141,14 +141,9 @@ fn validate_present_session_id(drv: &AcpDriver, params: &Value) -> Result<bool, 
     }
 }
 
-/// Enforce that `sessionId` was either present and matched, or `method` is explicitly allowlisted
-/// in `spec.sessionless_requests`.
-fn require_session_or_allowlisted(
-    drv: &AcpDriver,
-    method: &str,
-    had_session_id: bool,
-) -> Result<(), &'static str> {
-    if had_session_id || drv.spec.sessionless_requests.contains(&method) {
+/// Enforce that the request named the active session.
+fn require_session(had_session_id: bool) -> Result<(), &'static str> {
+    if had_session_id {
         Ok(())
     } else {
         Err("missing sessionId")
@@ -230,7 +225,7 @@ pub(super) fn handle_agent_request(
     // 1. Non-interactive provider-specific RPCs settled immediately without a card.
     if let Some(settle) = drv.spec.hooks.settle_request {
         if let Some(settled) = settle(method, params) {
-            if let Err(msg) = require_session_or_allowlisted(drv, method, had_session_id) {
+            if let Err(msg) = require_session(had_session_id) {
                 reply_error(drv, id_val, -32602, msg);
                 return;
             }
@@ -264,7 +259,7 @@ pub(super) fn handle_agent_request(
     if let Some(custom) = drv.spec.hooks.custom_request {
         match custom(method, params, "") {
             Ok(Some(proj)) => {
-                if let Err(msg) = require_session_or_allowlisted(drv, method, had_session_id) {
+                if let Err(msg) = require_session(had_session_id) {
                     reply_error(drv, id_val, -32602, msg);
                     return;
                 }
@@ -281,7 +276,7 @@ pub(super) fn handle_agent_request(
 
     // 3. Standard ACP `elicitation/create` form projection when advertised.
     if method == "elicitation/create" && drv.spec.capabilities.advertise_elicitation_form {
-        if let Err(msg) = require_session_or_allowlisted(drv, method, had_session_id) {
+        if let Err(msg) = require_session(had_session_id) {
             reply_error(drv, id_val, -32602, msg);
             return;
         }
@@ -298,7 +293,7 @@ pub(super) fn handle_agent_request(
 
     // 4. Standard ACP `session/request_permission`.
     if method == "session/request_permission" {
-        if let Err(msg) = require_session_or_allowlisted(drv, method, had_session_id) {
+        if let Err(msg) = require_session(had_session_id) {
             reply_error(drv, id_val, -32602, msg);
             return;
         }
