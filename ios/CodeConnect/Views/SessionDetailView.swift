@@ -987,6 +987,8 @@ struct SessionDetailView: View {
     @State private var confirmingEndRun = false
     /// Why End run did not go through, in the computer's words: said once.
     @State private var endRunNote: String?
+    /// The sent message being edited: non-nil dims it and what follows and puts `MessageEditor` in the reply box's place.
+    @State private var rewindTarget: RewindTarget?
     @State private var appearedAt = Date()
     /// The composer's focus, owned here rather than inside the bar: the
     /// timeline gives the keyboard back on a tap of its own.
@@ -1021,8 +1023,11 @@ struct SessionDetailView: View {
                 SessionTimeline(
                     key: key, tailWatch: tailWatch,
                     openApproval: $openApproval, showLinkDetail: $showLinkDetail,
-                    composerFocused: $composerFocused
+                    composerFocused: $composerFocused,
+                    onRewind: model.canRewind(sessionKey: key)
+                        ? { seq in rewindTarget = RewindTarget(seq: seq, text: messageText(at: seq)) } : nil
                 )
+                .environment(\.rewindFrom, rewindTarget?.seq)
                 .onAppear { openWantedApproval() }
             } else if model.resolveSessionKey(reference: key) == key {
                 // The computer's list names the run; a catch-up still holds it off the screen.
@@ -1057,7 +1062,10 @@ struct SessionDetailView: View {
                     }
                     // The box writes into the run's drafts, so it is drawn while the screen lists the run, as on
                     // the Mac.
-                    if let drafts = model.drafts(for: key) {
+                    if let target = rewindTarget {
+                        MessageEditor(
+                            model: model, key: key, seq: target.seq, onClose: { rewindTarget = nil }, text: target.text)
+                    } else if let drafts = model.drafts(for: key) {
                         SessionComposeBar(
                             key: key,
                             text: Bindable(drafts).reply,
@@ -1348,6 +1356,14 @@ struct SessionDetailView: View {
             .accessibilityHint("Opens that session")
             .accessibilityIdentifier("session-started-by")
         }
+    }
+
+    /// The words of the message the person sent at `seq`, as they wrote them.
+    private func messageText(at seq: UInt64) -> String {
+        guard let item = model.shown(for: key)?.timeline.first(where: { $0.seq == seq }),
+            case .userMessage(let text, _) = item.content
+        else { return "" }
+        return AttachedFiles.split(text).words
     }
 
     /// **What the header carried only sometimes**, under the bar and only while
@@ -1672,6 +1688,8 @@ private struct SessionTimeline: View {
     @Binding var openApproval: ApprovalItem?
     @Binding var showLinkDetail: Bool
     var composerFocused: FocusState<Bool>.Binding
+    var onRewind: ((UInt64) -> Void)? = nil
+    @Environment(\.rewindFrom) private var rewindFrom
 
     @Environment(AppModel.self) private var model
     /// Every tool label's width in this timeline, so every command beside one
@@ -1755,61 +1773,67 @@ private struct SessionTimeline: View {
                         drawn, gap: state.gap, turnRunning: working != nil, folding: &phoneFolding.folding,
                         openCalls: phoneFolding.openCalls) }()
                     let rows = folded.rows
+                    let rowSeqs = PhoneRows.listed(rows, items: drawn).map(\.seq)
                     let inOpenRun = Set(rows.flatMap { row -> [String] in
                         if case .run(let run) = row, run.isOpen { return run.memberPlaces }
                         return []
                     })
                     ForEach(Array(rows.enumerated()), id: \.element.place) { index, row in
                         VStack(alignment: .leading, spacing: 0) {
-                            switch row {
-                            case .run(let run):
-                                RunRow(run: run) { toggle(run) }
-                                    .padding(.top, topSpacing(at: index, in: rows))
-                            case .item(let item, let place):
-                                TimelineRow(
-                                    item: item, profile: model.daemonProfile,
-                                    summary: model.shownSummary(for: key),
-                                    linkReason: model.actionsBlockedReason,
-                                    // Fired *before* the collapse — see
-                                    // `AgentMessageRow` — so the target is the row in
-                                    // its expanded geometry, which is always reachable.
-                                    // Anchored `.top`: the message the reader was
-                                    // inside comes back under their eyes, and the
-                                    // height that vanishes goes from below it.
-                                    //
-                                    // Collapsing is choosing where to read, too: the
-                                    // guard goes up first, or the re-pin that brings a
-                                    // following reader back to the tail would undo the
-                                    // anchor.
-                                    onCollapse: { id in
-                                        tailWatch.leave()
-                                        proxy.scrollTo(id, anchor: .top)
-                                    },
-                                    // Expanding is choosing to read history: raise
-                                    // the away guard this instant, or an event
-                                    // landing in the next 400ms scrolls the reader
-                                    // through the whole message they just opened.
-                                    onExpand: { tailWatch.open() }
-                                ) { approval in
-                                    openApproval = approval
-                                }
-                                // Closing a call's own details inside an open run leaves the run open.
-                                .environment(\.callOpened) { [phoneFolding] open in
-                                    if open {
-                                        phoneFolding.openCalls.insert(place)
-                                    } else {
-                                        phoneFolding.openCalls.remove(place)
+                            Group {
+                                switch row {
+                                case .run(let run):
+                                    RunRow(run: run) { toggle(run) }
+                                        .padding(.top, topSpacing(at: index, in: rows))
+                                case .item(let item, let place):
+                                    TimelineRow(
+                                        item: item, profile: model.daemonProfile,
+                                        summary: model.shownSummary(for: key),
+                                        linkReason: model.actionsBlockedReason,
+                                        // Fired *before* the collapse — see
+                                        // `AgentMessageRow` — so the target is the row in
+                                        // its expanded geometry, which is always reachable.
+                                        // Anchored `.top`: the message the reader was
+                                        // inside comes back under their eyes, and the
+                                        // height that vanishes goes from below it.
+                                        //
+                                        // Collapsing is choosing where to read, too: the
+                                        // guard goes up first, or the re-pin that brings a
+                                        // following reader back to the tail would undo the
+                                        // anchor.
+                                        onCollapse: { id in
+                                            tailWatch.leave()
+                                            proxy.scrollTo(id, anchor: .top)
+                                        },
+                                        // Expanding is choosing to read history: raise
+                                        // the away guard this instant, or an event
+                                        // landing in the next 400ms scrolls the reader
+                                        // through the whole message they just opened.
+                                        onExpand: { tailWatch.open() },
+                                        onRewind: onRewind
+                                    ) { approval in
+                                        openApproval = approval
                                     }
+                                    // Closing a call's own details inside an open run leaves the run open.
+                                    .environment(\.callOpened) { [phoneFolding] open in
+                                        if open {
+                                            phoneFolding.openCalls.insert(place)
+                                        } else {
+                                            phoneFolding.openCalls.remove(place)
+                                        }
+                                    }
+                                    // 8pt inside a turn, 20pt between turns. One rule, and it
+                                    // does more for readability than any amount of styling.
+                                    .padding(.top, topSpacing(at: index, in: rows))
+                                    // A call of an open run is set in under the run's words; flush at accessibility
+                                    // sizes, where the inset would cut every path to the same few letters.
+                                    .padding(
+                                        .leading,
+                                        inOpenRun.contains(place) && !typeSize.isAccessibilitySize ? TimelineSpine.content : 0)
                                 }
-                                // 8pt inside a turn, 20pt between turns. One rule, and it
-                                // does more for readability than any amount of styling.
-                                .padding(.top, topSpacing(at: index, in: rows))
-                                // A call of an open run is set in under the run's words; flush at accessibility
-                                // sizes, where the inset would cut every path to the same few letters.
-                                .padding(
-                                    .leading,
-                                    inOpenRun.contains(place) && !typeSize.isAccessibilitySize ? TimelineSpine.content : 0)
                             }
+                            // The message being edited and every row after it, as the owner's board dims them.
+                            .opacity(rewindFrom.map { from in rowSeqs.count == rows.count && rowSeqs[index] >= from } == true ? 0.45 : 1)
 
                             if let notice = state.gap, folded.gapAfter == index {
                                 CCGapMarker(
@@ -2603,5 +2627,105 @@ private struct EndedLine: View {
         .background(CC.color.bg)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session-ended-line")
+    }
+}
+
+private struct RewindTarget: Identifiable {
+    let seq: UInt64
+    var text: String = ""
+    var id: UInt64 { seq }
+}
+
+extension EnvironmentValues {
+    /// The sent message being edited (`MessageEditor`): it and every row after it dim, as the owner's board draws it.
+    @Entry var rewindFrom: UInt64?
+}
+
+/// The owner's in-place edit (boards 62–64), in the reply box's place while the message and everything after it are
+/// dimmed (`rewindFrom`): what will happen, the message in a box like the reply box's to edit, and Cancel and Send.
+/// Send takes the conversation back to before the message and sends the edited words as the next turn, in one request;
+/// a refusal says why on the line under the words. If the conversation went back but the words did not go, the editor
+/// keeps them and its Send sends them as a message. The reply box is never filled.
+private struct MessageEditor: View {
+    let model: AppModel
+    let key: String
+    let seq: UInt64
+    let onClose: () -> Void
+    @State var text: String
+    @State private var error: String?
+    @State private var sending = false
+    /// The conversation already went back: Send now only sends the words.
+    @State private var rewound = false
+    @FocusState private var focused: Bool
+
+    private var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CC.space.xs) {
+            HStack(spacing: CC.space.xs) {
+                CCIcon("pencil-simple", size: 13, weight: .medium).foregroundStyle(CC.text.secondary)
+                Text(RewindWords.editTitle).ccType(CC.type.callout).foregroundStyle(CC.text.primary)
+            }
+            Text(RewindWords.goesBack(agent: model.shownSummary(for: key)?.agent ?? .claude))
+                .ccType(CC.type.footnote)
+                .foregroundStyle(CC.text.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 0) {
+                TextEditor(text: $text)
+                    .ccType(CC.type.reading)
+                    .foregroundStyle(CC.text.primary)
+                    .scrollContentBackground(.hidden)
+                    .focused($focused)
+                    .frame(minHeight: 44, maxHeight: 200)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 8)
+                    .padding(.horizontal, 10)
+                    .accessibilityIdentifier("edit-message-field")
+                if let error {
+                    Text(error)
+                        .ccType(CC.type.footnote)
+                        .foregroundStyle(CC.color.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .accessibilityIdentifier("edit-message-error")
+                }
+                HStack(spacing: CC.space.xs) {
+                    Spacer(minLength: 0)
+                    CCButton(RewindWords.cancel, variant: .ghost, size: .sm, action: onClose)
+                    CCButton(RewindWords.send, size: .md, isLoading: sending, action: send)
+                        .accessibilityIdentifier("edit-message-send")
+                }
+                .frame(height: 56)
+                .padding(.horizontal, 8)
+            }
+            .background { CCBoxSurface() }
+            .padding(.top, CC.space.xs)
+        }
+        // Where the reply box stands, at its edges.
+        .padding(.horizontal, 12)
+        .padding(.top, 16)
+        .padding(.bottom, 8)
+        .onAppear { focused = true }
+    }
+
+    private func send() {
+        sending = true
+        error = nil
+        Task {
+            defer { sending = false }
+            if rewound {
+                if await model.sendEdit(sessionKey: key, promptSeq: seq, text: words) { onClose() } else {
+                    error = RewindWords.notSent
+                }
+                return
+            }
+            switch await model.rewind(sessionKey: key, promptSeq: seq, editedPrompt: words) {
+            case .applied(sent: true): onClose()
+            case .applied(sent: false):
+                rewound = true
+                error = RewindWords.notSent
+            case .refused(let reason), .failed(let reason): error = reason
+            }
+        }
     }
 }

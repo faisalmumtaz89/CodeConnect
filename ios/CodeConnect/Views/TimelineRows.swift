@@ -38,6 +38,8 @@ struct TimelineRow: View {
     /// Fired the instant a long message expands: the reader has chosen to
     /// read history, and the screen's tail-following must know *now*.
     var onExpand: (() -> Void)? = nil
+    /// Fired when the reader asks to rewind the session back to a user prompt (`item.seq`).
+    var onRewind: ((UInt64) -> Void)? = nil
     let onOpenApproval: (ApprovalItem) -> Void
 
     var body: some View {
@@ -46,7 +48,11 @@ struct TimelineRow: View {
             if let main = item.briefFrom {
                 BriefBox(text: text, mainUID: main, date: item.date, id: "session.brief.\(item.id)")
             } else {
-                UserMessageRow(text: text, date: item.date, isCommand: isCommand, notSent: item.notSent)
+                let rewindAction: (() -> Void)? =
+                    (!isCommand && !item.notSent) ? onRewind.map { callback in { callback(item.seq) } } : nil
+                UserMessageRow(
+                    text: text, date: item.date, isCommand: isCommand, notSent: item.notSent,
+                    onRewind: rewindAction)
             }
         case .agentMessage(let text, let isInterrupted):
             AgentMessageRow(
@@ -160,6 +166,8 @@ struct UserMessageRow: View {
     /// The daemon told us a Stop cancelled this send: the row reads "Not sent:
     /// stopped", and its words stand as a card above the reply box (`StoppedCardsStrip`).
     var notSent: Bool = false
+    /// Edit this message and send it again from here (a rewind), when the session can be rewound.
+    var onRewind: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: CC.space.xxs) {
@@ -204,8 +212,30 @@ struct UserMessageRow: View {
                 SentAttachments(paths: parts.paths)
             }
         }
+        // The message's menu takes the long press from its words' own Copy, so it carries Copy itself.
+        .contextMenu {
+            Button { CCPasteboard.copy(AttachedFiles.split(text).words) } label: {
+                Label(RewindWords.copyAction, image: "copy")
+            }
+            if let onRewind {
+                Button(action: onRewind) { Label(RewindWords.editAction, image: "pencil-simple") }
+            }
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(notSent ? "You said: \(text). Not sent: stopped." : "You said: \(text)")
+        .modifier(UserMessageRewindAccessibilityAction(onRewind: onRewind))
+    }
+}
+
+private struct UserMessageRewindAccessibilityAction: ViewModifier {
+    let onRewind: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let onRewind {
+            content.accessibilityAction(named: RewindWords.editAction, onRewind)
+        } else {
+            content
+        }
     }
 }
 
