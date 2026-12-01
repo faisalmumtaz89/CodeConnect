@@ -4219,6 +4219,13 @@ public final class AppModel {
     /// taken back.
     /// `files`: the run's tray goes with it (the reply box's send); no other caller carries files.
     public func send(text: String, to key: String, submit: Bool = true, files: Bool = false) async -> ComposeAttempt {
+        await send(text: text, to: key, submit: submit, files: files, identity: nil)
+    }
+
+    /// `identity`: the request id a send must carry whichever device makes it (a stopped card's), else a fresh one.
+    private func send(
+        text: String, to key: String, submit: Bool = true, files: Bool = false, identity: String?
+    ) async -> ComposeAttempt {
         // A Codex run has no Claude slash vocabulary and refuses `send_text` by name; a message to it — a
         // diff comment, or any other caller here — goes through the Codex compose path instead, its outcome
         // in the caller's own banner and any refusal in the app's own words, never ccd's raw sentence.
@@ -4244,7 +4251,8 @@ public final class AppModel {
         case .passThrough:
             break
         }
-        return await sendUnchecked(text: text, to: key, submit: submit, files: files ? arrivedFileIDs(key) : [])
+        return await sendUnchecked(
+            text: text, to: key, submit: submit, files: files ? arrivedFileIDs(key) : [], identity: identity)
     }
 
     // MARK: - Stopped cards
@@ -4283,14 +4291,16 @@ public final class AppModel {
     }
 
     /// Cards' words sent as the reply box sends, never while catching up (what is on screen may not yet show another
-    /// device's settle). To Codex, whose message id is made of the words, the cards' own ids mark them, so the same
-    /// words from two cards are two messages, and a retry of one card is the same one.
+    /// device's settle). Their message id is the cards' own, on every device: to Codex the cards' ids mark the words'
+    /// id; to any other agent the id is made of the cards' ids and the words. So the same words from two cards are two
+    /// messages, and one card sent from two devices, or retried, is the same one.
     private func sendCards(_ cards: [StoppedCards.Card], text: String, to key: String) async -> ComposeAttempt {
         guard !isCatchingUp else { return .refused(Self.catchingUpSentence) }
+        let mark = cards.map(\.requestID).joined(separator: "\n")
         if summary(for: key)?.isCodex == true {
-            return await composeComment(text: text, to: key, card: cards.map(\.requestID).joined(separator: "\n"))
+            return await composeComment(text: text, to: key, card: mark)
         }
-        return await send(text: text, to: key)
+        return await send(text: text, to: key, identity: "card-" + CodexHash.afterDeny(card: mark + "\n" + text))
     }
 
     private static let catchingUpSentence = "Still catching up with the computer; nothing was sent."
@@ -4355,7 +4365,9 @@ public final class AppModel {
         await sendUnchecked(text: "/clear", to: key, submit: true)
     }
 
-    private func sendUnchecked(text: String, to key: String, submit: Bool, files: [String] = []) async -> ComposeAttempt {
+    private func sendUnchecked(
+        text: String, to key: String, submit: Bool, files: [String] = [], identity: String? = nil
+    ) async -> ComposeAttempt {
         // Every typed-text route funnels through here — the compose bar, the
         // Compact sheet, `/clear` — so this is where the sample
         // fleet is answered once, in its own vocabulary, rather than per
@@ -4383,7 +4395,7 @@ public final class AppModel {
         // purpose: that is the retry the ledger exists to recognise, and the
         // daemon replays the settled outcome instead of typing again.
         let mutation = SendMutationKey(key: key, text: trimmed, submit: submit, files: files)
-        let requestID = pendingSendIdentities[mutation] ?? UUID().uuidString.lowercased()
+        let requestID = pendingSendIdentities[mutation] ?? identity ?? UUID().uuidString.lowercased()
         let payloadHash = SendTextIdentity.payloadHash(
             session: key, text: trimmed, submit: submit, attachments: files)
         let moving = summary(for: key)?.switching != nil

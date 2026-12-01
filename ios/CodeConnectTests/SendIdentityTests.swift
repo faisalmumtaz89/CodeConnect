@@ -333,4 +333,23 @@ final class SendIdempotencyTests: XCTestCase {
             sent[1].requestID, sent[2].requestID,
             "the clear abandons the retried identity, so the re-send is new")
     }
+
+    /// **A stopped card sent from two devices is one message** (attack-codex-r2, 2): device A sends the card, its answer
+    /// lost; device B, caught up, sends the same card before A's settle. Both carry the card's own identity, so the
+    /// computer recognises B's as A's retry, not a second message. Another card with the same words is its own message.
+    func testTheSameCardSentFromTwoDevicesCarriesOneIdentity() async {
+        let a = connectedModel { _, _ in .sent(matched: "foragents") }
+        let b = connectedModel { _, _ in .sent(matched: "foragents") }
+        let card = StoppedCards.Card(requestID: "send-1", text: "and the docs")
+        _ = await a.sendStopped(card, to: "u-1")
+        _ = await b.sendStopped(card, to: "u-1")
+        let ids = (a.connection.sendTextIdentities + b.connection.sendTextIdentities).map(\.requestID)
+        XCTAssertEqual(ids.count, 2)
+        guard ids.count == 2 else { return }
+        XCTAssertEqual(ids[0], ids[1], "one card, one message, whichever device sends it")
+        let other = StoppedCards.Card(requestID: "send-2", text: "and the docs")
+        _ = await a.sendStopped(other, to: "u-1")
+        XCTAssertNotEqual(a.connection.sendTextIdentities.last?.requestID, ids[0], "another card is another message")
+    }
+
 }
