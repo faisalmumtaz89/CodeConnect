@@ -34,7 +34,7 @@ struct MainWindow: View {
     @State private var changesInPlace = false
     /// Whether the open run's composer is using Esc: its commands list is open or its field has focus.
     @FocusedValue(\.composerHoldsEscape) private var composerHoldsEscape
-    @FocusedValue(\.modalSheetOpen) private var modalSheetOpen
+    @State private var modalSheetOpen = false
     /// Raised by Return in the run list: the open run's reply box takes the cursor.
     @State private var replyFocus = 0
     @Environment(ConfirmationQueue.self) private var asks
@@ -110,6 +110,7 @@ struct MainWindow: View {
                 .background(Theme.window)
             }
         }
+        .onPreferenceChange(ModalSheetOpen.self) { modalSheetOpen = $0 }
         // The list's toggle at the window's top edge, beside the window's buttons; the list hides only while a run is open.
         // The run hides from the View menu alone: its top right is the changes panel's toggle.
         .overlay(alignment: .topLeading) {
@@ -138,7 +139,7 @@ struct MainWindow: View {
         .focusedSceneValue(\.runIsOpen, runIsOpen)
         .focusedSceneValue(\.settingsShown, settings != nil)
         // While an ask or a sheet covers the window, Settings… waits for it.
-        .focusedSceneValue(\.windowCovered, asks.isAsking || adding != nil || setup.shown || modalSheetOpen == true)
+        .focusedSceneValue(\.windowCovered, asks.isAsking || adding != nil || setup.shown || modalSheetOpen)
         .environment(\.sheetRoom, max(320, height - 2 * 52))
         .background(Theme.window)
         .ignoresSafeArea()
@@ -202,14 +203,14 @@ struct MainWindow: View {
         // program's (an editor's own), and a window shortcut would take it before the shell saw it.
         .background {
             // Esc in Settings goes back to the agents, unless an ask or a sheet holds it.
-            if settings != nil, adding == nil, !asks.isAsking, modalSheetOpen != true {
+            if settings != nil, adding == nil, !asks.isAsking, !modalSheetOpen {
                 Button("Back") { settings = nil }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("settings.close")
                     .opacity(0)
                     .allowsHitTesting(false)
             } else if let opened, changesInPlace, adding == nil, composerHoldsEscape != true, !Shells.shared.holdsKeys,
-                !asks.isAsking, modalSheetOpen != true
+                !asks.isAsking, !modalSheetOpen
             {
                 Button("Conversation") { changesOpen.remove(opened) }
                     .keyboardShortcut(.cancelAction)
@@ -217,7 +218,7 @@ struct MainWindow: View {
                     .opacity(0)
                     .allowsHitTesting(false)
             } else if opened != nil, adding == nil, composerHoldsEscape != true, !Shells.shared.holdsKeys,
-                !asks.isAsking, modalSheetOpen != true
+                !asks.isAsking, !modalSheetOpen
             {
                 Button("Close") { opened = nil }
                     .keyboardShortcut(.cancelAction)

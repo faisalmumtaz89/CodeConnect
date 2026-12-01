@@ -533,12 +533,12 @@ impl Db {
             .await
     }
 
-    pub async fn has_daemon_user_message_for_turn(
+    pub async fn daemon_user_messages_for_turn(
         &self,
         session_uid: String,
         turn_id: String,
-    ) -> Result<bool> {
-        self.run(move |store| store.has_daemon_user_message_for_turn(&session_uid, &turn_id))
+    ) -> Result<Vec<(String, Option<String>)>> {
+        self.run(move |store| store.daemon_user_messages_for_turn(&session_uid, &turn_id))
             .await
     }
 

@@ -1293,10 +1293,26 @@ public final class AppModel {
         }
     }
 
-    /// Stores a refreshed catalog returned by `saveSkill` or `deleteSkill`, clearing sibling
-    /// session caches so edits to personal or shared skills never leave stale slash palettes.
-    public func storeSkillCatalog(_ catalog: SkillCatalog, for key: String? = nil) {
-        skillCatalogs = [key ?? "": catalog]
+    /// Caches a read-only skill catalog for run `key` (or `""` for computer-wide personal skills)
+    /// without disturbing other open sessions' cached catalogs.
+    public func cacheSkillCatalog(_ catalog: SkillCatalog, for key: String? = nil) {
+        skillCatalogs[key ?? ""] = catalog
+    }
+
+    /// Stores a refreshed catalog returned by `saveSkill` or `deleteSkill`. Project-scoped edits
+    /// update only the active session's catalog; personal edits clear sibling session caches so
+    /// shared slash palettes refresh cleanly while keeping the freshly returned catalog.
+    public func storeSkillCatalog(
+        _ catalog: SkillCatalog,
+        for key: String? = nil,
+        scope: SkillScope? = nil
+    ) {
+        let slot = key ?? ""
+        if scope == .project {
+            skillCatalogs[slot] = catalog
+        } else {
+            skillCatalogs = [slot: catalog]
+        }
     }
 
     /// What run `key`'s reply box shows beside its send button (`ReplyBar`), from what this app holds; nil for a run it
@@ -4250,6 +4266,9 @@ public final class AppModel {
         // The policy stands between EVERY caller and the wire — the composer,
         // a denial reason, a diff comment — so a command this app answers
         // itself is never typed through a side door.
+        if connection.capabilities?.skills == true, SkillCommand.nativeAction(for: text) != nil {
+            return .refused("Type /skill in the reply box to browse or edit skills.")
+        }
         switch ClaudeCommandPolicy.action(for: text) {
         case .nativeModel:
             return .refused("Use the session’s settings to change the model.")

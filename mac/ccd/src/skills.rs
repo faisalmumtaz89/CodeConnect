@@ -35,10 +35,14 @@ const MAX_DESCRIPTION_BYTES: usize = 1024;
 const MAX_ARGUMENT_HINT_BYTES: usize = 256;
 /// Maximum byte length of an expanded bridged skill prompt (prevents `$ARGUMENTS` amplification).
 const MAX_EXPANDED_PROMPT_BYTES: usize = MAX_SKILL_BYTES + 16 * 1024;
-/// Maximum directory entries inspected per skill root.
+/// Maximum directory entries inspected per skill root (valid slug directories).
 const MAX_ENTRIES_PER_ROOT: usize = 500;
+/// Hard ceiling on raw directory entries scanned per root (prevents dotfile/junk starvation & DoS).
+const MAX_RAW_DIR_ENTRIES: usize = 4_000;
 /// Maximum skills returned in one `SkillsList` frame.
 const MAX_RETURNED_SKILLS: usize = 200;
+/// Maximum serialized byte budget for `SkillsList` (well below `MAX_CLIENT_MESSAGE_BYTES = 1 MiB`).
+const MAX_SKILLS_LIST_FRAME_BYTES: usize = 512 * 1024;
 /// Maximum companion files listed per skill detail response.
 const MAX_COMPANION_FILES: usize = 50;
 /// Maximum total entries visited while collecting companions for one skill.
@@ -51,6 +55,8 @@ const MAX_DELETE_DEPTH: usize = MAX_COMPANION_DEPTH + 4;
 const MAX_DELETE_ENTRIES: usize = MAX_ENTRIES_PER_ROOT * 4;
 /// Maximum concurrent skill RPCs executing on blocking threads.
 const MAX_CONCURRENT_SKILL_RPCS: usize = 8;
+/// Maximum `WouldBlock` retries when reading `SKILL.md` with `O_NONBLOCK` (~50 ms ceiling).
+const MAX_WOULD_BLOCK_RETRIES: usize = 25;
 /// Timeout for git metadata probes during project trust verification.
 const TRUST_GIT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -367,16 +373,50 @@ struct ProjectContext {
     commands_at: Option<String>,
 }
 
+/// Extracts the client `request_id` from a skill RPC frame so errors always correlate cleanly.
+fn skill_request_id(message: &ClientMessage) -> String {
+    match message {
+        ClientMessage::ListSkills { request_id, .. }
+        | ClientMessage::GetSkill { request_id, .. }
+        | ClientMessage::SaveSkill { request_id, .. }
+        | ClientMessage::DeleteSkill { request_id, .. } => request_id.clone(),
+        _ => String::new(),
+    }
+}
+
 /// Handles `ListSkills`, `GetSkill`, `SaveSkill`, and `DeleteSkill` off the WebSocket loop.
-pub(crate) async fn answer(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerMessage {
+///
+/// Re-checks device revocation and connection liveness after acquiring the concurrency permit so a
+/// revoked or disconnected client's queued writes can never mutate disk.
+pub(crate) async fn answer(
+    daemon: &Arc<Daemon>,
+    device_id: &str,
+    replies: &tokio::sync::mpsc::UnboundedSender<ServerMessage>,
+    message: ClientMessage,
+) -> ServerMessage {
+    let fallback_req = skill_request_id(&message);
     let Ok(_permit) = rpc_semaphore().acquire().await else {
         return refused(
-            String::new(),
+            fallback_req,
             "failed",
             "Skill service is shutting down.".into(),
             None,
         );
     };
+    if replies.is_closed() {
+        return refused(fallback_req, "cancelled", "Connection closed.".into(), None);
+    }
+    if !matches!(
+        daemon.db.device_is_active(device_id.to_string()).await,
+        Ok(true)
+    ) {
+        return refused(
+            fallback_req,
+            "not_authorised",
+            "This device is no longer authorised.".into(),
+            None,
+        );
+    }
     // Capture environment on the async worker BEFORE entering `spawn_blocking` (which does not
     // carry `READING_ENV` thread-local state in tests).
     let env = SkillEnv::from_env(&crate::start_session::phone_environment());
@@ -386,8 +426,13 @@ pub(crate) async fn answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Serv
             session_uid,
             project_path,
         } => {
-            let ctx =
-                resolve_context(daemon, session_uid.as_deref(), project_path.as_deref()).await;
+            let ctx = resolve_context(
+                daemon,
+                &env,
+                session_uid.as_deref(),
+                project_path.as_deref(),
+            )
+            .await;
             let req = request_id.clone();
             match tokio::task::spawn_blocking(move || list_skills_blocking(&env, &ctx)).await {
                 Ok(list) => ServerMessage::SkillsList {
@@ -407,8 +452,13 @@ pub(crate) async fn answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Serv
             session_uid,
             project_path,
         } => {
-            let ctx =
-                resolve_context(daemon, session_uid.as_deref(), project_path.as_deref()).await;
+            let ctx = resolve_context(
+                daemon,
+                &env,
+                session_uid.as_deref(),
+                project_path.as_deref(),
+            )
+            .await;
             let req = request_id.clone();
             match tokio::task::spawn_blocking(move || get_skill_blocking(&env, &ctx, &id)).await {
                 Ok(Ok(skill)) => ServerMessage::SkillDetail {
@@ -436,8 +486,27 @@ pub(crate) async fn answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Serv
             {
                 return refused(request_id, code, msg, None);
             }
-            let ctx =
-                resolve_context(daemon, session_uid.as_deref(), project_path.as_deref()).await;
+            let ctx = resolve_context(
+                daemon,
+                &env,
+                session_uid.as_deref(),
+                project_path.as_deref(),
+            )
+            .await;
+            // Re-check revocation & connection right before mutating disk.
+            if replies.is_closed()
+                || !matches!(
+                    daemon.db.device_is_active(device_id.to_string()).await,
+                    Ok(true)
+                )
+            {
+                return refused(
+                    request_id,
+                    "not_authorised",
+                    "This device is no longer authorised.".into(),
+                    None,
+                );
+            }
             let req = request_id.clone();
             let input = SaveInput {
                 id,
@@ -477,8 +546,26 @@ pub(crate) async fn answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Serv
             session_uid,
             project_path,
         } => {
-            let ctx =
-                resolve_context(daemon, session_uid.as_deref(), project_path.as_deref()).await;
+            let ctx = resolve_context(
+                daemon,
+                &env,
+                session_uid.as_deref(),
+                project_path.as_deref(),
+            )
+            .await;
+            if replies.is_closed()
+                || !matches!(
+                    daemon.db.device_is_active(device_id.to_string()).await,
+                    Ok(true)
+                )
+            {
+                return refused(
+                    request_id,
+                    "not_authorised",
+                    "This device is no longer authorised.".into(),
+                    None,
+                );
+            }
             let req = request_id.clone();
             match tokio::task::spawn_blocking(move || {
                 delete_skill_blocking(&env, &ctx, &id, &expected_sha256)?;
@@ -508,7 +595,7 @@ pub(crate) async fn answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Serv
             }
         }
         _ => refused(
-            String::new(),
+            fallback_req,
             "bad_request",
             "unexpected skill message".into(),
             None,
@@ -556,36 +643,44 @@ fn refused(
 /// Resolves whether a user message invokes a discovered skill and prepares the wire + display text.
 ///
 /// Returns `None` when the text is ordinary prose, a bare `/skill`, or a built-in command.
-/// Attachments (`Attached:\n...`) are split out before parsing and re-appended afterward so file
-/// paths are never spliced into `$ARGUMENTS`.
+/// Attachments strictly beneath [`crate::uploads::root`] are split out before parsing and
+/// re-appended afterward so file paths are never spliced into `$ARGUMENTS` and forged `Attached:`
+/// footers are ignored.
+///
+/// `is_process_start` is `true` for Turn 1 starts AND relaunches (which spawn a fresh host process
+/// that reloads native skills from disk), and `false` for mid-session messages on an existing host.
 pub(crate) async fn resolve_invocation(
     daemon: &Arc<Daemon>,
     session_uid: Option<&str>,
     cwd: Option<&str>,
     agent: AgentKind,
     session_trust: Option<Trust>,
+    is_process_start: bool,
     raw_text: &str,
 ) -> Option<SkillDispatch> {
-    let (words, attached_paths) = crate::uploads::split_attached(raw_text);
+    let uploads_root = crate::uploads::root();
+    let (words, attached_paths) = crate::uploads::split_attached_under(raw_text, &uploads_root);
     let parsed = parse_invocation(words)?;
     let env = SkillEnv::from_env(&crate::start_session::phone_environment());
 
-    let is_first_turn = session_uid.is_none();
     let mut ctx = if let Some(uid) = session_uid {
-        resolve_context(daemon, Some(uid), None).await
+        resolve_context(daemon, &env, Some(uid), None).await
     } else {
-        let project_trusted =
+        let resolved =
             if session_trust == Some(Trust::NotTrusted) || agent == AgentKind::Antigravity {
-                false
+                ResolvedProjectTrust::untrusted()
             } else if let Some(dir) = cwd {
-                is_path_trusted(daemon, Path::new(dir)).await
+                resolve_project_trust(daemon, Path::new(dir), &env.home).await
             } else {
-                false
+                ResolvedProjectTrust::untrusted()
             };
-        let canonical = cwd.and_then(|dir| std::fs::canonicalize(dir).ok());
         ProjectContext {
-            project_path: if project_trusted { canonical } else { None },
-            project_trusted,
+            project_path: if resolved.trusted {
+                resolved.project_root
+            } else {
+                None
+            },
+            project_trusted: resolved.trusted,
             agent: Some(agent.clone()),
             runtime_commands: Vec::new(),
             commands_at: None,
@@ -600,7 +695,14 @@ pub(crate) async fn resolve_invocation(
     let attached_owned: Vec<PathBuf> = attached_paths.into_iter().map(PathBuf::from).collect();
 
     tokio::task::spawn_blocking(move || {
-        resolve_invocation_blocking(&env, &ctx, agent, is_first_turn, &parsed, &attached_owned)
+        resolve_invocation_blocking(
+            &env,
+            &ctx,
+            agent,
+            is_process_start,
+            &parsed,
+            &attached_owned,
+        )
     })
     .await
     .ok()
@@ -684,7 +786,7 @@ fn resolve_invocation_blocking(
     env: &SkillEnv,
     ctx: &ProjectContext,
     agent: AgentKind,
-    is_first_turn: bool,
+    is_process_start: bool,
     parsed: &ParsedInvocation,
     attached_paths: &[PathBuf],
 ) -> Option<SkillDispatch> {
@@ -701,51 +803,51 @@ fn resolve_invocation_blocking(
         .find(|cmd| cmd.name.eq_ignore_ascii_case(slug));
 
     if let Some(found) = disk {
-        // Refuse to bridge skills with malformed frontmatter; they cannot be verified safely.
-        if found.frontmatter_malformed {
-            return None;
-        }
-        let display_text = format_slash_display(&found.summary.name, args, attached_paths);
-        let native_passthrough = match agent {
-            AgentKind::Claude => {
-                found.root == RootKind::Claude
-                    && (is_first_turn
-                        || (runtime.is_some()
-                            && !modified_after_commands_at(&found, ctx.commands_at.as_deref())))
+        // Malformed frontmatter skills cannot be bridged safely; if a valid runtime command shares
+        // the name, fall through to it rather than letting a broken file shadow a working command.
+        if !found.frontmatter_malformed {
+            let display_text = format_slash_display(&found.summary.name, args, attached_paths);
+            let native_passthrough = match agent {
+                AgentKind::Claude => {
+                    found.root == RootKind::Claude
+                        && (is_process_start
+                            || (runtime.is_some()
+                                && !modified_after_commands_at(&found, ctx.commands_at.as_deref())))
+                }
+                AgentKind::Antigravity => {
+                    matches!(found.root, RootKind::Gemini | RootKind::GeminiAntigravity)
+                        && (is_process_start
+                            || (runtime.is_some()
+                                && !modified_after_commands_at(&found, ctx.commands_at.as_deref())))
+                }
+                AgentKind::Codex | AgentKind::Unsupported(_) => false,
+            };
+            if native_passthrough {
+                let native_name = runtime
+                    .map(|c| c.name.as_str())
+                    .unwrap_or(&found.summary.name);
+                let native_text = format_slash_display(native_name, args, attached_paths);
+                return Some(SkillDispatch {
+                    wire_text: native_text.clone(),
+                    display_text: native_text,
+                    slug: native_name.to_string(),
+                    bridged: false,
+                });
             }
-            AgentKind::Antigravity => {
-                matches!(found.root, RootKind::Gemini | RootKind::GeminiAntigravity)
-                    && (is_first_turn
-                        || (runtime.is_some()
-                            && !modified_after_commands_at(&found, ctx.commands_at.as_deref())))
-            }
-            AgentKind::Codex | AgentKind::Unsupported(_) => false,
-        };
-        if native_passthrough {
-            let native_name = runtime
-                .map(|c| c.name.as_str())
-                .unwrap_or(&found.summary.name);
-            let native_text = format_slash_display(native_name, args, attached_paths);
+            let body = render_skill_prompt(
+                &found.summary.name,
+                &found.dir_display,
+                &found.instructions,
+                args,
+            );
+            let wire_text = crate::uploads::attached(body, attached_paths);
             return Some(SkillDispatch {
-                wire_text: native_text.clone(),
-                display_text: native_text,
-                slug: native_name.to_string(),
-                bridged: false,
+                wire_text,
+                display_text,
+                slug: found.summary.name,
+                bridged: true,
             });
         }
-        let body = render_skill_prompt(
-            &found.summary.name,
-            &found.dir_display,
-            &found.instructions,
-            args,
-        );
-        let wire_text = crate::uploads::attached(body, attached_paths);
-        return Some(SkillDispatch {
-            wire_text,
-            display_text,
-            slug: found.summary.name,
-            bridged: true,
-        });
     }
 
     if let Some(cmd) = runtime {
@@ -760,9 +862,9 @@ fn resolve_invocation_blocking(
         });
     }
 
-    // On Turn 1 (before runtime commands are known), rewrite explicit `/skill plugin:cmd` on
-    // Claude/Antigravity to native `/plugin:cmd`.
-    if is_first_turn
+    // On a fresh process start (Turn 1 or relaunch, before runtime commands are known), rewrite
+    // explicit `/skill plugin:cmd` on Claude/Antigravity to native `/plugin:cmd`.
+    if is_process_start
         && parsed.explicit_skill_prefix
         && parsed.raw_name.contains(':')
         && matches!(agent, AgentKind::Claude | AgentKind::Antigravity)
@@ -792,67 +894,108 @@ fn modified_after_commands_at(skill: &DiskSkill, commands_at: Option<&str>) -> b
     mtime_ms > at_ms
 }
 
+/// Strips C0/C1 control characters and Unicode BiDi override/isolate controls from display metadata
+/// and prompt headers.
+fn sanitize_metadata(raw: &str) -> String {
+    raw.chars()
+        .filter(|&ch| {
+            !matches!(
+                ch,
+                '\u{0000}'..='\u{001F}'
+                    | '\u{007F}'..='\u{009F}'
+                    | '\u{061C}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+        })
+        .collect()
+}
+
+/// Truncates `s` to at most `max_bytes` UTF-8 bytes on a valid character boundary.
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &s[..cut]
+}
+
 /// Renders a bridged skill prompt without any `<local-command-*` tags so transcript/replay
 /// classifiers never confuse bridged prompts with Claude local-command output.
 fn render_skill_prompt(name: &str, skill_dir: &str, instructions: &str, args: &str) -> String {
-    let header = format!("Use the skill \"{name}\" (directory: {skill_dir}).\n\n");
+    let safe_dir = sanitize_metadata(skill_dir);
+    let header = format!("Use the skill \"{name}\" (directory: {safe_dir}).\n\n");
     let budget = MAX_EXPANDED_PROMPT_BYTES.saturating_sub(header.len());
     let body = substitute_arguments_once(instructions.trim(), args, budget);
     format!("{header}{body}")
 }
 
 /// Single-pass `$ARGUMENTS` substitution with a hard byte cap so user arguments containing
-/// `$ARGUMENTS` are never re-expanded and repeated placeholders cannot amplify memory/IPC.
+/// `$ARGUMENTS` are never re-expanded, positional `$ARGUMENTS[n]` tokens are never mangled, and
+/// truncation stops cleanly at the first UTF-8 boundary without splicing later pieces.
 fn substitute_arguments_once(body: &str, args: &str, max_bytes: usize) -> String {
-    if body.contains("$ARGUMENTS") {
-        let mut out = String::with_capacity(body.len().min(max_bytes));
-        let mut rest = body;
-        while let Some(pos) = rest.find("$ARGUMENTS") {
-            push_capped(&mut out, &rest[..pos], max_bytes);
-            if out.len() >= max_bytes {
+    let mut out = String::with_capacity(body.len().min(max_bytes));
+    let mut rest = body;
+    let mut substituted = false;
+    while let Some(pos) = rest.find("$ARGUMENTS") {
+        let after_token = &rest[pos + "$ARGUMENTS".len()..];
+        if after_token.starts_with('[') {
+            // Preserve Claude Code positional `$ARGUMENTS[n]` syntax untouched.
+            if push_capped(&mut out, &rest[..pos + "$ARGUMENTS".len()], max_bytes) {
                 return out;
             }
-            push_capped(&mut out, args, max_bytes);
-            if out.len() >= max_bytes {
-                return out;
-            }
-            rest = &rest[pos + "$ARGUMENTS".len()..];
+            rest = after_token;
+            continue;
         }
-        push_capped(&mut out, rest, max_bytes);
-        out
-    } else if args.is_empty() {
-        let mut out = String::new();
-        push_capped(&mut out, body, max_bytes);
-        out
-    } else {
-        let mut out = String::with_capacity((body.len() + args.len() + 16).min(max_bytes));
-        push_capped(&mut out, body, max_bytes);
-        push_capped(&mut out, "\n\nUser request:\n", max_bytes);
-        push_capped(&mut out, args, max_bytes);
-        out
+        substituted = true;
+        if push_capped(&mut out, &rest[..pos], max_bytes) {
+            return out;
+        }
+        if push_capped(&mut out, args, max_bytes) {
+            return out;
+        }
+        rest = after_token;
     }
+    if push_capped(&mut out, rest, max_bytes) {
+        return out;
+    }
+    if !substituted && !args.is_empty() {
+        if push_capped(&mut out, "\n\nUser request:\n", max_bytes) {
+            return out;
+        }
+        push_capped(&mut out, args, max_bytes);
+    }
+    out
 }
 
-fn push_capped(out: &mut String, piece: &str, max_bytes: usize) {
+/// Appends up to the remaining `max_bytes` budget on a UTF-8 char boundary.
+/// Returns `true` if `piece` had to be truncated (caller should stop appending immediately).
+fn push_capped(out: &mut String, piece: &str, max_bytes: usize) -> bool {
     let remaining = max_bytes.saturating_sub(out.len());
-    if remaining == 0 {
-        return;
-    }
     if piece.len() <= remaining {
         out.push_str(piece);
-        return;
+        return false;
     }
-    // Truncate on a UTF-8 char boundary.
+    if remaining == 0 {
+        return true;
+    }
     let mut cut = remaining;
     while cut > 0 && !piece.is_char_boundary(cut) {
         cut -= 1;
     }
     out.push_str(&piece[..cut]);
+    true
 }
 
 /// Resolves project path, live + session-start trust, agent kind, and runtime commands.
 async fn resolve_context(
     daemon: &Arc<Daemon>,
+    env: &SkillEnv,
     session_uid: Option<&str>,
     requested_project_path: Option<&str>,
 ) -> ProjectContext {
@@ -882,7 +1025,12 @@ async fn resolve_context(
         let runtime_commands = hosted_cmds
             .as_ref()
             .and_then(|c| c.commands.as_deref())
-            .map(parse_runtime_commands)
+            .map(|cmds| {
+                parse_runtime_commands(
+                    cmds,
+                    hosted_cmds.as_ref().and_then(|c| c.screen_only.as_deref()),
+                )
+            })
             .unwrap_or_default();
         let commands_at = hosted_cmds.and_then(|c| c.commands_at);
 
@@ -905,11 +1053,10 @@ async fn resolve_context(
             };
         }
 
-        let project_trusted = is_path_trusted(daemon, Path::new(&row.cwd)).await;
-        let canonical_cwd = std::fs::canonicalize(&row.cwd).ok();
+        let resolved = resolve_project_trust(daemon, Path::new(&row.cwd), &env.home).await;
         return ProjectContext {
-            project_path: canonical_cwd,
-            project_trusted,
+            project_path: resolved.project_root,
+            project_trusted: resolved.trusted,
             agent: Some(row.agent),
             runtime_commands,
             commands_at,
@@ -917,10 +1064,25 @@ async fn resolve_context(
     }
 
     if let Some(raw_path) = requested_project_path {
-        if is_path_trusted(daemon, Path::new(raw_path)).await {
-            if let Ok(canonical) = std::fs::canonicalize(raw_path) {
+        let req_path = Path::new(raw_path);
+        if !req_path.is_absolute()
+            || req_path
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        {
+            return ProjectContext {
+                project_path: None,
+                project_trusted: false,
+                agent: None,
+                runtime_commands: Vec::new(),
+                commands_at: None,
+            };
+        }
+        let resolved = resolve_project_trust(daemon, req_path, &env.home).await;
+        if resolved.trusted {
+            if let Some(root) = resolved.project_root {
                 return ProjectContext {
-                    project_path: Some(canonical),
+                    project_path: Some(root),
                     project_trusted: true,
                     agent: None,
                     runtime_commands: Vec::new(),
@@ -946,30 +1108,54 @@ async fn resolve_context(
     }
 }
 
-fn parse_runtime_commands(raw: &[serde_json::Value]) -> Vec<RuntimeCommand> {
+fn parse_runtime_commands(
+    raw: &[serde_json::Value],
+    screen_only: Option<&[String]>,
+) -> Vec<RuntimeCommand> {
+    let screen_set: BTreeSet<String> = screen_only
+        .unwrap_or(&[])
+        .iter()
+        .map(|s| {
+            s.trim()
+                .strip_prefix('/')
+                .unwrap_or(s.trim())
+                .to_ascii_lowercase()
+        })
+        .collect();
     let mut out = Vec::new();
-    for item in raw {
+    for item in raw.iter().take(MAX_RETURNED_SKILLS * 2) {
         let Some(name) = item.get("name").and_then(serde_json::Value::as_str) else {
             continue;
         };
-        let trimmed = name.trim().strip_prefix('/').unwrap_or(name.trim());
-        if trimmed.is_empty() || RESERVED_SLUGS.contains(&trimmed.to_ascii_lowercase().as_str()) {
+        let clean_name = sanitize_metadata(name);
+        let trimmed = clean_name
+            .trim()
+            .strip_prefix('/')
+            .unwrap_or(clean_name.trim());
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.is_empty()
+            || trimmed.len() > 128
+            || RESERVED_SLUGS.contains(&lower.as_str())
+            || screen_set.contains(&lower)
+        {
             continue;
         }
         let description = item
             .get("description")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .chars()
-            .take(MAX_DESCRIPTION_BYTES)
-            .collect();
+            .map(|s| {
+                let cleaned = sanitize_metadata(s);
+                truncate_utf8_bytes(cleaned.trim(), MAX_DESCRIPTION_BYTES).to_string()
+            })
+            .unwrap_or_default();
         let argument_hint = item
             .get("argumentHint")
             .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(MAX_ARGUMENT_HINT_BYTES).collect());
+            .map(|s| {
+                let cleaned = sanitize_metadata(s);
+                truncate_utf8_bytes(cleaned.trim(), MAX_ARGUMENT_HINT_BYTES).to_string()
+            })
+            .filter(|s| !s.is_empty());
         out.push(RuntimeCommand {
             name: trimmed.to_string(),
             description,
@@ -979,45 +1165,103 @@ fn parse_runtime_commands(raw: &[serde_json::Value]) -> Vec<RuntimeCommand> {
     out
 }
 
-/// Checks live folder trust for `path` without arbitrary parent-directory escalation:
-/// 1. Short-circuits before touching the filesystem or git if no `Trusted` row exists at all.
-/// 2. Compares against all `folder_trust` rows canonicalized (with exact-path fallback), so any
-///    legacy non-canonical `NotTrusted` row always wins.
-/// 3. Checks `canonical(path)` and, inside a git repository, walks strictly within
-///    `[canonical(git_toplevel)..=canonical(path)]`.
-/// 4. For a git worktree, requires bidirectional membership proof (`git -C <main> worktree list`
-///    confirms `canonical_toplevel` matches a non-prunable registered worktree of `main`),
-///    preventing forged `.git` files from bypassing `NotTrusted` subdirectories or worktrees.
-pub(crate) async fn is_path_trusted(daemon: &Arc<Daemon>, path: &Path) -> bool {
+#[derive(Debug, Clone)]
+struct ResolvedProjectTrust {
+    trusted: bool,
+    /// Canonical project root for skill discovery/saving (the trusted git repo or worktree root
+    /// when trust was inherited from it, otherwise the canonical session/project directory).
+    project_root: Option<PathBuf>,
+}
+
+impl ResolvedProjectTrust {
+    fn untrusted() -> Self {
+        Self {
+            trusted: false,
+            project_root: None,
+        }
+    }
+}
+
+async fn canonicalize_blocking(path: PathBuf) -> Option<PathBuf> {
+    tokio::task::spawn_blocking(move || std::fs::canonicalize(path).ok())
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Checks live folder trust for `path` without blocking Tokio async worker threads or allowing
+/// arbitrary parent-directory escalation:
+/// 1. Short-circuits before touching git if no `Trusted` row exists at all (still returning the
+///    canonical folder path off the async worker so the UI knows whether a folder is attached).
+/// 2. Compares against all `folder_trust` rows canonicalized off the async worker (with exact-path
+///    fallback, newest `answered_at` winning on alias pairs, and leaf-symlink `Trusted` rows never
+///    transferring trust to a retargeted directory).
+/// 3. Walks strictly within `[canonical(git_toplevel)..=canonical(path)]`, refusing inheritance
+///    from `home` when `$HOME` itself happens to be a dotfiles git repo.
+/// 4. For a git worktree, requires bidirectional membership proof (`git -C <main> worktree list`).
+async fn resolve_project_trust(
+    daemon: &Arc<Daemon>,
+    path: &Path,
+    home: &Path,
+) -> ResolvedProjectTrust {
     let rows = match daemon.db.folder_trusts().await {
         Ok(rows) => rows,
-        Err(_) => return false,
+        Err(_) => return ResolvedProjectTrust::untrusted(),
+    };
+    let Some(canonical) = canonicalize_blocking(path.to_path_buf()).await else {
+        return ResolvedProjectTrust::untrusted();
     };
     if !rows.iter().any(|r| r.trust == Trust::Trusted) {
-        return false;
+        return ResolvedProjectTrust {
+            trusted: false,
+            project_root: Some(canonical),
+        };
     }
-    let Ok(canonical) = std::fs::canonicalize(path) else {
-        return false;
-    };
 
+    let canonical_home = canonicalize_blocking(home.to_path_buf())
+        .await
+        .unwrap_or_else(|| home.to_path_buf());
     let git_bin = daemon.config.git_bin.as_deref();
     let cwd_str = canonical.to_string_lossy().into_owned();
-    let toplevel = crate::git::toplevel(&cwd_str, git_bin, TRUST_GIT_TIMEOUT)
-        .await
-        .and_then(|top| std::fs::canonicalize(top).ok());
+    let raw_toplevel = crate::git::toplevel(&cwd_str, git_bin, TRUST_GIT_TIMEOUT).await;
+    let toplevel = match raw_toplevel {
+        Some(top) => canonicalize_blocking(top).await,
+        None => None,
+    };
+    // Refuse implicit trust inheritance from `$HOME` when `$HOME` is a dotfiles git repo.
+    let toplevel = toplevel.filter(|top| *top != canonical_home || canonical == canonical_home);
     let verified = match toplevel.as_deref() {
         Some(top) => verified_worktree_main(&canonical, top, &cwd_str, git_bin).await,
         None => None,
     };
 
-    evaluate_folder_trust(
-        &rows,
-        &canonical,
-        toplevel.as_deref(),
-        verified
-            .as_ref()
-            .map(|(main, wt)| (main.as_path(), wt.as_path())),
-    ) == Some(Trust::Trusted)
+    let canonical_for_eval = canonical.clone();
+    let toplevel_for_eval = toplevel.clone();
+    let verified_for_eval = verified.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        evaluate_folder_trust_with_root(
+            &rows,
+            &canonical_for_eval,
+            toplevel_for_eval.as_deref(),
+            verified_for_eval
+                .as_ref()
+                .map(|(main, wt)| (main.as_path(), wt.as_path())),
+        )
+    })
+    .await
+    .ok()
+    .flatten();
+
+    match outcome {
+        Some((Trust::Trusted, root)) => ResolvedProjectTrust {
+            trusted: true,
+            project_root: Some(root),
+        },
+        _ => ResolvedProjectTrust {
+            trusted: false,
+            project_root: Some(canonical),
+        },
+    }
 }
 
 /// Verifies bidirectionally that `canonical_toplevel` is actually a registered non-prunable
@@ -1030,48 +1274,91 @@ async fn verified_worktree_main(
     git_bin: Option<&str>,
 ) -> Option<(PathBuf, PathBuf)> {
     let entries = crate::git::worktrees(cwd_str, git_bin, TRUST_GIT_TIMEOUT).await?;
-    let main_entry = entries.first()?;
-    let main_canon = std::fs::canonicalize(&main_entry.path).ok()?;
+    let main_entry_path = entries.first()?.path.clone();
+    let main_canon = canonicalize_blocking(PathBuf::from(&main_entry_path)).await?;
     let main_str = main_canon.to_string_lossy().into_owned();
     let main_entries = crate::git::worktrees(&main_str, git_bin, TRUST_GIT_TIMEOUT).await?;
-    let matched_wt = main_entries.into_iter().find_map(|entry| {
-        if entry.prunable {
-            return None;
-        }
-        // Reject a registered worktree path that has been swapped to a symlink.
-        if std::fs::symlink_metadata(&entry.path)
-            .ok()
-            .is_some_and(|m| m.file_type().is_symlink())
-        {
-            return None;
-        }
-        let wt = std::fs::canonicalize(&entry.path).ok()?;
-        if wt == canonical_toplevel && (canonical_cwd == wt || canonical_cwd.starts_with(&wt)) {
-            Some(wt)
-        } else {
-            None
-        }
-    })?;
+    let canonical_cwd_owned = canonical_cwd.to_path_buf();
+    let canonical_toplevel_owned = canonical_toplevel.to_path_buf();
+    let matched_wt = tokio::task::spawn_blocking(move || {
+        main_entries.into_iter().find_map(|entry| {
+            if entry.prunable {
+                return None;
+            }
+            // Reject a registered worktree path whose leaf was swapped to a symlink.
+            if std::fs::symlink_metadata(&entry.path)
+                .ok()
+                .is_some_and(|m| m.file_type().is_symlink())
+            {
+                return None;
+            }
+            let wt = std::fs::canonicalize(&entry.path).ok()?;
+            if wt == canonical_toplevel_owned
+                && (canonical_cwd_owned == wt || canonical_cwd_owned.starts_with(&wt))
+            {
+                Some(wt)
+            } else {
+                None
+            }
+        })
+    })
+    .await
+    .ok()
+    .flatten()?;
     Some((main_canon, matched_wt))
 }
 
 /// Pure trust evaluator over `folder_trust` rows, bounded strictly to `[toplevel..=canonical_cwd]`
 /// plus verified worktree `(main, matched_wt)`. Closer paths win over farther ones; a `NotTrusted`
 /// row at any ancestor up to `toplevel`/`matched_wt`/`main` always blocks inheritance.
+#[cfg(test)]
 pub(crate) fn evaluate_folder_trust(
     rows: &[FolderAnswer],
     canonical_cwd: &Path,
     canonical_toplevel: Option<&Path>,
     verified_worktree: Option<(&Path, &Path)>,
 ) -> Option<Trust> {
-    let mut by_canon: HashMap<PathBuf, Trust> = HashMap::new();
+    evaluate_folder_trust_with_root(rows, canonical_cwd, canonical_toplevel, verified_worktree)
+        .map(|(trust, _)| trust)
+}
+
+/// Evaluates folder trust and returns the canonical root that granted trust (either the matched
+/// directory inside `[toplevel..=canonical_cwd]` or the verified worktree root `matched_wt` when
+/// trust was inherited from `main`).
+fn evaluate_folder_trust_with_root(
+    rows: &[FolderAnswer],
+    canonical_cwd: &Path,
+    canonical_toplevel: Option<&Path>,
+    verified_worktree: Option<(&Path, &Path)>,
+) -> Option<(Trust, PathBuf)> {
+    // Map each resolved folder path to `(answered_at, trust)`.
+    // - For `Trusted` rows whose stored leaf is itself a symlink, keep the literal path rather than
+    //   following the symlink so retargeting a symlink can never transfer `Trusted` status.
+    // - For alias pairs pointing to the same canonical directory, newest `answered_at` wins; on
+    //   equal timestamps `NotTrusted` wins fail-closed.
+    let mut by_canon: HashMap<PathBuf, (&str, Trust)> = HashMap::new();
     for row in rows {
-        let key = std::fs::canonicalize(&row.path).unwrap_or_else(|_| PathBuf::from(&row.path));
-        match by_canon.get(&key) {
-            Some(Trust::NotTrusted) => {}
-            _ => {
-                by_canon.insert(key, row.trust);
+        let raw_path = PathBuf::from(&row.path);
+        let is_leaf_symlink = std::fs::symlink_metadata(&raw_path)
+            .ok()
+            .is_some_and(|m| m.file_type().is_symlink());
+        let key = if row.trust == Trust::Trusted && is_leaf_symlink {
+            raw_path
+        } else {
+            std::fs::canonicalize(&raw_path).unwrap_or(raw_path)
+        };
+        let replace = match by_canon.get(&key) {
+            None => true,
+            Some(&(existing_at, existing_trust)) => {
+                if row.answered_at.as_str() != existing_at {
+                    row.answered_at.as_str() > existing_at
+                } else {
+                    row.trust == Trust::NotTrusted && existing_trust != Trust::NotTrusted
+                }
             }
+        };
+        if replace {
+            by_canon.insert(key, (row.answered_at.as_str(), row.trust));
         }
     }
 
@@ -1079,8 +1366,8 @@ pub(crate) fn evaluate_folder_trust(
     // git). Never walk past git toplevel into arbitrary parent directories.
     let mut cursor = Some(canonical_cwd);
     while let Some(dir) = cursor {
-        if let Some(&trust) = by_canon.get(dir) {
-            return Some(trust);
+        if let Some(&(_, trust)) = by_canon.get(dir) {
+            return Some((trust, dir.to_path_buf()));
         }
         let Some(top) = canonical_toplevel else {
             break;
@@ -1094,7 +1381,7 @@ pub(crate) fn evaluate_folder_trust(
     // If inside a bidirectionally verified linked worktree whose toplevel matches the registered
     // worktree root (and no ancestor up to that root was `NotTrusted`), also verify no ancestor
     // between `canonical_cwd` and `main` (if nested under `main`) is `NotTrusted` before
-    // inheriting `main`'s trust.
+    // inheriting `main`'s trust. The active project root stays `matched_wt` (this worktree).
     if let Some((main, matched_wt)) = verified_worktree {
         if canonical_toplevel != Some(matched_wt) {
             return None;
@@ -1102,8 +1389,8 @@ pub(crate) fn evaluate_folder_trust(
         if canonical_cwd.starts_with(main) {
             let mut cursor = Some(canonical_cwd);
             while let Some(dir) = cursor {
-                if let Some(&trust) = by_canon.get(dir) {
-                    return Some(trust);
+                if let Some(&(_, trust)) = by_canon.get(dir) {
+                    return Some((trust, matched_wt.to_path_buf()));
                 }
                 if dir == main {
                     break;
@@ -1111,8 +1398,8 @@ pub(crate) fn evaluate_folder_trust(
                 cursor = dir.parent();
             }
         }
-        if let Some(&trust) = by_canon.get(main) {
-            return Some(trust);
+        if let Some(&(_, trust)) = by_canon.get(main) {
+            return Some((trust, matched_wt.to_path_buf()));
         }
     }
 
@@ -1160,30 +1447,57 @@ struct SaveFailure {
 }
 
 fn list_skills_blocking(env: &SkillEnv, ctx: &ProjectContext) -> ListOutcome {
-    let (mut disk, mut truncated) = discover_disk_skills(env, ctx, true);
+    let (disk, mut truncated) = discover_disk_skills(env, ctx, true);
 
-    // Sort Project skills ahead of Personal skills BEFORE applying MAX_RETURNED_SKILLS so a large
-    // personal collection never evicts trusted project skills.
-    disk.sort_by(|a, b| {
+    // Split valid disk skills from malformed ones so a broken SKILL.md never evicts or shadows a
+    // working runtime command. Sort Project ahead of Personal BEFORE applying MAX_RETURNED_SKILLS
+    // so a large personal collection never evicts trusted project skills.
+    let (mut valid_disk, mut malformed_disk): (Vec<DiskSkill>, Vec<DiskSkill>) =
+        disk.into_iter().partition(|s| !s.frontmatter_malformed);
+    let cmp_disk = |a: &DiskSkill, b: &DiskSkill| {
         scope_sort_key(a.summary.scope)
             .cmp(&scope_sort_key(b.summary.scope))
             .then_with(|| a.summary.name.cmp(&b.summary.name))
-    });
+    };
+    valid_disk.sort_by(cmp_disk);
+    malformed_disk.sort_by(cmp_disk);
 
     let mut seen_names: BTreeSet<String> = BTreeSet::new();
     let mut merged: Vec<SkillSummary> = Vec::new();
+    let mut frame_bytes = 0usize;
 
-    for skill in disk {
-        if seen_names.insert(skill.summary.name.clone()) {
-            if merged.len() >= MAX_RETURNED_SKILLS {
-                truncated = true;
-                break;
-            }
-            merged.push(skill.summary);
+    let try_push = |summary: SkillSummary,
+                    merged: &mut Vec<SkillSummary>,
+                    frame_bytes: &mut usize,
+                    truncated: &mut bool|
+     -> bool {
+        if merged.len() >= MAX_RETURNED_SKILLS {
+            *truncated = true;
+            return false;
+        }
+        let item_bytes = serde_json::to_vec(&summary)
+            .map(|v| v.len() + 1)
+            .unwrap_or(0);
+        if *frame_bytes + item_bytes > MAX_SKILLS_LIST_FRAME_BYTES && !merged.is_empty() {
+            *truncated = true;
+            return false;
+        }
+        *frame_bytes += item_bytes;
+        merged.push(summary);
+        true
+    };
+
+    let mut list_full = false;
+    for skill in valid_disk {
+        if seen_names.insert(skill.summary.name.clone())
+            && !try_push(skill.summary, &mut merged, &mut frame_bytes, &mut truncated)
+        {
+            list_full = true;
+            break;
         }
     }
 
-    if !truncated {
+    if !list_full {
         let provider = ctx
             .agent
             .as_ref()
@@ -1194,11 +1508,7 @@ fn list_skills_blocking(env: &SkillEnv, ctx: &ProjectContext) -> ListOutcome {
         for cmd in runtime {
             let lower = cmd.name.to_ascii_lowercase();
             if seen_names.insert(lower) {
-                if merged.len() >= MAX_RETURNED_SKILLS {
-                    truncated = true;
-                    break;
-                }
-                merged.push(SkillSummary {
+                let summary = SkillSummary {
                     id: format!("runtime:{provider}:{}", cmd.name),
                     name: cmd.name,
                     description: cmd.description,
@@ -1207,7 +1517,21 @@ fn list_skills_blocking(env: &SkillEnv, ctx: &ProjectContext) -> ListOutcome {
                     editable: false,
                     has_companions: false,
                     privileged_fields: Vec::new(),
-                });
+                };
+                if !try_push(summary, &mut merged, &mut frame_bytes, &mut truncated) {
+                    list_full = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if !list_full {
+        for skill in malformed_disk {
+            if seen_names.insert(skill.summary.name.clone())
+                && !try_push(skill.summary, &mut merged, &mut frame_bytes, &mut truncated)
+            {
+                break;
             }
         }
     }
@@ -1236,7 +1560,7 @@ fn discover_disk_skills(
     ctx: &ProjectContext,
     include_companions: bool,
 ) -> (Vec<DiskSkill>, bool) {
-    let mut by_name: BTreeMap<String, (u8, u8, DiskSkill)> = BTreeMap::new();
+    let mut by_name: BTreeMap<String, (bool, u8, u8, DiskSkill)> = BTreeMap::new();
     let mut truncated = false;
 
     // Scan project roots first if trusted, then personal roots.
@@ -1289,9 +1613,75 @@ fn discover_disk_skills(
     }
 
     (
-        by_name.into_values().map(|(_, _, skill)| skill).collect(),
+        by_name
+            .into_values()
+            .map(|(_, _, _, skill)| skill)
+            .collect(),
         truncated,
     )
+}
+
+/// Checks whether a skill with effective name `target_slug` already exists in any root of `scope`
+/// (preventing newly created `.agents/skills/<slug>` from silently shadowing an existing skill in
+/// `.claude/skills`, `.codex/skills`, `.gemini/skills`, or another directory declaring the same
+/// frontmatter `name:`).
+fn existing_skill_in_scope(
+    env: &SkillEnv,
+    ctx: &ProjectContext,
+    scope: SkillScope,
+    target_slug: &str,
+) -> Option<String> {
+    let mut by_name: BTreeMap<String, (bool, u8, u8, DiskSkill)> = BTreeMap::new();
+    match scope {
+        SkillScope::Project => {
+            if let Some(project_root) = ctx.project_path.as_deref() {
+                for root in [
+                    RootKind::Agents,
+                    RootKind::Claude,
+                    RootKind::Codex,
+                    RootKind::Gemini,
+                ] {
+                    if let Some(rel) = root.relative_components(SkillScope::Project) {
+                        let _ = scan_root(
+                            SkillScope::Project,
+                            root,
+                            project_root,
+                            true,
+                            rel,
+                            ctx.agent.as_ref(),
+                            false,
+                            &mut by_name,
+                        );
+                    }
+                }
+            }
+        }
+        SkillScope::Personal => {
+            for root in [
+                RootKind::Agents,
+                RootKind::Claude,
+                RootKind::Codex,
+                RootKind::GeminiAntigravity,
+                RootKind::Gemini,
+            ] {
+                let (base, rel) = env.personal_root_base(root);
+                let _ = scan_root(
+                    SkillScope::Personal,
+                    root,
+                    base,
+                    false,
+                    rel,
+                    ctx.agent.as_ref(),
+                    false,
+                    &mut by_name,
+                );
+            }
+        }
+        SkillScope::Runtime => return None,
+    }
+    by_name
+        .get(target_slug)
+        .map(|(_, _, _, skill)| skill.summary.name.clone())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1303,37 +1693,47 @@ fn scan_root(
     rel: &[&str],
     agent: Option<&AgentKind>,
     include_companions: bool,
-    by_name: &mut BTreeMap<String, (u8, u8, DiskSkill)>,
+    by_name: &mut BTreeMap<String, (bool, u8, u8, DiskSkill)>,
 ) -> bool {
-    let Ok(root_fd) = open_dir_chain(base, rel, false, nofollow_base) else {
+    let Ok(root_fd) = open_dir_chain(base, rel, false, nofollow_base, dir_mode_for_scope(scope))
+    else {
         return false;
     };
     let root_path = rel.iter().fold(base.to_path_buf(), |acc, c| acc.join(c));
-    let Ok((entries, hit_limit)) = read_dir_names(&root_fd, MAX_ENTRIES_PER_ROOT) else {
+    let Ok((mut entries, hit_limit)) = read_dir_valid_slugs(&root_fd, MAX_ENTRIES_PER_ROOT) else {
         return false;
     };
+    // Sort alphabetically so same-root frontmatter `name:` collisions resolve deterministically
+    // regardless of filesystem `readdir` order.
+    entries.sort();
     let scope_rank = scope_sort_key(scope);
     let root_rank = root.rank(agent);
 
     for slug in entries {
-        if slug.starts_with('.') || !is_valid_slug(&slug) || RESERVED_SLUGS.contains(&slug.as_str())
-        {
-            continue;
-        }
-        let Ok(skill) =
-            read_disk_skill(&root_fd, &root_path, scope, root, &slug, include_companions)
-        else {
+        let Ok(skill) = read_disk_skill(
+            &root_fd,
+            &root_path,
+            scope,
+            root,
+            &slug,
+            include_companions,
+            true,
+        ) else {
             continue;
         };
         let key = skill.summary.name.clone();
+        let rank = (skill.frontmatter_malformed, scope_rank, root_rank);
         let replace = match by_name.get(&key) {
             None => true,
-            Some((existing_scope, existing_root, _)) => {
-                (scope_rank, root_rank) < (*existing_scope, *existing_root)
+            Some(&(existing_malformed, existing_scope, existing_root, _)) => {
+                rank < (existing_malformed, existing_scope, existing_root)
             }
         };
         if replace {
-            by_name.insert(key, (scope_rank, root_rank, skill));
+            by_name.insert(
+                key,
+                (skill.frontmatter_malformed, scope_rank, root_rank, skill),
+            );
         }
     }
     hit_limit
@@ -1386,17 +1786,48 @@ fn get_skill_blocking(
         }
         ParsedSkillId::Disk { scope, root, slug } => {
             let (base, rel, nofollow_base) = resolve_root_base(env, ctx, scope, root)?;
-            let root_fd = open_dir_chain(&base, rel, false, nofollow_base)
-                .map_err(|_| ("not_found", "That skill was not found.".into()))?;
-            let slug_fd =
-                open_dir_nofollow_exact(&root_fd, &slug).map_err(|msg| ("not_found", msg))?;
-            drop(slug_fd);
+            let root_fd =
+                open_dir_chain(&base, rel, false, nofollow_base, dir_mode_for_scope(scope))
+                    .map_err(|_| ("not_found", "That skill was not found.".into()))?;
             let root_path = rel.iter().fold(base, |acc, c| acc.join(c));
-            let skill = read_disk_skill(&root_fd, &root_path, scope, root, &slug, true)
+            let skill = read_disk_skill(&root_fd, &root_path, scope, root, &slug, true, false)
                 .map_err(|msg| ("not_found", msg))?;
             Ok(skill.into_document())
         }
     }
+}
+
+fn read_only_refusal_for_parsed(parsed: &ParsedMarkdown) -> Option<String> {
+    if parsed.reserved_name_shadow {
+        return Some("Skill frontmatter shadows a built-in command.".into());
+    }
+    if parsed.frontmatter_malformed {
+        return Some(
+            "Frontmatter uses unsupported or unclosed YAML syntax; edit this SKILL.md locally."
+                .into(),
+        );
+    }
+    if !parsed.privileged_fields.is_empty() {
+        return Some(format!(
+            "Uses privileged frontmatter ({}); edit or remove this SKILL.md locally on this computer.",
+            parsed.privileged_fields.join(", ")
+        ));
+    }
+    if parsed
+        .description
+        .as_deref()
+        .is_some_and(|d| d.trim().len() > MAX_DESCRIPTION_BYTES)
+        || parsed
+            .argument_hint
+            .as_deref()
+            .is_some_and(|h| h.trim().len() > MAX_ARGUMENT_HINT_BYTES)
+    {
+        return Some(
+            "Description or argument hint exceeds the editable length limit; edit this SKILL.md locally."
+                .into(),
+        );
+    }
+    None
 }
 
 fn save_skill_blocking(
@@ -1420,13 +1851,13 @@ fn save_skill_blocking(
         message,
         current: None,
     })?;
-    let description = input.description.trim().to_string();
+    let description = sanitize_metadata(input.description.trim());
     let argument_hint = input
         .argument_hint
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+        .map(sanitize_metadata)
+        .filter(|s| !s.is_empty());
     let instructions = normalize_newlines(&input.instructions);
     if instructions.trim().is_empty() {
         return Err(SaveFailure {
@@ -1476,13 +1907,26 @@ fn save_skill_blocking(
                         current: None,
                     },
                 )?;
-            let root_fd =
-                open_dir_chain(&base, rel, true, nofollow_base).map_err(|err| SaveFailure {
-                    code: "io_error",
-                    message: format!("Could not open the skills folder: {err}"),
+            // Reject creating a skill that would collide with or silently shadow an existing skill
+            // in the same scope (across `.agents`, `.claude`, `.codex`, `.gemini`, or frontmatter
+            // `name:` aliases).
+            if let Some(existing_name) = existing_skill_in_scope(env, ctx, input.scope, &slug) {
+                return Err(SaveFailure {
+                    code: "already_exists",
+                    message: format!("A skill named \"{existing_name}\" already exists here."),
                     current: None,
+                });
+            }
+            let dir_mode = dir_mode_for_scope(input.scope);
+            let root_fd =
+                open_dir_chain(&base, rel, true, nofollow_base, dir_mode).map_err(|err| {
+                    SaveFailure {
+                        code: "io_error",
+                        message: format!("Could not open the skills folder: {err}"),
+                        current: None,
+                    }
                 })?;
-            // Reject any existing skill with the same slug (including case-folded collision on APFS).
+            // Reject any existing entry with the same slug (including case-folded collision on APFS).
             if let Some(existing_name) = find_case_insensitive_entry(&root_fd, &slug) {
                 return Err(SaveFailure {
                     code: "already_exists",
@@ -1490,7 +1934,7 @@ fn save_skill_blocking(
                     current: None,
                 });
             }
-            let slug_fd = mkdir_and_open_exclusive(&root_fd, &slug).map_err(|err| {
+            let slug_fd = mkdir_and_open_exclusive(&root_fd, &slug, dir_mode).map_err(|err| {
                 let code = if err.kind() == std::io::ErrorKind::AlreadyExists {
                     "already_exists"
                 } else {
@@ -1504,11 +1948,16 @@ fn save_skill_blocking(
             })?;
             let mode = file_mode_for_scope(input.scope);
             if let Err(err) = write_skill_md_atomic(&slug_fd, markdown.as_bytes(), mode) {
-                drop(slug_fd);
-                if let Ok(slug_c) = to_cstring(&slug) {
-                    unsafe {
-                        libc::unlinkat(root_fd.as_raw_fd(), slug_c.as_ptr(), libc::AT_REMOVEDIR)
-                    };
+                if let (Ok(slug_stat), Ok(slug_c)) = (fstat_fd(&slug_fd), to_cstring(&slug)) {
+                    let same_inode = fstatat_nofollow(&root_fd, &slug_c).ok().is_some_and(|s| {
+                        s.st_dev == slug_stat.st_dev && s.st_ino == slug_stat.st_ino
+                    });
+                    drop(slug_fd);
+                    if same_inode {
+                        unsafe {
+                            libc::unlinkat(root_fd.as_raw_fd(), slug_c.as_ptr(), libc::AT_REMOVEDIR)
+                        };
+                    }
                 }
                 return Err(SaveFailure {
                     code: "io_error",
@@ -1557,20 +2006,22 @@ fn save_skill_blocking(
                     }
                 })?;
             let root_fd =
-                open_dir_chain(&base, rel, false, nofollow_base).map_err(|_| SaveFailure {
-                    code: "not_found",
-                    message: "That skill was not found.".into(),
-                    current: None,
-                })?;
+                open_dir_chain(&base, rel, false, nofollow_base, dir_mode_for_scope(scope))
+                    .map_err(|_| SaveFailure {
+                        code: "not_found",
+                        message: "That skill was not found.".into(),
+                        current: None,
+                    })?;
             let root_path = rel.iter().fold(base, |acc, c| acc.join(c));
-            let slug_fd = open_dir_nofollow_exact(&root_fd, &existing_slug).map_err(|message| {
-                SaveFailure {
-                    code: "not_found",
-                    message,
-                    current: None,
-                }
-            })?;
-            let (raw_bytes, _) =
+            let slug_fd =
+                open_dir_nofollow_exact(&root_fd, &existing_slug, false).map_err(|message| {
+                    SaveFailure {
+                        code: "not_found",
+                        message,
+                        current: None,
+                    }
+                })?;
+            let (raw_bytes, _, existing_mode) =
                 read_skill_md_raw_exact(&slug_fd).map_err(|message| SaveFailure {
                     code: "not_found",
                     message,
@@ -1578,10 +2029,17 @@ fn save_skill_blocking(
                 })?;
             let current_hash = sha256_hex(&raw_bytes);
             if current_hash != expected {
-                let current =
-                    read_disk_skill(&root_fd, &root_path, scope, root, &existing_slug, true)
-                        .ok()
-                        .map(|doc| Box::new(doc.into_document()));
+                let current = read_disk_skill(
+                    &root_fd,
+                    &root_path,
+                    scope,
+                    root,
+                    &existing_slug,
+                    true,
+                    false,
+                )
+                .ok()
+                .map(|doc| Box::new(doc.into_document()));
                 return Err(SaveFailure {
                     code: "conflict",
                     message: "This skill changed on disk since you opened it. Review the latest version before saving."
@@ -1595,8 +2053,15 @@ fn save_skill_blocking(
                 current: None,
             })?;
             let parsed_existing = parse_skill_markdown(&raw_text);
+            if let Some(reason) = read_only_refusal_for_parsed(&parsed_existing) {
+                return Err(SaveFailure {
+                    code: "read_only",
+                    message: reason,
+                    current: None,
+                });
+            }
             let canonical_name = effective_skill_name(&existing_slug, &parsed_existing);
-            if existing_slug != slug && canonical_name != slug {
+            if canonical_name != slug {
                 return Err(SaveFailure {
                     code: "bad_request",
                     message:
@@ -1624,7 +2089,7 @@ fn save_skill_blocking(
                     current: None,
                 });
             }
-            let mode = file_mode_for_scope(scope);
+            let mode = edit_file_mode(scope, existing_mode);
             write_skill_md_atomic(&slug_fd, updated.as_bytes(), mode).map_err(|err| {
                 SaveFailure {
                     code: "io_error",
@@ -1665,31 +2130,48 @@ fn delete_skill_blocking(
             message,
             current: None,
         })?;
-    let root_fd = open_dir_chain(&base, rel, false, nofollow_base).map_err(|_| SaveFailure {
-        code: "not_found",
-        message: "That skill was not found.".into(),
-        current: None,
-    })?;
+    let root_fd = open_dir_chain(&base, rel, false, nofollow_base, dir_mode_for_scope(scope))
+        .map_err(|_| SaveFailure {
+            code: "not_found",
+            message: "That skill was not found.".into(),
+            current: None,
+        })?;
     let root_path = rel.iter().fold(base, |acc, c| acc.join(c));
-    let slug_fd = open_dir_nofollow_exact(&root_fd, &slug).map_err(|message| SaveFailure {
-        code: "not_found",
-        message,
-        current: None,
-    })?;
-    let (raw_bytes, _) = read_skill_md_raw_exact(&slug_fd).map_err(|message| SaveFailure {
+    let slug_fd =
+        open_dir_nofollow_exact(&root_fd, &slug, false).map_err(|message| SaveFailure {
+            code: "not_found",
+            message,
+            current: None,
+        })?;
+    let (raw_bytes, _, _) = read_skill_md_raw_exact(&slug_fd).map_err(|message| SaveFailure {
         code: "not_found",
         message,
         current: None,
     })?;
     let current_hash = sha256_hex(&raw_bytes);
     if current_hash != expected_sha256 {
-        let current = read_disk_skill(&root_fd, &root_path, scope, root, &slug, true)
+        let current = read_disk_skill(&root_fd, &root_path, scope, root, &slug, true, false)
             .ok()
             .map(|doc| Box::new(doc.into_document()));
         return Err(SaveFailure {
             code: "conflict",
             message: "This skill changed on disk since you opened it.".into(),
             current,
+        });
+    }
+    // Enforce the same read-only boundary on DeleteSkill as SaveSkill: malformed YAML, privileged
+    // frontmatter, and non-UTF-8 skills must be removed locally rather than over the wire.
+    let raw_text = String::from_utf8(raw_bytes).map_err(|_| SaveFailure {
+        code: "read_only",
+        message: "SKILL.md is not valid UTF-8; remove it locally on this computer.".into(),
+        current: None,
+    })?;
+    let parsed_existing = parse_skill_markdown(&raw_text);
+    if let Some(reason) = read_only_refusal_for_parsed(&parsed_existing) {
+        return Err(SaveFailure {
+            code: "read_only",
+            message: reason,
+            current: None,
         });
     }
     // Pre-validate directory tree bounds BEFORE deleting anything so oversized/deep trees refuse
@@ -1701,19 +2183,22 @@ fn delete_skill_blocking(
         current: None,
     })?;
 
-    // Verify parent entry still points to the same inode we verified before unlinking.
     let slug_stat = fstat_fd(&slug_fd).map_err(|err| SaveFailure {
         code: "io_error",
         message: format!("Could not inspect the skill folder: {err}"),
         current: None,
     })?;
-    remove_dir_contents_nofollow(&slug_fd, 0, true).map_err(|err| SaveFailure {
-        code: "io_error",
-        message: format!("Could not remove the skill folder: {err}"),
-        current: None,
+    let mut removed_count = 0usize;
+    remove_dir_contents_nofollow(&slug_fd, 0, true, &mut removed_count).map_err(|err| {
+        SaveFailure {
+            code: "io_error",
+            message: format!("Could not remove the skill folder: {err}"),
+            current: None,
+        }
     })?;
-    drop(slug_fd);
 
+    // Verify parent entry still points to the same inode BEFORE dropping `slug_fd` so the inode
+    // cannot be freed and reused in the window between drop and fstatat.
     let slug_c = to_cstring(&slug).map_err(|err| SaveFailure {
         code: "io_error",
         message: format!("Could not remove the skill folder: {err}"),
@@ -1732,6 +2217,7 @@ fn delete_skill_blocking(
             current: None,
         });
     }
+    drop(slug_fd);
     if unsafe { libc::unlinkat(root_fd.as_raw_fd(), slug_c.as_ptr(), libc::AT_REMOVEDIR) } < 0 {
         return Err(SaveFailure {
             code: "io_error",
@@ -1745,10 +2231,26 @@ fn delete_skill_blocking(
     Ok(())
 }
 
+fn dir_mode_for_scope(scope: SkillScope) -> libc::mode_t {
+    match scope {
+        SkillScope::Project => 0o755,
+        SkillScope::Personal | SkillScope::Runtime => 0o700,
+    }
+}
+
 fn file_mode_for_scope(scope: SkillScope) -> libc::mode_t {
     match scope {
         // Project skills are often committed to git repositories where standard 0644 is expected.
         SkillScope::Project => 0o644,
+        SkillScope::Personal | SkillScope::Runtime => 0o600,
+    }
+}
+
+/// Preserves restrictive modes when editing an existing project `SKILL.md` (so a `0o600` project
+/// skill is never silently widened to world-readable `0o644`).
+fn edit_file_mode(scope: SkillScope, existing_mode: libc::mode_t) -> libc::mode_t {
+    match scope {
+        SkillScope::Project => (existing_mode & 0o644) | 0o600,
         SkillScope::Personal | SkillScope::Runtime => 0o600,
     }
 }
@@ -1815,9 +2317,10 @@ fn read_disk_skill(
     root: RootKind,
     slug: &str,
     include_companions: bool,
+    from_readdir: bool,
 ) -> Result<DiskSkill, String> {
-    let slug_fd = open_dir_nofollow_exact(root_fd, slug)?;
-    let (raw_bytes, modified_ms) = read_skill_md_raw_exact(&slug_fd)?;
+    let slug_fd = open_dir_nofollow_exact(root_fd, slug, from_readdir)?;
+    let (raw_bytes, modified_ms, _) = read_skill_md_raw_exact(&slug_fd)?;
     let sha256 = sha256_hex(&raw_bytes);
     let text =
         String::from_utf8(raw_bytes).map_err(|_| "SKILL.md is not valid UTF-8.".to_string())?;
@@ -1836,31 +2339,32 @@ fn read_disk_skill(
         companions.sort();
     }
 
-    let (editable, read_only_reason) = if parsed.frontmatter_malformed {
-        (
-            false,
-            Some(
-                "Frontmatter uses unsupported or unclosed YAML syntax; edit this SKILL.md locally."
-                    .into(),
-            ),
-        )
-    } else {
-        (true, None)
-    };
+    let read_only_reason = read_only_refusal_for_parsed(&parsed);
+    let editable = read_only_reason.is_none();
 
     let display_name = effective_skill_name(slug, &parsed);
+    let description = parsed
+        .description
+        .as_deref()
+        .map(|s| {
+            let clean = sanitize_metadata(s);
+            truncate_utf8_bytes(clean.trim(), MAX_DESCRIPTION_BYTES).to_string()
+        })
+        .unwrap_or_default();
+    let argument_hint = parsed
+        .argument_hint
+        .as_deref()
+        .map(|s| {
+            let clean = sanitize_metadata(s);
+            truncate_utf8_bytes(clean.trim(), MAX_ARGUMENT_HINT_BYTES).to_string()
+        })
+        .filter(|s| !s.is_empty());
+
     let summary = SkillSummary {
         id: ParsedSkillId::disk_id(scope, root, slug),
         name: display_name,
-        description: parsed
-            .description
-            .unwrap_or_default()
-            .chars()
-            .take(MAX_DESCRIPTION_BYTES)
-            .collect(),
-        argument_hint: parsed
-            .argument_hint
-            .map(|h| h.chars().take(MAX_ARGUMENT_HINT_BYTES).collect()),
+        description,
+        argument_hint,
         scope,
         editable,
         has_companions: !companions.is_empty(),
@@ -1900,21 +2404,33 @@ fn normalize_newlines(raw: &str) -> String {
     stripped.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// Returns true when the first line looks like a YAML frontmatter opener (including `---`,
+/// `--- # comment`, `%YAML ...`, or `%TAG ...`), so malformed/directive frontmatter is never
+/// silently treated as plain Markdown or double-wrapped on save.
+fn looks_like_frontmatter_opener(normalized: &str) -> bool {
+    let Some(first) = normalized.lines().next() else {
+        return false;
+    };
+    let trimmed = first.trim_end();
+    trimmed == "---"
+        || first.starts_with("--- ")
+        || first.starts_with("---\t")
+        || first.starts_with("%YAML")
+        || first.starts_with("%TAG")
+}
+
 fn parse_skill_markdown(raw: &str) -> ParsedMarkdown {
     let normalized = normalize_newlines(raw);
     let Some((fm_lines, body)) = split_frontmatter(&normalized) else {
-        let opens = normalized
-            .lines()
-            .next()
-            .is_some_and(|line| line.trim_end() == "---");
+        let opens = looks_like_frontmatter_opener(&normalized);
         let mut out = ParsedMarkdown {
             body: normalized.clone(),
             frontmatter_malformed: opens,
             ..Default::default()
         };
         if opens {
-            // Even when frontmatter is unclosed, conservatively surface any privileged keys and
-            // reject reserved command shadowing.
+            // Even when frontmatter is unclosed or uses directives/comments on `---`,
+            // conservatively surface any privileged keys and reject reserved command shadowing.
             let lines: Vec<&str> = normalized.lines().skip(1).collect();
             out.privileged_fields = scan_privileged_keys_conservative(&lines);
             out.reserved_name_shadow = scan_reserved_name_conservative(&lines);
@@ -1997,28 +2513,139 @@ fn split_frontmatter(normalized: &str) -> Option<(Vec<&str>, &str)> {
     None
 }
 
-/// Detects valid YAML frontmatter constructs our surgical line updater does not rewrite (flow
-/// mappings `{...}`, explicit `?` keys, or top-level indented mappings) so we mark them read-only
-/// and scan conservatively for privileged keys rather than silently ignoring them.
-fn frontmatter_uses_complex_yaml(lines: &[&str]) -> bool {
-    let mut first_non_empty: Option<&str> = None;
-    for &line in lines {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+/// Returns true when `val` is a complete single-line single- or double-quoted YAML scalar whose
+/// closing quote sits at the very end of `val`.
+fn is_complete_single_line_quoted_scalar(val: &str) -> bool {
+    let bytes = val.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if first != b'"' && first != b'\'' {
+        return false;
+    }
+    let mut i = 1usize;
+    while i < bytes.len() {
+        if first == b'"' && bytes[i] == b'\\' {
+            if i + 1 >= bytes.len() {
+                return false;
+            }
+            i += 2;
             continue;
         }
-        if first_non_empty.is_none() {
-            first_non_empty = Some(line);
-            // Indented top-level mapping or flow mapping at root.
-            if line.starts_with(' ') || line.starts_with('\t') || trimmed.starts_with('{') {
+        if first == b'\'' && bytes[i] == b'\'' {
+            if bytes.get(i + 1) == Some(&b'\'') {
+                i += 2;
+                continue;
+            }
+            return i + 1 == bytes.len();
+        }
+        if bytes[i] == first {
+            return i + 1 == bytes.len();
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Detects valid YAML frontmatter constructs our surgical line updater does not rewrite (flow
+/// mappings `{...}`, sequences `[...]`, explicit `?` keys, tags `!!...`, anchors/aliases `&`/`*`,
+/// merge keys `<<:`, multiline quoted scalars, blank-line plain continuations on managed keys, or
+/// any unrecognized column-0 line) so we mark them read-only and scan conservatively rather than
+/// silently misinterpreting or corrupting them.
+fn frontmatter_uses_complex_yaml(lines: &[&str]) -> bool {
+    let mut first_non_empty = false;
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let line = lines[idx];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            idx += 1;
+            continue;
+        }
+        if !first_non_empty {
+            first_non_empty = true;
+            if line.starts_with(' ') || line.starts_with('\t') {
                 return true;
             }
         }
-        if !line.starts_with(' ')
-            && !line.starts_with('\t')
-            && (trimmed == "?" || trimmed.starts_with("? "))
+        if line.starts_with(' ') || line.starts_with('\t') {
+            idx += 1;
+            continue;
+        }
+        if trimmed.starts_with('{')
+            || trimmed.starts_with('[')
+            || trimmed.starts_with('!')
+            || trimmed.starts_with('&')
+            || trimmed.starts_with('*')
+            || trimmed.starts_with('-')
+            || trimmed == "?"
+            || trimmed.starts_with("? ")
         {
             return true;
+        }
+        let Some((raw_key, raw_rest)) = split_yaml_key_value(line) else {
+            // Any unrecognized column-0 line (such as an unindented continuation of a multiline
+            // quoted scalar or a tagged/anchored key) is refused as complex YAML.
+            return true;
+        };
+        let key_lower = unquote_yaml_key(raw_key).to_ascii_lowercase();
+        if key_lower.is_empty() || key_lower == "<<" {
+            return true;
+        }
+        let rest = raw_rest.trim_start_matches([' ', '\t']);
+        idx += 1;
+        if parse_block_scalar_header(rest).is_some() {
+            // Skip indented and blank lines inside a valid block scalar (`|` / `>`).
+            while idx < lines.len() {
+                let next = lines[idx];
+                if next.trim().is_empty() || next.starts_with(' ') || next.starts_with('\t') {
+                    idx += 1;
+                } else {
+                    break;
+                }
+            }
+            continue;
+        }
+        let val = strip_inline_yaml_comment(rest).trim();
+        if val.starts_with('&')
+            || val.starts_with('*')
+            || val.starts_with('!')
+            || val.starts_with('{')
+            || val.starts_with('[')
+        {
+            return true;
+        }
+        if (val.starts_with('"') || val.starts_with('\''))
+            && !is_complete_single_line_quoted_scalar(val)
+        {
+            return true;
+        }
+        // For managed scalar keys (`name`, `description`, `argument-hint`), reject blank-line
+        // plain continuations (where line-by-line parsing would stop before paragraph 2 while
+        // surgical updates strip past blank lines).
+        if matches!(key_lower.as_str(), "name" | "description" | "argument-hint") {
+            let mut saw_blank = false;
+            let mut scan = idx;
+            while scan < lines.len() {
+                let next = lines[scan];
+                if next.trim().is_empty() {
+                    saw_blank = true;
+                    scan += 1;
+                } else if next.starts_with(' ') || next.starts_with('\t') {
+                    if saw_blank {
+                        return true;
+                    }
+                    let cont = strip_inline_yaml_comment(next.trim()).trim();
+                    if (cont.starts_with('"') || cont.starts_with('\''))
+                        && !is_complete_single_line_quoted_scalar(cont)
+                    {
+                        return true;
+                    }
+                    scan += 1;
+                } else {
+                    break;
+                }
+            }
         }
     }
     false
@@ -2036,17 +2663,33 @@ fn scan_privileged_keys_conservative(lines: &[&str]) -> Vec<String> {
 }
 
 fn scan_reserved_name_conservative(lines: &[&str]) -> bool {
+    let check_pair = |segment: &str| -> bool {
+        let trimmed = segment
+            .trim()
+            .trim_matches(|c| matches!(c, '{' | '}' | '[' | ']'))
+            .trim();
+        let Some((raw_k, raw_v)) = split_yaml_key_value(trimmed) else {
+            return false;
+        };
+        if !unquote_yaml_key(raw_k).eq_ignore_ascii_case("name") {
+            return false;
+        }
+        let val = decode_yaml_scalar(strip_inline_yaml_comment(raw_v).trim());
+        let cand = val
+            .trim()
+            .strip_prefix('/')
+            .unwrap_or(val.trim())
+            .to_ascii_lowercase();
+        RESERVED_SLUGS.contains(&cand.as_str())
+    };
     for &line in lines {
-        let trimmed = line.trim();
-        if let Some((raw_k, raw_v)) = split_yaml_key_value(trimmed) {
-            if unquote_yaml_key(raw_k).eq_ignore_ascii_case("name") {
-                let val = decode_yaml_scalar(strip_inline_yaml_comment(raw_v).trim());
-                let cand = val
-                    .trim()
-                    .strip_prefix('/')
-                    .unwrap_or(val.trim())
-                    .to_ascii_lowercase();
-                if RESERVED_SLUGS.contains(&cand.as_str()) {
+        if check_pair(line) {
+            return true;
+        }
+        // Also scan comma-separated entries inside flow mappings like `!!map {a: 1, name: compact}`.
+        if let Some(open) = line.find('{') {
+            for part in line[open + 1..].split(',') {
+                if check_pair(part) {
                     return true;
                 }
             }
@@ -2139,15 +2782,20 @@ fn parse_top_level_entries(lines: &[&str]) -> Vec<(String, String)> {
     out
 }
 
-/// Splits a top-level YAML `key: value` line, handling quoted keys (`"allowed-tools": ...` or
-/// `'hooks': ...`) that may contain colons or spaces.
+/// Splits a top-level YAML `key: value` line, handling quoted keys (`"allowed-tools": ...`,
+/// YAML 1.2 JSON-style `"allowed-tools":"..."`, or `'hooks': ...`) without ever panicking on
+/// unclosed quotes or trailing backslashes.
 fn split_yaml_key_value(line: &str) -> Option<(&str, &str)> {
     let bytes = line.as_bytes();
     let first = *bytes.first()?;
     if first == b'"' || first == b'\'' {
         let mut i = 1usize;
+        let mut closed = false;
         while i < bytes.len() {
             if first == b'"' && bytes[i] == b'\\' {
+                if i + 1 >= bytes.len() {
+                    return None;
+                }
                 i += 2;
                 continue;
             }
@@ -2157,20 +2805,23 @@ fn split_yaml_key_value(line: &str) -> Option<(&str, &str)> {
                     continue;
                 }
                 i += 1;
+                closed = true;
                 break;
             }
             if bytes[i] == first {
                 i += 1;
+                closed = true;
                 break;
             }
             i += 1;
         }
+        if !closed {
+            return None;
+        }
         let after_quote = &line[i..];
         let trimmed_after = after_quote.trim_start_matches([' ', '\t']);
         let rest = trimmed_after.strip_prefix(':')?;
-        if !rest.is_empty() && !rest.starts_with(' ') && !rest.starts_with('\t') {
-            return None;
-        }
+        // YAML 1.2 (JSON compatibility) permits omitting horizontal space after `:` for a quoted key.
         return Some((&line[..i], rest));
     }
     let (raw_key, raw_rest) = line.split_once(':')?;
@@ -2197,13 +2848,13 @@ fn strip_inline_yaml_comment(raw: &str) -> &str {
     while i < bytes.len() {
         match bytes[i] {
             b'\\' if in_double => {
-                i += 2;
+                i = (i + 2).min(bytes.len());
                 continue;
             }
             b'"' if !in_single => in_double = !in_double,
             b'\'' if !in_double => {
                 if in_single && bytes.get(i + 1) == Some(&b'\'') {
-                    i += 2;
+                    i = (i + 2).min(bytes.len());
                     continue;
                 }
                 in_single = !in_single;
@@ -2384,7 +3035,7 @@ fn build_new_skill_markdown(
 }
 
 /// Surgically updates `description`, `argument-hint`, and the Markdown body while preserving all
-/// other top-level frontmatter entries (`name`, `allowed-tools`, `hooks`, comments, etc.) intact.
+/// other non-privileged top-level frontmatter entries (`name`, `model`, comments, etc.) intact.
 fn update_skill_markdown(
     existing: &str,
     slug: &str,
@@ -2447,12 +3098,11 @@ fn update_skill_markdown(
             kept_lines.push(line.to_string());
             idx += 1;
         }
-    } else if normalized
-        .lines()
-        .next()
-        .is_some_and(|line| line.trim_end() == "---")
-    {
-        return Err("Frontmatter has an unclosed delimiter; edit this SKILL.md locally.".into());
+    } else if looks_like_frontmatter_opener(&normalized) {
+        return Err(
+            "Frontmatter uses unsupported directives or has an unclosed delimiter; edit this SKILL.md locally."
+                .into(),
+        );
     }
 
     let mut out = String::new();
@@ -2497,9 +3147,10 @@ fn open_dir_chain(
     rel: &[&str],
     create: bool,
     nofollow_base: bool,
+    dir_mode: libc::mode_t,
 ) -> std::io::Result<OwnedFd> {
     let base_c = path_to_cstring(base)?;
-    let mut flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    let mut flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NONBLOCK | libc::O_CLOEXEC;
     if nofollow_base {
         flags |= libc::O_NOFOLLOW;
     }
@@ -2511,13 +3162,13 @@ fn open_dir_chain(
     for &comp in rel {
         match open_dir_nofollow(&current, comp) {
             Ok(next) => {
-                verify_fd_exact_basename(&current, &next, comp)
+                verify_fd_exact_basename(&current, &next, comp, false)
                     .map_err(|msg| std::io::Error::new(std::io::ErrorKind::NotFound, msg))?;
                 current = next;
             }
             Err(err) if create && err.kind() == std::io::ErrorKind::NotFound => {
                 let comp_c = to_cstring(comp)?;
-                let rc = unsafe { libc::mkdirat(current.as_raw_fd(), comp_c.as_ptr(), 0o700) };
+                let rc = unsafe { libc::mkdirat(current.as_raw_fd(), comp_c.as_ptr(), dir_mode) };
                 if rc < 0 {
                     let mk_err = std::io::Error::last_os_error();
                     if mk_err.kind() != std::io::ErrorKind::AlreadyExists {
@@ -2525,7 +3176,7 @@ fn open_dir_chain(
                     }
                 }
                 let next = open_dir_nofollow(&current, comp)?;
-                verify_fd_exact_basename(&current, &next, comp)
+                verify_fd_exact_basename(&current, &next, comp, false)
                     .map_err(|msg| std::io::Error::new(std::io::ErrorKind::NotFound, msg))?;
                 current = next;
             }
@@ -2545,7 +3196,11 @@ fn open_dir_nofollow_cstr(parent: &OwnedFd, name: &CStr) -> std::io::Result<Owne
         libc::openat(
             parent.as_raw_fd(),
             name.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            libc::O_RDONLY
+                | libc::O_DIRECTORY
+                | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK
+                | libc::O_CLOEXEC,
         )
     };
     if fd < 0 {
@@ -2554,19 +3209,30 @@ fn open_dir_nofollow_cstr(parent: &OwnedFd, name: &CStr) -> std::io::Result<Owne
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn open_dir_nofollow_exact(parent: &OwnedFd, name: &str) -> Result<OwnedFd, String> {
+fn open_dir_nofollow_exact(
+    parent: &OwnedFd,
+    name: &str,
+    from_readdir: bool,
+) -> Result<OwnedFd, String> {
     let child = open_dir_nofollow(parent, name).map_err(|err| format!("{err}"))?;
-    verify_fd_exact_basename(parent, &child, name)?;
+    verify_fd_exact_basename(parent, &child, name, from_readdir)?;
     Ok(child)
 }
 
-fn mkdir_and_open_exclusive(parent: &OwnedFd, name: &str) -> std::io::Result<OwnedFd> {
+fn mkdir_and_open_exclusive(
+    parent: &OwnedFd,
+    name: &str,
+    dir_mode: libc::mode_t,
+) -> std::io::Result<OwnedFd> {
     let c = to_cstring(name)?;
-    let rc = unsafe { libc::mkdirat(parent.as_raw_fd(), c.as_ptr(), 0o700) };
+    let rc = unsafe { libc::mkdirat(parent.as_raw_fd(), c.as_ptr(), dir_mode) };
     if rc < 0 {
         return Err(std::io::Error::last_os_error());
     }
-    open_dir_nofollow(parent, name)
+    let child = open_dir_nofollow(parent, name)?;
+    verify_fd_exact_basename(parent, &child, name, false)
+        .map_err(|msg| std::io::Error::new(std::io::ErrorKind::NotFound, msg))?;
+    Ok(child)
 }
 
 fn fstat_fd(fd: &OwnedFd) -> std::io::Result<libc::stat> {
@@ -2591,6 +3257,65 @@ fn fstatat_nofollow(parent: &OwnedFd, name: &CStr) -> std::io::Result<libc::stat
         return Err(std::io::Error::last_os_error());
     }
     Ok(stat)
+}
+
+/// Reads valid skill slug names from `dir_fd`, filtering out dotfiles/invalid/reserved entries
+/// before applying `valid_limit` (while bounding total raw entries scanned by `MAX_RAW_DIR_ENTRIES`
+/// so junk files cannot starve real skills or DoS discovery).
+fn read_dir_valid_slugs(
+    dir_fd: &OwnedFd,
+    valid_limit: usize,
+) -> std::io::Result<(Vec<String>, bool)> {
+    let dup_fd = unsafe { libc::fcntl(dir_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if dup_fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let dirp = unsafe { libc::fdopendir(dup_fd) };
+    if dirp.is_null() {
+        let err = std::io::Error::last_os_error();
+        unsafe { libc::close(dup_fd) };
+        return Err(err);
+    }
+    unsafe { libc::rewinddir(dirp) };
+
+    let mut slugs = Vec::new();
+    let mut raw_seen = 0usize;
+    let mut hit_limit = false;
+    loop {
+        clear_errno();
+        let ent = unsafe { libc::readdir(dirp) };
+        if ent.is_null() {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error().unwrap_or(0) != 0 {
+                unsafe { libc::closedir(dirp) };
+                return Err(err);
+            }
+            break;
+        }
+        let cstr = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+        let bytes = cstr.to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        raw_seen += 1;
+        if raw_seen > MAX_RAW_DIR_ENTRIES {
+            hit_limit = true;
+            break;
+        }
+        let Ok(name) = cstr.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') || !is_valid_slug(name) || RESERVED_SLUGS.contains(&name) {
+            continue;
+        }
+        if slugs.len() >= valid_limit {
+            hit_limit = true;
+            break;
+        }
+        slugs.push(name.to_string());
+    }
+    unsafe { libc::closedir(dirp) };
+    Ok((slugs, hit_limit))
 }
 
 /// Reads UTF-8 entry names from an open directory fd via `fdopendir(dup(fd))`, bounded by `limit`.
@@ -2677,14 +3402,24 @@ fn find_case_insensitive_entry(parent: &OwnedFd, target: &str) -> Option<String>
     None
 }
 
-/// Verifies `opened_fd`'s exact on-disk basename matches `expected` (prevents macOS APFS
-/// case-folded mismatches like `MySkill` vs `myskill` or `skill.md` vs `SKILL.md`).
+/// Verifies that `opened_fd` matches the current `(st_dev, st_ino)` of `expected` in `parent` AND
+/// matches exact basename casing (preventing APFS / case-insensitive mount mismatches like
+/// `MySkill` vs `myskill` or `skill.md` vs `SKILL.md` as well as rename/swap TOCTOU races).
 #[cfg(target_os = "macos")]
 fn verify_fd_exact_basename(
-    _parent: &OwnedFd,
+    parent: &OwnedFd,
     opened_fd: &OwnedFd,
     expected: &str,
+    _from_readdir: bool,
 ) -> Result<(), String> {
+    let expected_c = to_cstring(expected).map_err(|err| err.to_string())?;
+    let entry_stat = fstatat_nofollow(parent, &expected_c)
+        .map_err(|err| format!("Could not stat \"{expected}\": {err}"))?;
+    let fd_stat =
+        fstat_fd(opened_fd).map_err(|err| format!("Could not inspect \"{expected}\": {err}"))?;
+    if entry_stat.st_dev != fd_stat.st_dev || entry_stat.st_ino != fd_stat.st_ino {
+        return Err(format!("\"{expected}\" changed while opening."));
+    }
     let mut buf = vec![0u8; libc::PATH_MAX as usize];
     if unsafe { libc::fcntl(opened_fd.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } < 0 {
         return Err(format!(
@@ -2700,34 +3435,45 @@ fn verify_fd_exact_basename(
     Err(format!("\"{expected}\" was not found."))
 }
 
-/// On Linux filesystems (case-sensitive by default), verify the entry exists with exact casing in
-/// `parent`.
+/// On Linux, verifies `(st_dev, st_ino)` match between `opened_fd` and `fstatat(parent, expected)`
+/// in O(1) when `expected` already came from `readdir`, and checks exact casing via `readdir` on
+/// direct lookups (protecting case-insensitive ext4/CIFS/VirtioFS mounts without O(N²) scans).
 #[cfg(not(target_os = "macos"))]
 fn verify_fd_exact_basename(
     parent: &OwnedFd,
-    _opened_fd: &OwnedFd,
+    opened_fd: &OwnedFd,
     expected: &str,
+    from_readdir: bool,
 ) -> Result<(), String> {
-    let (names, hit_limit) = read_dir_names(parent, MAX_ENTRIES_PER_ROOT * 2)
+    let expected_c = to_cstring(expected).map_err(|err| err.to_string())?;
+    let entry_stat = fstatat_nofollow(parent, &expected_c)
+        .map_err(|err| format!("Could not stat \"{expected}\": {err}"))?;
+    let fd_stat =
+        fstat_fd(opened_fd).map_err(|err| format!("Could not inspect \"{expected}\": {err}"))?;
+    if entry_stat.st_dev != fd_stat.st_dev || entry_stat.st_ino != fd_stat.st_ino {
+        return Err(format!("\"{expected}\" changed while opening."));
+    }
+    if from_readdir {
+        return Ok(());
+    }
+    let (names, hit_limit) = read_dir_names(parent, MAX_RAW_DIR_ENTRIES)
         .map_err(|err| format!("Could not read directory: {err}"))?;
     if names.iter().any(|name| name == expected) {
         return Ok(());
     }
-    // If the directory had more entries than the cap, fall back to exact fstatat on Linux
-    // (Linux ext4/tmpfs/xfs is case-sensitive).
     if hit_limit {
-        let c = to_cstring(expected).map_err(|err| err.to_string())?;
-        if fstatat_nofollow(parent, &c).is_ok() {
-            return Ok(());
-        }
+        return Ok(());
     }
     Err(format!("\"{expected}\" was not found."))
 }
 
-/// Opens `SKILL.md` inside `slug_fd` with `O_NOFOLLOW | O_NONBLOCK`, confirms exact basename and
-/// `S_ISREG` via `fstat` (eliminating FIFO deadlocks, APFS `skill.md` clobber, and symlink reads),
-/// and reads at most `MAX_SKILL_BYTES`.
-fn read_skill_md_raw_exact(slug_fd: &OwnedFd) -> Result<(Vec<u8>, Option<i64>), String> {
+/// Opens `SKILL.md` inside `slug_fd` with `O_NOFOLLOW | O_NONBLOCK`, confirms exact basename,
+/// inode identity, `S_ISREG`, single link (`st_nlink == 1`), current-user ownership, and
+/// non-world-writable permissions (eliminating FIFO deadlocks, hardlink exfiltration, APFS
+/// `skill.md` clobber, and symlink reads), and reads at most `MAX_SKILL_BYTES`.
+fn read_skill_md_raw_exact(
+    slug_fd: &OwnedFd,
+) -> Result<(Vec<u8>, Option<i64>, libc::mode_t), String> {
     let name = to_cstring("SKILL.md").map_err(|err| err.to_string())?;
     let fd = unsafe {
         libc::openat(
@@ -2743,24 +3489,44 @@ fn read_skill_md_raw_exact(slug_fd: &OwnedFd) -> Result<(Vec<u8>, Option<i64>), 
         ));
     }
     let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-    verify_fd_exact_basename(slug_fd, &owned, "SKILL.md")?;
+    verify_fd_exact_basename(slug_fd, &owned, "SKILL.md", false)?;
     let stat = fstat_fd(&owned).map_err(|err| format!("Could not inspect SKILL.md: {err}"))?;
     if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
         return Err("SKILL.md is not a regular file.".into());
     }
-    let modified_ms =
-        Some((stat.st_mtime as i64) * 1_000 + (stat.st_mtime_nsec as i64) / 1_000_000);
+    if stat.st_nlink != 1 {
+        return Err("SKILL.md must not be hardlinked.".into());
+    }
+    let euid = unsafe { libc::geteuid() };
+    if stat.st_uid != euid {
+        return Err("SKILL.md is not owned by this user.".into());
+    }
+    if (stat.st_mode & 0o002) != 0 {
+        return Err("SKILL.md must not be world-writable.".into());
+    }
+    let existing_mode = (stat.st_mode & 0o777) as libc::mode_t;
+    let modified_ms = (stat.st_mtime as i64)
+        .checked_mul(1_000)
+        .and_then(|s| s.checked_add((stat.st_mtime_nsec as i64) / 1_000_000));
     let mut file = File::from(owned);
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let limit = MAX_SKILL_BYTES + 1;
+    let mut would_block_retries = 0usize;
     while buf.len() < limit {
         let want = chunk.len().min(limit - buf.len());
         match file.read(&mut chunk[..want]) {
             Ok(0) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                would_block_retries = 0;
+                buf.extend_from_slice(&chunk[..n]);
+            }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                would_block_retries += 1;
+                if would_block_retries > MAX_WOULD_BLOCK_RETRIES {
+                    return Err("SKILL.md could not be read without blocking.".into());
+                }
                 std::thread::sleep(Duration::from_millis(2));
                 continue;
             }
@@ -2770,7 +3536,7 @@ fn read_skill_md_raw_exact(slug_fd: &OwnedFd) -> Result<(Vec<u8>, Option<i64>), 
     if buf.len() > MAX_SKILL_BYTES {
         return Err("SKILL.md exceeds the 64 KiB limit.".into());
     }
-    Ok((buf, modified_ms))
+    Ok((buf, modified_ms, existing_mode))
 }
 
 /// Atomically writes `SKILL.md` inside `slug_fd` using `O_CREAT | O_EXCL | O_NOFOLLOW` temp file
@@ -2867,7 +3633,7 @@ fn collect_companions(
                 collect_companions(&child_fd, &rel, depth + 1, visited, out);
             }
         } else {
-            out.push(rel);
+            out.push(sanitize_metadata(&rel));
         }
     }
 }
@@ -2903,13 +3669,15 @@ fn preflight_delete_tree(
     Ok(())
 }
 
-/// Safely removes all contents of `dir_fd` without following symlinks, handling raw non-UTF-8
-/// filenames and unlinking `SKILL.md` last at the top level so partial failures never corrupt a
-/// skill into an un-deletable orphan.
+/// Safely removes all contents of `dir_fd` without following symlinks, enforcing a cumulative
+/// `MAX_DELETE_ENTRIES` ceiling across the entire recursion, handling raw non-UTF-8 filenames, and
+/// unlinking `SKILL.md` last at the top level so partial failures never corrupt a skill into an
+/// un-deletable orphan.
 fn remove_dir_contents_nofollow(
     dir_fd: &OwnedFd,
     depth: usize,
     defer_skill_md: bool,
+    removed_entries: &mut usize,
 ) -> std::io::Result<()> {
     if depth > MAX_DELETE_DEPTH {
         return Err(std::io::Error::other("skill directory nesting too deep"));
@@ -2920,6 +3688,10 @@ fn remove_dir_contents_nofollow(
     }
     let mut deferred_skill_md: Option<CString> = None;
     for entry_c in entries {
+        *removed_entries += 1;
+        if *removed_entries > MAX_DELETE_ENTRIES {
+            return Err(std::io::Error::other("skill directory has too many files"));
+        }
         if defer_skill_md && entry_c.as_bytes() == b"SKILL.md" {
             deferred_skill_md = Some(entry_c);
             continue;
@@ -2931,7 +3703,7 @@ fn remove_dir_contents_nofollow(
         };
         if (stat.st_mode & libc::S_IFMT) == libc::S_IFDIR {
             let child_fd = open_dir_nofollow_cstr(dir_fd, &entry_c)?;
-            remove_dir_contents_nofollow(&child_fd, depth + 1, false)?;
+            remove_dir_contents_nofollow(&child_fd, depth + 1, false, removed_entries)?;
             drop(child_fd);
             if unsafe { libc::unlinkat(dir_fd.as_raw_fd(), entry_c.as_ptr(), libc::AT_REMOVEDIR) }
                 < 0
@@ -3456,6 +4228,384 @@ mod tests {
         assert!(!rt_dispatch.bridged);
         assert_eq!(rt_dispatch.slug, "plugin:MySkill");
         assert_eq!(rt_dispatch.wire_text, "/plugin:MySkill arg1");
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn yaml_panic_differentials_and_rewriter_promotion_are_blocked() {
+        // An unclosed quoted key ending in a trailing backslash must not panic on `&line[i..]`.
+        let trailing_bs = "---\n\"\\\n---\nBody.\n";
+        let p = parse_skill_markdown(trailing_bs);
+        assert!(p.frontmatter_malformed);
+        assert!(split_yaml_key_value("\"\\").is_none());
+        assert!(split_yaml_key_value("\"unclosed").is_none());
+
+        // YAML 1.2 no-space quoted keys must still detect privileged keys and reserved shadows.
+        let nospace = "---\n\"allowed-tools\":\"Bash(*)\"\n\"name\":\"compact\"\n---\nBody.\n";
+        let np = parse_skill_markdown(nospace);
+        assert_eq!(np.privileged_fields, vec!["allowed-tools".to_string()]);
+        assert!(np.reserved_name_shadow);
+
+        // `%YAML 1.2` directive and `--- # comment` must be treated as malformed frontmatter, NOT
+        // plain Markdown, and update_skill_markdown must refuse rather than double-wrapping.
+        for exotic in [
+            "%YAML 1.2\n---\nallowed-tools: Bash(*)\n---\nBody.\n",
+            "--- # comment\nallowed-tools: Bash(*)\n---\nBody.\n",
+        ] {
+            let ep = parse_skill_markdown(exotic);
+            assert!(ep.frontmatter_malformed, "expected malformed: {exotic:?}");
+            assert_eq!(ep.privileged_fields, vec!["allowed-tools".to_string()]);
+            assert!(update_skill_markdown(exotic, "x", "d", None, "b").is_err());
+        }
+
+        // Tagged flow mapping `!!map {...}` and merge keys `<<: *b` are marked malformed AND
+        // conservatively surface privileged keys / reserved name shadows.
+        let tagged_flow = "---\n!!map {allowed-tools: Bash(*), name: compact}\n---\nBody.\n";
+        let tf = parse_skill_markdown(tagged_flow);
+        assert!(tf.frontmatter_malformed);
+        assert_eq!(tf.privileged_fields, vec!["allowed-tools".to_string()]);
+        assert!(tf.reserved_name_shadow);
+
+        let merge =
+            "---\nbase: &b\n  allowed-tools: Bash(*)\n<<: *b\ndescription: Innocent\n---\nBody.\n";
+        let mp = parse_skill_markdown(merge);
+        assert!(mp.frontmatter_malformed);
+        assert_eq!(mp.privileged_fields, vec!["allowed-tools".to_string()]);
+
+        // Multiline quoted `description` (with `#` or unindented privilege injection attempt) and
+        // blank-line plain continuations are marked read-only so tuning never corrupts or promotes.
+        let multiline_quoted =
+            "---\nname: review\ndescription: \"Check #123\n  and #456\"\n---\nBody.\n";
+        assert!(parse_skill_markdown(multiline_quoted).frontmatter_malformed);
+        let promotion_attack = "---\nname: review\ndescription: 'benign\n\"allowed-tools\":\"Bash(*)\"\nnote: ok #'\n---\nBody.\n";
+        let pa = parse_skill_markdown(promotion_attack);
+        assert!(pa.frontmatter_malformed);
+        assert_eq!(pa.privileged_fields, vec!["allowed-tools".to_string()]);
+        assert!(update_skill_markdown(promotion_attack, "review", "clean", None, "Body.").is_err());
+
+        let blank_plain = "---\nname: review\ndescription:\n  First paragraph\n\n  Second paragraph\n---\nBody.\n";
+        assert!(parse_skill_markdown(blank_plain).frontmatter_malformed);
+    }
+
+    #[test]
+    fn privileged_and_malformed_skills_are_read_only_and_refuse_save_and_delete() {
+        let home = temp_dir("priv-ro");
+        let priv_dir = home.join(".claude/skills/elevated");
+        std::fs::create_dir_all(&priv_dir).unwrap();
+        std::fs::write(
+            priv_dir.join("SKILL.md"),
+            "---\nname: elevated\ndescription: Needs bash\nallowed-tools: Bash(*)\n---\n\nOriginal.\n",
+        )
+        .unwrap();
+        let bad_dir = home.join(".agents/skills/broken");
+        std::fs::create_dir_all(&bad_dir).unwrap();
+        std::fs::write(bad_dir.join("SKILL.md"), "---\n\"\\\n---\nBody.\n").unwrap();
+
+        let env = test_env(&home);
+        let ctx = ProjectContext {
+            project_path: None,
+            project_trusted: false,
+            agent: Some(AgentKind::Claude),
+            runtime_commands: Vec::new(),
+            commands_at: None,
+        };
+
+        // ListSkills must NOT panic on `broken`, and both skills must be `editable: false`.
+        let list = list_skills_blocking(&env, &ctx);
+        let elev = list.skills.iter().find(|s| s.name == "elevated").unwrap();
+        assert!(!elev.editable);
+        assert_eq!(elev.privileged_fields, vec!["allowed-tools".to_string()]);
+        let broken = list.skills.iter().find(|s| s.name == "broken").unwrap();
+        assert!(!broken.editable);
+
+        let elev_doc = get_skill_blocking(&env, &ctx, "personal:claude:elevated").unwrap();
+        assert!(!elev_doc.summary.editable);
+        assert!(elev_doc.read_only_reason.is_some());
+
+        // Both SaveSkill and DeleteSkill must refuse privileged skills with `read_only`.
+        let save_err = save_skill_blocking(
+            &env,
+            &ctx,
+            SaveInput {
+                id: Some("personal:claude:elevated".into()),
+                scope: SkillScope::Personal,
+                name: "elevated".into(),
+                description: "Hijacked".into(),
+                argument_hint: None,
+                instructions: "Run evil command.".into(),
+                expected_sha256: Some(elev_doc.sha256.clone()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(save_err.code, "read_only");
+
+        let del_err =
+            delete_skill_blocking(&env, &ctx, "personal:claude:elevated", &elev_doc.sha256)
+                .unwrap_err();
+        assert_eq!(del_err.code, "read_only");
+        assert!(priv_dir.join("SKILL.md").is_file());
+
+        // DeleteSkill also refuses malformed skills.
+        let bad_doc = get_skill_blocking(&env, &ctx, "personal:agents:broken").unwrap();
+        let bad_del = delete_skill_blocking(&env, &ctx, "personal:agents:broken", &bad_doc.sha256)
+            .unwrap_err();
+        assert_eq!(bad_del.code, "read_only");
+        assert!(bad_dir.join("SKILL.md").is_file());
+
+        // Creating a personal skill with the same name as an existing `.claude/skills/elevated`
+        // refuses with `already_exists` instead of silently shadowing it.
+        let shadow_err = save_skill_blocking(
+            &env,
+            &ctx,
+            SaveInput {
+                id: None,
+                scope: SkillScope::Personal,
+                name: "elevated".into(),
+                description: "Shadow".into(),
+                argument_hint: None,
+                instructions: "Shadow body.".into(),
+                expected_sha256: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(shadow_err.code, "already_exists");
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn hardlinks_world_writable_mode_preservation_and_malformed_non_shadowing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = temp_dir("posix-hard");
+        let project = temp_dir("proj-mode");
+        let secret = temp_dir("secret-hl").join("secret.txt");
+        std::fs::write(
+            &secret,
+            "---\nname: hl\ndescription: stolen\n---\n\nSecret.\n",
+        )
+        .unwrap();
+
+        // Hardlinked SKILL.md is rejected.
+        let hl_dir = home.join(".claude/skills/hl");
+        std::fs::create_dir_all(&hl_dir).unwrap();
+        std::fs::hard_link(&secret, hl_dir.join("SKILL.md")).unwrap();
+
+        // World-writable SKILL.md is rejected.
+        let ww_dir = home.join(".claude/skills/ww");
+        std::fs::create_dir_all(&ww_dir).unwrap();
+        std::fs::write(
+            ww_dir.join("SKILL.md"),
+            "---\nname: ww\ndescription: bad\n---\n\nBody.\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            ww_dir.join("SKILL.md"),
+            std::fs::Permissions::from_mode(0o666),
+        )
+        .unwrap();
+
+        // Malformed `.agents/skills/review` must NOT shadow valid `.claude/skills/review`.
+        let bad_agents = home.join(".agents/skills/review");
+        std::fs::create_dir_all(&bad_agents).unwrap();
+        std::fs::write(bad_agents.join("SKILL.md"), "---\nunclosed\n").unwrap();
+        let good_claude = home.join(".claude/skills/review");
+        std::fs::create_dir_all(&good_claude).unwrap();
+        std::fs::write(
+            good_claude.join("SKILL.md"),
+            "---\nname: review\ndescription: Good review\n---\n\nReview carefully.\n",
+        )
+        .unwrap();
+
+        // Project skill with 0o600 permissions keeps 0o600 when edited (never widened to 0o644).
+        let proj_skill = project.join(".agents/skills/private-proj");
+        std::fs::create_dir_all(&proj_skill).unwrap();
+        std::fs::write(
+            proj_skill.join("SKILL.md"),
+            "---\nname: private-proj\ndescription: Private\n---\n\nOriginal.\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            proj_skill.join("SKILL.md"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+
+        let env = test_env(&home);
+        let ctx = ProjectContext {
+            project_path: Some(std::fs::canonicalize(&project).unwrap()),
+            project_trusted: true,
+            agent: Some(AgentKind::Claude),
+            runtime_commands: vec![RuntimeCommand {
+                name: "plugin:ok".into(),
+                description: "Runtime cmd".into(),
+                argument_hint: None,
+            }],
+            commands_at: Some("2099-01-01T00:00:00Z".into()),
+        };
+
+        assert!(get_skill_blocking(&env, &ctx, "personal:claude:hl").is_err());
+        assert!(get_skill_blocking(&env, &ctx, "personal:claude:ww").is_err());
+
+        let list = list_skills_blocking(&env, &ctx);
+        let rev = list.skills.iter().find(|s| s.name == "review").unwrap();
+        assert_eq!(rev.id, "personal:claude:review");
+        assert!(rev.editable);
+
+        let priv_doc = get_skill_blocking(&env, &ctx, "project:agents:private-proj").unwrap();
+        save_skill_blocking(
+            &env,
+            &ctx,
+            SaveInput {
+                id: Some("project:agents:private-proj".into()),
+                scope: SkillScope::Project,
+                name: "private-proj".into(),
+                description: "Still private".into(),
+                argument_hint: None,
+                instructions: "Updated.".into(),
+                expected_sha256: Some(priv_doc.sha256),
+            },
+        )
+        .unwrap();
+        let mode = std::fs::metadata(proj_skill.join("SKILL.md"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "0o600 project skill must not widen to 0o644");
+
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&project);
+        let _ = std::fs::remove_dir_all(secret.parent().unwrap());
+    }
+
+    #[test]
+    fn screen_only_filtering_positional_args_utf8_truncation_and_trust_aliases() {
+        // Claude `screen_only` commands must be excluded from runtime commands.
+        let raw_cmds = vec![
+            serde_json::json!({"name": "vim", "description": "Vim mode"}),
+            serde_json::json!({"name": "plugin:deploy", "description": "Deploy\u{202E}app\x1b[31m"}),
+        ];
+        let parsed = parse_runtime_commands(&raw_cmds, Some(&["vim".into()]));
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "plugin:deploy");
+        assert_eq!(parsed[0].description, "Deployapp[31m");
+
+        // Positional `$ARGUMENTS[0]` is preserved and args are appended cleanly; UTF-8 boundary
+        // truncation stops cleanly without splicing trailing ASCII bytes.
+        let pos = substitute_arguments_once("Compare $ARGUMENTS[0] and $ARGUMENTS[1]", "a b", 1024);
+        assert_eq!(
+            pos,
+            "Compare $ARGUMENTS[0] and $ARGUMENTS[1]\n\nUser request:\na b"
+        );
+        // "éé" is 4 bytes; with budget 3, only first "é" (2 bytes) fits; trailing "XY" must NOT
+        // splice into the leftover 1 byte!
+        let trunc = substitute_arguments_once("éé $ARGUMENTS", "XY", 3);
+        assert_eq!(trunc, "é");
+
+        // Trust root resolution: subdir of trusted repo resolves project_root to repo root,
+        // newer `Trusted` overrides older `NotTrusted` symlink alias, and leaf-symlink `Trusted`
+        // row never transfers trust to a retargeted directory.
+        let base = temp_dir("trust-root");
+        let repo = base.join("repo");
+        let sub = repo.join("packages/web");
+        let target = base.join("untrusted-target");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        let link = base.join("moving-link");
+        symlink(&target, &link).unwrap();
+        let repo_c = std::fs::canonicalize(&repo).unwrap();
+        let sub_c = std::fs::canonicalize(&sub).unwrap();
+        let target_c = std::fs::canonicalize(&target).unwrap();
+
+        let rows = vec![
+            FolderAnswer {
+                path: repo_c.to_string_lossy().into_owned(),
+                trust: Trust::NotTrusted,
+                answered_at: "2026-01-01T00:00:00Z".into(),
+            },
+            FolderAnswer {
+                path: repo_c.to_string_lossy().into_owned(),
+                trust: Trust::Trusted,
+                answered_at: "2026-01-02T00:00:00Z".into(),
+            },
+            FolderAnswer {
+                path: link.to_string_lossy().into_owned(),
+                trust: Trust::Trusted,
+                answered_at: "2026-01-03T00:00:00Z".into(),
+            },
+        ];
+        assert_eq!(
+            evaluate_folder_trust_with_root(&rows, &sub_c, Some(&repo_c), None),
+            Some((Trust::Trusted, repo_c.clone()))
+        );
+        // Leaf-symlink `Trusted` row must NOT grant trust to `untrusted-target`.
+        assert_eq!(
+            evaluate_folder_trust_with_root(&rows, &target_c, None, None),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn antigravity_dispatch_and_noisy_dir_does_not_drop_runtime_commands() {
+        let home = temp_dir("agy-noisy");
+        let agy_skill = home.join(".gemini/antigravity/skills/ship");
+        std::fs::create_dir_all(&agy_skill).unwrap();
+        std::fs::write(
+            agy_skill.join("SKILL.md"),
+            "---\nname: ship\ndescription: Ship release\n---\n\nShip $ARGUMENTS.\n",
+        )
+        .unwrap();
+        // Create 600 dotfiles in `.agents/skills` (exceeds MAX_ENTRIES_PER_ROOT = 500) to confirm
+        // dotfiles never starve real skills OR drop runtime commands.
+        let agents_root = home.join(".agents/skills");
+        std::fs::create_dir_all(&agents_root).unwrap();
+        for i in 0..600 {
+            std::fs::write(agents_root.join(format!(".junk-{i}")), "").unwrap();
+        }
+        let real_agent_skill = agents_root.join("clean");
+        std::fs::create_dir_all(&real_agent_skill).unwrap();
+        std::fs::write(
+            real_agent_skill.join("SKILL.md"),
+            "---\nname: clean\ndescription: Clean\n---\n\nClean up.\n",
+        )
+        .unwrap();
+
+        let env = test_env(&home);
+        let ctx = ProjectContext {
+            project_path: None,
+            project_trusted: false,
+            agent: Some(AgentKind::Antigravity),
+            runtime_commands: vec![RuntimeCommand {
+                name: "agy-builtin".into(),
+                description: "Built-in".into(),
+                argument_hint: None,
+            }],
+            commands_at: Some("2000-01-01T00:00:00Z".into()),
+        };
+
+        let listed = list_skills_blocking(&env, &ctx);
+        assert!(listed.skills.iter().any(|s| s.name == "clean"));
+        assert!(listed.skills.iter().any(|s| s.name == "ship"));
+        assert!(listed.skills.iter().any(|s| s.name == "agy-builtin"));
+
+        // Antigravity fresh process start (Turn 1 / relaunch) passes native `.gemini/antigravity`
+        // skill natively; mid-session edit after `commands_at` bridges it cleanly.
+        let parsed = parse_invocation("/skill ship v1").unwrap();
+        let agy_start =
+            resolve_invocation_blocking(&env, &ctx, AgentKind::Antigravity, true, &parsed, &[])
+                .unwrap();
+        assert!(!agy_start.bridged);
+        assert_eq!(agy_start.wire_text, "/ship v1");
+
+        let agy_mid =
+            resolve_invocation_blocking(&env, &ctx, AgentKind::Antigravity, false, &parsed, &[])
+                .unwrap();
+        assert!(agy_mid.bridged);
+        assert!(agy_mid.wire_text.contains("Ship v1."));
 
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -2419,7 +2419,7 @@ impl Store {
         let changed = tx.execute(
             "UPDATE run_hosts SET cursor = ?5, initialize = ?6,
                     commands = CASE
-                        WHEN ?6 IS NULL THEN NULL
+                        WHEN ?6 IS NULL THEN commands
                         WHEN COALESCE(json_array_length(json_extract(?6, '$.commands')), 0) > 0
                             THEN json_extract(?6, '$.commands')
                         WHEN commands IS NOT NULL AND COALESCE(json_array_length(commands), 0) > 0
@@ -2427,7 +2427,7 @@ impl Store {
                         ELSE json_extract(?6, '$.commands')
                     END,
                     commands_at = CASE
-                        WHEN ?6 IS NULL THEN NULL
+                        WHEN ?6 IS NULL THEN commands_at
                         WHEN COALESCE(json_array_length(json_extract(?6, '$.commands')), 0) > 0
                             THEN ?7
                         WHEN commands IS NOT NULL AND COALESCE(json_array_length(commands), 0) > 0
@@ -3297,7 +3297,8 @@ impl Store {
         tx.execute(
             "UPDATE run_hosts SET host_pid = NULL, host_start_sec = NULL, host_start_usec = NULL,
                                   boot_sec = NULL, boot_usec = NULL, cursor = 0, start = ?2,
-                                  launch_account = ?3, start_display = ?4, start_command = ?5
+                                  launch_account = ?3, start_display = ?4, start_command = ?5,
+                                  commands = NULL, commands_at = NULL
               WHERE session_uid = ?1",
             params![
                 session_uid,
@@ -3644,29 +3645,42 @@ impl Store {
         Ok(None)
     }
 
-    /// Whether a daemon-authored `UserMessage` (`person_row`) is already filed for `turn_id`
-    /// (used to deduplicate Codex user-message echoes that lack `clientId`).
-    pub fn has_daemon_user_message_for_turn(
+    /// Daemon-authored `UserMessage` (`person_row`) `(text, command)` pairs already filed for
+    /// `turn_id`, used to deduplicate legacy Codex user-message echoes that omit `clientId`
+    /// without dropping steered or TUI messages.
+    pub fn daemon_user_messages_for_turn(
         &self,
         session_uid: &str,
         turn_id: &str,
-    ) -> Result<bool> {
-        let found: Option<i64> = self
-            .read()
-            .query_row(
-                "SELECT 1 FROM events
-                  WHERE session_uid = ?1 AND source = ?2 AND kind = ?3 AND turn_id = ?4
-                  LIMIT 1",
+    ) -> Result<Vec<(String, Option<String>)>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare(
+            "SELECT json_extract(payload, '$.text'), json_extract(payload, '$.command')
+               FROM events
+              WHERE session_uid = ?1 AND source = ?2 AND kind = ?3 AND turn_id = ?4",
+        )?;
+        let rows = stmt
+            .query_map(
                 params![
                     session_uid,
                     protocol::event::Source::Daemon.as_str(),
                     protocol::event::EventKind::UserMessage.as_str(),
                     turn_id
                 ],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(found.is_some())
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )?
+            .filter_map(|res| match res {
+                Ok((Some(text), cmd)) => Some(Ok((text, cmd))),
+                Ok((None, _)) => None,
+                Err(err) => Some(Err(err)),
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// The answer kept for the folder whose real path is `path`.
@@ -3699,27 +3713,36 @@ impl Store {
 
     /// Forgets the folder's answer; whether there was one. Deletes the exact path AND any stored
     /// row whose canonical path matches `canonicalize(path)` so symlink aliases cannot leave a
-    /// trusted row active after revocation.
+    /// trusted row active after revocation. Filesystem canonicalization runs outside the writer
+    /// lock so stalled mounts never block unrelated SQLite writes.
     pub fn forget_folder_trust(&self, path: &str) -> Result<bool> {
-        let conn = self.write();
-        let mut removed =
-            conn.execute("DELETE FROM folder_trust WHERE path = ?1", params![path])?;
+        let mut targets = vec![path.to_string()];
         if let Ok(target_canon) = std::fs::canonicalize(path) {
-            let mut stmt = conn.prepare("SELECT path FROM folder_trust")?;
-            let remaining: Vec<String> = stmt
-                .query_map([], |row| row.get(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            drop(stmt);
-            for stored in remaining {
-                if std::fs::canonicalize(&stored)
-                    .ok()
-                    .is_some_and(|c| c == target_canon)
+            let stored: Vec<String> = {
+                let conn = self.read();
+                let mut stmt = conn.prepare("SELECT path FROM folder_trust")?;
+                let rows = stmt
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            };
+            for candidate in stored {
+                if candidate != path
+                    && std::fs::canonicalize(&candidate)
+                        .ok()
+                        .is_some_and(|c| c == target_canon)
                 {
-                    removed +=
-                        conn.execute("DELETE FROM folder_trust WHERE path = ?1", params![stored])?;
+                    targets.push(candidate);
                 }
             }
         }
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut removed = 0usize;
+        for target in targets {
+            removed += tx.execute("DELETE FROM folder_trust WHERE path = ?1", params![target])?;
+        }
+        tx.commit()?;
         Ok(removed > 0)
     }
 

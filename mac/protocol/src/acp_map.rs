@@ -161,6 +161,22 @@ pub fn usage_of(message: &Value) -> Option<(u64, u64)> {
         .flatten()
 }
 
+const MAX_ACP_COMMANDS: usize = 200;
+const MAX_ACP_NAME_BYTES: usize = 128;
+const MAX_ACP_DESCRIPTION_BYTES: usize = 1024;
+const MAX_ACP_HINT_BYTES: usize = 256;
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &s[..cut]
+}
+
 /// The slash commands an `available_commands_update` reports, normalized to the `{name, description, argumentHint}`
 /// shape `run_hosts.commands` stores for Claude runs. None for any other message.
 pub fn commands_of(message: &Value) -> Option<Vec<Value>> {
@@ -169,18 +185,19 @@ pub fn commands_of(message: &Value) -> Option<Vec<Value>> {
         return None;
     }
     let items = update["availableCommands"].as_array()?;
-    let mut commands = Vec::with_capacity(items.len());
-    for item in items {
+    let mut commands = Vec::with_capacity(items.len().min(MAX_ACP_COMMANDS));
+    for item in items.iter().take(MAX_ACP_COMMANDS) {
         let Some(name) = item.get("name").and_then(Value::as_str).map(str::trim) else {
             continue;
         };
-        if name.is_empty() {
+        if name.is_empty() || name.len() > MAX_ACP_NAME_BYTES {
             continue;
         }
         let mut entry = serde_json::Map::new();
         entry.insert("name".into(), Value::String(name.to_string()));
         if let Some(description) = item.get("description").and_then(Value::as_str) {
-            entry.insert("description".into(), Value::String(description.to_string()));
+            let trimmed = truncate_utf8_bytes(description.trim(), MAX_ACP_DESCRIPTION_BYTES);
+            entry.insert("description".into(), Value::String(trimmed.to_string()));
         }
         if let Some(hint) = item
             .get("input")
@@ -188,8 +205,9 @@ pub fn commands_of(message: &Value) -> Option<Vec<Value>> {
             .and_then(Value::as_str)
             .or_else(|| item.get("argumentHint").and_then(Value::as_str))
         {
-            if !hint.is_empty() {
-                entry.insert("argumentHint".into(), Value::String(hint.to_string()));
+            let trimmed = truncate_utf8_bytes(hint.trim(), MAX_ACP_HINT_BYTES);
+            if !trimmed.is_empty() {
+                entry.insert("argumentHint".into(), Value::String(trimmed.to_string()));
             }
         }
         commands.push(Value::Object(entry));

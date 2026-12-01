@@ -28,8 +28,8 @@ struct SlashPanel: View {
                                         .accessibilityHidden(true)
                                     Text(verbatim: row.title).font(Theme.mono(12)).foregroundStyle(Theme.text).fixedSize()
                                     ModelDetail(text: row.subtitle)
+                                } trailing: {
                                     if let scope = row.scope {
-                                        Spacer(minLength: 6)
                                         Text(scope.label)
                                             .font(Theme.ui(10, .medium))
                                             .foregroundStyle(Theme.text3)

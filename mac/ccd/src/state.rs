@@ -2799,6 +2799,7 @@ impl Daemon {
     ///
     /// `attachments` are `connection`'s uploads (minor 50): claimed before the words go, and
     /// carried as their path lines after them ([`crate::uploads`]).
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub async fn compose(
         self: &Arc<Self>,
@@ -2808,6 +2809,29 @@ impl Daemon {
         payload_hash: &str,
         connection: u64,
         attachments: &[String],
+    ) -> protocol::ws::ComposeResult {
+        self.compose_from_peer(
+            session_ref,
+            request_id,
+            text,
+            payload_hash,
+            connection,
+            attachments,
+            true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn compose_from_peer(
+        self: &Arc<Self>,
+        session_ref: &str,
+        request_id: &str,
+        text: String,
+        payload_hash: &str,
+        connection: u64,
+        attachments: &[String],
+        allow_skills: bool,
     ) -> protocol::ws::ComposeResult {
         use protocol::ws::ComposeResult;
 
@@ -2940,8 +2964,15 @@ impl Daemon {
         }
         if let Some(commands) = engine {
             return Daemon::compose_result(
-                self.compose_on_engine(&commands, &session.uid, request_id, text, claimed_hash)
-                    .await,
+                self.compose_on_engine(
+                    &commands,
+                    &session.uid,
+                    request_id,
+                    text,
+                    claimed_hash,
+                    allow_skills,
+                )
+                .await,
             );
         }
         if let Some(recorded) = self
@@ -2971,6 +3002,7 @@ impl Daemon {
             request_id: request_id.to_string(),
             text,
             claimed_hash,
+            allow_skills,
             reply,
         };
         // A run its switch ended, moved or failed: its relaunch has the move's deadline, from the message's arrival.
@@ -2995,6 +3027,7 @@ impl Daemon {
         request_id: &str,
         text: String,
         claimed_hash: String,
+        allow_skills: bool,
     ) -> crate::codex_host::ComposeReport {
         let (reply, told) = tokio::sync::oneshot::channel();
         // A link that has gone drops the ask, and with it `reply`.
@@ -3003,6 +3036,7 @@ impl Daemon {
                 request_id: request_id.to_string(),
                 text,
                 claimed_hash,
+                allow_skills,
                 reply,
             },
         ));
@@ -3518,6 +3552,7 @@ impl Daemon {
     /// a message.
     ///
     /// `attachments` are `connection`'s uploads (minor 50), as [`Daemon::compose`] takes them.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub async fn send_text(
         self: &Arc<Self>,
@@ -3528,6 +3563,31 @@ impl Daemon {
         submit: bool,
         connection: u64,
         attachments: &[String],
+    ) -> SendTextResult {
+        self.send_text_from_peer(
+            session_ref,
+            text,
+            request_id,
+            payload_hash,
+            submit,
+            connection,
+            attachments,
+            true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_text_from_peer(
+        self: &Arc<Self>,
+        session_ref: &str,
+        text: String,
+        request_id: Option<&str>,
+        payload_hash: Option<&str>,
+        submit: bool,
+        connection: u64,
+        attachments: &[String],
+        allow_skills: bool,
     ) -> SendTextResult {
         let arrived = tokio::time::Instant::now();
         if text.len() > protocol::ws::MAX_SEND_TEXT_BYTES {
@@ -3619,6 +3679,7 @@ impl Daemon {
                         identity,
                         submit,
                         arrived,
+                        allow_skills,
                     },
                 )
                 .await

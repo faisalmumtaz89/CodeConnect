@@ -1798,14 +1798,14 @@ public final class DaemonConnection {
             deliver(store: \.skillDetailWaiters, key: requestID, value: skill)
         case .skillRefused(let requestID, let code, let message, let current):
             let refusal = SkillRefusal(code: code, message: message, current: current)
-            if let waiter = skillListWaiters[requestID]?.first(where: { $0.continuation != nil }) {
-                abandon(
-                    store: \.skillListWaiters, key: requestID, ticket: waiter.ticket, with: refusal,
-                    keepTombstone: false)
-            } else if let waiter = skillDetailWaiters[requestID]?.first(where: { $0.continuation != nil }) {
-                abandon(
-                    store: \.skillDetailWaiters, key: requestID, ticket: waiter.ticket, with: refusal,
-                    keepTombstone: false)
+            if var queue = skillListWaiters[requestID], !queue.isEmpty {
+                let waiter = queue.removeFirst()
+                skillListWaiters[requestID] = queue.isEmpty ? nil : queue
+                waiter.continuation?.resume(throwing: refusal)
+            } else if var queue = skillDetailWaiters[requestID], !queue.isEmpty {
+                let waiter = queue.removeFirst()
+                skillDetailWaiters[requestID] = queue.isEmpty ? nil : queue
+                waiter.continuation?.resume(throwing: refusal)
             }
         case .diff(let diff):
             deliver(store: \.diffWaiters, key: diff.sessionID, value: diff)

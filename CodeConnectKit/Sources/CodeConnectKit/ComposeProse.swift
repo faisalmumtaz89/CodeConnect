@@ -118,7 +118,10 @@ extension AppModel {
     /// `ClaudeCommandPolicy` first: native commands open their controls, and everything else — prose, Claude's other
     /// commands, custom skills — is typed as written.
     public func submission(of draft: String, to key: String) -> Submission {
-        if connection.capabilities?.skills == true,
+        let agent = shownSummary(for: key)?.agent
+        let isUnsupported: Bool
+        if case .unsupported = agent { isUnsupported = true } else { isUnsupported = false }
+        if !isUnsupported, connection.capabilities?.skills == true,
             let skillAction = SkillCommand.nativeAction(for: draft)
         {
             return .command(skillAction)

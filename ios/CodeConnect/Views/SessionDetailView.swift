@@ -1118,7 +1118,7 @@ struct SessionDetailView: View {
             .ccConfirmationHost()
             .ccResizableSheet()
         }
-        .task(id: "\(key)-\(model.connection.capabilities?.skills == true)-\(model.connection.generation)") {
+        .task(id: "\(key)-\(model.connection.capabilities?.skills == true)-\(model.connection.generation)-\(summary?.lifecycle.rawValue ?? "")") {
             if model.connection.capabilities?.skills == true {
                 await model.refreshSkills(for: key)
             }
@@ -2243,6 +2243,13 @@ private struct SessionComposeBar: View {
 
     // MARK: The circle's state
 
+    /// Bare `/skill` / `/skills` opens the local Skills sheet even when sending to the agent is
+    /// temporarily blocked (pending approval, running turn, or observe-only session).
+    private var isLocalSkillCommand: Bool {
+        if case .command(.nativeSkill) = model.submission(of: text, to: key) { return true }
+        return false
+    }
+
     private var phase: CCVoiceButtonPhase {
         // Starting reads as stop on purpose: during a first-use model
         // download the tap must have a visible consequence, and the honest
@@ -2254,14 +2261,18 @@ private struct SessionComposeBar: View {
         let canStop = model.stopUnavailable(for: key) == nil
         // Files alone are a whole message.
         let hasMessage = !text.isEmpty || !files.isEmpty
-        if hasMessage, !canStop || model.sendBlockedReason(for: key, draft: text) == nil { return .send }
+        if hasMessage, isLocalSkillCommand || !canStop || model.sendBlockedReason(for: key, draft: text) == nil {
+            return .send
+        }
         return canStop ? .stopTurn : .dictate
     }
 
     /// Why the circle cannot act: Stop's own (on its way, or a moment after a turn changes, as Kit rules), else the
     /// send path's.
     private var blockedReason: String? {
-        guard phase == .stopTurn else { return model.sendBlockedReason(for: key, draft: text) }
+        guard phase == .stopTurn else {
+            return isLocalSkillCommand ? nil : model.sendBlockedReason(for: key, draft: text)
+        }
         if model.codexStop(for: key) == .inFlight { return SessionWords.stopping }
         return model.codexControls(for: key).isStopGreyed(now: model.now) ? SessionWords.tryAgainInAMoment : nil
     }

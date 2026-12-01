@@ -209,6 +209,7 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
             Some(run.cwd),
             run.agent.clone(),
             Some(run.trust),
+            true,
             &prompt,
         )
         .await
@@ -2375,6 +2376,8 @@ pub(crate) struct Message {
     pub submit: bool,
     /// When the request reached ccd, from which a relaunch's deadline runs.
     pub arrived: Instant,
+    /// Only paired devices may trigger skill discovery and expansion.
+    pub allow_skills: bool,
 }
 
 /// `send_text` to the hosted Claude run `uid`, whose lifecycle was last read as
@@ -2400,6 +2403,7 @@ pub(crate) async fn send_text(
         identity,
         submit,
         arrived,
+        allow_skills,
     } = message;
     if let Some(reason) = refused_screen(&text) {
         return refuse(reason);
@@ -2467,25 +2471,38 @@ pub(crate) async fn send_text(
         {
             return refuse_relaunch(daemon, uid, &request_id, STILL_ENDING).await;
         }
-        return relaunch(daemon, uid, &request_id, &text, deadline).await;
+        return relaunch(daemon, uid, &request_id, &text, deadline, allow_skills).await;
     }
     // A run due to move to another account and certainly quiet: ended by its switch, then relaunched by this message.
     if lifecycle == Lifecycle::Live && crate::switch::moves(daemon, uid, &request_id, false).await {
         if !crate::switch::ended_for_move(daemon, uid, deadline).await {
             return refuse_relaunch(daemon, uid, &request_id, STILL_ENDING).await;
         }
-        return relaunch(daemon, uid, &request_id, &text, deadline).await;
+        return relaunch(daemon, uid, &request_id, &text, deadline, allow_skills).await;
     }
     if lifecycle != Lifecycle::Live {
         release_send(daemon, uid, &request_id).await;
         return refuse("This session isn’t running, so nothing was sent.");
     }
     let uuid = send_uuid(uid, &request_id);
-    let dispatched = match daemon.db.get_session(uid.to_string()).await.ok().flatten() {
-        Some(row) => {
-            crate::skills::resolve_invocation(daemon, Some(uid), None, row.agent, None, &text).await
+    let dispatched = if allow_skills {
+        match daemon.db.get_session(uid.to_string()).await.ok().flatten() {
+            Some(row) => {
+                crate::skills::resolve_invocation(
+                    daemon,
+                    Some(uid),
+                    None,
+                    row.agent,
+                    None,
+                    false,
+                    &text,
+                )
+                .await
+            }
+            None => None,
         }
-        None => None,
+    } else {
+        None
     };
     // Claude's own commands (`/compact`, `/clear`, a native custom one) go as typed; bridged
     // skills and ordinary messages tell the agent of commits made from the panel since it was
@@ -2589,6 +2606,7 @@ async fn relaunch(
     request_id: &str,
     text: &str,
     deadline: Instant,
+    allow_skills: bool,
 ) -> SendTextResult {
     let not_running = "This session isn’t running, so nothing was sent.";
     let ended = match daemon.db.claude_relaunch(uid.to_string()).await {
@@ -2752,15 +2770,20 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, reason).await;
         }
     };
-    let dispatched = crate::skills::resolve_invocation(
-        daemon,
-        Some(uid),
-        None,
-        kept.agent.clone(),
-        Some(trust),
-        text,
-    )
-    .await;
+    let dispatched = if allow_skills {
+        crate::skills::resolve_invocation(
+            daemon,
+            Some(uid),
+            None,
+            kept.agent.clone(),
+            Some(trust),
+            true,
+            text,
+        )
+        .await
+    } else {
+        None
+    };
     let (display_prompt, wire_prompt, start_command) = match dispatched {
         Some(skill) => (skill.display_text, skill.wire_text, Some(skill.slug)),
         None => (text.to_string(), text.to_string(), None),
@@ -3330,13 +3353,20 @@ async fn apply_send_outcome(
     {
         Some((request_id, text)) => {
             let row = if taken {
-                let (display_override, skill_command) = daemon
+                let (display_override, skill_command) = match daemon
                     .db
                     .text_mutation_display(uid.to_string(), request_id.clone())
                     .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or((None, None));
+                {
+                    Ok(Some(pair)) => pair,
+                    Ok(None) => (None, None),
+                    Err(err) => {
+                        crate::log_error!(
+                            "{uid}: could not read skill display text for {request_id}: {err:#}"
+                        );
+                        (None, None)
+                    }
+                };
                 let display_text = display_override.as_deref().unwrap_or(&text);
                 let commands = daemon
                     .db

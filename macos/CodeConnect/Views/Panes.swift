@@ -27,8 +27,12 @@ extension FocusedValues {
     @Entry var settingsShown: Bool?
     /// An ask or a sheet (Add, Set Up) covers the main window.
     @Entry var windowCovered: Bool?
-    /// True while a modal sheet presented from a child view (such as Skills) covers the window.
-    @Entry var modalSheetOpen: Bool?
+}
+
+/// True while any modal sheet presented from a child view (such as Skills) covers the window.
+struct ModalSheetOpen: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
 /// One pane's toggle at the window's top edge, as a Mac toolbar's pane toggles are drawn: the icon alone, the hover

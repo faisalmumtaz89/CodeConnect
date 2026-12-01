@@ -335,9 +335,23 @@ public enum SlashPalette {
                 : caption(for: agent)
             return Content(rows: offered, caption: footer)
         }
-        guard !fragment.contains(where: \.isWhitespace) else { return nil }
+        if let ws = fragment.firstIndex(where: \.isWhitespace) {
+            let head = fragment[..<ws].lowercased()
+            guard skillsEnabled, head == "skill" || head == "skills" else { return nil }
+            let afterHead = fragment[ws...].drop(while: \.isWhitespace)
+            guard !afterHead.contains(where: \.isWhitespace) else { return nil }
+            let skillNeedle = afterHead.lowercased()
+            let skillRows = offered.filter { row in
+                guard case .insertSkill = row.action else { return false }
+                return skillNeedle.isEmpty || row.command.lowercased().hasPrefix(skillNeedle)
+            }
+            return skillRows.isEmpty ? nil : Content(rows: skillRows, caption: nil)
+        }
         let needle = fragment.lowercased()
-        let matches = offered.filter { $0.command.lowercased().hasPrefix(needle) }
+        let matches = offered.filter { row in
+            row.command.lowercased().hasPrefix(needle)
+                || (row.command == "skill" && "skills".hasPrefix(needle))
+        }
         return matches.isEmpty ? nil : Content(rows: matches, caption: nil)
     }
 

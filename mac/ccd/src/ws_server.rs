@@ -427,6 +427,9 @@ where
     // Answers worked out off this loop (`list_projects`, `start_session`): they
     // take seconds of shells and git, which the loop must not stand still for.
     let (replies_tx, mut replies) = tokio::sync::mpsc::unbounded_channel::<ServerMessage>();
+    // Per-connection cap on in-flight skill RPCs so a single client cannot pipeline unbounded
+    // blocking tasks or starve other paired devices on the global skill semaphore.
+    let skill_slots = Arc::new(tokio::sync::Semaphore::new(4));
     let mut keepalive = tokio::time::interval(KEEPALIVE);
     keepalive.tick().await; // the first tick completes immediately
                             // The `peers` frame this connection last sent, and the re-reads that keep it
@@ -855,17 +858,35 @@ where
                         | ClientMessage::SaveSkill { .. }
                         | ClientMessage::DeleteSkill { .. }
                 ) {
-                    if device_id.is_none() {
+                    let Some(dev) = device_id.clone() else {
                         send(&mut sink, &ServerMessage::Error {
                             code: "not_authorised".into(),
                             message: "only a paired device may read or edit skills".into(),
                         }).await?;
                         continue;
-                    }
+                    };
+                    let Ok(conn_permit) = skill_slots.clone().try_acquire_owned() else {
+                        let req_id = match &parsed {
+                            ClientMessage::ListSkills { request_id, .. }
+                            | ClientMessage::GetSkill { request_id, .. }
+                            | ClientMessage::SaveSkill { request_id, .. }
+                            | ClientMessage::DeleteSkill { request_id, .. } => request_id.clone(),
+                            _ => String::new(),
+                        };
+                        send(&mut sink, &ServerMessage::SkillRefused {
+                            request_id: req_id,
+                            code: "busy".into(),
+                            message: "Too many skill requests in flight; try again shortly.".into(),
+                            current: None,
+                        }).await?;
+                        continue;
+                    };
                     let daemon = daemon.clone();
                     let replies = replies_tx.clone();
                     tokio::spawn(async move {
-                        let _ = replies.send(crate::skills::answer(&daemon, parsed).await);
+                        let _conn_permit = conn_permit;
+                        let reply = crate::skills::answer(&daemon, &dev, &replies, parsed).await;
+                        let _ = replies.send(reply);
                     });
                     continue;
                 }
@@ -1594,7 +1615,7 @@ where
             attachments,
         } => {
             let result = daemon
-                .send_text(
+                .send_text_from_peer(
                     &session_id,
                     text,
                     request_id.as_deref(),
@@ -1602,6 +1623,7 @@ where
                     submit,
                     connection,
                     &attachments,
+                    device_id.is_some(),
                 )
                 .await;
             send(sink, &ServerMessage::SendTextResult { session_id, result }).await?;
@@ -1683,13 +1705,14 @@ where
             attachments,
         } => {
             let result = daemon
-                .compose(
+                .compose_from_peer(
                     &session_id,
                     &request_id,
                     text,
                     &payload_hash,
                     connection,
                     &attachments,
+                    device_id.is_some(),
                 )
                 .await;
             send(
@@ -8406,7 +8429,15 @@ mod tests {
         use protocol::host::Trust;
         use protocol::ws::SkillScope;
 
-        let _env = crate::ProcessEnvRead::take();
+        let _home = redirected_home("skills-ws");
+        struct EnvReadUnderWrite;
+        impl Drop for EnvReadUnderWrite {
+            fn drop(&mut self) {
+                crate::READING_ENV.with(|held| held.set(held.get() - 1));
+            }
+        }
+        crate::READING_ENV.with(|held| held.set(held.get() + 1));
+        let _env_read = EnvReadUnderWrite;
         let (server, _) = live_server(protocol::config::Config::default()).await;
         let project = std::env::temp_dir().join(format!(
             "ccw-skills-{}",

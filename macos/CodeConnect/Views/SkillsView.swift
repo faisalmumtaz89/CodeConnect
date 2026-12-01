@@ -21,8 +21,13 @@ struct SkillsPane: View {
 
     var body: some View {
         let contexts = machines.models
-            .filter { $0.machineID != nil && ($0.connection.capabilities?.skills ?? true) }
+            .filter { $0.machineID != nil && $0.connection.capabilities?.skills == true }
             .map(StartContext.init(model:))
+        let taskKey = machines.models
+            .filter { $0.machineID != nil }
+            .map {
+                "\($0.machineID ?? "")-\($0.connection.phase.isConnected)-\($0.connection.capabilities?.skills == true)-\($0.connection.generation)"
+            }
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(SkillWords.paneTitle).font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
@@ -46,9 +51,9 @@ struct SkillsPane: View {
                     .accessibilityIdentifier("skills.refusal")
             }
         }
-        .focusedSceneValue(\.modalSheetOpen, editorTarget != nil ? true : nil)
+        .preference(key: ModalSheetOpen.self, value: editorTarget != nil)
         .onAppear { refusal = nil }
-        .task(id: contexts.map(\.id)) {
+        .task(id: taskKey) {
             while !Task.isCancelled {
                 for context in contexts { await load(context) }
                 try? await Task.sleep(for: .seconds(10))
@@ -63,10 +68,10 @@ struct SkillsPane: View {
                 onSave: { draft in
                     try await save(target: target, draft: draft)
                 },
-                onDelete: target.document.map { doc in
-                    { sha in
+                onDelete: target.document.flatMap { doc in
+                    doc.summary.editable ? { sha in
                         try await remove(target: target, id: doc.summary.id, expectedSHA256: sha)
-                    }
+                    } : nil
                 })
             .environment(\.sheetRoom, room)
         }
@@ -126,10 +131,11 @@ struct SkillsPane: View {
         do {
             let catalog = try await model.connection.listSkills()
             catalogs[context.id] = catalog
-            model.storeSkillCatalog(catalog, for: nil)
+            model.cacheSkillCatalog(catalog, for: nil)
             unreadable.remove(context.id)
         } catch {
-            if catalogs[context.id] == nil { unreadable.insert(context.id) }
+            catalogs[context.id] = nil
+            unreadable.insert(context.id)
         }
     }
 
@@ -159,7 +165,7 @@ struct SkillsPane: View {
             instructions: draft.instructions,
             expectedSHA256: draft.expectedSHA256)
         catalogs[target.context.id] = catalog
-        model.storeSkillCatalog(catalog, for: nil)
+        model.storeSkillCatalog(catalog, for: nil, scope: draft.scope)
     }
 
     private func remove(target: EditorTarget, id: String, expectedSHA256: String) async throws {
@@ -170,7 +176,7 @@ struct SkillsPane: View {
             id: id,
             expectedSHA256: expectedSHA256)
         catalogs[target.context.id] = catalog
-        model.storeSkillCatalog(catalog, for: nil)
+        model.storeSkillCatalog(catalog, for: nil, scope: target.document?.summary.scope)
     }
 }
 
@@ -184,6 +190,7 @@ struct SkillsSheet: View {
     @Environment(\.sheetRoom) private var room
     @State private var catalog: SkillCatalog?
     @State private var loading = true
+    @State private var busy = false
     @State private var search = ""
     @State private var errorMessage: String?
     @State private var editingDoc: SkillDocument?
@@ -212,6 +219,7 @@ struct SkillsSheet: View {
                     creatingNew = true
                 }
                 .accessibilityLabel(SkillWords.newSkill)
+                .disabled(loading && catalog == nil)
                 ActionButton(title: "Done", key: "Esc", prominent: false, small: true, id: "skills.sheet.close") {
                     onClose()
                 }
@@ -291,6 +299,7 @@ struct SkillsSheet: View {
                                     Task { await loadDetail(skill) }
                                 })
                                 .padding(.horizontal, 4)
+                                .disabled(busy)
                         }
                     }
                 }
@@ -317,7 +326,7 @@ struct SkillsSheet: View {
                         expectedSHA256: nil,
                         sessionUID: sessionKey)
                     catalog = refreshed
-                    model.storeSkillCatalog(refreshed, for: sessionKey)
+                    model.storeSkillCatalog(refreshed, for: sessionKey, scope: draft.scope)
                 },
                 onDelete: nil)
             .environment(\.sheetRoom, room)
@@ -335,14 +344,14 @@ struct SkillsSheet: View {
                     let refreshed = try await model.connection.saveSkill(
                         id: box.document.summary.id,
                         scope: box.document.summary.scope,
-                        name: box.document.summary.name,
+                        name: draft.name,
                         description: draft.description,
                         argumentHint: draft.argumentHint.isEmpty ? nil : draft.argumentHint,
                         instructions: draft.instructions,
                         expectedSHA256: draft.expectedSHA256,
                         sessionUID: sessionKey)
                     catalog = refreshed
-                    model.storeSkillCatalog(refreshed, for: sessionKey)
+                    model.storeSkillCatalog(refreshed, for: sessionKey, scope: box.document.summary.scope)
                 },
                 onDelete: box.document.summary.editable ? { sha in
                     let refreshed = try await model.connection.deleteSkill(
@@ -350,7 +359,7 @@ struct SkillsSheet: View {
                         expectedSHA256: sha,
                         sessionUID: sessionKey)
                     catalog = refreshed
-                    model.storeSkillCatalog(refreshed, for: sessionKey)
+                    model.storeSkillCatalog(refreshed, for: sessionKey, scope: box.document.summary.scope)
                 } : nil)
             .environment(\.sheetRoom, room)
         }
@@ -362,7 +371,7 @@ struct SkillsSheet: View {
         do {
             let loaded = try await model.connection.listSkills(sessionUID: sessionKey)
             catalog = loaded
-            model.storeSkillCatalog(loaded, for: sessionKey)
+            model.cacheSkillCatalog(loaded, for: sessionKey)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -370,6 +379,9 @@ struct SkillsSheet: View {
     }
 
     private func loadDetail(_ skill: SkillSummary) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
         do {
             editingDoc = try await model.connection.getSkill(id: skill.id, sessionUID: sessionKey)
             errorMessage = nil
@@ -443,7 +455,7 @@ private struct SkillListRow: View {
     }
 }
 
-struct SkillDraft {
+struct SkillDraft: Sendable {
     var scope: SkillScope
     var name: String
     var description: String
@@ -455,11 +467,9 @@ struct SkillDraft {
 /// Shared Create / Tune / Inspect modal sheet for one skill on macOS.
 private struct SkillEditorSheet: View {
     let machineName: String
-    let document: SkillDocument?
-    let initialScope: SkillScope
     let allowProjectScope: Bool
-    let onSave: (SkillDraft) async throws -> Void
-    let onDelete: ((String) async throws -> Void)?
+    let onSave: @MainActor (SkillDraft) async throws -> Void
+    let onDelete: (@MainActor (String) async throws -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sheetRoom) private var room
@@ -475,21 +485,31 @@ private struct SkillEditorSheet: View {
     @State private var errorMessage: String?
     @State private var conflictDoc: SkillDocument?
     @State private var confirmingDelete = false
+    @State private var confirmingDiscard = false
+    @State private var confirmingReload = false
 
     private var isNew: Bool { currentDoc == nil }
     private var isEditable: Bool { currentDoc?.summary.editable ?? true }
+
+    private var isDirty: Bool {
+        guard isEditable else { return false }
+        if let doc = currentDoc {
+            return description != doc.summary.description
+                || argumentHint != (doc.summary.argumentHint ?? "")
+                || instructions != doc.instructions
+        }
+        return !name.isEmpty || !description.isEmpty || !argumentHint.isEmpty || !instructions.isEmpty
+    }
 
     init(
         machineName: String,
         document: SkillDocument?,
         initialScope: SkillScope,
         allowProjectScope: Bool,
-        onSave: @escaping (SkillDraft) async throws -> Void,
-        onDelete: ((String) async throws -> Void)?
+        onSave: @escaping @MainActor (SkillDraft) async throws -> Void,
+        onDelete: (@MainActor (String) async throws -> Void)?
     ) {
         self.machineName = machineName
-        self.document = document
-        self.initialScope = initialScope
         self.allowProjectScope = allowProjectScope
         self.onSave = onSave
         self.onDelete = onDelete
@@ -507,10 +527,28 @@ private struct SkillEditorSheet: View {
         return name.isEmpty ? nil : SkillSlug.validationError(for: name)
     }
 
+    private var limitError: String? {
+        guard isEditable else { return nil }
+        if description.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count > SkillLimits.maxDescriptionBytes {
+            return "Description exceeds the \(SkillLimits.maxDescriptionBytes)-byte limit."
+        }
+        if argumentHint.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count > SkillLimits.maxArgumentHintBytes {
+            return "Argument hint exceeds the \(SkillLimits.maxArgumentHintBytes)-byte limit."
+        }
+        if instructions.utf8.count > SkillLimits.maxSkillBytes {
+            return "Skill instructions exceed the 64 KiB size limit."
+        }
+        return nil
+    }
+
     private var canSubmit: Bool {
-        guard isEditable, !saving else { return false }
+        guard isEditable, !saving, limitError == nil else { return false }
         if isNew, SkillSlug.validationError(for: name) != nil { return false }
         return !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var hasAnyConfirmation: Bool {
+        confirmingDelete || confirmingDiscard || confirmingReload
     }
 
     var body: some View {
@@ -538,7 +576,7 @@ private struct SkillEditorSheet: View {
                     }
 
                     if let privileged = currentDoc?.summary.privilegedFields, !privileged.isEmpty {
-                        Text("Preserved frontmatter: \(privileged.joined(separator: ", "))")
+                        Text("Privileged frontmatter: \(privileged.joined(separator: ", "))")
                             .font(Theme.ui(11.5))
                             .foregroundStyle(Theme.amber)
                             .fixedSize(horizontal: false, vertical: true)
@@ -586,7 +624,11 @@ private struct SkillEditorSheet: View {
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Description").font(Theme.ui(12, .medium)).foregroundStyle(Theme.text2)
-                        TextField("", text: $description, prompt: Text("What this skill helps with").foregroundStyle(Theme.text3))
+                        TextField(
+                            "",
+                            text: $description,
+                            prompt: isEditable ? Text("What this skill helps with").foregroundStyle(Theme.text3) : nil
+                        )
                             .textFieldStyle(.plain)
                             .font(Theme.ui(13))
                             .foregroundStyle(Theme.text)
@@ -601,7 +643,11 @@ private struct SkillEditorSheet: View {
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Argument hint (optional)").font(Theme.ui(12, .medium)).foregroundStyle(Theme.text2)
-                        TextField("", text: $argumentHint, prompt: Text("e.g. [path or topic]").foregroundStyle(Theme.text3))
+                        TextField(
+                            "",
+                            text: $argumentHint,
+                            prompt: isEditable ? Text("e.g. [path or topic]").foregroundStyle(Theme.text3) : nil
+                        )
                             .textFieldStyle(.plain)
                             .font(Theme.mono(12.5))
                             .foregroundStyle(Theme.text)
@@ -655,37 +701,39 @@ private struct SkillEditorSheet: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                }
+                .padding(18)
+            }
+            .frame(maxHeight: min(460, max(280, room - 120)))
 
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(Theme.ui(12))
-                            .foregroundStyle(Theme.red)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("skills.editor.error")
-                    }
-
-                    if let conflictDoc {
+            if let displayedError = limitError ?? errorMessage {
+                VStack(alignment: .leading, spacing: 8) {
+                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    Text(displayedError)
+                        .font(Theme.ui(12))
+                        .foregroundStyle(Theme.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("skills.editor.error")
+                    if conflictDoc != nil {
                         HStack {
                             Text("Load latest version from disk to resolve conflict.")
                                 .font(Theme.ui(12))
                                 .foregroundStyle(Theme.amber)
                             Spacer()
                             ActionButton(title: "Load latest", key: nil, prominent: false, small: true, id: "skills.editor.reload") {
-                                currentDoc = conflictDoc
-                                description = conflictDoc.summary.description
-                                argumentHint = conflictDoc.summary.argumentHint ?? ""
-                                instructions = conflictDoc.instructions
-                                expectedSHA256 = conflictDoc.sha256
-                                self.conflictDoc = nil
-                                errorMessage = nil
+                                if isDirty {
+                                    confirmingReload = true
+                                } else {
+                                    applyConflictReload()
+                                }
                             }
                             .accessibilityLabel("Load latest version of skill")
                         }
                     }
                 }
-                .padding(18)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
             }
-            .frame(maxHeight: min(460, max(280, room - 120)))
 
             Rectangle().fill(Theme.hairline).frame(height: 1)
 
@@ -701,25 +749,30 @@ private struct SkillEditorSheet: View {
                         confirmingDelete = true
                     }
                     .accessibilityLabel("Delete /\(name)")
-                    .disabled(saving)
+                    .disabled(saving || hasAnyConfirmation)
                 }
                 Spacer()
                 ActionButton(title: SkillWords.cancel, key: "Esc", prominent: false, id: "skills.editor.cancel") {
-                    dismiss()
+                    if isDirty {
+                        confirmingDiscard = true
+                    } else {
+                        dismiss()
+                    }
                 }
                 .accessibilityLabel(SkillWords.cancel)
-                .keyboardShortcut(confirmingDelete ? nil : .cancelAction)
+                .keyboardShortcut(hasAnyConfirmation ? nil : .cancelAction)
                 if isEditable {
                     ActionButton(
                         title: isNew ? SkillWords.create : SkillWords.save,
-                        key: nil,
+                        key: "⌘↩",
                         prominent: true,
                         id: "skills.editor.save"
                     ) {
                         Task { await submit() }
                     }
                     .accessibilityLabel(isNew ? SkillWords.create : SkillWords.save)
-                    .disabled(!canSubmit)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!canSubmit || hasAnyConfirmation)
                 }
             }
             .padding(.horizontal, 18)
@@ -738,17 +791,52 @@ private struct SkillEditorSheet: View {
                     },
                 ])
         }
+        .confirmation(Binding(get: { confirmingDiscard ? true : nil }, set: { confirmingDiscard = $0 ?? false })) { _ in
+            Confirmation(
+                title: "Discard unsaved changes?",
+                message: "Your edits to this skill haven’t been saved yet.",
+                answers: [
+                    .init(title: "Keep editing", kind: .cancel, id: "skills.editor.discard.cancel"),
+                    .init(title: "Discard", kind: .destructive, id: "skills.editor.discard.confirm") {
+                        dismiss()
+                    },
+                ])
+        }
+        .confirmation(Binding(get: { confirmingReload ? true : nil }, set: { confirmingReload = $0 ?? false })) { _ in
+            Confirmation(
+                title: "Replace edits with latest version?",
+                message: "Loading the version from disk will overwrite your unsaved changes.",
+                answers: [
+                    .init(title: SkillWords.cancel, kind: .cancel, id: "skills.editor.reload.cancel"),
+                    .init(title: "Load latest", kind: .destructive, id: "skills.editor.reload.confirm") {
+                        applyConflictReload()
+                    },
+                ])
+        }
         .confirmationHost()
+    }
+
+    private func applyConflictReload() {
+        guard let latest = conflictDoc else { return }
+        currentDoc = latest
+        name = latest.summary.name
+        description = latest.summary.description
+        argumentHint = latest.summary.argumentHint ?? ""
+        instructions = latest.instructions
+        expectedSHA256 = latest.sha256
+        conflictDoc = nil
+        errorMessage = nil
     }
 
     private func submit() async {
         saving = true
+        conflictDoc = nil
         defer { saving = false }
         do {
             try await onSave(
                 SkillDraft(
                     scope: scope,
-                    name: name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                     description: description,
                     argumentHint: argumentHint,
                     instructions: instructions,
@@ -767,6 +855,7 @@ private struct SkillEditorSheet: View {
     private func performDelete() async {
         guard let onDelete, let sha = expectedSHA256 else { return }
         saving = true
+        conflictDoc = nil
         defer { saving = false }
         do {
             try await onDelete(sha)

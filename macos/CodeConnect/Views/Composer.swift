@@ -162,9 +162,17 @@ private struct Composer: View {
         route(row.action, draft: kept.reply)
     }
 
+    /// Bare `/skill` / `/skills` opens the local Skills sheet even when sending to the agent is
+    /// temporarily blocked (pending approval, running turn, or observe-only session).
+    private var isLocalSkillSubmission: Bool {
+        if case .command(.nativeSkill) = model.submission(of: kept.reply, to: key) { return true }
+        return false
+    }
+
     /// Words, or files alone: either is a message.
     private var canSend: Bool {
-        blocked == nil && !sending
+        if isLocalSkillSubmission { return true }
+        return blocked == nil && !sending
             && (!kept.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.files(for: key).isEmpty)
     }
 
@@ -241,8 +249,8 @@ private struct Composer: View {
         // Esc closes the open settings panel, then leaves the field, before the window's Esc closes the run. Published
         // to the whole window, not only along the focus: a panel opened by a click leaves nothing in the box focused.
         .focusedSceneValue(\.composerHoldsEscape, panel != nil || fieldFocused || showingSkills)
-        .focusedSceneValue(\.modalSheetOpen, showingSkills ? true : nil)
-        .task(id: "\(key)-\(skillsEnabled)-\(model.connection.generation)") {
+        .preference(key: ModalSheetOpen.self, value: showingSkills)
+        .task(id: "\(key)-\(skillsEnabled)-\(model.connection.generation)-\(summary?.lifecycle.rawValue ?? "")") {
             if skillsEnabled { await model.refreshSkills(for: key) }
         }
         .sheet(isPresented: $showingSkills, onDismiss: { takeKeyboardBack() }) {
@@ -339,16 +347,21 @@ private struct Composer: View {
                     .lineLimit(1...5)
                     .accessibilityLabel(prompt(agent))
                     .accessibilityIdentifier("session.composer.field")
-                    // Inside `sendsOnReturn`: over the palette, ↑ ↓ move its light and Return runs the lit row; anything
-                    // the palette leaves (⇧/⌥Return, no palette) goes on to the box. ⌘ and ⌃ Return are never the palette's.
-                    .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: .down) { press in
-                        guard let slash, !press.modifiers.contains(.command), !press.modifiers.contains(.control) else {
+                    // Inside `sendsOnReturn`: over the palette, ↑ ↓ move its light and Return or Tab runs the lit row;
+                    // anything the palette leaves (⇧/⌥Return, ⇧Tab, no palette) goes on to the box. ⌘ and ⌃ are never the palette's.
+                    .onKeyPress(keys: [.upArrow, .downArrow, .return, .tab], phases: .down) { press in
+                        guard let slash,
+                            !press.modifiers.contains(.command),
+                            !press.modifiers.contains(.control),
+                            !(press.key == .tab && press.modifiers.contains(.shift))
+                        else {
                             return .ignored
                         }
                         let key: SlashPalette.Key =
                             switch press.key {
                             case .upArrow: .up
                             case .downArrow: .down
+                            case .tab: .return(addsLine: false)
                             default: .return(addsLine: press.modifiers.contains(.shift) || press.modifiers.contains(.option))
                             }
                         switch SlashPalette.outcome(of: key, rows: slash.rows.count, highlighted: slashLit) {

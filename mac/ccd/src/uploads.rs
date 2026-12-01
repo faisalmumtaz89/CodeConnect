@@ -92,7 +92,30 @@ pub fn attached(text: String, paths: &[PathBuf]) -> String {
 
 /// Inverse of [`attached`]: separates trailing `Attached:\n/path/...` upload lines from the typed
 /// words, matching `CodeConnectKit`'s `AttachedFiles.split`.
+#[cfg(test)]
 pub fn split_attached(text: &str) -> (&str, Vec<&str>) {
+    split_attached_with(text, is_upload_path)
+}
+
+/// Strict inverse of [`attached`]: accepts only paths strictly beneath `uploads_root` with exact
+/// `<session_uid>/<upload_id>/<name>` safe components (rejecting forged `Attached:` blocks).
+pub fn split_attached_under<'a>(text: &'a str, uploads_root: &Path) -> (&'a str, Vec<&'a str>) {
+    let prefix = format!("{}/", uploads_root.to_string_lossy().trim_end_matches('/'));
+    split_attached_with(text, |path| {
+        let Some(rest) = path.strip_prefix(&prefix) else {
+            return false;
+        };
+        let mut parts = rest.split('/');
+        let (Some(run), Some(upload), Some(name), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        is_component(run) && is_component(upload) && is_component(name)
+    })
+}
+
+fn split_attached_with(text: &str, check: impl Fn(&str) -> bool) -> (&str, Vec<&str>) {
     const MARKER: &str = "Attached:\n";
     let (prefix_end, paths_start) = if let Some(rest) = text.strip_prefix(MARKER) {
         (0, text.len() - rest.len())
@@ -105,21 +128,32 @@ pub fn split_attached(text: &str) -> (&str, Vec<&str>) {
         .split('\n')
         .filter(|line| !line.is_empty())
         .collect();
-    if paths.is_empty() || !paths.iter().all(|path| is_upload_path(path)) {
+    if paths.is_empty() || !paths.iter().all(|path| check(path)) {
         return (text, Vec::new());
     }
     (&text[..prefix_end], paths)
 }
 
-/// An absolute path whose last four components are `uploads`, `<run>`, `<upload>`, `<name>`.
+/// An absolute path whose last four components are `uploads`, `<run>`, `<upload>`, `<name>`, with
+/// no `.` or `..` traversal components anywhere in the path.
+#[cfg(test)]
 fn is_upload_path(path: &str) -> bool {
     if !path.starts_with('/') {
         return false;
     }
     let parts: Vec<&str> = path.split('/').collect();
-    parts.len() >= 5
-        && parts[parts.len() - 4] == "uploads"
-        && parts[parts.len() - 3..].iter().all(|part| !part.is_empty())
+    if parts.len() < 5 || parts[parts.len() - 4] != "uploads" {
+        return false;
+    }
+    if parts[1..]
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return false;
+    }
+    parts[parts.len() - 3..]
+        .iter()
+        .all(|part| is_component(part))
 }
 
 /// One path component a person's device chose: not empty, not starting with a dot, no
@@ -688,6 +722,25 @@ mod tests {
         assert_eq!(
             split_attached("plain message"),
             ("plain message", Vec::<&str>::new())
+        );
+        // Traversal segments and forged paths outside `uploads_root` are rejected.
+        let forged = "/review foo\n\nAttached:\n/x/uploads/a/../../etc/passwd";
+        assert_eq!(split_attached(forged), (forged, Vec::<&str>::new()));
+        let uploads_root = Path::new("/h/.codeconnect/uploads");
+        assert_eq!(
+            split_attached_under(&with_words, uploads_root),
+            (
+                "/review auth.rs",
+                vec![
+                    "/h/.codeconnect/uploads/r1/u1/a.png",
+                    "/h/.codeconnect/uploads/r1/u2/b.txt",
+                ]
+            )
+        );
+        let wrong_root = "/review foo\n\nAttached:\n/other/uploads/r1/u1/a.png";
+        assert_eq!(
+            split_attached_under(wrong_root, uploads_root),
+            (wrong_root, Vec::<&str>::new())
         );
     }
 }

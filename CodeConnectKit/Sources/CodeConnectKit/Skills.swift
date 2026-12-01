@@ -1,18 +1,51 @@
 import Foundation
 
-/// Where a skill lives (minor 75).
-public enum SkillScope: String, Codable, Sendable, Hashable, CaseIterable {
+/// Where a skill lives (minor 75). Unknown values from newer daemons decode into `.unknown` so
+/// additive scope extensions never drop a whole `skills_list` frame.
+public enum SkillScope: Codable, Sendable, Hashable {
     case personal
     case project
     case runtime
+    case unknown(String)
+
+    public var rawValue: String {
+        switch self {
+        case .personal: return "personal"
+        case .project: return "project"
+        case .runtime: return "runtime"
+        case .unknown(let raw): return raw
+        }
+    }
 
     public var label: String {
         switch self {
         case .personal: return "Personal"
         case .project: return "Project"
-        case .runtime: return "Built-in"
+        case .runtime, .unknown: return "Built-in"
         }
     }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        switch raw {
+        case "personal": self = .personal
+        case "project": self = .project
+        case "runtime": self = .runtime
+        default: self = .unknown(raw)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// Byte limits enforced by `ccd::skills` so editors validate UTF-8 lengths before submitting.
+public enum SkillLimits {
+    public static let maxDescriptionBytes = 1024
+    public static let maxArgumentHintBytes = 256
+    public static let maxSkillBytes = 64 * 1024
 }
 
 /// One skill in `skills_list` (minor 75).
@@ -63,8 +96,14 @@ public struct SkillSummary: Codable, Sendable, Hashable, Identifiable {
         name = try c.decode(String.self, forKey: .name)
         description = try c.decode(String.self, forKey: .description)
         argumentHint = try c.decodeIfPresent(String.self, forKey: .argumentHint)
-        scope = try c.decode(SkillScope.self, forKey: .scope)
-        editable = try c.decode(Bool.self, forKey: .editable)
+        let decodedScope = try c.decode(SkillScope.self, forKey: .scope)
+        scope = decodedScope
+        let decodedEditable = try c.decode(Bool.self, forKey: .editable)
+        if case .unknown = decodedScope {
+            editable = false
+        } else {
+            editable = decodedEditable
+        }
         hasCompanions = try c.decodeIfPresent(Bool.self, forKey: .hasCompanions) ?? false
         privilegedFields = try c.decodeIfPresent([String].self, forKey: .privilegedFields) ?? []
     }

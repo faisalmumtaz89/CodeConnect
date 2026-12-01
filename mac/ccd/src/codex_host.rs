@@ -705,6 +705,7 @@ pub(crate) struct ComposeAsk {
     pub(crate) request_id: String,
     pub(crate) text: String,
     pub(crate) claimed_hash: String,
+    pub(crate) allow_skills: bool,
     pub(crate) reply: tokio::sync::oneshot::Sender<ComposeReport>,
 }
 
@@ -1659,15 +1660,20 @@ async fn compose(
         }
     }
     let uuid = crate::claude_host::send_uuid(uid, &ask.request_id);
-    let dispatched = crate::skills::resolve_invocation(
-        daemon,
-        Some(uid),
-        None,
-        protocol::agent::AgentKind::Codex,
-        None,
-        &ask.text,
-    )
-    .await;
+    let dispatched = if ask.allow_skills {
+        crate::skills::resolve_invocation(
+            daemon,
+            Some(uid),
+            None,
+            protocol::agent::AgentKind::Codex,
+            None,
+            false,
+            &ask.text,
+        )
+        .await
+    } else {
+        None
+    };
     let (display_text, base_wire, skill_slug) = match dispatched {
         Some(skill) => (skill.display_text, skill.wire_text, Some(skill.slug)),
         None => (ask.text.clone(), ask.text.clone(), None),
@@ -2030,6 +2036,7 @@ async fn unfiled(
     events: Vec<PendingEvent>,
 ) -> Vec<PendingEvent> {
     let mut said = Vec::new();
+    let mut has_client_id = std::collections::HashSet::new();
     let mut displays: std::collections::HashMap<&str, (String, Option<String>)> =
         std::collections::HashMap::new();
     for item in items {
@@ -2039,6 +2046,7 @@ async fn unfiled(
         if item["type"] != "userMessage" {
             continue;
         }
+        has_client_id.insert(id);
         let row = daemon
             .db
             .filed_event(uid.to_string(), Source::Daemon, format!("say:{client_id}"))
@@ -2056,7 +2064,8 @@ async fn unfiled(
     let mut out = Vec::with_capacity(events.len());
     for mut event in events {
         if event.kind == EventKind::UserMessage {
-            if let Some(id) = event.item_id.as_deref() {
+            let item_id = event.item_id.as_deref();
+            if let Some(id) = item_id {
                 if said.contains(&id) {
                     continue;
                 }
@@ -2069,17 +2078,33 @@ async fn unfiled(
                     continue;
                 }
             }
-            // Fallback for older Codex builds (e.g. 0.153) that omit `clientId` on `userMessage`:
-            // drop the duplicate when a daemon-authored `person_row` is already filed for this turn.
-            if let Some(turn_id) = event.turn_id.as_deref() {
-                if matches!(
-                    daemon
+            // Fallback ONLY for older Codex builds (e.g. 0.153) that omit `clientId` on
+            // `userMessage`: if `clientId` was present, the check above already proved this exact
+            // message was not filed. When `clientId` is absent, drop the echo ONLY if its text
+            // matches a daemon-authored `person_row` on this turn (exact, commit-note wrapped, or
+            // bridged skill prompt) so steered and TUI messages on the same turn are never dropped.
+            let carried_client_id = item_id.is_some_and(|id| has_client_id.contains(id));
+            if !carried_client_id {
+                if let (Some(turn_id), Some(raw_text)) =
+                    (event.turn_id.as_deref(), event.payload["text"].as_str())
+                {
+                    if let Ok(daemon_rows) = daemon
                         .db
-                        .has_daemon_user_message_for_turn(uid.to_string(), turn_id.to_string())
-                        .await,
-                    Ok(true)
-                ) {
-                    continue;
+                        .daemon_user_messages_for_turn(uid.to_string(), turn_id.to_string())
+                        .await
+                    {
+                        let matches_daemon_row = daemon_rows.iter().any(|(person_text, cmd)| {
+                            raw_text == person_text
+                                || (raw_text.starts_with("You committed ")
+                                    && raw_text.ends_with(&format!("\n\n{person_text}")))
+                                || cmd.as_deref().is_some_and(|slug| {
+                                    raw_text.contains(&format!("Use the skill \"{slug}\""))
+                                })
+                        });
+                        if matches_daemon_row {
+                            continue;
+                        }
+                    }
                 }
             }
         }
@@ -2911,6 +2936,7 @@ async fn send_first(
             None,
             protocol::agent::AgentKind::Codex,
             Some(send.trust),
+            true,
             &send.prompt,
         )
         .await;
@@ -12415,7 +12441,44 @@ mod tests {
         let filtered = unfiled(&rig.daemon, &uid, &[&Value::Null], vec![dup_no_cid]).await;
         assert!(
             filtered.is_empty(),
-            "duplicate must be dropped: {filtered:?}"
+            "duplicate bridged skill echo without clientId must be dropped: {filtered:?}"
         );
+
+        // Case 4: Modern Codex mid-turn steer carrying a NEW clientId whose `say:` row was never
+        // filed (e.g. timed-out steer) on `turn-3` MUST NOT be dropped despite daemon UserMessage
+        // existing on `turn-3`.
+        let steer_item = json!({
+            "id": "item-steer-t3",
+            "type": "userMessage",
+            "clientId": "cid-steer-never-filed"
+        });
+        let steer_ev = PendingEvent::new(
+            &key,
+            EventKind::UserMessage,
+            json!({"text": "actually also check empty input"}),
+            Source::Codex,
+        )
+        .with_item_id(Some("item-steer-t3".into()))
+        .with_turn_id(Some("turn-3".into()));
+        let kept_steer = unfiled(&rig.daemon, &uid, &[&steer_item], vec![steer_ev]).await;
+        assert_eq!(kept_steer.len(), 1);
+        assert_eq!(
+            kept_steer[0].payload["text"],
+            "actually also check empty input"
+        );
+
+        // Case 5: Legacy Codex TUI steer (no clientId) with different text on `turn-3` MUST NOT
+        // be dropped.
+        let tui_steer_ev = PendingEvent::new(
+            &key,
+            EventKind::UserMessage,
+            json!({"text": "typed locally in Codex TUI"}),
+            Source::Codex,
+        )
+        .with_item_id(Some("item-tui-t3".into()))
+        .with_turn_id(Some("turn-3".into()));
+        let kept_tui = unfiled(&rig.daemon, &uid, &[&Value::Null], vec![tui_steer_ev]).await;
+        assert_eq!(kept_tui.len(), 1);
+        assert_eq!(kept_tui[0].payload["text"], "typed locally in Codex TUI");
     }
 }
