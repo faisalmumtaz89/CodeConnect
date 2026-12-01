@@ -114,6 +114,10 @@ final class AntigravityKitTests: XCTestCase {
             XCTAssertEqual(card.primaryText(verification: card.verification, agent: .antigravity), shown)
             // Beside its name (fleet row, timeline row) the command card's name is its command: not drawn twice.
             XCTAssertEqual(card.argumentBesideName, frame == command ? nil : shown)
+            // Its heading says the act, as a Codex command card's does, rather than the command above the command.
+            XCTAssertEqual(
+                CardWords.asks("Antigravity", card: card, kind: .antigravity),
+                frame == command ? "Antigravity asks to run a command" : "Antigravity asks to use File notes/README.md")
         }
     }
 
