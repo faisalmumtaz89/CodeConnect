@@ -883,6 +883,20 @@ final class CatchUpTests: XCTestCase {
         XCTAssertEqual(wire.settles, ["\(cards[1].requestID) sent"])
     }
 
+    /// **An unanswered Send all retried is the same message** (attack-codex-r4, 1): the batch reached the computer and
+    /// its answer was lost; Send all again carries the batch's own id, so the computer replays it, and the cards, then
+    /// settling, take no second send of their own.
+    func testAnUnansweredSendAllRetriedIsOneMessage() async throws {
+        let (model, _, cards) = try await twoStopped()
+        _ = firstSendUnanswered(model)
+        let sends = model.connection.sendTextIdentities.count
+        guard case .indeterminate = await model.sendAllStopped(to: a) else { return XCTFail("the batch unanswered") }
+        _ = await model.sendAllStopped(to: a)
+        for card in cards { _ = await model.sendStopped(card, to: a) }
+        let ids = model.connection.sendTextIdentities.dropFirst(sends).compactMap(\.requestID)
+        XCTAssertEqual(Set(ids).count, 1, "one message, retried under its own id: \(ids)")
+    }
+
     /// **A device coming back shows no card until its catch-up has landed** (attack-codex-r1, 2): another device
     /// deleted the card while this one was away. Back, the stopped send and its notice replay before the delete does;
     /// until the delete lands no card stands, and none can be sent.
