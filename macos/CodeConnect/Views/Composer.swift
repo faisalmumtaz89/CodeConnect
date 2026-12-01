@@ -146,7 +146,10 @@ private struct Composer: View {
     /// `SlashPalette`: the commands this app answers itself, as the iPhone offers them). A Codex run has no slash
     /// vocabulary.
     private var slash: SlashPalette.Content? {
-        slashLatch.content(for: kept.reply, agent: summary?.agent, focused: fieldFocused && panel == nil)
+        let agent = summary?.agent
+        return slashLatch.content(
+            for: kept.reply, agent: agent, focused: fieldFocused && panel == nil,
+            descriptor: agent.flatMap { model.daemonProfile.descriptor(for: $0) })
     }
 
     /// A palette row, as the typed command would go: the same `route`, then the palette stays closed.

@@ -118,16 +118,35 @@ extension AppModel {
     /// `ClaudeCommandPolicy` first: native commands open their controls, and everything else — prose, Claude's other
     /// commands, custom skills — is typed as written.
     public func submission(of draft: String, to key: String) -> Submission {
-        if shownSummary(for: key)?.isCodex == true { return .codex }
-        let action = ClaudeCommandPolicy.action(for: draft)
-        // An Antigravity run takes the words as they are, through its agent host, but for `/compact`, which opens
-        // Compact's own controls as it does on Claude (agy runs it as a prompt; typed, the sender refuses it).
-        if shownSummary(for: key)?.agent == .antigravity {
-            if case .nativeCompact = action { return .command(action) }
+        guard let agent = shownSummary(for: key)?.agent else { return .claude }
+        switch agent {
+        case .codex:
+            return .codex
+        case .acp:
+            let action = ClaudeCommandPolicy.action(for: draft)
+            // An ACP run takes the words as they are through its agent host, except for `/compact` (or a
+            // provider-specific compaction command such as `/compress`) on providers that advertise compaction.
+            if let compactCmd = agent.compactCommand(using: daemonProfile.descriptor(for: agent)) {
+                if case .nativeCompact = action {
+                    return .command(action)
+                }
+                if compactCmd != "/compact",
+                    let token = ClaudeCommandPolicy.firstToken(draft), "/\(token)" == compactCmd
+                {
+                    let args = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .dropFirst(compactCmd.count)
+                        .trimmingCharacters(in: .whitespaces)
+                    return .command(.nativeCompact(prefillInstructions: args))
+                }
+            }
+            return .claude
+        case .claude:
+            let action = ClaudeCommandPolicy.action(for: draft)
+            if case .passThrough = action { return .claude }
+            return .command(action)
+        case .unsupported:
             return .claude
         }
-        if case .passThrough = action { return .claude }
-        return .command(action)
     }
 
     /// What became of the last thing sent to this run, or nil.

@@ -260,12 +260,23 @@ public final class SessionState {
             compactTurn: Self.compactTurn(in: events))
     }
 
-    /// The newest `/compact` the person sent and how its own turn ended: ccd files a send as `say:<uuid>` and the
+    /// Whether a sent user prompt is a compaction command (`/compact` or `/compress`, alone or with instructions).
+    private static func isCompactPrompt(_ text: String) -> Bool {
+        for cmd in ["/compact", "/compress"] {
+            if text == cmd { return true }
+            if text.hasPrefix(cmd), let next = text.dropFirst(cmd.count).first, next.isWhitespace {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// The newest `/compact` or `/compress` the person sent and how its own turn ended: ccd files a send as `say:<uuid>` and the
     /// prompt's turn under that uuid, so a turn running when it was sent, or a later one, does not answer it.
     static func compactTurn(in events: [Event]) -> Receipts.CompactTurn? {
         guard
             let sent = events.last(where: {
-                $0.kind == .userMessage && ($0.payload["text"]?.stringValue ?? "").hasPrefix("/compact")
+                $0.kind == .userMessage && Self.isCompactPrompt($0.payload["text"]?.stringValue ?? "")
             }),
             let id = sent.sourceEventID, id.hasPrefix("say:")
         else { return nil }

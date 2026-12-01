@@ -175,11 +175,45 @@
       {
         "asks_folder_trust": true,
         "compact_command": "/compact",
+        "display_name": "Grok",
+        "id": "grok",
+        "product_name": "Grok",
+        "protocol": "acp",
+        "safe_modes": [
+          "default",
+          "ask",
+          "plan",
+          "read-only",
+          "accept-edits",
+          "normal"
+        ],
+        "supports_accounts": false,
+        "supports_agent_sign_in": false,
+        "supports_mcp_bridge": true
+      },
+      {
+        "asks_folder_trust": true,
+        "compact_command": "/compact",
         "display_name": "Kimi",
         "id": "kimi",
         "product_name": "Kimi Code",
         "protocol": "acp",
         "safe_modes": [
+          "default"
+        ],
+        "supports_accounts": false,
+        "supports_agent_sign_in": false,
+        "supports_mcp_bridge": true
+      },
+      {
+        "asks_folder_trust": true,
+        "display_name": "Cursor",
+        "id": "cursor",
+        "product_name": "Cursor",
+        "protocol": "acp",
+        "safe_modes": [
+          "ask",
+          "plan",
           "default"
         ],
         "supports_accounts": false,

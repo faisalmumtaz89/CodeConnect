@@ -198,9 +198,96 @@ public enum AnsweredOn: String, Codable, Sendable, Hashable {
     }
 }
 
+/// Underlying integration protocol for a daemon-hosted agent (minor 75).
+public enum AgentProtocol: String, Codable, Sendable, Hashable {
+    case claudeSdk = "claude_sdk"
+    case codexAppServer = "codex_app_server"
+    case acp = "acp"
+}
+
+/// Authoritative per-agent metadata advertised in `Capabilities.agents` (minor 75), matching
+/// `protocol::ws::AgentDescriptor` in Rust.
+public struct AgentDescriptor: Codable, Sendable, Hashable, Identifiable {
+    public let id: String
+    public let displayName: String
+    public let productName: String
+    public let agentProtocol: AgentProtocol
+    public let supportsAccounts: Bool
+    public let supportsAgentSignIn: Bool
+    public let supportsMcpBridge: Bool
+    public let asksFolderTrust: Bool
+    public let safeModes: [String]
+    public let compactCommand: String?
+
+    public init(
+        id: String, displayName: String, productName: String, agentProtocol: AgentProtocol,
+        supportsAccounts: Bool = false, supportsAgentSignIn: Bool = false,
+        supportsMcpBridge: Bool = false, asksFolderTrust: Bool = true,
+        safeModes: [String] = [], compactCommand: String? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.productName = productName
+        self.agentProtocol = agentProtocol
+        self.supportsAccounts = supportsAccounts
+        self.supportsAgentSignIn = supportsAgentSignIn
+        self.supportsMcpBridge = supportsMcpBridge
+        self.asksFolderTrust = asksFolderTrust
+        self.safeModes = safeModes
+        self.compactCommand = compactCommand
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case displayName = "display_name"
+        case productName = "product_name"
+        case agentProtocol = "protocol"
+        case supportsAccounts = "supports_accounts"
+        case supportsAgentSignIn = "supports_agent_sign_in"
+        case supportsMcpBridge = "supports_mcp_bridge"
+        case asksFolderTrust = "asks_folder_trust"
+        case safeModes = "safe_modes"
+        case compactCommand = "compact_command"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        productName = try c.decode(String.self, forKey: .productName)
+        agentProtocol = try c.decode(AgentProtocol.self, forKey: .agentProtocol)
+        supportsAccounts = try c.decodeIfPresent(Bool.self, forKey: .supportsAccounts) ?? false
+        supportsAgentSignIn = try c.decodeIfPresent(Bool.self, forKey: .supportsAgentSignIn) ?? false
+        supportsMcpBridge = try c.decodeIfPresent(Bool.self, forKey: .supportsMcpBridge) ?? false
+        asksFolderTrust = try c.decodeIfPresent(Bool.self, forKey: .asksFolderTrust) ?? true
+        safeModes = try c.decodeIfPresent([String].self, forKey: .safeModes) ?? []
+        compactCommand = try c.decodeIfPresent(String.self, forKey: .compactCommand)
+    }
+
+    /// Decode directly from a `Capabilities` `JSONValue` entry without round-tripping through `Data`.
+    init?(json: JSONValue) {
+        guard let id = json["id"]?.stringValue, !id.isEmpty,
+            let displayName = json["display_name"]?.stringValue, !displayName.isEmpty,
+            let productName = json["product_name"]?.stringValue, !productName.isEmpty,
+            let protoRaw = json["protocol"]?.stringValue,
+            let agentProtocol = AgentProtocol(rawValue: protoRaw)
+        else { return nil }
+        self.id = id
+        self.displayName = displayName
+        self.productName = productName
+        self.agentProtocol = agentProtocol
+        self.supportsAccounts = json["supports_accounts"]?.boolValue ?? false
+        self.supportsAgentSignIn = json["supports_agent_sign_in"]?.boolValue ?? false
+        self.supportsMcpBridge = json["supports_mcp_bridge"]?.boolValue ?? false
+        self.asksFolderTrust = json["asks_folder_trust"]?.boolValue ?? true
+        self.safeModes = (json["safe_modes"]?.arrayValue ?? []).compactMap(\.stringValue)
+        self.compactCommand = json["compact_command"]?.stringValue
+    }
+}
+
 /// Which agent is running in a session.
 ///
-/// `protocol/src/agent.rs`: `#[derive(Default)] Claude` plus
+/// `protocol/src/agent.rs`: `#[derive(Default)] Claude` plus `Acp(AcpProvider)` plus
 /// `#[serde(untagged)] Unsupported(String)`. Two consequences the phone must
 /// honour exactly, and they pull in opposite directions:
 ///
@@ -213,16 +300,41 @@ public enum AnsweredOn: String, Codable, Sendable, Hashable {
 public enum AgentKind: Sendable, Hashable {
     case claude
     case codex
-    /// Google Antigravity's agent, `agy`, which the computer runs on its agent host as it runs Claude Code.
-    case antigravity
+    /// Any known ACP-hosted agent (`antigravity`, `opencode`, `hermes`, `omp`, `grok`, `kimi`,
+    /// `cursor`, `copilot`, `droid`, `qwen-code`, `devin`), which the computer runs on its agent
+    /// host as it runs Claude Code. Unknown wire names decode as `.unsupported`.
+    case acp(String)
     /// An agent a newer daemon hosts and this build does not know how to drive.
     case unsupported(String)
 
-    var rawValue: String {
+    public static let antigravity: AgentKind = .acp("antigravity")
+    public static let opencode: AgentKind = .acp("opencode")
+    public static let hermes: AgentKind = .acp("hermes")
+    public static let omp: AgentKind = .acp("omp")
+    public static let grok: AgentKind = .acp("grok")
+    public static let kimi: AgentKind = .acp("kimi")
+    public static let cursor: AgentKind = .acp("cursor")
+    public static let copilot: AgentKind = .acp("copilot")
+    public static let droid: AgentKind = .acp("droid")
+    public static let qwenCode: AgentKind = .acp("qwen-code")
+    public static let devin: AgentKind = .acp("devin")
+
+    /// True when this session runs over ACP inside `cc-agent-host`.
+    public var isAcp: Bool {
+        if case .acp = self { return true }
+        return false
+    }
+
+    /// True when this session is driven by `cc-agent-host` (Claude Code or any ACP provider).
+    public var runsInAgentHost: Bool {
+        self == .claude || isAcp
+    }
+
+    public var rawValue: String {
         switch self {
         case .claude: return "claude"
         case .codex: return "codex"
-        case .antigravity: return "antigravity"
+        case .acp(let raw): return raw
         case .unsupported(let raw): return raw
         }
     }
@@ -233,9 +345,14 @@ public enum AgentKind: Sendable, Hashable {
         switch self {
         case .claude: return "Claude"
         case .codex: return "Codex"
-        case .antigravity: return "Antigravity"
+        case .acp(let raw): return StartAgent(rawValue: raw)?.shortName ?? raw
         case .unsupported(let raw): return raw
         }
+    }
+
+    /// Authoritative display name from a daemon-supplied descriptor when available.
+    public func displayName(using descriptor: AgentDescriptor?) -> String {
+        descriptor?.displayName ?? displayName
     }
 
     /// The product a run runs, where a label names it rather than a sentence addressing it: "Claude Code", as the
@@ -244,8 +361,28 @@ public enum AgentKind: Sendable, Hashable {
         switch self {
         case .claude: return StartAgent.claude.displayName
         case .codex: return StartAgent.codex.displayName
-        case .antigravity: return StartAgent.antigravity.displayName
+        case .acp(let raw): return StartAgent(rawValue: raw)?.displayName ?? raw
         case .unsupported(let raw): return raw
+        }
+    }
+
+    /// Authoritative product name from a daemon-supplied descriptor when available.
+    public func productName(using descriptor: AgentDescriptor?) -> String {
+        descriptor?.productName ?? productName
+    }
+
+    /// Slash command sent for context compaction, preferring the daemon's `AgentDescriptor` when
+    /// advertised (minor 75) and falling back to built-in defaults for minor <75 daemons.
+    public func compactCommand(using descriptor: AgentDescriptor?) -> String? {
+        if let descriptor { return descriptor.compactCommand }
+        switch self {
+        case .claude, .acp("antigravity"), .acp("opencode"), .acp("omp"), .acp("grok"),
+            .acp("kimi"), .acp("copilot"), .acp("devin"):
+            return "/compact"
+        case .acp("hermes"), .acp("qwen-code"):
+            return "/compress"
+        case .codex, .acp, .unsupported:
+            return nil
         }
     }
 
@@ -255,19 +392,30 @@ public enum AgentKind: Sendable, Hashable {
         public let size: Double
     }
 
-    /// Claude's asterisk, Codex's code chevron, Antigravity's sparkle; a question mark for an agent this build does not
-    /// know.
+    /// Claude's asterisk, Codex's code chevron, Antigravity's sparkle, and distinct SF Symbols for
+    /// ACP providers; a question mark for an agent this build does not know.
     public var mark: Mark {
         switch self {
         case .claude: return Mark(symbol: "asterisk", size: 9)
         case .codex: return Mark(symbol: "chevron.left.forwardslash.chevron.right", size: 7.5)
-        case .antigravity: return Mark(symbol: "sparkle", size: 8.5)
+        case .acp("antigravity"): return Mark(symbol: "sparkle", size: 8.5)
+        case .acp("copilot"): return Mark(symbol: "airplane", size: 8.5)
+        case .acp("cursor"): return Mark(symbol: "cursorarrow.rays", size: 8.5)
+        case .acp("grok"): return Mark(symbol: "bolt", size: 8.5)
+        case .acp("opencode"): return Mark(symbol: "terminal", size: 8)
+        case .acp("hermes"): return Mark(symbol: "paperplane", size: 8)
+        case .acp("kimi"): return Mark(symbol: "moon.stars", size: 8.5)
+        case .acp("droid"): return Mark(symbol: "cpu", size: 8.5)
+        case .acp("qwen-code"): return Mark(symbol: "wand.and.stars", size: 8.5)
+        case .acp("devin"): return Mark(symbol: "hammer", size: 8.5)
+        case .acp("omp"): return Mark(symbol: "function", size: 8.5)
+        case .acp: return Mark(symbol: "sparkles", size: 8.5)
         case .unsupported: return Mark(symbol: "questionmark", size: 8)
         }
     }
 
     /// Whether a Deny on this agent's card takes the person's words, "What should <Agent> do instead?": Claude's carries
-    /// them in the denial; Codex's and Antigravity's denials carry none, so `AppModel.answer` sends them as the session's
+    /// them in the denial; Codex's and ACP providers' denials carry none, so `AppModel.answer` sends them as the session's
     /// next message once the Deny is applied. Only on a card answered Allow or Deny.
     public var takesDenyReason: Bool {
         if case .unsupported = self { return false }
@@ -283,8 +431,12 @@ public enum AgentKind: Sendable, Hashable {
         switch raw {
         case "claude": self = .claude
         case "codex": self = .codex
-        case "antigravity": self = .antigravity
-        case let other: self = .unsupported(other)
+        default:
+            if StartAgent(rawValue: raw) != nil {
+                self = .acp(raw)
+            } else {
+                self = .unsupported(raw)
+            }
         }
     }
 }
@@ -1211,6 +1363,16 @@ public struct Capabilities: Codable, Sendable, Hashable {
     /// the other, and a Claude Stop sent to a daemon that only answers Codex would
     /// be the same offered-and-silently-broken control this gate exists to prevent.
     public var claudeInterrupt: Bool { advertises(["claude_interrupt"]) }
+    /// Descriptors for every agent this daemon can host (minor 75); empty on minor <75 daemons.
+    public var agents: [AgentDescriptor] {
+        (advertised["agents"]?.arrayValue ?? []).compactMap(AgentDescriptor.init(json:))
+    }
+    /// The daemon's descriptor for `agent`, or nil when the daemon predates minor 75 or does not host it.
+    public func descriptor(for agent: AgentKind) -> AgentDescriptor? {
+        guard let list = advertised["agents"]?.arrayValue else { return nil }
+        let target = agent.rawValue
+        return list.first { $0["id"]?.stringValue == target }.flatMap(AgentDescriptor.init(json:))
+    }
     /// This daemon **understands `compose` at all** (minor 18).
     ///
     /// **The load-bearing one.** A minor-17 daemon cannot decode the message and

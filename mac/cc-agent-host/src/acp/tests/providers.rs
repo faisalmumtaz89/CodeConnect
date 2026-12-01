@@ -1420,3 +1420,533 @@ async fn qwen_code_settles_rpcs_filters_commands_and_round_trips_multi_question_
         .expect("available_commands_update");
     assert_eq!(cmds, vec![json!({ "name": "status" })]);
 }
+
+// ---------------------------------------------------------------------------
+// 10. Cursor: parameterizedModelPicker, never authenticate, sessionless RPCs,
+//     cursor/create_plan + cursor/ask_question + __ask_question_skip__ fallback
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn cursor_parameterized_picker_sessionless_plan_and_question_round_trip() {
+    let spec = AcpProvider::Cursor.spec();
+    let opts = base_options(Trust::Trusted);
+    let plan = build_spawn_plan(spec, &opts, |_| None).expect("cursor spawn plan");
+    assert_eq!(plan.args, vec!["--disable-auto-update", "acp"]);
+
+    let frames = run_scripted(
+        spec,
+        opts,
+        "plan",
+        |mut agent| async move {
+            let init = agent.read_json().await.unwrap();
+            assert_eq!(init["method"], "initialize");
+            assert_eq!(
+                init.pointer("/params/clientCapabilities/_meta/parameterizedModelPicker"),
+                Some(&json!(true))
+            );
+            // Advertise an authMethod to prove Cursor NEVER calls `authenticate`.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": {
+                        "protocolVersion": 1,
+                        "agentCapabilities": {},
+                        "authMethods": [{ "id": "browser_oauth", "name": "Sign in" }]
+                    }
+                }))
+                .await;
+
+            // Next request MUST be `session/new`, never `authenticate`.
+            let open = agent.read_json().await.unwrap();
+            assert_eq!(open["method"], "session/new");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": open["id"],
+                    "result": { "sessionId": "cur-1" }
+                }))
+                .await;
+
+            let prompt = agent.read_json().await.unwrap();
+            assert_eq!(prompt["method"], "session/prompt");
+
+            // Sessionless report settles `{}` without a card.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "todo-1",
+                    "method": "cursor/update_todos",
+                    "params": { "todos": [] }
+                }))
+                .await;
+            let todo_reply = agent.read_json().await.unwrap();
+            assert_eq!(todo_reply["id"], "todo-1");
+            assert_eq!(todo_reply["result"], json!({}));
+
+            // Sessionless `cursor/create_plan` settles accepted + emits plan note.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "plan-1",
+                    "method": "cursor/create_plan",
+                    "params": { "plan": "1. Implement feature\n2. Run tests" }
+                }))
+                .await;
+            let plan_reply = agent.read_json().await.unwrap();
+            assert_eq!(plan_reply["id"], "plan-1");
+            assert_eq!(
+                plan_reply["result"],
+                json!({ "outcome": { "outcome": "accepted" } })
+            );
+
+            // Sessionless `cursor/ask_question` with >4 questions settles `skipped` without a card.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "ask-many",
+                    "method": "cursor/ask_question",
+                    "params": {
+                        "questions": (1..=5).map(|i| json!({
+                            "id": format!("q{i}"),
+                            "prompt": format!("Q{i}?"),
+                            "options": [{ "id": "y", "label": "Yes" }]
+                        })).collect::<Vec<_>>()
+                    }
+                }))
+                .await;
+            let skip_reply = agent.read_json().await.unwrap();
+            assert_eq!(skip_reply["id"], "ask-many");
+            assert_eq!(
+                skip_reply.pointer("/result/outcome/outcome"),
+                Some(&json!("skipped"))
+            );
+
+            // Sessionless `cursor/ask_question` (1 question) raises AskUserQuestion card.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "ask-1",
+                    "method": "cursor/ask_question",
+                    "params": {
+                        "title": "Pick DB",
+                        "questions": [{
+                            "id": "db",
+                            "prompt": "Database engine?",
+                            "options": [
+                                { "id": "pg", "label": "Postgres" },
+                                { "id": "sqlite", "label": "SQLite" }
+                            ]
+                        }]
+                    }
+                }))
+                .await;
+            let ask_reply = agent.read_json().await.unwrap();
+            assert_eq!(ask_reply["id"], "ask-1");
+            assert_eq!(
+                ask_reply["result"],
+                json!({
+                    "outcome": {
+                        "outcome": "answered",
+                        "answers": [{ "questionId": "db", "selectedOptionIds": ["sqlite"] }]
+                    }
+                })
+            );
+
+            // Fallback `__ask_question_skip__` permission question round-trip.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "fb-1",
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": "cur-1",
+                        "toolCall": {
+                            "title": "Branch",
+                            "content": [{ "type": "content", "content": { "type": "text", "text": "Target branch?" } }]
+                        },
+                        "options": [
+                            { "optionId": "opt_main", "name": "main", "kind": "allow_once" },
+                            { "optionId": "__ask_question_skip__", "name": "Skip", "kind": "allow_once" }
+                        ]
+                    }
+                }))
+                .await;
+            let fb_reply = agent.read_json().await.unwrap();
+            assert_eq!(fb_reply["id"], "fb-1");
+            assert_eq!(
+                fb_reply["result"],
+                json!({ "outcome": { "outcome": "selected", "optionId": "opt_main" } })
+            );
+
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": prompt["id"],
+                    "result": { "stopReason": "end_turn" }
+                }))
+                .await;
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            let c1 = host
+                .wait_for(|f| {
+                    matches!(f, FromHost::Permission { request, .. } if request.tool_name == ASK_USER_QUESTION)
+                })
+                .await;
+            let FromHost::Permission { request: r1, .. } = c1 else {
+                panic!()
+            };
+            assert_eq!(r1.input["questions"][0]["allowOther"], false);
+            host.answer(
+                "ans-cur-1",
+                &r1.tool_use_id,
+                Decision::Allow {
+                    updated_input: None,
+                    updated_permissions: None,
+                    structured_answers: Some(vec![QuestionAnswer {
+                        selected: vec![1],
+                        other: None,
+                        notes: None,
+                    }]),
+                },
+            );
+
+            let c2 = host
+                .wait_for(|f| {
+                    matches!(f, FromHost::Permission { request, .. } if request.tool_use_id != r1.tool_use_id)
+                })
+                .await;
+            let FromHost::Permission { request: r2, .. } = c2 else {
+                panic!()
+            };
+            assert_eq!(r2.tool_name, ASK_USER_QUESTION);
+            assert_eq!(r2.input["questions"][0]["header"], "Branch");
+            assert_eq!(r2.input["questions"][0]["question"], "Target branch?");
+            host.answer(
+                "ans-cur-2",
+                &r2.tool_use_id,
+                Decision::Allow {
+                    updated_input: None,
+                    updated_permissions: None,
+                    structured_answers: Some(vec![QuestionAnswer {
+                        selected: vec![0],
+                        other: None,
+                        notes: None,
+                    }]),
+                },
+            );
+
+            host.wait_for(|f| {
+                matches!(
+                    f,
+                    FromHost::Acp { message, .. }
+                        if message.pointer("/result/stopReason").and_then(Value::as_str) == Some("end_turn")
+                )
+            })
+            .await;
+        },
+    )
+    .await;
+
+    // Synthetic timeline note emitted for `cursor/create_plan`.
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        FromHost::Acp { message, .. }
+            if message.pointer("/params/update/content/text").and_then(Value::as_str)
+                == Some("1. Implement feature\n2. Run tests")
+    )));
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|f| matches!(f, FromHost::Permission { .. }))
+            .count(),
+        2
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 11. Grok: select_auth_method (cached_token, never grok.com), withheld
+//     /always-approve, _x.ai/exit_plan_mode, _x.ai/ask_user_question, _x.ai/mcp/elicit
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn grok_auth_selection_withheld_always_approve_plan_elicit_and_question() {
+    let spec = AcpProvider::Grok.spec();
+    let opts = base_options(Trust::Trusted);
+    let plan = build_spawn_plan(spec, &opts, |_| None).expect("grok spawn plan");
+    assert_eq!(plan.args, vec!["agent", "stdio"]);
+    assert!(
+        !plan.args.iter().any(|a| a.contains("always-approve")),
+        "grok must never spawn with --always-approve"
+    );
+
+    let frames = run_scripted(
+        spec,
+        opts,
+        "plan",
+        |mut agent| async move {
+            let init = agent.read_json().await.unwrap();
+            assert_eq!(init["method"], "initialize");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": {
+                        "protocolVersion": 1,
+                        "agentCapabilities": {},
+                        "authMethods": [
+                            { "id": "grok.com", "name": "Sign in with Grok" },
+                            { "id": "cached_token", "name": "Cached token" }
+                        ],
+                        "_meta": {
+                            "modelState": {
+                                "currentModelId": "grok-4.6",
+                                "availableModels": [{
+                                    "modelId": "grok-4.6",
+                                    "name": "Grok 4.6",
+                                    "_meta": {
+                                        "supportsReasoningEffort": true,
+                                        "reasoningEfforts": [{ "id": "high", "value": "high" }]
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }))
+                .await;
+
+            // Must select `cached_token`, never interactive `grok.com`.
+            let auth = agent.read_json().await.unwrap();
+            assert_eq!(auth["method"], "authenticate");
+            assert_eq!(auth["params"]["methodId"], "cached_token");
+            agent
+                .write_json(&json!({ "jsonrpc": "2.0", "id": auth["id"], "result": {} }))
+                .await;
+
+            let open = agent.read_json().await.unwrap();
+            assert_eq!(open["method"], "session/new");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": open["id"],
+                    "result": { "sessionId": "grk-1" }
+                }))
+                .await;
+
+            let prompt = agent.read_json().await.unwrap();
+            assert_eq!(prompt["method"], "session/prompt");
+
+            // Withheld `/always-approve` must be stripped from commands update.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "grk-1",
+                        "update": {
+                            "sessionUpdate": "available_commands_update",
+                            "availableCommands": [
+                                { "name": "always-approve", "description": "Skip prompts" },
+                                { "name": "compact", "description": "Compact context" }
+                            ]
+                        }
+                    }
+                }))
+                .await;
+
+            // `_x.ai/exit_plan_mode` settles abandoned + emits plan note.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "g-plan",
+                    "method": "_x.ai/exit_plan_mode",
+                    "params": {
+                        "sessionId": "grk-1",
+                        "toolCallId": "tc-plan",
+                        "planContent": "Plan: migrate parser"
+                    }
+                }))
+                .await;
+            let plan_reply = agent.read_json().await.unwrap();
+            assert_eq!(plan_reply["id"], "g-plan");
+            assert_eq!(plan_reply["result"]["outcome"], "abandoned");
+
+            // `_x.ai/mcp/elicit` URL mode fails closed with `-32602`.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "g-url",
+                    "method": "_x.ai/mcp/elicit",
+                    "params": {
+                        "sessionId": "grk-1",
+                        "serverName": "oauth",
+                        "message": "Open browser",
+                        "mode": "url"
+                    }
+                }))
+                .await;
+            let url_err = agent.read_json().await.unwrap();
+            assert_eq!(url_err["id"], "g-url");
+            assert_eq!(url_err["error"]["code"], -32602);
+
+            // `_x.ai/ask_user_question` round-trips answers + annotations.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "g-ask",
+                    "method": "_x.ai/ask_user_question",
+                    "params": {
+                        "sessionId": "grk-1",
+                        "toolCallId": "tc-ask",
+                        "questions": [
+                            { "question": "DB?", "options": [{ "label": "Postgres" }, { "label": "SQLite" }] },
+                            { "question": "Region?", "options": [{ "label": "US" }] }
+                        ]
+                    }
+                }))
+                .await;
+            let ask_reply = agent.read_json().await.unwrap();
+            assert_eq!(ask_reply["id"], "g-ask");
+            assert_eq!(
+                ask_reply["result"],
+                json!({
+                    "outcome": "accepted",
+                    "answers": { "DB?": "SQLite", "Region?": "Other" },
+                    "annotations": { "Region?": { "notes": "EU" } }
+                })
+            );
+
+            // `_x.ai/mcp/elicit` form mode replies under `outcome: "accept"`.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "g-elicit",
+                    "method": "_x.ai/mcp/elicit",
+                    "params": {
+                        "sessionId": "grk-1",
+                        "serverName": "linear",
+                        "message": "Select priority",
+                        "mode": "form",
+                        "requestedSchema": {
+                            "type": "object",
+                            "properties": {
+                                "prio": { "type": "string", "enum": ["high", "low"] }
+                            }
+                        }
+                    }
+                }))
+                .await;
+            let elicit_reply = agent.read_json().await.unwrap();
+            assert_eq!(elicit_reply["id"], "g-elicit");
+            assert_eq!(
+                elicit_reply["result"],
+                json!({ "outcome": "accept", "content": { "prio": "high" } })
+            );
+
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": prompt["id"],
+                    "result": { "stopReason": "end_turn" }
+                }))
+                .await;
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            let q1 = host
+                .wait_for(|f| {
+                    matches!(f, FromHost::Permission { request, .. } if request.tool_name == ASK_USER_QUESTION)
+                })
+                .await;
+            let FromHost::Permission { request: r1, .. } = q1 else {
+                panic!()
+            };
+            assert_eq!(r1.input["questions"][0]["allowOther"], true);
+            host.answer(
+                "ans-g1",
+                &r1.tool_use_id,
+                Decision::Allow {
+                    updated_input: None,
+                    updated_permissions: None,
+                    structured_answers: Some(vec![
+                        QuestionAnswer {
+                            selected: vec![1],
+                            other: None,
+                            notes: None,
+                        },
+                        QuestionAnswer {
+                            selected: vec![],
+                            other: Some("EU".into()),
+                            notes: None,
+                        },
+                    ]),
+                },
+            );
+
+            let q2 = host
+                .wait_for(|f| {
+                    matches!(f, FromHost::Permission { request, .. } if request.tool_use_id != r1.tool_use_id)
+                })
+                .await;
+            let FromHost::Permission { request: r2, .. } = q2 else {
+                panic!()
+            };
+            assert!(r2.input["questions"][0]["question"]
+                .as_str()
+                .unwrap()
+                .contains("linear: Select priority"));
+            host.answer(
+                "ans-g2",
+                &r2.tool_use_id,
+                Decision::Allow {
+                    updated_input: None,
+                    updated_permissions: None,
+                    structured_answers: Some(vec![QuestionAnswer {
+                        selected: vec![0],
+                        other: None,
+                        notes: None,
+                    }]),
+                },
+            );
+
+            host.wait_for(|f| {
+                matches!(
+                    f,
+                    FromHost::Acp { message, .. }
+                        if message.pointer("/result/stopReason").and_then(Value::as_str) == Some("end_turn")
+                )
+            })
+            .await;
+        },
+    )
+    .await;
+
+    // Synthetic timeline note emitted for `_x.ai/exit_plan_mode`.
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        FromHost::Acp { message, .. }
+            if message.pointer("/params/update/content/text").and_then(Value::as_str)
+                == Some("Plan: migrate parser")
+    )));
+    // Withheld `always-approve` command was stripped.
+    let cmds = frames
+        .iter()
+        .find_map(|f| match f {
+            FromHost::Acp { message, .. }
+                if message
+                    .pointer("/params/update/sessionUpdate")
+                    .and_then(Value::as_str)
+                    == Some("available_commands_update") =>
+            {
+                message
+                    .pointer("/params/update/availableCommands")
+                    .and_then(Value::as_array)
+                    .cloned()
+            }
+            _ => None,
+        })
+        .expect("available_commands_update");
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0]["name"], "compact");
+}

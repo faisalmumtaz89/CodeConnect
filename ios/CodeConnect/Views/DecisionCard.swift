@@ -570,7 +570,7 @@ struct DecisionCardView: View {
     private var consequenceBlock: some View {
         if isCodexCard {
             codexReasonBlock
-        } else if isClaudeCard {
+        } else if sessionAgent?.runsInAgentHost == true {
             ifYouDenyBlock
         }
     }
@@ -885,7 +885,7 @@ struct DecisionCardView: View {
             // reader is checking, and its `request_id` is a short opaque token.
             // Claude's, and only on a card known to be Claude's. An unknown
             // agent gets no raw disclosure: the JSON may be Codex's.
-            if isClaudeCard || sessionAgent == .antigravity {
+            if isClaudeCard || sessionAgent?.isAcp == true {
                 CCDisclosure("Full tool input", labelOnContentColumn: false) {
                     VStack(alignment: .leading, spacing: CC.space.sm) {
                         CCMonoBlock(approval.card.shownToolInput).onContainerEdge()
@@ -1380,8 +1380,8 @@ struct DecisionCardView: View {
                 linkReason: model.actionsBlockedReason)
         case .unsupported(let raw):
             return DecisionCard.unsupportedAgentReason(raw)
-        // An Antigravity card is a hosted card, as a Claude one is; it is never a question.
-        case .claude, .antigravity:
+        // An ACP card is a hosted card, as a Claude one is.
+        case .claude, .acp:
             return DecisionCard.claudeUnanswerableReason(
                 isQuestion: QuestionCard.isQuestionToolName(approval.card.toolName),
                 hookOnlyApprovals: model.daemonProfile.capabilities?.hookOnlyApprovals,

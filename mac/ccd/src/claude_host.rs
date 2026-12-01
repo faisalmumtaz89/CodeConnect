@@ -700,10 +700,12 @@ struct Turns {
     /// The context the turn's latest top-level call left (its input, cache creation, cache read and output) and that
     /// call's model, for the turn's `usage` (minor 49); none until a call of the turn's own, and again at its result.
     context: Option<(u64, String)>,
-    /// An Antigravity run's turn of its latest `acp` line: a line of another turn starts one.
+    /// An ACP run's turn of its latest `acp` line: a line of another turn starts one.
     acp: Option<String>,
-    /// An Antigravity turn's newest context (tokens in use, window), filed once at its end.
+    /// An ACP turn's newest context (tokens in use, window), filed once at its end.
     acp_usage: Option<(u64, u64)>,
+    /// Most recent context window size announced for this ACP run (e.g. `x.ai/models/update` or `usage_update`).
+    acp_context_window: Option<u64>,
 }
 
 /// The mark of a turn's start or end at `now`, strictly after the link's latest one,
@@ -1078,6 +1080,7 @@ async fn link(
         context: None,
         acp: None,
         acp_usage: None,
+        acp_context_window: None,
     };
     let (mut live, mut refused) = (
         matches!(lifecycle, Lifecycle::Live | Lifecycle::Stopping),
@@ -1422,8 +1425,21 @@ async fn link(
                     unreachable!("a live run's acp line is read above")
                 };
                 // Context usage, several times a turn: the newest is filed once, as the turn ends.
-                if let Some(context) = protocol::acp::map::usage_of(provider, &message) {
-                    turns.acp_usage = Some(context);
+                if let Some(sample) = protocol::acp::map::usage_of(provider, &message) {
+                    if let Some(size) = sample.size.filter(|&s| s > 0) {
+                        turns.acp_context_window = Some(size);
+                        if let Some((prev_used, _)) = turns.acp_usage {
+                            turns.acp_usage = Some((prev_used, size));
+                        }
+                    }
+                    if let Some(used) = sample.used {
+                        let size = sample
+                            .size
+                            .filter(|&s| s > 0)
+                            .or(turns.acp_context_window)
+                            .unwrap_or(0);
+                        turns.acp_usage = Some((used, size));
+                    }
                 }
                 if let Some(end) = events
                     .iter()

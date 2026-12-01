@@ -92,15 +92,23 @@ public struct DaemonProfile: Sendable, Hashable {
     /// verification bar names by name.
     public var stopsCodexTurns: Bool { capabilities?.codexInterrupt == true }
 
+    /// Authoritative agent descriptors advertised by this daemon (minor 75); empty on minor <75 daemons.
+    public var agents: [AgentDescriptor] { capabilities?.agents ?? [] }
+
+    /// The daemon's descriptor for `agent`, or nil on minor <75 daemons or unknown agents.
+    public func descriptor(for agent: AgentKind) -> AgentDescriptor? {
+        capabilities?.descriptor(for: agent)
+    }
+
     /// **Whether this daemon honours a Stop for a run of `agent`** — `codex_interrupt`
-    /// for Codex, `claude_interrupt` for a hosted Claude or Antigravity run (minor 37). The same
+    /// for Codex, `claude_interrupt` for a hosted Claude or ACP run (minor 37). The same
     /// hard gate as `stopsCodexTurns`, resolved per agent: an unflagged daemon
     /// answers a well-formed refusal to every ask, so the button must not be offered.
     public func honoursStop(for agent: AgentKind) -> Bool {
         switch agent {
         case .codex: return capabilities?.codexInterrupt == true
-        // An Antigravity run is stopped through the same agent host's interrupt, on any computer that hosts one.
-        case .claude, .antigravity: return capabilities?.claudeInterrupt == true
+        // Every ACP run is stopped through the same agent host's interrupt, on any computer that hosts one.
+        case .claude, .acp: return capabilities?.claudeInterrupt == true
         case .unsupported: return false
         }
     }

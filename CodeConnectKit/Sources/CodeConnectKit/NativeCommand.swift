@@ -77,13 +77,13 @@ public enum NativeCommand: Sendable, Hashable {
         from receipts: SessionState.Receipts?, after baseline: UInt64, agent: AgentKind = .claude
     ) -> CommandPhase? {
         switch self {
-        case .compact where agent == .antigravity:
+        case .compact where agent.isAcp:
             guard let turn = receipts?.compactTurn, turn.sentSeq > baseline, let reason = turn.endReason else {
                 return nil
             }
             return reason == "end_turn"
-                ? .confirmed("Antigravity compacted its context.")
-                : .failed("Antigravity didn’t finish compacting.")
+                ? .confirmed("\(agent.displayName) compacted its context.")
+                : .failed("\(agent.displayName) didn’t finish compacting.")
         case .compact:
             guard let signal = receipts?.compact, let seq = receipts?.compactSeq, seq > baseline else { return nil }
             switch signal {
@@ -112,7 +112,7 @@ extension AppModel {
         let computer = host.computer("the computer", named: machineName)
         let typed: String
         switch command {
-        case .compact: typed = "/compact"
+        case .compact: typed = agent.compactCommand(using: daemonProfile.descriptor(for: agent)) ?? "/compact"
         }
         switch phase {
         case .idle:

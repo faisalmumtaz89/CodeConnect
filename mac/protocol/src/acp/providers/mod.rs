@@ -5,8 +5,10 @@
 
 pub mod antigravity;
 pub mod copilot;
+pub mod cursor;
 pub mod devin;
 pub mod droid;
+pub mod grok;
 pub mod hermes;
 pub mod kimi;
 pub mod omp;
@@ -21,7 +23,9 @@ pub const fn provider_file_stem(provider: crate::acp::AcpProvider) -> &'static s
         crate::acp::AcpProvider::OpenCode => "opencode",
         crate::acp::AcpProvider::Hermes => "hermes",
         crate::acp::AcpProvider::Omp => "omp",
+        crate::acp::AcpProvider::Grok => "grok",
         crate::acp::AcpProvider::Kimi => "kimi",
+        crate::acp::AcpProvider::Cursor => "cursor",
         crate::acp::AcpProvider::Copilot => "copilot",
         crate::acp::AcpProvider::Droid => "droid",
         crate::acp::AcpProvider::QwenCode => "qwen_code",

@@ -25,11 +25,10 @@ public enum ModeConfirmation {
                     .init(mark: "globe", words: "Uses the network"),
                 ],
                 note: inThisRun, cancel: "Keep Asking", confirm: "Give Full Access")
-        case .claude, .antigravity, .unsupported:
-            // Claude's lines promise nothing about a sandbox: the mode only turns off claude's prompts. None of an
-            // Antigravity run's modes lets agy work without asking (decision 214), so it never asks this.
+        case .claude, .acp, .unsupported:
+            // Promise nothing about a sandbox: the mode only turns off the agent's permission prompts.
             return AskWords(
-                title: "Let Claude work without asking?", items: [withoutAsking],
+                title: "Let \(agent.displayName) work without asking?", items: [withoutAsking],
                 note: inThisRun, cancel: "Keep Asking", confirm: "Bypass Permissions")
         }
     }

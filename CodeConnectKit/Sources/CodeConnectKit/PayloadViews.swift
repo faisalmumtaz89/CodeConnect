@@ -603,7 +603,8 @@ public enum ToolSummary {
         // Antigravity's cards are titled by agy, so they land here: its command in `CommandLine`, its file in `Path`.
         default:
             return input.firstString(
-                "command", "CommandLine", "file_path", "path", "Path", "pattern", "url", "query", "description")
+                "command", "CommandLine", "file_path", "path", "Path", "pattern", "url", "query", "description",
+                "summary", "title", "target")
         }
     }
 

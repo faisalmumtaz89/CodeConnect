@@ -69,34 +69,7 @@ fn contains_cloud_setup_key(val: &Value, depth: u8) -> bool {
     }
 }
 
-/// Detect any property schema carrying secret-input hints (`writeOnly: true` or
-/// `format: "password"`), which must never be collected via inline write-in into SQLite.
-fn schema_requests_secret(params: &Value) -> bool {
-    let Some(props) = params
-        .get("requestedSchema")
-        .and_then(|s| s.get("properties"))
-        .and_then(Value::as_object)
-    else {
-        return false;
-    };
-    props.values().any(|prop| {
-        prop.get("writeOnly").and_then(Value::as_bool) == Some(true)
-            || prop
-                .get("format")
-                .and_then(Value::as_str)
-                .is_some_and(|f| f.eq_ignore_ascii_case("password"))
-            || prop
-                .get("items")
-                .and_then(|it| it.get("writeOnly"))
-                .and_then(Value::as_bool)
-                == Some(true)
-            || prop
-                .get("items")
-                .and_then(|it| it.get("format"))
-                .and_then(Value::as_str)
-                .is_some_and(|f| f.eq_ignore_ascii_case("password"))
-    })
-}
+use crate::acp::elicit::schema_requests_secret;
 
 /// Only Devin's `ask_user_question` forms (`_meta["cognition.ai/allowOther"] == true`, zero
 /// cloud-setup metadata keys, and zero secret-typed properties) are projected to cards.

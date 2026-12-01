@@ -41,7 +41,10 @@ final class Setup {
     /// for either agent). A later answer replaces it.
     func agent(_ agent: StartAgent, in machines: Machines) -> Row {
         #if DEBUG
-            if let forced = RenderWindow.setupRows { return forced[agent.rawValue] ?? .checking }
+            if let forced = RenderWindow.setupRows {
+                if let row = forced[agent.rawValue] { return row }
+                return [.claude, .codex, .antigravity].contains(agent) ? .checking : .missing("")
+            }
         #endif
         guard let context = thisMacContext(in: machines) else { return .checking }
         switch context.models(agent) {

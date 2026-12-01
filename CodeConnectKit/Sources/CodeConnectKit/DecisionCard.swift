@@ -90,9 +90,10 @@ public enum DecisionCard {
             // held for is answered at the Mac.
             guard hookOnlyApprovals, hold == .held else { return .noneAnswerable }
             return .allowDeny(allowForSession: card.allowForSession == true)
-        case .antigravity:
-            // Allow or Deny, answered through the agent host that holds agy's request, as a Claude card is; agy's
-            // request has no "for this session" answer the computer sends.
+        case .acp:
+            // ACP question cards (elicitation / custom question RPCs) are answered via QuestionCardView,
+            // never Allow/Deny. Regular tool approvals are answered through the agent host.
+            guard card.toolName != QuestionCard.toolName else { return .noneAnswerable }
             guard hookOnlyApprovals, hold == .held else { return .noneAnswerable }
             return .allowDeny(allowForSession: false)
         case .unsupported:
@@ -158,7 +159,7 @@ public enum DecisionCard {
 
     /// **The question this card asks, when the phone can show it as asked.**
     ///
-    /// A question card — Claude's `AskUserQuestion`, or Codex's `request_user_input` —
+    /// A question card — Claude's or an ACP provider's `AskUserQuestion`, or Codex's `request_user_input` —
     /// on a card whose structured `tool_input` reproduces the hashed text, so the
     /// questions drawn are provably the ones the daemon sent. Anything less falls back
     /// to the approval layout, read-only (`answerSurface`), showing the hashed text
@@ -171,10 +172,9 @@ public enum DecisionCard {
         else { return nil }
         let expected: String
         switch agent {
-        case .claude: expected = QuestionCard.toolName
+        case .claude, .acp: expected = QuestionCard.toolName
         case .codex: expected = QuestionCard.codexToolName
-        // agy asks no question as a card.
-        case .antigravity, .unsupported: return nil
+        case .unsupported: return nil
         }
         guard card.toolName == expected else { return nil }
         return QuestionCard(card: card)

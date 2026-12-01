@@ -201,7 +201,7 @@ struct QuestionCardView: View {
                     }
                 }
             }
-            if entry.otherChosen {
+            if question.takesOther, entry.otherChosen {
                 CCField(
                     label: QuestionWords.other, text: otherBinding(index), placeholder: QuestionWords.typeYourAnswer,
                     labelOnContentColumn: false)

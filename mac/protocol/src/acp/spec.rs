@@ -242,11 +242,13 @@ pub struct ProjectedInteraction {
     pub codec: super::elicit::ReplyCodec,
 }
 
-/// Extracted context window usage sample `(used_tokens, window_size)`.
+/// Extracted context window usage sample: token count (`used`) and/or window size (`size`).
+/// Either field may be omitted when a provider reports them on separate notifications (e.g. Grok's
+/// `x.ai/models/update` announces `size` while `response_completed` reports `used`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsageSample {
-    pub used: u64,
-    pub size: u64,
+    pub used: Option<u64>,
+    pub size: Option<u64>,
 }
 
 /// Result of inspecting a non-standard ACP notification in a dialect hook.

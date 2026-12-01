@@ -48,7 +48,9 @@ struct HostedSettingsButton: View {
             // Short of room, the model's words cut before the mode's.
             modelButton.yields(0)
             if !settings.modes.isEmpty { modeButton.yields(1) }
-            if agent == .claude || agent == .antigravity { moreButton }
+            if agent == .claude
+                || (agent.isAcp && agent.compactCommand(using: model.daemonProfile.descriptor(for: agent)) != nil)
+            { moreButton }
         }
         .coordinateSpace(.named(Self.space))
         .overlay(alignment: .bottomLeading) {

@@ -243,18 +243,24 @@ fn read_normalized<'a>(
     Read::Events(Vec::new())
 }
 
-/// Extract `(used, size)` context usage from standard `usage_update` or a provider-specific hook.
-pub fn usage_of(provider: AcpProvider, message: &Value) -> Option<(u64, u64)> {
-    let update = &message["params"]["update"];
-    if update["sessionUpdate"] == "usage_update" {
-        if let (Some(used), Some(size)) = (update["used"].as_u64(), update["size"].as_u64()) {
-            return Some((used, size));
+/// Extract context usage (`used` tokens and/or `size` window) from standard `usage_update` or a
+/// provider-specific `extract_usage` hook.
+pub fn usage_of(provider: AcpProvider, message: &Value) -> Option<UsageSample> {
+    if let Some(update) = message.get("params").and_then(|p| p.get("update")) {
+        if update.get("sessionUpdate").and_then(Value::as_str) == Some("usage_update") {
+            if let (Some(used), Some(size)) = (
+                update.get("used").and_then(Value::as_u64),
+                update.get("size").and_then(Value::as_u64),
+            ) {
+                return Some(UsageSample {
+                    used: Some(used),
+                    size: Some(size),
+                });
+            }
         }
     }
     if let Some(extract) = provider.spec().hooks.extract_usage {
-        if let Some(UsageSample { used, size }) = extract(message) {
-            return Some((used, size));
-        }
+        return extract(message);
     }
     None
 }
@@ -268,14 +274,14 @@ pub fn usage(
     used: u64,
     size: u64,
 ) -> PendingEvent {
-    PendingEvent::new(
-        session,
-        EventKind::Usage,
-        json!({ "last": { "totalTokens": used }, "modelContextWindow": size }),
-        Source::Acp,
-    )
-    .with_source_event_id(format!("{run}/usage/{seq}"))
-    .with_turn_id(turn.map(str::to_string))
+    let payload = if size > 0 {
+        json!({ "last": { "totalTokens": used }, "modelContextWindow": size })
+    } else {
+        json!({ "last": { "totalTokens": used } })
+    };
+    PendingEvent::new(session, EventKind::Usage, payload, Source::Acp)
+        .with_source_event_id(format!("{run}/usage/{seq}"))
+        .with_turn_id(turn.map(str::to_string))
 }
 
 /// Extract current settings from `configOptions` (standard ACP) merged per-key with legacy
@@ -655,7 +661,8 @@ mod tests {
             let mut saw_tool_result = false;
             let mut saw_chunk = false;
             let mut saw_turn_complete = false;
-            let mut saw_usage = None;
+            let mut saw_usage_used = None;
+            let mut saw_usage_size = None;
             let mut tool_call_event = None;
             let mut tool_result_event = None;
 
@@ -667,7 +674,12 @@ mod tests {
                     panic!("{wire}.jsonl line {}: invalid JSON: {e}", idx + 1)
                 });
                 if let Some(u) = usage_of(provider, &msg) {
-                    saw_usage = Some(u);
+                    if let Some(used) = u.used {
+                        saw_usage_used = Some(used);
+                    }
+                    if let Some(size) = u.size {
+                        saw_usage_size = Some(size);
+                    }
                 }
                 match read(provider, &session(), "run-1", idx as u64, Some("turn-1"), &mut msg) {
                     Read::Chunk { text, .. } => {
@@ -709,15 +721,30 @@ mod tests {
                         tr["aggregated_output"],
                         "[workspace]\nmembers = [\"protocol\"]"
                     );
-                    assert_eq!(saw_usage, Some((4200, 200000)));
+                    assert_eq!((saw_usage_used, saw_usage_size), (Some(4200), Some(200000)));
                 }
                 AcpProvider::Copilot => {
                     assert_eq!(tr["status"], "completed");
                     assert_eq!(tr["aggregated_output"], "test result: ok. 12 passed");
                 }
+                AcpProvider::Cursor => {
+                    assert_eq!(tr["status"], "completed");
+                    let out = tr["aggregated_output"].as_str().unwrap();
+                    assert!(!out.contains("++ b/"), "new-file header must be stripped: {out}");
+                    assert_eq!(out, "src/hello.rs\npub fn hello() -> &'static str { \"hi\" }\n");
+                }
                 AcpProvider::Droid => {
                     assert_eq!(tr["status"], "failed");
                     assert_eq!(tr["aggregated_output"], "fatal: not a git repository");
+                }
+                AcpProvider::Grok => {
+                    assert_eq!(tc["tool_name"], "shell_exec");
+                    assert_eq!(tr["status"], "completed");
+                    assert_eq!(tr["aggregated_output"], "Finished dev profile");
+                    assert_eq!(
+                        (saw_usage_used, saw_usage_size),
+                        (Some(15_400), Some(500_000))
+                    );
                 }
                 AcpProvider::Kimi => {
                     assert_eq!(tr["status"], "failed");
