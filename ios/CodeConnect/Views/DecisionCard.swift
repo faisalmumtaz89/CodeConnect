@@ -330,6 +330,10 @@ struct DecisionCardView: View {
                 Text(CardWords.asks(sessionAgent?.displayName ?? "The agent", card: approval.card, kind: sessionAgent))
                     .ccType(CC.type.title)
                     .foregroundStyle(CC.text.primary)
+                    // Two lines at most, so a long tool name never stands between the reader and the command; whole at
+                    // the accessibility sizes, as the timeline's rows are.
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    .truncationMode(.tail)
                 CCAdaptiveSpacer(minLength: CC.space.xs)
                 CCRiskTag(risk)
                     // A tag is a piece of text that happens to have a border.

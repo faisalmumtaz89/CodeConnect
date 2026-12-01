@@ -590,6 +590,8 @@ final class RowOpenings {
     var message = false
     var input = false
     var allChanges = false
+    /// An answered card's line, opened to what was asked.
+    var record = false
 }
 
 /// One row's SwiftUI view, sized by the table (never by its content), its content at the top; it tells the column the

@@ -487,6 +487,57 @@ extension DecisionCard {
     }
 }
 
+// MARK: - An answered card's one line
+
+extension DecisionCard {
+    /// An answered card in the Mac conversation, as one line: what was decided and where, its mark, and how long ago
+    /// where the record says when.
+    public struct Record: Sendable, Hashable {
+        public let text: String
+        public let icon: String
+        public let age: String?
+    }
+
+    /// The line a settled, happy ending is drawn as; nil keeps the whole card and its banner, which every other ending
+    /// (unconfirmed, duplicate, refused, out of date, not delivered, unavailable, a Codex question that went away) and a
+    /// card whose text does not match its hash still need.
+    public static func record(
+        card: ApprovalCard, attempt: AnswerAttempt?, persisted: AnswerOutcome?, codex: CodexResolution?,
+        isBacked: Bool, now: Date, on host: HostDevice = .current
+    ) -> Record? {
+        guard card.verification.hashMatchesDisplayText else { return nil }
+        if let codex {
+            // Codex is answered by its own options, never "Allowed"; and its wire says no time.
+            guard case .answered(.phone, _, _) = codex else { return nil }
+            return Record(text: CodexProse.resolution(codex, on: host).title, icon: "shield", age: nil)
+        }
+        let outcome: AnswerOutcome
+        switch resolvedBanner(attempt: attempt, persisted: persisted, isBacked: isBacked) {
+        case .attempt(.applied(let applied)): outcome = applied
+        case .persisted(let recorded): outcome = recorded
+        default: return nil
+        }
+        guard !outcome.indeterminate else { return nil }
+        let icon =
+            switch (outcome.resolvedBy, outcome.decision) {
+            case (.timeout, _): "shield"
+            case (_, .allow), (_, .optionId("acceptForSession")): "checkmark.shield"
+            case (_, .deny), (_, .text), (_, .decline): "xmark.shield"
+            default: "shield"
+            }
+        return Record(
+            text: resolutionText(for: outcome, on: host), icon: icon,
+            age: Format.ago(since: outcome.resolvedDate, now: now))
+    }
+
+    /// What an answer came to and where, as an answered card's line says it: never a decision or an actor the daemon
+    /// did not confirm, and never "Denied" for a card nobody answered (`decisionLabel` says "Closed").
+    public static func resolutionText(for outcome: AnswerOutcome, on host: HostDevice = .current) -> String {
+        if outcome.indeterminate { return "Answer not confirmed" }
+        return "\(outcome.decisionLabel) \(outcome.provenance(on: host))"
+    }
+}
+
 // MARK: - Why a card offers nothing to tap
 
 extension DecisionCard {

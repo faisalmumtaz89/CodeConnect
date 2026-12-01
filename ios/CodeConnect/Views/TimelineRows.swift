@@ -1003,13 +1003,7 @@ struct ApprovalRow: View {
     }
 
     static func resolutionText(for outcome: AnswerOutcome) -> String {
-        // The daemon accepted the answer but never confirmed it reached the
-        // agent, so the footer must not state a decision or an actor as fact.
-        if outcome.indeterminate { return "Answer not confirmed" }
-        // A card nobody answered (a `timeout`) closed without a decision.
-        // Rendering its `deny` as "Denied" would put a decision on screen that
-        // nobody made (`decisionLabel` says "Closed").
-        return "\(outcome.decisionLabel) \(outcome.provenance())"
+        DecisionCard.resolutionText(for: outcome)
     }
 
     /// The spoken label for a row carrying a recorded outcome. An unconfirmed

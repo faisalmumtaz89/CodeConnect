@@ -17,6 +17,7 @@ struct DecisionBlock: View {
     @FocusState private var reasonFocused: Bool
     @State private var ownAllChanges = false
     @State private var ownInput = false
+    @State private var ownRecord = false
     /// In the column, what was opened is the row's, kept as the row is made again.
     @Environment(RowOpenings.self) private var openings: RowOpenings?
     /// How tall what is asked is, for its own scroll at the foot.
@@ -38,6 +39,14 @@ struct DecisionBlock: View {
     private var inFlight: Bool { sending != nil || model.isAnswering(approval) }
     private var showInput: Bool { openings?.input ?? ownInput }
     private var showAllChanges: Bool { openings?.allChanges ?? ownAllChanges }
+    private var showRecord: Bool { openings?.record ?? ownRecord }
+    /// In the conversation, a card settled happily is one line (Kit's `record`); every other card is drawn whole.
+    private var record: DecisionCard.Record? {
+        guard slot == nil else { return nil }
+        return DecisionCard.record(
+            card: approval.card, attempt: attempt, persisted: outcome, codex: codexEnding, isBacked: live != nil,
+            now: model.now)
+    }
     private var id: String { "decision.\(approval.card.requestID)" }
 
     private var surface: DecisionCard.AnswerSurface {
@@ -195,73 +204,125 @@ struct DecisionBlock: View {
 
     private var asked: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                if actionable { StateIcon(status: .blocked) }
-                Text(CardWords.asks(agentName, card: approval.card, kind: summary?.agent))
-                    .font(Theme.ui(12.5, .medium))
-                    .foregroundStyle(actionable ? Theme.text : Theme.text2)
-                Spacer(minLength: 8)
-                if let cwd = CodexCard.cwd(in: approval.card.toolInput) ?? summary?.shownCwd {
-                    Text(FleetGroup.shellPath(cwd)).font(Theme.mono(11)).foregroundStyle(Theme.text3).lineLimit(1)
-                        .truncationMode(.head)
-                }
-                MoreWaiting(count: slot?.more ?? 0)
-            }
-            if let outgoing {
-                // A message to send: in its box, whole, as it will reach the other session.
-                sendBox(outgoing)
-            } else if step == .read, let mail = approval.card.mail {
-                readBoxes(mail)
+            if let record {
+                recordLine(record)
             } else {
-                VStack(spacing: 0) {
-                    Text(command)
-                        .font(Theme.code(12))
-                        .foregroundStyle(Theme.text)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 10)
-                        .padding(.trailing, CopyButton.slot)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
-                    // The command block's bottom edge: on screen once, and the command has been.
-                    Color.clear.frame(height: 1)
-                        .onScrollVisibilityChange(threshold: 1) { if $0 { gate.hasSeenCommand = true } }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("\(id).command")
-                // Outside the command's one spoken element, so Copy is a control of its own.
-                .overlay(alignment: .trailing) {
-                    CopyButton(text: command, id: "\(id).command.copy").padding(.bottom, 1)
+                HStack(alignment: .center, spacing: 8) {
+                    if actionable { StateIcon(status: .blocked) }
+                    Text(CardWords.asks(agentName, card: approval.card, kind: summary?.agent))
+                        .font(Theme.ui(12.5, .medium))
+                        .foregroundStyle(actionable ? Theme.text : Theme.text2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    if let cwd = CodexCard.cwd(in: approval.card.toolInput) {
+                        Text(FleetGroup.shellPath(cwd)).font(Theme.mono(11)).foregroundStyle(Theme.text3).lineLimit(1)
+                            .truncationMode(.head)
+                    }
+                    MoreWaiting(count: slot?.more ?? 0)
                 }
             }
-            if inputShown != nil { fullInput }
-            if step == nil, let why = CodexCard.reason(in: approval.card.toolInput) {
-                Text(why).font(Theme.ui(12)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
-            }
-            changes
-            if let banner { banner.accessibilityIdentifier("\(id).banner") }
-            // The banner says how a Codex question ended; this says what was chosen, as far as the record proves it.
-            if let codexEnding {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("What was chosen").font(Theme.ui(12, .semibold)).foregroundStyle(Theme.text)
-                    Text(CodexProse.whatWasChosen(codexEnding, card: approval.card)).font(Theme.ui(12))
-                        .foregroundStyle(Theme.text2)
-                        .fixedSize(horizontal: false, vertical: true)
+            if record == nil || showRecord { what }
+            if record == nil {
+                if let banner { banner.accessibilityIdentifier("\(id).banner") }
+                // The banner says how a Codex question ended; this says what was chosen, as far as the record proves it.
+                chosen
+                if case .noneAnswerable = surface, actionable || banner == nil { readOnly }
+                if let sentAt, inFlight, model.now.timeIntervalSince(sentAt) >= 3 {
+                    Text(
+                        DecisionCard.stillWaiting(
+                            after: model.now.timeIntervalSince(sentAt), computer: model.machineName)
+                    )
+                    .font(Theme.ui(11.5)).foregroundStyle(Theme.amber)
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("\(id).chosen")
-            }
-            if case .noneAnswerable = surface, actionable || banner == nil { readOnly }
-            if let sentAt, inFlight, model.now.timeIntervalSince(sentAt) >= 3 {
-                Text(
-                    DecisionCard.stillWaiting(
-                        after: model.now.timeIntervalSince(sentAt), computer: model.machineName)
-                )
-                .font(Theme.ui(11.5)).foregroundStyle(Theme.amber)
+            } else if showRecord {
+                chosen
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// An answered card's line: what was decided and where, the call, how long ago, and `›` to open what was asked.
+    private func recordLine(_ record: DecisionCard.Record) -> some View {
+        Button(action: toggleRecord) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: record.icon).font(.system(size: 11)).foregroundStyle(Theme.text3)
+                    .accessibilityHidden(true)
+                Text(record.text).font(Theme.ui(12)).foregroundStyle(Theme.text2).layoutPriority(1)
+                Text("·").font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                Text(approval.card.shownName(agent: summary?.agent)).font(Theme.ui(12)).foregroundStyle(Theme.text2)
+                if let argument = approval.card.shownArgument(agent: summary?.agent)?.firstLine {
+                    Text(argument).font(Theme.mono(11.5)).foregroundStyle(Theme.text2).lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                if let age = record.age {
+                    Text("·").font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                    Text(age).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize()
+                }
+                Spacer(minLength: 0)
+                Image(systemName: showRecord ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.text3).accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("\(id).record")
+    }
+
+    private func toggleRecord() {
+        if !showRecord { tail?.leave() }
+        if let openings { openings.record.toggle() } else { ownRecord.toggle() }
+    }
+
+    /// What was asked: the command or message, the full input, the reason, and a Codex edit.
+    @ViewBuilder private var what: some View {
+        if let outgoing {
+            // A message to send: in its box, whole, as it will reach the other session.
+            sendBox(outgoing)
+        } else if step == .read, let mail = approval.card.mail {
+            readBoxes(mail)
+        } else {
+            VStack(spacing: 0) {
+                Text(command)
+                    .font(Theme.code(12))
+                    .foregroundStyle(Theme.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 10)
+                    .padding(.trailing, CopyButton.slot)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
+                // The command block's bottom edge: on screen once, and the command has been.
+                Color.clear.frame(height: 1)
+                    .onScrollVisibilityChange(threshold: 1) { if $0 { gate.hasSeenCommand = true } }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("\(id).command")
+            // Outside the command's one spoken element, so Copy is a control of its own.
+            .overlay(alignment: .trailing) {
+                CopyButton(text: command, id: "\(id).command.copy").padding(.bottom, 1)
+            }
+        }
+        if inputShown != nil { fullInput }
+        if step == nil, let why = CodexCard.reason(in: approval.card.toolInput) {
+            Text(why).font(Theme.ui(12)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+        }
+        changes
+    }
+
+    /// What a Codex question ended with, as far as the record proves it.
+    @ViewBuilder private var chosen: some View {
+        if let codexEnding {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("What was chosen").font(Theme.ui(12, .semibold)).foregroundStyle(Theme.text)
+                Text(CodexProse.whatWasChosen(codexEnding, card: approval.card)).font(Theme.ui(12))
+                    .foregroundStyle(Theme.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("\(id).chosen")
+        }
     }
 
     // MARK: What the card says

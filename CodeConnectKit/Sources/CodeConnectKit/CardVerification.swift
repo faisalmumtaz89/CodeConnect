@@ -94,6 +94,23 @@ extension ApprovalCard {
         toolInput.firstString("command", "CommandLine")?.firstLine == toolName.firstLine
     }
 
+    /// The card's name on an answered card's line: a message step's act; "command", Codex's own word, for a card
+    /// named by its command; else the tool's name.
+    public func shownName(agent: AgentKind?) -> String {
+        switch MessageCard.step(card: self, agent: agent) {
+        case .send: "Send message"
+        case .read: "Read messages"
+        case nil: isNamedByItsCommand ? "command" : toolName
+        }
+    }
+
+    /// What follows `shownName`: the command of a card named by it, none for a message step, else
+    /// `argumentBesideName`.
+    public func shownArgument(agent: AgentKind?) -> String? {
+        if MessageCard.step(card: self, agent: agent) != nil { return nil }
+        return isNamedByItsCommand ? ToolSummary.principalArgument(tool: toolName, input: toolInput) : argumentBesideName
+    }
+
     /// The card's "Full tool input": every field the tool was called with.
     public var shownToolInput: String {
         toolInput.prettyJSONString
