@@ -318,7 +318,8 @@ public enum CardWords {
         switch MessageCard.step(card: card, agent: kind) {
         case .send: "\(agent) asks to send a message"
         case .read: "\(agent) asks to read a message"
-        case nil: asks(agent, card.toolName)
+        // A card named by its own command (agy titles a command card so) says the act, as a Codex command card does.
+        case nil: asks(agent, card.isNamedByItsCommand ? "command" : card.toolName)
         }
     }
     public static let cantBeVerified = "Can’t be verified"

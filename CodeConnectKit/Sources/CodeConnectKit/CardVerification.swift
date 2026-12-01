@@ -89,6 +89,11 @@ extension ApprovalCard {
         return argument?.firstLine == toolName.firstLine ? nil : argument
     }
 
+    /// Whether the card is named by the command it runs, as agy names a command card by its own command line.
+    var isNamedByItsCommand: Bool {
+        toolInput.firstString("command", "CommandLine")?.firstLine == toolName.firstLine
+    }
+
     /// The card's "Full tool input": every field the tool was called with.
     public var shownToolInput: String {
         toolInput.prettyJSONString
