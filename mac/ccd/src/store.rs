@@ -2178,7 +2178,9 @@ impl Store {
 
     /// Cut-aware variant of [`Self::events_after`] that omits events falling inside any committed
     /// rewind cut for `session_uid`. Runs inside one SQLite read snapshot so concurrent rewind
-    /// commits cannot produce torn visibility.
+    /// commits cannot produce torn visibility. A cut never hides a `send_not_sent_settled`: its card's
+    /// stopped notice may stand before the cut, and the card must stay settled (the same in the two
+    /// queries below).
     #[cfg(test)]
     pub fn events_after_visible(
         &self,
@@ -2195,11 +2197,11 @@ impl Store {
                FROM events e
               WHERE e.session_uid = ?1
                 AND e.seq > ?2
-                AND NOT EXISTS (
+                AND (e.kind = 'send_not_sent_settled' OR NOT EXISTS (
                     SELECT 1 FROM session_rewind_cuts c
                      WHERE c.session_uid = e.session_uid
                        AND e.seq BETWEEN c.from_seq AND c.through_seq
-                )
+                ))
               ORDER BY e.seq ASC
               LIMIT ?3",
         )?;
@@ -2237,11 +2239,11 @@ impl Store {
                    FROM events e
                   WHERE e.session_uid = ?1
                     AND e.seq > ?2
-                    AND NOT EXISTS (
+                    AND (e.kind = 'send_not_sent_settled' OR NOT EXISTS (
                         SELECT 1 FROM session_rewind_cuts c
                          WHERE c.session_uid = e.session_uid
                            AND e.seq BETWEEN c.from_seq AND c.through_seq
-                    )
+                    ))
                   ORDER BY e.seq ASC
                   LIMIT ?3",
             )?;
@@ -2337,11 +2339,11 @@ impl Store {
                FROM events e
               WHERE e.session_uid = ?1
                 AND e.seq < ?2
-                AND NOT EXISTS (
+                AND (e.kind = 'send_not_sent_settled' OR NOT EXISTS (
                     SELECT 1 FROM session_rewind_cuts c
                      WHERE c.session_uid = e.session_uid
                        AND e.seq BETWEEN c.from_seq AND c.through_seq
-                )
+                ))
               ORDER BY e.seq DESC
               LIMIT ?3",
         )?;

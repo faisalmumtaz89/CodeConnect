@@ -16288,6 +16288,85 @@ mod tests {
     /// `send_not_sent_settled` event, which a subscriber receives; the same settle again, or another way, files
     /// nothing, the first standing. A message the run filed no stopped notice for, or a run that does not exist, is
     /// refused and files nothing.
+    /// **A rewind never brings back a card its settle took away.** A message a Stop cancelled, its card settled
+    /// after a later message, then a rewind to that later message: the stopped notice is before the cut and stays,
+    /// so its settle has to stay visible too, or the card would stand again, and a second settle files nothing.
+    #[tokio::test]
+    async fn a_rewind_past_a_settle_keeps_the_card_settled() {
+        use protocol::ws::NotSentSettled;
+        let daemon = test_daemon();
+        let key = test_key();
+        seed_session(&daemon, &key.uid, &key.name, Lifecycle::Live);
+        daemon
+            .ingest(crate::claude_host::not_sent_notice(
+                &key.uid, "uuid-1", "r-1",
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        let target = daemon
+            .ingest(crate::claude_host::person_row(
+                &key.uid,
+                "uuid-2",
+                "later",
+                Some("r-2"),
+                None,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            daemon
+                .settle_not_sent(&key.uid, "r-1", NotSentSettled::Sent)
+                .await,
+            Ok(())
+        );
+        let last = daemon
+            .store
+            .events_after(&key.uid, 0, 100)
+            .unwrap()
+            .last()
+            .unwrap()
+            .seq;
+        let now = protocol::time::now_rfc3339();
+        daemon
+            .store
+            .begin_rewind_op(
+                "op-1",
+                &key.uid,
+                "req-1",
+                target.seq,
+                protocol::rewind::RewindCut::new(target.seq, last).unwrap(),
+                0,
+                &now,
+            )
+            .unwrap();
+        daemon
+            .store
+            .update_rewind_op_state(
+                "op-1",
+                crate::store_rewind::RewindOpState::ProviderRewound,
+                None,
+                &now,
+            )
+            .unwrap();
+        daemon
+            .store
+            .commit_rewind_op_with_cut("op-1", &now)
+            .unwrap();
+        let visible: Vec<String> = daemon
+            .store
+            .events_after_visible(&key.uid, 0, 100)
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind.as_str().to_string())
+            .collect();
+        assert!(
+            visible.iter().any(|kind| kind == "send_not_sent_settled"),
+            "the settle of a card whose notice is before the cut is still visible: {visible:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_stopped_message_is_settled_once_and_only_one_a_stop_cancelled() {
         use protocol::ws::NotSentSettled;
