@@ -119,4 +119,14 @@ final class PhoneFoldTests: XCTestCase {
         folding.toggle(ConversationRows.place(ofRunFrom: TimelineItem.places(items)[0]))
         XCTAssertEqual(folded(items, gap: gap, folding: &folding).gapAfter, 3, "under its last call's row, not the run's")
     }
+
+    /// A closed run's row, held as the reader's place, stands for its last call where a catch-up counts items, so "N new"
+    /// counts what is below the run, not below its first call.
+    func testAClosedRunStandsForItsLastCallWhereItemsAreCounted() throws {
+        let items = TimelineBuilder.build(try reads(0, 3) + [try event(7, "agent_message", #"{"text":"ok"}"#)])
+        var folding = ConversationRows.Folding()
+        let run = try XCTUnwrap(runs(folded(items, folding: &folding).rows).first)
+        XCTAssertEqual(PhoneRows.lastCallID(of: run.place, in: items, runOf: folding.runOf), items[2].id)
+        XCTAssertNil(PhoneRows.lastCallID(of: items[3].id, in: items, runOf: folding.runOf), "a row that is no run's")
+    }
 }

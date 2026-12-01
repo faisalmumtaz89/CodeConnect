@@ -383,6 +383,13 @@ enum PhoneRows {
             callOpen: openCalls.contains)
     }
 
+    /// The item a closed run's row stands for where items are counted: its last call's, by the run each call is in
+    /// (`ConversationRows.Folding.runOf`). Nil for a place that is no run's.
+    static func lastCallID(of place: String, in items: [TimelineItem], runOf: [String: String]) -> String? {
+        let places = TimelineItem.places(items)
+        return places.indices.last { runOf[places[$0]] == place }.map { items[$0].id }
+    }
+
     /// Where the missed-events notice stands among the drawn items (`GapNotice.index(in:)`), or nil for none.
     static func gapIndex(_ gap: GapNotice?, in items: [TimelineItem]) -> Int? {
         items.isEmpty ? nil : gap?.index(in: items)

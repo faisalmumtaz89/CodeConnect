@@ -469,13 +469,18 @@ final class PageAnchor {
     /// newest rows, with none. `endMoves` says whether the change moves what
     /// "N new" counts from (`TimelineEnd`): only then does a count set here
     /// stand in for the one that change would make.
-    func catchUpWillLand(shown: [TimelineItem], next: [TimelineItem], endMoves: Bool) {
+    /// `itemID`: the item a row held by its place stands for, a closed run's for its last call (`PhoneRows.lastCallID`),
+    /// since what lands is counted in items.
+    func catchUpWillLand(
+        shown: [TimelineItem], next: [TimelineItem], endMoves: Bool, itemID: (String) -> String = { $0 }
+    ) {
         // Only a last row it changes has a follow to quieten.
         quietFollow = shown.last != next.last
         pillSet = false
         guard let list = scrollView, list.window != nil, list.numberOfSections == 1 else { return }
         switch hold?.target {
-        case .row(let id, _)?:
+        case .row(let row, _)?:
+            let id = itemID(row)
             guard let index = next.firstIndex(where: { $0.id == id }) else { return }
             settlePill(next.count - 1 - index)
             pillSet = endMoves
@@ -1948,11 +1953,14 @@ private struct SessionTimeline: View {
                         change: change)
                 }
                 model.onCatchUpLanding(of: key) { [weak anchor = pageAnchor] shown, next in
+                    let drawn = PhoneRows.drawn(shown.timeline, agent: agent)
+                    let runOf = phoneFolding.folding.runOf
                     anchor?.catchUpWillLand(
-                        shown: PhoneRows.drawn(shown.timeline, agent: agent),
+                        shown: drawn,
                         next: PhoneRows.drawn(next.timeline, agent: agent),
                         endMoves: TimelineEnd(shown.timeline, drawnThrough: shown.drawnThrough)
-                            != TimelineEnd(next.timeline, drawnThrough: next.drawnThrough))
+                            != TimelineEnd(next.timeline, drawnThrough: next.drawnThrough),
+                        itemID: { PhoneRows.lastCallID(of: $0, in: drawn, runOf: runOf) ?? $0 })
                 }
                 pageAnchor.settlePill = { [weak tailWatch] below in
                     guard let tailWatch else { return }
