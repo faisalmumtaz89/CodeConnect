@@ -126,7 +126,46 @@ final class PhoneFoldTests: XCTestCase {
         let items = TimelineBuilder.build(try reads(0, 3) + [try event(7, "agent_message", #"{"text":"ok"}"#)])
         var folding = ConversationRows.Folding()
         let run = try XCTUnwrap(runs(folded(items, folding: &folding).rows).first)
-        XCTAssertEqual(PhoneRows.lastCallID(of: run.place, in: items, runOf: folding.runOf), items[2].id)
-        XCTAssertNil(PhoneRows.lastCallID(of: items[3].id, in: items, runOf: folding.runOf), "a row that is no run's")
+        XCTAssertEqual(PhoneRows.countedFromID(of: run.place, in: items, folding: folding), items[2].id)
+        XCTAssertNil(PhoneRows.countedFromID(of: items[3].id, in: items, folding: folding), "a row that is no run's")
+    }
+
+    /// "N new" for a run's row held as the reader's place counts every row the list draws below it: below a closed run
+    /// that is what follows its calls, below an open one its calls as well.
+    func testNNewUnderAHeldRunIsTheRowsDrawnBelowItOpenOrClosed() throws {
+        let replies = try (0..<13).map { try event(7 + $0, "agent_message", #"{"text":"reply \#($0)"}"#) }
+        let asked = try event(0, "user_message", #"{"text":"look"}"#)
+        let items = TimelineBuilder.build([asked] + (try reads(0, 3)) + replies)
+        var folding = ConversationRows.Folding()
+        let place = try XCTUnwrap(runs(folded(items, folding: &folding).rows).first).place
+        for open in [false, true] {
+            if open { folding.toggle(place) }
+            let listed = PhoneRows.listed(folded(items, folding: &folding).rows, items: items)
+            let header = try XCTUnwrap(listed.firstIndex { $0.id == place })
+            let held = PhoneRows.countedFromID(of: place, in: items, folding: folding) ?? place
+            let index = try XCTUnwrap(items.firstIndex { $0.id == held })
+            XCTAssertEqual(items.count - 1 - index, listed.count - 1 - header, open ? "open" : "closed")
+            XCTAssertEqual(listed.count - 1 - header, open ? 16 : 13, open ? "open" : "closed")
+        }
+    }
+
+    /// A catch-up counts from the list it lands, so an item gone from it above the held run still leaves a count.
+    func testNNewUnderAnOpenRunCountsFromTheListThatLands() throws {
+        let asked = try event(0, "user_message", #"{"text":"look"}"#)
+        let replies = try (0..<13).map { try event(9 + $0, "agent_message", #"{"text":"reply \#($0)"}"#) }
+        let gone = try event(1, "agent_message", #"{"text":"gone by the catch-up"}"#)
+        let shown = TimelineBuilder.build([asked, gone] + (try reads(1, 3)) + replies)
+        let next = TimelineBuilder.build([asked] + (try reads(1, 3)) + replies + [try event(30, "agent_message", #"{"text":"new"}"#)])
+        var folding = ConversationRows.Folding()
+        let place = try XCTUnwrap(runs(folded(shown, folding: &folding).rows).first).place
+        folding.toggle(place)
+        _ = folded(shown, folding: &folding)
+        let landing = folding
+        let held = try XCTUnwrap(PhoneRows.countedFromID(of: place, in: next, folding: landing))
+        let index = try XCTUnwrap(next.firstIndex { $0.id == held }, "counted from an item the landing list has")
+        let listed = PhoneRows.listed(folded(next, folding: &folding).rows, items: next)
+        let header = try XCTUnwrap(listed.firstIndex { $0.id == place })
+        XCTAssertEqual(next.count - 1 - index, listed.count - 1 - header)
+        XCTAssertEqual(next.count - 1 - index, 17, "3 calls, 13 replies and the new one")
     }
 }

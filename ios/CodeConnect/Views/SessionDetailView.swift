@@ -469,7 +469,7 @@ final class PageAnchor {
     /// newest rows, with none. `endMoves` says whether the change moves what
     /// "N new" counts from (`TimelineEnd`): only then does a count set here
     /// stand in for the one that change would make.
-    /// `itemID`: the item a row held by its place stands for, a closed run's for its last call (`PhoneRows.lastCallID`),
+    /// `itemID`: the item a row held by its place counts from, a run's as `PhoneRows.countedFromID` says,
     /// since what lands is counted in items.
     func catchUpWillLand(
         shown: [TimelineItem], next: [TimelineItem], endMoves: Bool, itemID: (String) -> String = { $0 }
@@ -1953,14 +1953,15 @@ private struct SessionTimeline: View {
                         change: change)
                 }
                 model.onCatchUpLanding(of: key) { [weak anchor = pageAnchor] shown, next in
-                    let drawn = PhoneRows.drawn(shown.timeline, agent: agent)
-                    let runOf = phoneFolding.folding.runOf
+                    let landing = PhoneRows.drawn(next.timeline, agent: agent)
+                    let folding = phoneFolding.folding
                     anchor?.catchUpWillLand(
-                        shown: drawn,
-                        next: PhoneRows.drawn(next.timeline, agent: agent),
+                        shown: PhoneRows.drawn(shown.timeline, agent: agent),
+                        next: landing,
                         endMoves: TimelineEnd(shown.timeline, drawnThrough: shown.drawnThrough)
                             != TimelineEnd(next.timeline, drawnThrough: next.drawnThrough),
-                        itemID: { PhoneRows.lastCallID(of: $0, in: drawn, runOf: runOf) ?? $0 })
+                        // From the list that lands, where the count is made.
+                        itemID: { PhoneRows.countedFromID(of: $0, in: landing, folding: folding) ?? $0 })
                 }
                 pageAnchor.settlePill = { [weak tailWatch] below in
                     guard let tailWatch else { return }
