@@ -2995,22 +2995,26 @@ impl Store {
     }
 
     /// Whether the Codex run `session_uid` is in a turn: its newest user message, the
-    /// person's or a mail wake's, has no `turn_complete` after it.
+    /// person's or a mail wake's, has no `turn_complete` after it, nor one for its own turn
+    /// (a follow-up resume files a turn's message after that turn's end).
     pub fn codex_turn_running(&self, session_uid: &str) -> Result<bool> {
         let conn = self.read();
-        let newest = conn
+        let running = conn
             .query_row(
-                "SELECT kind FROM events WHERE session_uid = ?1 AND kind IN (?2, ?3)
-                  ORDER BY seq DESC LIMIT 1",
+                "SELECT e.kind = ?2 AND NOT EXISTS (
+                        SELECT 1 FROM events t
+                         WHERE t.session_uid = ?1 AND t.kind = ?3 AND t.turn_id = e.turn_id)
+                   FROM events e WHERE e.session_uid = ?1 AND e.kind IN (?2, ?3)
+                  ORDER BY e.seq DESC LIMIT 1",
                 params![
                     session_uid,
                     EventKind::UserMessage.as_str(),
                     EventKind::TurnComplete.as_str()
                 ],
-                |row| row.get::<_, String>(0),
+                |row| row.get::<_, bool>(0),
             )
             .optional()?;
-        Ok(newest.as_deref() == Some(EventKind::UserMessage.as_str()))
+        Ok(running == Some(true))
     }
 
     /// What the hosted run `session_uid`'s command menu is read from; `None` when the
@@ -12336,6 +12340,36 @@ mod tests {
             .events_after(&session.uid, 99, 100)
             .unwrap()
             .is_empty());
+    }
+
+    /// **A Codex turn runs from its user message to its own end.** A user message the person sent names no turn
+    /// until Codex starts one; a turn's own message filed after its end (a follow-up resume backfilling what a
+    /// restarted ccd missed) is no turn running.
+    #[test]
+    fn a_codex_turn_runs_until_its_own_turn_has_ended() {
+        let (store, _path) = temp_store();
+        let session = key("AA", "cc-1");
+        begin(&store, &session);
+        let file = |kind: EventKind, id: &str, turn: Option<&str>| {
+            store
+                .append_event(
+                    &pending(&session, kind, Some(id)).with_turn_id(turn.map(str::to_string)),
+                )
+                .unwrap();
+            store.codex_turn_running(&session.uid).unwrap()
+        };
+        assert!(!store.codex_turn_running(&session.uid).unwrap());
+        assert!(
+            file(EventKind::UserMessage, "say:1", None),
+            "the person's message, before Codex names its turn"
+        );
+        assert!(!file(EventKind::TurnComplete, "turn:t1", Some("t1")));
+        assert!(
+            !file(EventKind::UserMessage, "item:u1", Some("t1")),
+            "t1's message, filed after t1 ended"
+        );
+        assert!(file(EventKind::UserMessage, "item:u2", Some("t2")));
+        assert!(!file(EventKind::TurnComplete, "turn:t2", Some("t2")));
     }
 
     #[test]

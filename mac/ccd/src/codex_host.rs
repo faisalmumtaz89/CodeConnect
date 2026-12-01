@@ -4724,6 +4724,9 @@ mod tests {
             link_of(&restarted, &uid).await,
             Some(protocol::event::Link::Attached)
         );
+        // Both turns have ended, the second's message filed after its end by the follow-up: no turn runs, so mail
+        // can wake the run.
+        assert!(!restarted.db.codex_turn_running(uid.clone()).await.unwrap());
         drop(ws);
         end_run(&rig, &uid).await;
     }
