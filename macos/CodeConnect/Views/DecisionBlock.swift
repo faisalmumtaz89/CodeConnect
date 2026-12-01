@@ -222,6 +222,11 @@ struct DecisionBlock: View {
                     MoreWaiting(count: slot?.more ?? 0)
                 }
             }
+            // Opened, the record shows what the card's heading row did: a request's own working folder.
+            if record != nil, showRecord, let cwd = CodexCard.cwd(in: approval.card.toolInput) {
+                Text(FleetGroup.shellPath(cwd)).font(Theme.mono(11)).foregroundStyle(Theme.text3).lineLimit(1)
+                    .truncationMode(.head)
+            }
             if record == nil || showRecord { what }
             if record == nil {
                 if let banner { banner.accessibilityIdentifier("\(id).banner") }
@@ -250,7 +255,8 @@ struct DecisionBlock: View {
                     .accessibilityHidden(true)
                 Text(record.text).font(Theme.ui(12)).foregroundStyle(Theme.text2).layoutPriority(1)
                 Text("·").font(Theme.ui(12)).foregroundStyle(Theme.text3)
-                Text(approval.card.shownName(agent: summary?.agent)).font(Theme.ui(12)).foregroundStyle(Theme.text2)
+                Text(approval.card.shownName(agent: summary?.agent).firstLine).font(Theme.ui(12))
+                    .foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.tail)
                 if let argument = approval.card.shownArgument(agent: summary?.agent)?.firstLine {
                     Text(argument).font(Theme.mono(11.5)).foregroundStyle(Theme.text2).lineLimit(1)
                         .truncationMode(.middle)

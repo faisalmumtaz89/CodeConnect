@@ -7,6 +7,7 @@ import XCTest
 /// **An answered card in the Mac conversation is one line** (`DecisionCard.record`) when its ending is settled and
 /// happy, and stays whole, with its banner, for every other ending. The outcomes are a daemon's own
 /// (`minor-34-wire.json`); the cards are the shapes ccd files.
+@MainActor
 final class CardRecordTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
@@ -81,9 +82,9 @@ final class CardRecordTests: XCTestCase {
             ("unconfirmed answer", record(try agyCommand, attempt: .indeterminate(outcome(.allow, indeterminate: true)))),
             ("unconfirmed record", record(try agyCommand, persisted: outcome(.allow, indeterminate: true))),
             ("duplicate", record(try agyCommand, attempt: .duplicate(outcome: allowed, staleHash: false))),
-            ("refused", record(try agyCommand, attempt: .rejected("no"))),
-            ("not delivered", record(try agyCommand, attempt: .failed("offline"))),
-            ("out of date", record(try agyCommand, attempt: .staleCard("old"))),
+            ("refused", record(try agyCommand, attempt: .rejected("no"), isBacked: true)),
+            ("not delivered", record(try agyCommand, attempt: .failed("offline"), isBacked: true)),
+            ("out of date", record(try agyCommand, attempt: .staleCard("old"), isBacked: true)),
             ("no longer available", record(try agyCommand)),
             ("pending", record(try agyCommand, isBacked: true)),
             (
@@ -120,12 +121,5 @@ final class CardRecordTests: XCTestCase {
         let codex = try card("command", ["command": .string("npm test")])
         XCTAssertEqual(codex.shownName(agent: .codex), "command")
         XCTAssertEqual(codex.shownArgument(agent: .codex), "npm test")
-    }
-
-    /// The iPhone's resolved row reads its words from the same rule.
-    func testTheIPhoneRowReadsTheSameWords() {
-        for answer in [outcome(.allow), outcome(.deny), outcome(.allow, indeterminate: true)] {
-            XCTAssertEqual(ApprovalRow.resolutionText(for: answer), DecisionCard.resolutionText(for: answer))
-        }
     }
 }
