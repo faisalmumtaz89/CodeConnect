@@ -2023,6 +2023,12 @@ fn relaunch_mode(kept: Option<String>, switched: bool) -> Option<String> {
     })
 }
 
+/// The mode a rewind's launch starts in: the run's mode as it stood before the cut, which for the first message is
+/// the mode it was started in (no mode was filed before that message).
+fn rewind_mode(before_cut: Option<String>, started: Option<String>) -> Option<String> {
+    relaunch_mode(before_cut.or(started), false)
+}
+
 /// An app's change of a hosted run's settings.
 #[derive(Clone)]
 pub(crate) enum Setting {
@@ -3245,7 +3251,10 @@ pub(crate) async fn relaunch_for_rewind(
             kept.model.clone()
         }
     };
-    let mode = relaunch_mode(pre_cut_facts.permission_mode.map(|fact| fact.value), false);
+    let mode = rewind_mode(
+        pre_cut_facts.permission_mode.map(|fact| fact.value),
+        kept.permission_mode.clone(),
+    );
     let effort = pre_cut_facts
         .effort
         .or(pre_cut_facts.ended_with)
@@ -4160,6 +4169,22 @@ pub(crate) async fn escalate_stop_after(daemon: Arc<Daemon>, uid: String, grace:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A rewind to the first message launches in the mode the run started in.** Nothing filed a mode before that
+    /// message, so the mode the run was started in is the one it stood in: a Plan run edited at its first message
+    /// stays in Plan.
+    #[test]
+    fn a_rewind_launches_in_the_mode_the_run_stood_in_before_the_cut() {
+        assert_eq!(
+            rewind_mode(None, Some("plan".into())).as_deref(),
+            Some("plan")
+        );
+        assert_eq!(
+            rewind_mode(Some("acceptEdits".into()), Some("plan".into())).as_deref(),
+            Some("acceptEdits")
+        );
+        assert_eq!(rewind_mode(None, None), None);
+    }
     use crate::state::Endpoint;
     use crate::store::Store;
     use std::os::unix::fs::PermissionsExt;
