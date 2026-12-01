@@ -15,6 +15,8 @@ import SwiftUI
 struct Conversation: View {
     let model: AppModel
     let key: String
+    /// The session's message edit, which a sent message's "…" opens.
+    var edit: MessageEdit? = nil
     @Environment(Machines.self) private var machines
     @Environment(Setup.self) private var setup
     @Environment(\.openSession) private var openSession
@@ -39,7 +41,7 @@ struct Conversation: View {
                     connected: model.connection.phase.isConnected)
             },
             tail: tail, latest: latest, machines: machines, folder: folder,
-            openSession: openSession, rowMenu: rowMenu,
+            openSession: openSession, rowMenu: rowMenu, edit: edit,
             metricsVersion: store.metricsVersion, agentsShown: agentsShown,
             isDark: store.activeIsDark, increasedContrast: store.effectiveIncreasedContrast)
             .overlay {
@@ -159,8 +161,14 @@ struct ConversationRow: View {
     let model: AppModel
     /// The session it is in.
     let key: String
+    @Environment(\.messageEdit) private var edit
 
     var body: some View {
+        // The message being edited and everything after it go if the edit is sent: dimmed while it is open.
+        row.opacity(edit?.item.map { item.seq >= $0.seq } == true ? 0.45 : 1)
+    }
+
+    @ViewBuilder private var row: some View {
         if case .approval(let approval) = item.content, approval.isPending, !RequestBlock.asksToStart(approval) {
             // One element, named by its words.
             WaitingLine().accessibilityIdentifier("session.row.\(item.id)")
@@ -178,7 +186,12 @@ struct ConversationRow: View {
             if let main = item.briefFrom {
                 BriefBox(text: text, mainUID: main, id: "session.brief.\(item.id)")
             } else {
-                Prompt(text: text, isCommand: isCommand, notSent: item.notSent)
+                if isCommand || item.notSent {
+                    Prompt(text: text, isCommand: isCommand, notSent: item.notSent)
+                } else {
+                    Prompt(text: text, isCommand: isCommand, notSent: false)
+                        .modifier(MessageMore(item: item, text: text, model: model, key: key))
+                }
             }
         case .agentMessage(let text, let isInterrupted):
             Prose(text: text, isInterrupted: isInterrupted)

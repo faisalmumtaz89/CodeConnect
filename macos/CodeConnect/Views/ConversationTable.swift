@@ -29,6 +29,7 @@ struct ConversationTable: NSViewRepresentable {
     let folder: String?
     let openSession: OpenSession
     let rowMenu: RowMenu
+    var edit: MessageEdit? = nil
     let metricsVersion: UInt64
     let agentsShown: Bool
     let isDark: Bool
@@ -49,7 +50,7 @@ struct ConversationTable: NSViewRepresentable {
         context.coordinator.syncTypography(metricsVersion: metricsVersion, agentsShown: agentsShown)
         context.coordinator.show(
             items, drawnThrough: drawnThrough, gap: gap, working: working, model: model, machines: machines,
-            folder: folder, openSession: openSession, rowMenu: rowMenu)
+            folder: folder, openSession: openSession, rowMenu: rowMenu, edit: edit)
     }
 
     static func dismantleNSView(_ view: NSScrollView, coordinator: ConversationColumn) { coordinator.detach() }
@@ -83,6 +84,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     private var folder: String?
     private var openSession = OpenSession { _ in }
     private var rowMenu = RowMenu()
+    private var edit: MessageEdit?
     private let key: String
     private let tail: Tail
     /// The way back to the end: assigned from `away` and `arrived` when they change, never read here, so nothing this
@@ -231,8 +233,9 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     func show(
         _ items: [TimelineItem], drawnThrough: UInt64, gap: GapNotice?, working: WorkingLine?, model: AppModel,
         machines: Machines, folder: String?,
-        openSession: OpenSession, rowMenu: RowMenu
+        openSession: OpenSession, rowMenu: RowMenu, edit: MessageEdit? = nil
     ) {
+        self.edit = edit
         self.model = model
         self.machines = machines
         self.folder = folder
@@ -370,7 +373,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
             ConversationRow(item: item, model: model, key: key).padding(Self.insets)
                 .padding(.leading, entry.inRun ? ToolRunLine.inset : 0).environment(\.conversationTail, tail)
                 .environment(opened).environment(machines).environment(\.openSession, openSession)
-                .environment(\.replyFolder, folder)
+                .environment(\.replyFolder, folder).environment(\.messageEdit, edit)
                 .environment(rowMenu))
     }
 

@@ -17,6 +17,8 @@ struct SessionPane: View {
     /// with it too.
     @State private var limitHeight: CGFloat = 0
     @State private var stoppedHeight: CGFloat = 0
+    /// A sent message opened to edit, in the reply box's place.
+    @State private var edit = MessageEdit()
     /// The reply field (or its command list) holds the keyboard.
     @FocusedValue(\.composerHoldsEscape) private var composerHolds
     @FocusedValue(\.changesFieldFocused) private var changesFieldFocused
@@ -38,7 +40,7 @@ struct SessionPane: View {
             VStack(spacing: 0) {
                 // Hidden only while covered, and on the conversation alone: an explicit `accessibilityHidden(false)` on
                 // the stack would stand over the reply box's own hiding while a request has its place.
-                Conversation(model: model, key: row.id)
+                Conversation(model: model, key: row.id, edit: edit)
                     .opacity(inPlace ? 0 : 1)
                     .allowsHitTesting(!inPlace)
                     .disabled(inPlace)
@@ -57,6 +59,19 @@ struct SessionPane: View {
         }
         #if DEBUG
             .task { if RenderWindow.opensChanges { changesOpen = true } }
+            // `-CC_REWIND_EDIT <n>`: the run's nth sent message opens to edit once its timeline is in.
+            .onChange(of: model.shown(for: row.id)?.timeline.count ?? 0, initial: true) {
+                guard edit.item == nil, let at = Int(UserDefaults.standard.string(forKey: "CC_REWIND_EDIT") ?? "")
+                else { return }
+                let sent = (model.shown(for: row.id)?.timeline ?? []).filter {
+                    if case .userMessage(_, let isCommand) = $0.content { return !isCommand && !$0.notSent }
+                    return false
+                }
+                if sent.indices.contains(at), case .userMessage(let text, _) = sent[at].content {
+                    UserDefaults.standard.removeObject(forKey: "CC_REWIND_EDIT")
+                    edit.open(sent[at], text: text)
+                }
+            }
         #endif
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
@@ -78,6 +93,9 @@ struct SessionPane: View {
         StoppedCardsStrip(
             model: model, key: row.id, shownRows: model.shown(for: row.id)?.pendingApprovals.isEmpty == false ? 1 : 4)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { stoppedHeight = $0 }
+            // Their messages come after any sent message, so an edit open removes them too: dimmed with the rest.
+            .opacity(edit.item == nil ? 1 : 0.45)
+            .disabled(edit.item != nil)
         // What waits on you sits at the foot, outside the conversation's scroll, in at most half the pane with
         // the reply box when that shows, so the window holds them both at its smallest; its answers take the
         // reply box's place. Not while the reply field holds the keyboard: the box stays the writer's until it
@@ -88,16 +106,19 @@ struct SessionPane: View {
             held: composerHolds == true && changesFieldFocused != true && !boxTaken,
             keysElsewhere: adding.map { $0.wrappedValue != nil } ?? false || setup.shown || changesFieldFocused == true
                 || covered == true)
+        // A sent message opened to edit takes the reply box's place, as a request does.
+        if edit.item != nil, !boxTaken { MessageEditPanel(model: model, key: row.id, edit: edit) }
         // Standing aside, the reply box stays mounted: its words, its last outcome and a send on its way are
         // kept. It takes no room, no click, no keyboard (Tab can't reach it) and no reading. Not clipped: its
         // command list opens above it.
+        let aside = boxTaken || edit.item != nil
         ComposerBar(key: row.id) { changesOpen = true }
-            .frame(height: boxTaken ? 0 : nil, alignment: .top)
+            .frame(height: aside ? 0 : nil, alignment: .top)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { replyHeight = $0 }
-            .opacity(boxTaken ? 0 : 1)
-            .allowsHitTesting(!boxTaken)
-            .disabled(boxTaken)
-            .accessibilityHidden(boxTaken)
+            .opacity(aside ? 0 : 1)
+            .allowsHitTesting(!aside)
+            .disabled(aside)
+            .accessibilityHidden(aside)
     }
 
     /// The run's changes: beside the conversation, behind a hairline, or in its place.
