@@ -1,7 +1,7 @@
 //! Held agent-to-client interactive requests (permissions, `elicitation/create` forms,
 //! provider-specific `custom_request` projections, and immediate `settle_request` RPCs).
 
-use protocol::acp::common::mcp_mail_tool;
+use protocol::acp::common::{extract_location_paths, mcp_mail_tool};
 use protocol::acp::elicit::{project_acp_form, ReplyCodec};
 use protocol::host::{Decision, PermissionRequest, Trust};
 use serde_json::{json, Map, Value};
@@ -42,44 +42,6 @@ fn is_valid_rpc_id(id: &Value) -> bool {
         Value::Number(n) => n.is_i64() || n.is_u64(),
         _ => false,
     }
-}
-
-/// Extract non-empty file paths from `toolCall.locations` (or `diff` content blocks as fallback).
-fn extract_location_paths(update: &Map<String, Value>) -> Option<Vec<String>> {
-    let mut paths = Vec::new();
-    if let Some(arr) = update.get("locations").and_then(Value::as_array) {
-        for loc in arr {
-            if let Some(path) = loc
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                if !paths.iter().any(|existing| existing == path) {
-                    paths.push(path.to_string());
-                }
-            }
-        }
-    }
-    if paths.is_empty() {
-        if let Some(arr) = update.get("content").and_then(Value::as_array) {
-            for item in arr {
-                if item.get("type").and_then(Value::as_str) == Some("diff") {
-                    if let Some(path) = item
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        if !paths.iter().any(|existing| existing == path) {
-                            paths.push(path.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    (!paths.is_empty()).then_some(paths)
 }
 
 /// Extract human-readable non-diff text from `toolCall.content` (skipping `diff` blocks so file
@@ -149,10 +111,8 @@ pub(super) fn build_permission_input(update: Option<&Map<String, Value>>) -> Val
         }
     }
     if !has_cmd {
-        if !obj.contains_key("summary") {
-            if let Some(summary) = extract_content_summary(u) {
-                obj.insert("summary".into(), Value::String(summary));
-            }
+        if let Some(summary) = extract_content_summary(u) {
+            protocol::acp::common::merge_permission_summary(&mut obj, summary);
         }
         if !obj.contains_key("title") {
             if let Some(title) = u
@@ -380,7 +340,11 @@ pub(super) fn handle_agent_request(
             .filter(|s| !s.is_empty())
             .or(hook_tool_name)
             .unwrap_or("");
-        let mail_tool = mcp_mail_tool(tool_internal_name, drv.spec.mcp_tool_prefixes);
+        let mail_tool = if drv.spec.capabilities.supports_mcp_bridge {
+            mcp_mail_tool(tool_internal_name, drv.spec.mcp_tool_prefixes)
+        } else {
+            None
+        };
         if drv.options.trust == Trust::Trusted
             && mail_tool.is_some_and(|t| t.is_auto_allowed_in_trusted_folder())
         {

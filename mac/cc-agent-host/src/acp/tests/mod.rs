@@ -2,6 +2,7 @@
 //! strict recursive zero-provider-name architectural guard).
 
 mod contract;
+mod providers;
 mod replay;
 mod scripted_agent;
 
@@ -93,14 +94,23 @@ fn host_acp_modules_contain_zero_provider_names_or_coupling() {
     .map(String::from)
     .collect();
 
-    // Dynamically include every compiled AcpProvider's wire name, binary name, aliases, and variant.
+    // Dynamically include every compiled AcpProvider's normalized wire name, binary name, aliases,
+    // and variant (including hyphen/underscore stripped joined forms like `qwencode`).
+    let mut forbidden_phrases: Vec<Vec<String>> = Vec::new();
     for &p in AcpProvider::ALL {
         let spec = p.spec();
-        forbidden.insert(spec.wire_name.to_ascii_lowercase());
-        forbidden.insert(spec.binary_name.to_ascii_lowercase());
-        forbidden.insert(format!("{p:?}").to_ascii_lowercase());
-        for &alias in spec.binary_aliases {
-            forbidden.insert(alias.to_ascii_lowercase());
+        let variant = format!("{p:?}");
+        for raw in [spec.wire_name, spec.binary_name, variant.as_str()]
+            .into_iter()
+            .chain(spec.binary_aliases.iter().copied())
+        {
+            let parts = split_subwords(raw);
+            if parts.len() == 1 {
+                forbidden.insert(parts[0].clone());
+            } else if parts.len() > 1 {
+                forbidden.insert(parts.join(""));
+                forbidden_phrases.push(parts);
+            }
         }
     }
 
@@ -111,14 +121,20 @@ fn host_acp_modules_contain_zero_provider_names_or_coupling() {
             "{} must not reference AcpProvider directly; consume &AcpSpec only",
             path.display()
         );
+        // Compact whitespace/comments check so `providers ::`, `#[ path = ...]`,
+        // `#[cfg_attr(..., path = ...)]`, and `include ! (` cannot evade substring checks.
+        let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
-            !src.contains("providers::"),
-            "{} must not import protocol::acp::providers::*",
+            !compact.contains("providers::") && !compact.contains("::providers"),
+            "{} must not reference protocol::acp::providers",
             path.display()
         );
         assert!(
-            !src.contains("#[path") && !src.contains("#![path") && !src.contains("include!"),
-            "{} must not use #[path] or include!",
+            !compact.contains("#[path=")
+                && !compact.contains("#![path=")
+                && !compact.contains(",path=")
+                && !compact.contains("include!("),
+            "{} must not use path attributes or include!",
             path.display()
         );
         let words = split_subwords(&src);
@@ -129,7 +145,7 @@ fn host_acp_modules_contain_zero_provider_names_or_coupling() {
                 path.display()
             );
         }
-        // Also catch two-word compound forms like `open` + `code` (`OpenCode` / `open_code`).
+        // Catch compound multi-word forms (`OpenCode`, `QwenCode`, `OhMyPi`, etc.).
         for pair in words.windows(2) {
             let joined = format!("{}{}", pair[0], pair[1]);
             assert!(
@@ -137,6 +153,17 @@ fn host_acp_modules_contain_zero_provider_names_or_coupling() {
                 "{} must remain provider-agnostic, found forbidden compound provider name `{joined}`",
                 path.display()
             );
+        }
+        for phrase in &forbidden_phrases {
+            if phrase.len() <= words.len()
+                && words.windows(phrase.len()).any(|w| w == phrase.as_slice())
+            {
+                panic!(
+                    "{} must remain provider-agnostic, found forbidden multi-word provider phrase {:?}",
+                    path.display(),
+                    phrase
+                );
+            }
         }
     }
 }

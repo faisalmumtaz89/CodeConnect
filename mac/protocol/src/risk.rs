@@ -40,6 +40,13 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "readmcpresource",
 ];
 
+/// True when `name` matches one of [`READ_ONLY_TOOLS`] (ASCII case-insensitive).
+pub fn is_read_only_tool_name(name: &str) -> bool {
+    READ_ONLY_TOOLS
+        .iter()
+        .any(|t| name.eq_ignore_ascii_case(t))
+}
+
 /// Input keys holding bulk content rather than a command. A `Write` whose body
 /// happens to contain the words "rm -rf" is a file being written, not a disk
 /// being erased; scanning it would make every shell-script edit `high`.
@@ -306,17 +313,79 @@ fn collect_command_texts(tool_input: &serde_json::Value, out: &mut Vec<String>) 
     out.extend(args);
 }
 
-/// Scan every case-insensitive `"summary"` string field (populated by the host from non-diff
-/// `toolCall.content` when no explicit command key is present). Scanning all matching keys prevents
-/// `"Summary": "benign"` from shadowing `"summary": "rm -rf /"` in `BTreeMap` iteration order.
+fn is_summary_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("summary") || key.eq_ignore_ascii_case("raw_summary")
+}
+
+/// Collect clean leaf strings from a `summary` / `raw_summary` value without gluing JSON
+/// punctuation onto tokens, reporting whether depth or byte scan bounds were exceeded.
+fn collect_summary_strings(value: &serde_json::Value, depth: u32, out: &mut String) -> bool {
+    if depth > MAX_SCAN_DEPTH {
+        return true;
+    }
+    match value {
+        serde_json::Value::String(s) => {
+            if s.len() > MAX_SCAN_BYTES || out.len().saturating_add(s.len()) > MAX_SCAN_BYTES {
+                let remaining = MAX_SCAN_BYTES.saturating_sub(out.len());
+                if remaining > 0 {
+                    out.push_str(&truncate_chars(s, remaining));
+                    out.push('\n');
+                }
+                return true;
+            }
+            out.push_str(s);
+            out.push('\n');
+            false
+        }
+        serde_json::Value::Array(items) => {
+            let mut exceeded = false;
+            for item in items {
+                if collect_summary_strings(item, depth + 1, out) {
+                    exceeded = true;
+                    if out.len() >= MAX_SCAN_BYTES {
+                        break;
+                    }
+                }
+            }
+            exceeded
+        }
+        serde_json::Value::Object(map) => {
+            let mut exceeded = false;
+            for v in map.values() {
+                if collect_summary_strings(v, depth + 1, out) {
+                    exceeded = true;
+                    if out.len() >= MAX_SCAN_BYTES {
+                        break;
+                    }
+                }
+            }
+            exceeded
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            false
+        }
+    }
+}
+
+/// Scan every case-insensitive `"summary"` and `"raw_summary"` field (populated by the host from
+/// non-diff `toolCall.content` or preserved non-string `rawInput.summary`). Scanning all matching
+/// keys prevents `"Summary": "benign"` or JSON punctuation from shadowing `"rm -rf /"`.
 fn scan_folded_summaries(tool_input: &serde_json::Value) -> Option<String> {
     let map = tool_input.as_object()?;
     for (key, val) in map {
-        if key.eq_ignore_ascii_case("summary") {
+        if is_summary_key(key) {
             if let Some(s) = val.as_str() {
                 let truncated = truncate_chars(s, MAX_SCAN_BYTES);
                 if let Some(pattern) = destructive_pattern(&truncated) {
                     return Some(pattern);
+                }
+            } else {
+                let mut out = String::new();
+                collect_summary_strings(val, 0, &mut out);
+                if !out.is_empty() {
+                    if let Some(pattern) = destructive_pattern(&out) {
+                        return Some(pattern);
+                    }
                 }
             }
         }
@@ -327,8 +396,8 @@ fn scan_folded_summaries(tool_input: &serde_json::Value) -> Option<String> {
 /// Was there more explicit command than [`MAX_SCAN_BYTES`] could read?
 ///
 /// Only explicit command keys ([`COMMAND_KEYS`]) — and companion `args`/`argv`
-/// when a command key is present — and deliberately: those keys hold a command
-/// verbatim, so their unread tail is unread COMMAND.
+/// when a command key is present — plus folded `summary` / `raw_summary` fields,
+/// because those hold commands verbatim and their unread tail is unread COMMAND.
 fn command_exceeds_scan_bound(tool_input: &serde_json::Value) -> bool {
     let Some(map) = tool_input.as_object() else {
         return false;
@@ -346,6 +415,17 @@ fn command_exceeds_scan_bound(tool_input: &serde_json::Value) -> bool {
         } else if is_command_arg_key(key) {
             if let Some((_, exceeded)) = extract_command_value(value) {
                 args_exceeded |= exceeded;
+            }
+        } else if is_summary_key(key) {
+            if let Some(s) = value.as_str() {
+                if s.len() > MAX_SCAN_BYTES {
+                    return true;
+                }
+            } else {
+                let mut scratch = String::new();
+                if collect_summary_strings(value, 0, &mut scratch) {
+                    return true;
+                }
             }
         }
     }
@@ -1135,6 +1215,50 @@ mod tests {
         assert_eq!(
             folded_summary.matched_pattern.as_deref(),
             Some("pipe to shell")
+        );
+
+        // Oversized folded `summary` (> MAX_SCAN_BYTES) MUST fail closed to High even for
+        // read-only tool names or alongside a benign explicit command key.
+        let huge_summary = format!("{} && rm -rf /", "a".repeat(MAX_SCAN_BYTES + 64));
+        let over_read = classify("Read", &json!({ "summary": huge_summary }));
+        assert_eq!(over_read.class, RiskClass::High);
+        assert_eq!(
+            over_read.matched_pattern.as_deref(),
+            Some(SCAN_BOUND_EXCEEDED)
+        );
+        let over_with_cmd = classify(
+            "Shell",
+            &json!({ "command": "echo ok", "Summary": "x".repeat(MAX_SCAN_BYTES + 1) }),
+        );
+        assert_eq!(over_with_cmd.class, RiskClass::High);
+        assert_eq!(
+            over_with_cmd.matched_pattern.as_deref(),
+            Some(SCAN_BOUND_EXCEEDED)
+        );
+
+        // Non-string `summary` / `raw_summary` values must scan clean leaf strings (not JSON
+        // brackets glued to tokens) and fail closed on pathological nesting depth.
+        assert_eq!(
+            classify("Read", &json!({ "summary": ["rm -rf /"] })).class,
+            RiskClass::High
+        );
+        assert_eq!(
+            classify("Read", &json!({ "summary": { "a": "rm -rf /" } })).class,
+            RiskClass::High
+        );
+        assert_eq!(
+            classify("Read", &json!({ "raw_summary": ["sudo reboot"] })).class,
+            RiskClass::High
+        );
+        let mut deep = json!("benign");
+        for _ in 0..=MAX_SCAN_DEPTH + 1 {
+            deep = json!([deep]);
+        }
+        let deep_res = classify("Read", &json!({ "summary": deep }));
+        assert_eq!(deep_res.class, RiskClass::High);
+        assert_eq!(
+            deep_res.matched_pattern.as_deref(),
+            Some(SCAN_BOUND_EXCEEDED)
         );
     }
 }

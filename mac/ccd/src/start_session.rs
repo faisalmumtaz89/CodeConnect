@@ -78,6 +78,7 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
                     &environment,
                     bin,
                     login_path,
+                    None,
                 )
             }),
         )
@@ -323,6 +324,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
             &environment,
             bin,
             login_path,
+            None,
         )
     });
     if let Some(asked) = signed {
@@ -673,6 +675,8 @@ pub struct KnownAgents {
     /// each agent's starts use.
     last: Mutex<Option<(Selections, Vec<AgentAvailability>)>>,
     offers: Mutex<HashMap<String, (String, Offer)>>,
+    /// Parsed CLI versions keyed by `agent.as_str()`, validated against the binary `(path, size, mtime)` fingerprint.
+    versions: Mutex<HashMap<String, (String, crate::acp_probe::ParsedVersion)>>,
 }
 
 /// Each agent's account a check was made on, in [`all_agents`]' order; None is its Default.
@@ -720,6 +724,33 @@ impl KnownAgents {
     ) {
         let mut offers = self.offers.lock().unwrap_or_else(|p| p.into_inner());
         offers.insert(offer_key(agent, account), (version.to_string(), offer));
+    }
+
+    /// Cached parsed CLI version for `agent` when its binary `(path, size, mtime)` fingerprint matches.
+    pub(crate) fn cached_version(
+        &self,
+        agent: &AgentKind,
+        fingerprint: &str,
+    ) -> Option<crate::acp_probe::ParsedVersion> {
+        let versions = self.versions.lock().unwrap_or_else(|p| p.into_inner());
+        versions
+            .get(agent.as_str())
+            .filter(|(fp, _)| fp == fingerprint)
+            .map(|(_, version)| version.clone())
+    }
+
+    /// Cache a parsed CLI version for `agent` under its binary `(path, size, mtime)` fingerprint.
+    pub(crate) fn keep_version(
+        &self,
+        agent: &AgentKind,
+        fingerprint: &str,
+        version: crate::acp_probe::ParsedVersion,
+    ) {
+        let mut versions = self.versions.lock().unwrap_or_else(|p| p.into_inner());
+        versions.insert(
+            agent.as_str().to_string(),
+            (fingerprint.to_string(), version),
+        );
     }
 }
 
@@ -793,6 +824,9 @@ fn include_in_projects(entry: &AgentAvailability, config: &protocol::config::Con
         || config.has_explicit_agent_bin(&entry.agent)
 }
 
+/// Maximum number of agent availability probes run concurrently in one [`check_agents`] wave.
+const AGENT_PROBES_AT_ONCE: usize = 4;
+
 async fn check_agents(
     known: &KnownAgents,
     environment: &HashMap<OsString, OsString>,
@@ -802,26 +836,41 @@ async fn check_agents(
     let agents = all_agents();
     let login_path = login_shell_path(environment).await;
     let login_path = login_path.as_deref();
-    let results = futures_util::future::join_all(agents.iter().enumerate().map(|(idx, agent)| {
-        let account = accounts.get(idx).and_then(Option::as_ref);
-        async move {
-            if config.has_explicit_agent_bin(agent) && config.agent_bin(agent).is_none() {
-                return AgentAvailability {
-                    agent: agent.clone(),
-                    available: false,
-                    detail: Some(format!(
-                        "the configured agent_bins path for {} is not a valid absolute file path",
-                        agent.product_name()
-                    )),
-                    models: Vec::new(),
-                    signed_in: None,
-                };
+    let launcher = crate::state::codex_launcher().ok();
+    let launcher = launcher.as_deref();
+    let results: Vec<AgentAvailability> = futures_util::stream::iter(0..agents.len())
+        .map(|idx| {
+            let agent = &agents[idx];
+            let account = accounts.get(idx).and_then(Option::as_ref);
+            async move {
+                if config.has_explicit_agent_bin(agent) && config.agent_bin(agent).is_none() {
+                    return AgentAvailability {
+                        agent: agent.clone(),
+                        available: false,
+                        detail: Some(format!(
+                            "the configured agent_bins path for {} is not a valid absolute file path",
+                            agent.product_name()
+                        )),
+                        models: Vec::new(),
+                        signed_in: None,
+                    };
+                }
+                let configured = config.agent_bin(agent);
+                agent_availability_in(
+                    agent,
+                    known,
+                    environment,
+                    account,
+                    configured,
+                    login_path,
+                    launcher,
+                )
+                .await
             }
-            let configured = config.agent_bin(agent);
-            agent_availability_in(agent, known, environment, account, configured, login_path).await
-        }
-    }))
-    .await;
+        })
+        .buffered(AGENT_PROBES_AT_ONCE)
+        .collect()
+        .await;
     results
         .into_iter()
         .filter(|entry| include_in_projects(entry, config))
@@ -1880,6 +1929,7 @@ async fn agent_availability(
         account,
         configured,
         login_path.as_deref(),
+        None,
     )
     .await
 }
@@ -1891,6 +1941,7 @@ async fn agent_availability_in(
     account: Option<&crate::accounts::AccountEnv>,
     configured: Option<&str>,
     login_path: Option<&str>,
+    launcher: Option<&Path>,
 ) -> AgentAvailability {
     let unavailable = |detail: String| AgentAvailability {
         agent: agent.clone(),
@@ -1908,6 +1959,7 @@ async fn agent_availability_in(
                 account,
                 configured,
                 login_path,
+                launcher,
             )
             .await
         }

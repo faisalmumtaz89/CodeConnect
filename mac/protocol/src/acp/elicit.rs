@@ -286,6 +286,98 @@ pub fn validate_unique_labels<'a, I: IntoIterator<Item = &'a str>>(
     Ok(())
 }
 
+/// Project a single-select question piggybacked on ACP `session/request_permission` (e.g.,
+/// Antigravity `interaction_*` or Hermes `clarify-*` / `model-confirm-*`) into an
+/// `AskUserQuestion` card (`allowOther: false`) with [`ReplyCodec::SinglePermissionOption`].
+///
+/// Preserves verbatim wire `optionId` values (validating `!oid.trim().is_empty()` without mutating
+/// the ID sent back on the wire) and enforces [`validate_unique_labels`].
+pub fn project_permission_question(
+    tool_use_id: &str,
+    params: &Value,
+    header: &str,
+    default_question: &str,
+    context: &str,
+) -> Result<ProjectedInteraction, RpcError> {
+    let tc = &params["toolCall"];
+    let options = params
+        .get("options")
+        .and_then(Value::as_array)
+        .ok_or_else(|| RpcError::invalid_params(format!("{context} missing options")))?;
+    let mut option_ids = Vec::new();
+    let mut labels = Vec::new();
+    let mut reject_option_id = None;
+    for opt in options {
+        let Some(oid) = opt
+            .get("optionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            continue;
+        };
+        if reject_option_id.is_none()
+            && opt.get("kind").and_then(Value::as_str) == Some("reject_once")
+        {
+            reject_option_id = Some(oid.to_string());
+        }
+        let label = opt
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| oid.trim());
+        option_ids.push(oid.to_string());
+        labels.push(label.to_string());
+    }
+    if option_ids.is_empty() {
+        return Err(RpcError::invalid_params(format!(
+            "{context} has no options"
+        )));
+    }
+    validate_unique_labels(labels.iter().map(String::as_str), context)?;
+    let ui_options: Vec<Value> = labels
+        .into_iter()
+        .map(|label| json!({ "label": label }))
+        .collect();
+    let question = tc
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            tc.get("content")
+                .and_then(Value::as_array)
+                .and_then(|blocks| {
+                    blocks.iter().find_map(|b| {
+                        super::common::content_text(b)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
+                })
+        })
+        .unwrap_or(default_question);
+    Ok(ProjectedInteraction {
+        request: PermissionRequest {
+            tool_use_id: tool_use_id.to_string(),
+            tool_name: ASK_USER_QUESTION.to_string(),
+            input: json!({
+                "questions": [{
+                    "question": question,
+                    "header": header,
+                    "multiSelect": false,
+                    "allowOther": false,
+                    "options": ui_options,
+                }]
+            }),
+            options: json!({}),
+        },
+        codec: ReplyCodec::SinglePermissionOption {
+            option_ids,
+            reject_option_id,
+        },
+    })
+}
+
 /// Project a standard ACP `elicitation/create` (`mode == "form"` or omitted) into an
 /// `AskUserQuestion` [`ProjectedInteraction`].
 ///

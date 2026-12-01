@@ -807,7 +807,15 @@ where
 }
 
 fn is_session_busy_reply(reply: &Value) -> bool {
-    reply.pointer("/error/code").and_then(Value::as_i64) == Some(SESSION_BUSY_ERROR_CODE)
+    let Some(err) = reply.get("error") else {
+        return false;
+    };
+    err.get("code").and_then(Value::as_i64) == Some(SESSION_BUSY_ERROR_CODE)
+        && err
+            .get("data")
+            .and_then(|d| d.get("reason"))
+            .and_then(Value::as_str)
+            == Some("session_busy")
 }
 
 async fn run_acp_prompts(

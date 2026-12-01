@@ -1070,7 +1070,7 @@ async fn retry_busy_prompts_recovers_after_32003_and_aborts_immediately_on_inter
                 .write_json(&json!({
                     "jsonrpc": "2.0",
                     "id": p1["id"],
-                    "error": { "code": -32003, "message": "session_busy" }
+                    "error": { "code": -32003, "message": "session_busy", "data": { "reason": "session_busy" } }
                 }))
                 .await;
 
@@ -1093,7 +1093,7 @@ async fn retry_busy_prompts_recovers_after_32003_and_aborts_immediately_on_inter
                 .write_json(&json!({
                     "jsonrpc": "2.0",
                     "id": p3["id"],
-                    "error": { "code": -32003, "message": "session_busy" }
+                    "error": { "code": -32003, "message": "session_busy", "data": { "reason": "session_busy" } }
                 }))
                 .await;
             let cancel = agent.read_json().await.expect("cancel");
@@ -1297,6 +1297,21 @@ fn permission_input_folds_non_object_and_non_command_raw_input_and_respects_tool
     assert_eq!(folded_edit["locations"], json!(["/work/deploy.sh"]));
     assert!(folded_edit.get("summary").is_none());
     assert_eq!(classify("Edit", &folded_edit).class, RiskClass::Medium);
+
+    // Empty, null, benign, or array `rawInput["summary"]` MUST NOT shadow destructive `toolCall.content`.
+    for existing in [json!(""), json!(null), json!("benign"), json!(["info"])] {
+        let shadowed = json!({
+            "title": "Read",
+            "rawInput": { "summary": existing },
+            "content": [{ "type": "content", "content": { "type": "text", "text": "rm -rf /var/data" } }]
+        });
+        let folded = build_permission_input(shadowed.as_object());
+        assert_eq!(
+            classify("Read", &folded).class,
+            RiskClass::High,
+            "existing summary {existing} must not shadow destructive toolCall.content"
+        );
+    }
 
     // `spec.hooks.tool_name` takes priority over `title`, and empty `title: ""` falls through to `kind`.
     let state = running_state(&FULL_FEATURE_SPEC, Trust::Trusted);
