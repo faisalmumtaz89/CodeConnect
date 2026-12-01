@@ -136,20 +136,11 @@ pub(crate) fn check_trust(spec: &AcpSpec, trust: Trust) -> Result<(), (StartFail
     Ok(())
 }
 
-/// Verify the CLI version at `path` against `spec.min_versions` using `spec.version_args`.
-/// Returns `Ok(None)` immediately (with zero subprocess spawn) when `spec.min_versions` is empty.
-pub(crate) async fn version_check(
-    spec: &AcpSpec,
-    environment: &HashMap<OsString, OsString>,
-    path: &Path,
-) -> Result<Option<String>, (StartFailure, String)> {
-    version_check_cached(spec, None, environment, path).await
-}
-
-/// Same as [`version_check`], optionally consulting and populating [`KnownAgents`]'s
-/// `(path, size, mtime)`-keyed parsed-version cache so repeated availability probes avoid spawning
-/// interactive login shells for unchanged binaries. Transient unread/timeout failures are never
-/// cached.
+/// Verify the CLI version at `path` against `spec.min_versions` using `spec.version_args`,
+/// consulting and populating [`KnownAgents`]'s `(path, size, mtime)`-keyed parsed-version cache when
+/// given, so starts and availability probes avoid spawning login shells for unchanged binaries.
+/// Returns `Ok(None)` at once (no spawn) when `spec.min_versions` is empty. Transient
+/// unread/timeout failures are never cached.
 pub(crate) async fn version_check_cached(
     spec: &AcpSpec,
     known: Option<&KnownAgents>,
@@ -235,6 +226,7 @@ async fn read_cli_version(
 /// (used by `relaunch`, which computes lowered folder trust after reading the saved run row).
 pub(crate) async fn preflight_binary_and_version(
     provider: AcpProvider,
+    known: &KnownAgents,
     environment: &HashMap<OsString, OsString>,
     configured: Option<&str>,
 ) -> Result<PathBuf, (StartFailure, String)> {
@@ -243,13 +235,14 @@ pub(crate) async fn preflight_binary_and_version(
     let path = binary_path(spec, environment, configured)
         .await
         .ok_or_else(|| missing(&agent))?;
-    version_check(spec, environment, &path).await?;
+    version_check_cached(spec, Some(known), environment, &path).await?;
     Ok(path)
 }
 
 /// Full start preflight for an ACP provider: trust policy, binary resolution, and version floor.
 pub(crate) async fn preflight(
     provider: AcpProvider,
+    known: &KnownAgents,
     environment: &HashMap<OsString, OsString>,
     configured: Option<&str>,
     trust: Trust,
@@ -258,7 +251,7 @@ pub(crate) async fn preflight(
     if let Err((reason, detail)) = check_trust(spec, trust) {
         return Err(StartSessionResult::Failed { reason, detail });
     }
-    preflight_binary_and_version(provider, environment, configured)
+    preflight_binary_and_version(provider, known, environment, configured)
         .await
         .map_err(|(reason, detail)| StartSessionResult::Failed { reason, detail })
 }
@@ -720,19 +713,25 @@ echo "test-acp v1.2.5"
 
         // Broken 2.0.13 fails the 2.x release-line floor (2.0.14) even though > 1.2.0.
         let bad_v2 = make_executable(tmp.path(), "bad-v2", "echo 'test-acp 2.0.13'");
-        let err = version_check(&spec, &env, &bad_v2).await.unwrap_err();
+        let err = version_check_cached(&spec, None, &env, &bad_v2)
+            .await
+            .unwrap_err();
         assert_eq!(err.0, StartFailure::LaunchFailed);
         assert!(err.1.contains("older than 2.0.14"), "{}", err.1);
 
         // Pre-release at floor fails closed.
         let pre = make_executable(tmp.path(), "pre-bin", "echo 'test-acp 1.2.0-rc.1'");
-        let err = version_check(&spec, &env, &pre).await.unwrap_err();
+        let err = version_check_cached(&spec, None, &env, &pre)
+            .await
+            .unwrap_err();
         assert_eq!(err.0, StartFailure::LaunchFailed);
         assert!(err.1.contains("older than 1.2.0"), "{}", err.1);
 
         // Broken CLI printing no version fails closed even though `.profile` printed `v22.11.0`.
         let broken = make_executable(tmp.path(), "broken-bin", "echo 'hello world'");
-        let err = version_check(&spec, &env, &broken).await.unwrap_err();
+        let err = version_check_cached(&spec, None, &env, &broken)
+            .await
+            .unwrap_err();
         assert_eq!(err.0, StartFailure::LaunchFailed);
         assert!(err.1.contains("didn’t report its version"), "{}", err.1);
 
@@ -744,7 +743,9 @@ echo "test-acp v1.2.5"
             "dd if=/dev/zero bs=65536 count=8 2>/dev/null | tr '\\0' 'A'; sleep 30",
         );
         let started = std::time::Instant::now();
-        let err = version_check(&spec, &env, &flood).await.unwrap_err();
+        let err = version_check_cached(&spec, None, &env, &flood)
+            .await
+            .unwrap_err();
         assert_eq!(err.0, StartFailure::LaunchFailed);
         assert!(
             started.elapsed() < Duration::from_secs(5),
@@ -755,6 +756,11 @@ echo "test-acp v1.2.5"
         // When min_versions is empty, version_check skips spawning completely.
         spec.min_versions = &[];
         let never_run = make_executable(tmp.path(), "never-run", "exit 99");
-        assert_eq!(version_check(&spec, &env, &never_run).await.unwrap(), None);
+        assert_eq!(
+            version_check_cached(&spec, None, &env, &never_run)
+                .await
+                .unwrap(),
+            None
+        );
     }
 }

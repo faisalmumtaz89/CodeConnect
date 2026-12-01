@@ -2752,6 +2752,7 @@ async fn relaunch(
         let binary = match &kept.agent {
             AgentKind::Acp(provider) => crate::acp_probe::preflight_binary_and_version(
                 *provider,
+                &daemon.agents,
                 &environment,
                 configured_bin,
             )

@@ -1224,7 +1224,15 @@ async fn hosted_start(
     };
     let binary = match agent {
         AgentKind::Acp(provider) => {
-            match crate::acp_probe::preflight(provider, environment, configured_bin, trust).await {
+            match crate::acp_probe::preflight(
+                provider,
+                &daemon.agents,
+                environment,
+                configured_bin,
+                trust,
+            )
+            .await
+            {
                 Ok(path) => path,
                 Err(refusal) => return refusal,
             }
