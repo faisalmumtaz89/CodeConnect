@@ -370,13 +370,13 @@ final class AntigravityKitTests: XCTestCase {
               "compact_command": "/compact"
             },
             {
-              "id": "cursor",
-              "display_name": "Cursor",
-              "product_name": "Cursor",
+              "id": "droid",
+              "display_name": "Droid",
+              "product_name": "Factory Droid",
               "protocol": "acp",
-              "supports_mcp_bridge": true,
+              "supports_mcp_bridge": false,
               "asks_folder_trust": true,
-              "safe_modes": ["ask", "plan", "default"]
+              "safe_modes": ["default"]
             }
           ]
         }
@@ -386,13 +386,13 @@ final class AntigravityKitTests: XCTestCase {
         let ocDesc = try XCTUnwrap(caps.descriptor(for: .opencode))
         XCTAssertEqual(ocDesc.agentProtocol, .acp)
         XCTAssertEqual(ocDesc.compactCommand, "/compact")
-        let curDesc = try XCTUnwrap(caps.descriptor(for: .cursor))
-        XCTAssertNil(curDesc.compactCommand)
-        XCTAssertNil(AgentKind.cursor.compactCommand(using: curDesc))
+        let droidDesc = try XCTUnwrap(caps.descriptor(for: .droid))
+        XCTAssertNil(droidDesc.compactCommand)
+        XCTAssertNil(AgentKind.droid.compactCommand(using: droidDesc))
         XCTAssertEqual(AgentKind.opencode.compactCommand(using: ocDesc), "/compact")
 
         for wire in [
-            "opencode", "hermes", "omp", "grok", "kimi", "cursor", "copilot", "droid", "qwen-code", "devin",
+            "opencode", "hermes", "omp", "grok", "kimi", "copilot", "droid", "qwen-code", "devin",
         ] {
             let decoded = try JSONDecoder().decode(AgentKind.self, from: Data("\"\(wire)\"".utf8))
             XCTAssertTrue(decoded.isAcp, "\(wire) must decode as ACP")
@@ -407,7 +407,7 @@ final class AntigravityKitTests: XCTestCase {
         let closedInput: JSONValue = .object([
             "questions": .array([
                 .object([
-                    "header": .string("Cursor"),
+                    "header": .string("Grok"),
                     "question": .string("Pick a database"),
                     "multiSelect": .bool(false),
                     "allowOther": .bool(false),
@@ -441,20 +441,20 @@ final class AntigravityKitTests: XCTestCase {
             questionHold: .held)
         XCTAssertTrue(closedCard.verification.hashMatchesDisplayText)
         XCTAssertTrue(closedCard.verification.renderMatchesDisplayText)
-        let parsedQ = try XCTUnwrap(DecisionCard.questionCard(card: closedCard, agent: .cursor))
+        let parsedQ = try XCTUnwrap(DecisionCard.questionCard(card: closedCard, agent: .grok))
         XCTAssertEqual(parsedQ.questions.count, 1)
         XCTAssertFalse(parsedQ.questions[0].allowOther)
         XCTAssertFalse(parsedQ.questions[0].takesOther)
         XCTAssertEqual(
-            DecisionCard.answerSurface(card: closedCard, agent: .cursor, hold: .held, hookOnlyApprovals: true),
+            DecisionCard.answerSurface(card: closedCard, agent: .grok, hold: .held, hookOnlyApprovals: true),
             .noneAnswerable)
         XCTAssertNil(
             AppModel.decisionMismatch(
                 decision: .answers([QuestionAnswer(selected: [0], other: nil, notes: nil)]),
-                agent: .cursor, isQuestion: true, answersQuestions: true, answersApprovalsByHook: true))
+                agent: .grok, isQuestion: true, answersQuestions: true, answersApprovalsByHook: true))
         XCTAssertNotNil(
             AppModel.decisionMismatch(
-                decision: .allow, agent: .cursor, isQuestion: true, answersQuestions: true,
+                decision: .allow, agent: .grok, isQuestion: true, answersQuestions: true,
                 answersApprovalsByHook: true))
 
         // Closed-choice QuestionDraft ignores mutated `otherChosen = true` when `allowOther == false`.
@@ -479,7 +479,7 @@ final class AntigravityKitTests: XCTestCase {
             risk: nil, questionHold: .held)
         XCTAssertEqual(kimiCard.primaryText(verification: kimiCard.verification, agent: .kimi), "Edit src/main.rs")
 
-        // All 11 ACP providers match Rust `AcpSpec` names and fallback `compactCommand` values.
+        // All 10 ACP providers match Rust `AcpSpec` names and fallback `compactCommand` values.
         let expectedAcp: [(AgentKind, String, String, String?)] = [
             (.antigravity, "Antigravity", "Antigravity", "/compact"),
             (.opencode, "OpenCode", "OpenCode", "/compact"),
@@ -487,7 +487,6 @@ final class AntigravityKitTests: XCTestCase {
             (.omp, "OMP", "Oh My Pi", "/compact"),
             (.grok, "Grok", "Grok", "/compact"),
             (.kimi, "Kimi", "Kimi Code", "/compact"),
-            (.cursor, "Cursor", "Cursor", nil),
             (.copilot, "Copilot", "GitHub Copilot", "/compact"),
             (.droid, "Droid", "Factory Droid", nil),
             (.qwenCode, "Qwen Code", "Qwen Code", "/compress"),
@@ -501,7 +500,7 @@ final class AntigravityKitTests: XCTestCase {
 
         // Slash palette honors per-provider compaction availability and `/compress` turns settle compaction.
         XCTAssertEqual(
-            SlashPalette.rows(for: .cursor, descriptor: curDesc).map(\.command),
+            SlashPalette.rows(for: .droid, descriptor: droidDesc).map(\.command),
             ["model", "effort", "diff"])
         XCTAssertEqual(
             SlashPalette.rows(for: .opencode, descriptor: ocDesc).map(\.command),

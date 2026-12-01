@@ -3,7 +3,7 @@ import Observation
 
 /// The agents a session can be started with from the phone.
 public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
-    case claude, codex, antigravity, opencode, hermes, omp, grok, kimi, cursor, copilot, droid
+    case claude, codex, antigravity, opencode, hermes, omp, grok, kimi, copilot, droid
     case qwenCode = "qwen-code"
     case devin
 
@@ -23,7 +23,6 @@ public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
         case .omp: return "Oh My Pi"
         case .grok: return "Grok"
         case .kimi: return "Kimi Code"
-        case .cursor: return "Cursor"
         case .copilot: return "GitHub Copilot"
         case .droid: return "Factory Droid"
         case .qwenCode: return "Qwen Code"
@@ -42,7 +41,6 @@ public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
         case .omp: return "OMP"
         case .grok: return "Grok"
         case .kimi: return "Kimi"
-        case .cursor: return "Cursor"
         case .copilot: return "Copilot"
         case .droid: return "Droid"
         case .qwenCode: return "Qwen Code"

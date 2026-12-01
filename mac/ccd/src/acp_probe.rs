@@ -1093,44 +1093,9 @@ done
     }
 
     #[tokio::test]
-    async fn initialize_only_offer_supports_cursor_and_grok_model_discovery() {
-        let tmp = TestDir::new("cur-grk");
+    async fn initialize_only_offer_supports_grok_model_discovery() {
+        let tmp = TestDir::new("grk-probe");
         let env = test_env(tmp.path());
-
-        // Cursor: `initialize` carries no models -> calls `cursor/list_available_models`.
-        let cursor_bin = make_executable(
-            tmp.path(),
-            "cursor-agent",
-            r#"
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
-      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
-      ;;
-    *'"method":"cursor/list_available_models"'*)
-      echo '{"jsonrpc":"2.0","id":2,"result":{"models":[{"value":"claude-opus-4-6","name":"Claude Opus 4.6"}]}}'
-      exit 0
-      ;;
-    *'"method":"session/new"'*|*'"method":"authenticate"'*)
-      exit 99
-      ;;
-  esac
-done
-"#,
-        );
-        let cursor_offer = initialize_only_offer(
-            AcpProvider::Cursor.spec(),
-            &KnownAgents::default(),
-            &env,
-            &cursor_bin,
-            None,
-            Some("cursor/list_available_models"),
-        )
-        .await
-        .expect("cursor models");
-        assert_eq!(cursor_offer.models.len(), 1);
-        assert_eq!(cursor_offer.models[0].value, "claude-opus-4-6");
-        assert_eq!(cursor_offer.models[0].label, "Claude Opus 4.6");
 
         // Grok v1.0.70+: `initialize._meta.modelState` already has models -> skips `x.ai/models/list`.
         let grok_v1_bin = make_executable(

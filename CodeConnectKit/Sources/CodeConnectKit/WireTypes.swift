@@ -301,8 +301,8 @@ public enum AgentKind: Sendable, Hashable {
     case claude
     case codex
     /// Any known ACP-hosted agent (`antigravity`, `opencode`, `hermes`, `omp`, `grok`, `kimi`,
-    /// `cursor`, `copilot`, `droid`, `qwen-code`, `devin`), which the computer runs on its agent
-    /// host as it runs Claude Code. Unknown wire names decode as `.unsupported`.
+    /// `copilot`, `droid`, `qwen-code`, `devin`), which the computer runs on its agent host as it
+    /// runs Claude Code. Unknown wire names decode as `.unsupported`.
     case acp(String)
     /// An agent a newer daemon hosts and this build does not know how to drive.
     case unsupported(String)
@@ -313,7 +313,6 @@ public enum AgentKind: Sendable, Hashable {
     public static let omp: AgentKind = .acp("omp")
     public static let grok: AgentKind = .acp("grok")
     public static let kimi: AgentKind = .acp("kimi")
-    public static let cursor: AgentKind = .acp("cursor")
     public static let copilot: AgentKind = .acp("copilot")
     public static let droid: AgentKind = .acp("droid")
     public static let qwenCode: AgentKind = .acp("qwen-code")
@@ -400,7 +399,6 @@ public enum AgentKind: Sendable, Hashable {
         case .codex: return Mark(symbol: "chevron.left.forwardslash.chevron.right", size: 7.5)
         case .acp("antigravity"): return Mark(symbol: "sparkle", size: 8.5)
         case .acp("copilot"): return Mark(symbol: "airplane", size: 8.5)
-        case .acp("cursor"): return Mark(symbol: "cursorarrow.rays", size: 8.5)
         case .acp("grok"): return Mark(symbol: "bolt", size: 8.5)
         case .acp("opencode"): return Mark(symbol: "terminal", size: 8)
         case .acp("hermes"): return Mark(symbol: "paperplane", size: 8)
