@@ -13,7 +13,7 @@ use crate::acp::spec::{
     ProjectedInteraction, RpcError,
 };
 use crate::acp::AcpProvider;
-use crate::host::{Account, InitializeAnswer, PermissionRequest, StartOptions, ASK_USER_QUESTION};
+use crate::host::{Account, InitializeAnswer, PermissionRequest, ASK_USER_QUESTION};
 
 pub const SPEC: AcpSpec = AcpSpec {
     wire_name: "antigravity",
@@ -64,22 +64,12 @@ pub const SPEC: AcpSpec = AcpSpec {
     withheld_commands: &["logout"],
     compact_command: Some("/compact"),
     hooks: AcpHooks {
-        build_extra_args: Some(build_extra_args),
         extract_menus: Some(extract_family_effort_menus),
         custom_request: Some(custom_request),
         ..AcpHooks::NONE
     },
     ..AcpSpec::base(AcpProvider::Antigravity)
 };
-
-fn build_extra_args(_options: &StartOptions, args: &mut Vec<String>) {
-    if let Ok(home) = std::env::var("CODECONNECT_GEMINI_DIR") {
-        if !home.is_empty() {
-            args.push("--gemini-dir".to_string());
-            args.push(home);
-        }
-    }
-}
 
 /// Extract Antigravity's per-family effort levels from `models.availableModels` (`<family>-<level>`),
 /// borrowing `&str` slices directly from `opening` with zero throwaway `String` collections.

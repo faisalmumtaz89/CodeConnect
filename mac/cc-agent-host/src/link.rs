@@ -10,6 +10,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use protocol::host::{FromHost, InitializeAnswer, OutcomeStatus, PermissionRequest};
+use serde::Serialize;
+use serde_json::value::RawValue;
 use serde_json::Value;
 use tokio::sync::{oneshot, Notify};
 
@@ -33,6 +35,12 @@ pub enum Outgoing {
         turn: Option<String>,
         message: Value,
     },
+    /// Zero-AST streaming ACP pass-through: `message` is already-validated JSON object text
+    /// serialized directly into the `FromHost::Acp` wire envelope without building a `Value` tree.
+    AcpRaw {
+        turn: Option<String>,
+        message: Box<RawValue>,
+    },
     Permission {
         request: PermissionRequest,
     },
@@ -51,6 +59,16 @@ pub enum Outgoing {
         code: Option<i32>,
         signal: Option<String>,
     },
+}
+
+#[derive(Serialize)]
+struct AcpRawFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn: Option<&'a str>,
+    message: &'a RawValue,
 }
 
 impl Outgoing {
@@ -156,17 +174,7 @@ impl Link {
             .collect()
     }
 
-    fn push_frame(&mut self, frame: FromHost, is_state: bool) {
-        let seq = match &frame {
-            FromHost::Sdk { seq, .. }
-            | FromHost::Acp { seq, .. }
-            | FromHost::Permission { seq, .. }
-            | FromHost::Withdrawn { seq, .. }
-            | FromHost::Outcome { seq, .. }
-            | FromHost::State { seq, .. }
-            | FromHost::Exited { seq, .. } => *seq,
-        };
-        let mut wire = serde_json::to_string(&frame).expect("FromHost serialization is infallible");
+    fn push_wire(&mut self, seq: u64, mut wire: String, is_state: bool) {
         wire.push('\n');
         if is_state {
             self.has_state = true;
@@ -181,12 +189,47 @@ impl Link {
         }
     }
 
+    fn push_frame(&mut self, frame: FromHost, is_state: bool) {
+        let seq = match &frame {
+            FromHost::Sdk { seq, .. }
+            | FromHost::Acp { seq, .. }
+            | FromHost::Permission { seq, .. }
+            | FromHost::Withdrawn { seq, .. }
+            | FromHost::Outcome { seq, .. }
+            | FromHost::State { seq, .. }
+            | FromHost::Exited { seq, .. } => *seq,
+        };
+        let wire = serde_json::to_string(&frame).expect("FromHost serialization is infallible");
+        self.push_wire(seq, wire, is_state);
+    }
+
+    /// Zero-AST, zero-extra-allocation ACP streaming pass-through: writes a borrowed `&RawValue`
+    /// straight into the sequenced `FromHost::Acp` wire string without boxing a `RawValue` first.
+    pub fn send_acp_raw(&mut self, turn: Option<&str>, message: &RawValue) {
+        self.seq += 1;
+        let seq = self.seq;
+        let raw_frame = AcpRawFrame {
+            kind: "acp",
+            seq,
+            turn,
+            message,
+        };
+        let wire =
+            serde_json::to_string(&raw_frame).expect("AcpRawFrame serialization is infallible");
+        self.push_wire(seq, wire, false);
+    }
+
     pub fn send(&mut self, body: Outgoing) {
+        if let Outgoing::AcpRaw { turn, message } = body {
+            self.send_acp_raw(turn.as_deref(), &message);
+            return;
+        }
         self.seq += 1;
         let seq = self.seq;
         let frame = match body {
             Outgoing::Sdk { message } => FromHost::Sdk { seq, message },
             Outgoing::Acp { turn, message } => FromHost::Acp { seq, turn, message },
+            Outgoing::AcpRaw { .. } => unreachable!(),
             Outgoing::Permission { request } => FromHost::Permission { seq, request },
             Outgoing::Withdrawn { tool_use_id } => FromHost::Withdrawn { seq, tool_use_id },
             Outgoing::Outcome {
@@ -456,5 +499,40 @@ mod tests {
         let (c1, _rx1_w, _rx1_r) = ConnHandle::new(1);
         assert!(link.attach(c1, 1, &Facts::default(), vec![]));
         assert!(link.is_drained());
+    }
+
+    #[test]
+    fn acp_raw_frame_matches_structured_from_host_acp() {
+        let mut link = Link::new();
+        let raw_json = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi\n\"quoted\""}}}}"#;
+        let raw: Box<RawValue> = serde_json::from_str(raw_json).unwrap();
+        link.send(Outgoing::AcpRaw {
+            turn: Some("t-1".into()),
+            message: raw,
+        });
+        let raw_no_turn: Box<RawValue> = serde_json::from_str(raw_json).unwrap();
+        link.send(Outgoing::AcpRaw {
+            turn: None,
+            message: raw_no_turn,
+        });
+        let frames = link.kept_frames();
+        assert_eq!(frames.len(), 2);
+        let expected_msg: Value = serde_json::from_str(raw_json).unwrap();
+        assert_eq!(
+            frames[0],
+            FromHost::Acp {
+                seq: 1,
+                turn: Some("t-1".into()),
+                message: expected_msg.clone(),
+            }
+        );
+        assert_eq!(
+            frames[1],
+            FromHost::Acp {
+                seq: 2,
+                turn: None,
+                message: expected_msg,
+            }
+        );
     }
 }

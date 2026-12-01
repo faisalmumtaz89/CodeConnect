@@ -479,4 +479,18 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn spec_scrub_env_and_static_env_are_disjoint() {
+        for &provider in AcpProvider::ALL {
+            let spec = provider.spec();
+            for &scrubbed in spec.scrub_env {
+                assert!(
+                    !spec.static_env.iter().any(|(k, _)| *k == scrubbed),
+                    "{} lists `{scrubbed}` in both scrub_env and static_env",
+                    spec.wire_name
+                );
+            }
+        }
+    }
 }
