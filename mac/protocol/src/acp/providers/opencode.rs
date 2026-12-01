@@ -21,10 +21,15 @@ pub const SPEC: AcpSpec = AcpSpec {
     // Verified release-line floors: 1.18.31 recordings and 2.0.14 private-child startup.
     min_versions: &[(1, 18, 31), (2, 0, 14)],
     home_install_dirs: &[".opencode/bin", ".local/bin"],
-    // 1.x cannot answer ACP questions; 2.x ignores the guard and negotiates form elicitation.
+    // 1.x cannot answer ACP questions; 2.x ignores the guard and negotiates form elicitation. OpenCode's own `build`
+    // mode runs shell commands and edits without asking (1.19.6, a real run); CodeConnect asks first, as for Claude.
     static_env: &[
         ("OPENCODE_CLIENT", "acp"),
         ("OPENCODE_ENABLE_QUESTION_TOOL", "false"),
+        (
+            "OPENCODE_CONFIG_CONTENT",
+            r#"{"permission":{"edit":"ask","bash":"ask"}}"#,
+        ),
     ],
     // Scrub terminal-overlay/account env keys while preserving explicit user `OPENCODE_CONFIG_DIR`.
     scrub_env: &[
