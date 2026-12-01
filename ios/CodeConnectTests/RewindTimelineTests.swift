@@ -74,4 +74,43 @@ final class RewindTimelineTests: XCTestCase {
         }
     }
 
+
+    /// Words the computer sends late (its recovery after a crash, under `rewind-prompt:<op_id>`) are not sent again by
+    /// the edit's Send: it reads the timeline first, and a row that has arrived closes the edit with nothing sent.
+    func testSendingAnEditAgainSendsNothingOnceItsWordsHaveArrived() async throws {
+        let model = AppModel(
+            cache: EventCache(),
+            codexSpentLedger: CodexSpentLedger(defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
+        model.connection.simulateConnectedForTesting()
+        model.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]), minor: 76)
+        model.connection.injectForTesting(.event(try event(1, "user_message", #"{"text":"turn 1"}"#)))
+        model.connection.injectForTesting(.event(try event(2, "user_message", #"{"text":"turn 2"}"#)))
+        var sends = 0
+        model.connection.sendStub = { [weak connection = model.connection] message in
+            switch message {
+            case .rewind(let session, let requestID, _, _, _):
+                connection?.injectForTesting(
+                    .rewindResult(
+                        sessionID: session, requestID: requestID,
+                        result: .applied(
+                            opID: "op-1", sessionUID: session, rewindEpoch: 1,
+                            cut: RewindCut(fromSeq: 2, throughSeq: 2)!, editedPromptSent: false)))
+            case .sendText:
+                sends += 1
+            default:
+                break
+            }
+        }
+        let outcome = await model.rewind(sessionKey: uid, promptSeq: 2, editedPrompt: "turn 2 again")
+        XCTAssertEqual(outcome, .applied(sent: false))
+        // The computer's recovery sends them after all.
+        model.connection.injectForTesting(.event(try event(
+            4, "user_message",
+            #"{"type":"user","request_id":"rewind-prompt:op-1","message":{"role":"user","content":"turn 2 again"}}"#)))
+        let went = await model.sendEdit(sessionKey: uid, promptSeq: 2, text: "turn 2 again")
+        XCTAssertTrue(went, "the words are there")
+        XCTAssertEqual(sends, 0, "nothing sent a second time")
+    }
+
 }

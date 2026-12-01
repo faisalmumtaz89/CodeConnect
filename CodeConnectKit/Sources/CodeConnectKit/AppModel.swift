@@ -4989,9 +4989,11 @@ public final class AppModel {
     }
 
     /// Sends the words of an edit whose rewind went through but whose words did not, as the reply box would for the
-    /// session's agent. A Codex compose carries an identity of its own (`rewind-retry:<op_id>`): one made from the words
+    /// session's agent. Words the computer sent late (its recovery after a crash, as `rewind-prompt:<op_id>`) are not
+    /// sent again. A Codex compose carries an identity of its own (`rewind-retry:<op_id>`): one made from the words
     /// alone is the original message's too, which ccd answers as already sent.
     public func sendEdit(sessionKey key: String, promptSeq: UInt64, text: String) async -> Bool {
+        if let op = rewoundOps[key], editWent(op, in: key) { return true }
         let attempt: ComposeAttempt
         if summary(for: key)?.isCodex == true {
             attempt = await composeComment(
