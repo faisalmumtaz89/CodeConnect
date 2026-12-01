@@ -106,7 +106,7 @@ struct StoppedCardsStrip: View {
                 .disabled(busy.contains(id) || model.isSettling(card))
                 .opacity(busy.contains(id) || model.isSettling(card) ? Theme.disabledOpacity : 1)
                 if let note = notes[id] {
-                    Text(note).font(Theme.ui(11.5)).foregroundStyle(Theme.amber).padding(.leading, 21)
+                    Text(note).font(Theme.ui(11.5)).foregroundStyle(Theme.amber)
                 }
             }
             .padding(.leading, Theme.rowInset + 21)
