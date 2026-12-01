@@ -608,6 +608,8 @@ fn start_options(uid: &str, run: &Run<'_>) -> StartOptions {
         permission_mode: run.permission_mode.map(str::to_string),
         trust: run.trust,
         resume: None,
+        resume_session_at: None,
+        fork_session: false,
         model: run
             .model
             .filter(|model| *model != "default")
@@ -848,8 +850,10 @@ async fn apply_sdk(
             Signal::Commands { commands } => notes.commands = Some(commands),
             // A send is settled by its host's outcome ([`apply_send_outcome`]), not by
             // claude's deliveries or command lifecycles; a `/clear`'s reset is read above, and
-            // its new session id is the one the next init names.
-            Signal::Delivered { .. } | Signal::Lifecycle { .. } | Signal::Reset { .. } => {}
+            // its new session id is the one the next init names. We still retain each delivered
+            // user message UUID so rewind can locate the exact JSONL transcript entry.
+            Signal::Delivered { uuid } => notes.delivered_uuids.push(uuid),
+            Signal::Lifecycle { .. } | Signal::Reset { .. } => {}
         }
     }
     let filed = |kind: EventKind| mapped.events.iter().any(|event| event.kind == kind);

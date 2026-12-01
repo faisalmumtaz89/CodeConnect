@@ -32,6 +32,7 @@ pub mod ipc;
 pub mod pairing;
 pub mod peer;
 pub mod proc_identity;
+pub mod rewind;
 pub mod risk;
 pub mod sdk_map;
 pub mod secret;
@@ -1064,7 +1065,16 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     says what it sent and read: the notices `mail_sent`, `mail_state` and `mail_received`, with the states of
 ///     [`event::MailLabel`]; a started run's `report` notice names its message with `message_id`. A daemon below 74
 ///     sends none of these.
-pub const PROTOCOL_MINOR: u32 = 74;
+///   * `75` — **Prompt rewind (conversation-only and zero-data-loss code + conversation revert).**
+///
+///     [`ws::Capabilities::rewind`] advertises support for [`ws::ClientMessage::PreviewRewind`],
+///     [`ws::ClientMessage::Rewind`], and [`ws::ClientMessage::UndoCodeRevert`] (answered by
+///     [`ws::ServerMessage::PreviewRewindResult`], [`ws::ServerMessage::RewindResult`], and
+///     [`ws::ServerMessage::UndoCodeRevertResult`]). [`event::SessionSummary`] carries
+///     `active_cuts`, `rewind_epoch`, and `rewind` ([`rewind::SessionRewindState`]);
+///     [`ws::ClientMessage::History`] adds `skip_cut` so pages skip excised spans cleanly while
+///     keeping the SQLite event log strictly append-only. A daemon below 75 sends none of these.
+pub const PROTOCOL_MINOR: u32 = 75;
 
 #[cfg(test)]
 mod ledger_tests {

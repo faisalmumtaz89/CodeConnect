@@ -181,6 +181,7 @@ db_ops! {
 // value. Written out rather than bent into the macro, because a macro contorted
 // to fit every case is harder to read than the six functions it saves.
 impl Db {
+    #[allow(dead_code)] // Used in tests; Backlog uses events_after_visible_with_watermark.
     pub async fn events_after(
         &self,
         session_uid: String,
@@ -191,6 +192,29 @@ impl Db {
             .await
     }
 
+    #[allow(dead_code)] // Used in Phase 2.3 replay-seed extraction.
+    pub async fn events_after_visible(
+        &self,
+        session_uid: String,
+        after_seq: u64,
+        limit: u32,
+    ) -> Result<Vec<Event>> {
+        self.run(move |store| store.events_after_visible(&session_uid, after_seq, limit))
+            .await
+    }
+
+    pub async fn events_after_visible_with_watermark(
+        &self,
+        session_uid: String,
+        after_seq: u64,
+        limit: u32,
+    ) -> Result<(Vec<Event>, u64)> {
+        self.run(move |store| {
+            store.events_after_visible_with_watermark(&session_uid, after_seq, limit)
+        })
+        .await
+    }
+
     pub async fn events_before(
         &self,
         session_uid: String,
@@ -199,6 +223,75 @@ impl Db {
     ) -> Result<Vec<Event>> {
         self.run(move |store| store.events_before(&session_uid, before_seq, limit))
             .await
+    }
+
+    pub async fn events_before_visible(
+        &self,
+        session_uid: String,
+        before_seq: u64,
+        limit: u32,
+    ) -> Result<Vec<Event>> {
+        self.run(move |store| store.events_before_visible(&session_uid, before_seq, limit))
+            .await
+    }
+
+    pub async fn all_active_cuts(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (u64, Vec<protocol::rewind::RewindCut>)>> {
+        self.run(|store| store.all_active_cuts()).await
+    }
+
+    pub async fn all_undoable_code_reverts(
+        &self,
+    ) -> Result<std::collections::HashMap<String, protocol::rewind::UndoCodeRevertState>> {
+        self.run(|store| store.all_undoable_code_reverts()).await
+    }
+
+    #[allow(dead_code)] // Used in Phases 2.2–2.3.
+    pub async fn record_prompt_checkpoint(
+        &self,
+        row: crate::store_rewind::PromptCheckpointRow,
+    ) -> Result<()> {
+        self.run(move |store| store.record_prompt_checkpoint(&row))
+            .await
+    }
+
+    #[allow(dead_code)] // Used in Phases 2.2–2.3.
+    pub async fn visible_checkpoint_count(&self, session_uid: String) -> Result<u32> {
+        self.run(move |store| store.visible_checkpoint_count(&session_uid))
+            .await
+    }
+
+    #[allow(dead_code)]
+    pub async fn bind_checkpoint_codex_turn(
+        &self,
+        session_uid: String,
+        prompt_seq: u64,
+        turn_id: String,
+    ) -> Result<bool> {
+        self.run(move |store| store.bind_checkpoint_codex_turn(&session_uid, prompt_seq, &turn_id))
+            .await
+    }
+
+    #[allow(dead_code)]
+    pub async fn bind_checkpoint_snapshot(
+        &self,
+        session_uid: String,
+        prompt_seq: u64,
+        worktree_root: String,
+        head_oid: Option<String>,
+        tree_oid: String,
+    ) -> Result<bool> {
+        self.run(move |store| {
+            store.bind_checkpoint_snapshot(
+                &session_uid,
+                prompt_seq,
+                &worktree_root,
+                head_oid.as_deref(),
+                &tree_oid,
+            )
+        })
+        .await
     }
 
     pub async fn set_lifecycle(&self, session_uid: String, lifecycle: Lifecycle) -> Result<()> {

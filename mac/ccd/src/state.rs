@@ -195,6 +195,10 @@ pub struct Daemon {
     /// One gate per run, held by a person's message to a run with a switch of account from reading the run through
     /// sending it, and by a mail wake from its claim through its issue ([`Daemon::move_gate`]).
     move_gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// One per-session read/write control gate ([`Daemon::session_control_gate`]): normal prompts
+    /// and controls hold a shared read lock; rewind and undo-code-revert hold an exclusive write
+    /// lock so no concurrent send or provider RPC can interleave mid-rewind.
+    session_control_gates: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
     /// One gate per session, held across a hosted run's recorded end and what
     /// follows it ([`Daemon::end_hosted_run`]).
     ///
@@ -573,6 +577,7 @@ impl Daemon {
             start_gate: Mutex::new(()),
             github: crate::github::Reads::default(),
             move_gates: Mutex::new(HashMap::new()),
+            session_control_gates: Mutex::new(HashMap::new()),
             registration_gates: Mutex::new(HashMap::new()),
             #[cfg(test)]
             test_tailnet: std::sync::Mutex::new(None),
@@ -1052,8 +1057,25 @@ impl Daemon {
     /// it ([`Daemon::git_action`]) holds it for all its git children: a read refreshes the
     /// index, a commit writes it, and none may meet another; a read answered before an
     /// action's result was read before it. Same eviction rule as [`Daemon::publish_gate`].
-    async fn git_gate(&self, cwd: &str) -> Arc<Mutex<()>> {
+    pub(crate) async fn git_gate(&self, cwd: &str) -> Arc<Mutex<()>> {
         git_gate_in(&self.git_gates, cwd).await
+    }
+
+    /// The run `session_uid`'s read/write control gate.
+    ///
+    /// Normal session controls (`send_text`, `compose`, `interrupt`, `stop_run`, `set_setting`,
+    /// `answer`, `git_action`, and `mail::wake_if_due`) hold a shared read guard; rewind and
+    /// undo-code-revert hold an exclusive write guard. Strictly ordered OUTSIDE `move_gate`,
+    /// `git_gate`, `publish_gate`, and `inner`, and never acquired re-entrantly on the same
+    /// session (`tokio::sync::RwLock` is write-preferring). Same eviction rule as
+    /// [`Daemon::publish_gate`].
+    pub(crate) async fn session_control_gate(
+        &self,
+        session_uid: &str,
+    ) -> Arc<tokio::sync::RwLock<()>> {
+        let mut gates = self.session_control_gates.lock().await;
+        gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+        Arc::clone(gates.entry(session_uid.to_string()).or_default())
     }
 
     /// The run `session_uid`'s move gate (306): a person's message to a run due to move to another account decides
@@ -2572,6 +2594,11 @@ impl Daemon {
                 return refuse(crate::codex_refusals::SESSION_LOOKUP_FAILED.to_string());
             }
         };
+        let _control = self
+            .session_control_gate(&row.session_uid)
+            .await
+            .read_owned()
+            .await;
         let moving = self.move_guard(&row.session_uid).await;
         // A Claude run CodeConnect started: its lifecycle, for its own branch below.
         let mut hosted = None;
@@ -2920,6 +2947,11 @@ impl Daemon {
         // so. A run due to move to another account and certainly quiet is ended by its switch
         // first and relaunched by the message the same way ([`crate::switch::moves`]), all under
         // the run's move gate.
+        let _control = self
+            .session_control_gate(&session.uid)
+            .await
+            .read_owned()
+            .await;
         let moving = self.move_guard(&session.uid).await;
         // One deadline for a message's relaunch, a move's end of the old app-server included: a move's runs from the
         // message's arrival, within the apps' wait for an answer, so one that cannot start is refused, nothing sent,
@@ -3376,6 +3408,11 @@ impl Daemon {
             Ok(uid) => uid,
             Err(reason) => return AnswerResult::Rejected { reason },
         };
+        let _control = self
+            .session_control_gate(&session_uid)
+            .await
+            .read_owned()
+            .await;
         // A `sessions_start` card is ccd's own: no agent holds it ([`crate::starts`]).
         if let Some(result) = crate::starts::answer(
             self,
@@ -3598,6 +3635,11 @@ impl Daemon {
 
         // A Claude run started in an agent host takes the message through its host;
         // no other run has anything to deliver it. Read and sent under the run's move gate while it has a switch.
+        let _control = self
+            .session_control_gate(&session_uid)
+            .await
+            .read_owned()
+            .await;
         let _moving = self.move_guard(&session_uid).await;
         match self.db.hosted_link(session_uid.clone()).await {
             Ok(Some(linked)) => {
@@ -3856,6 +3898,8 @@ impl Daemon {
         let archived = self.db.archived_runs().await?;
         let repos = self.db.run_repos().await?;
         let started = self.db.started_sessions().await?;
+        let active_cuts = self.db.all_active_cuts().await?;
+        let undoable_reverts = self.db.all_undoable_code_reverts().await?;
         let mut pending_reports: HashSet<String> = HashSet::new();
         for uid in started.keys() {
             if crate::starts::report_pending(self, uid).await {
@@ -4008,6 +4052,8 @@ impl Daemon {
             &repos,
             &started,
             &pending_reports,
+            &active_cuts,
+            &undoable_reverts,
         );
         for session in &mut sessions {
             if let (Some(fact), Some(id)) =
@@ -4159,8 +4205,23 @@ impl Daemon {
                 return refuse("This computer could not read its sessions.");
             }
         };
-        let _moving = self.move_guard(&row.session_uid).await;
-        crate::claude_host::stop_run(self, &row.session_uid).await
+        let _control = self
+            .session_control_gate(&row.session_uid)
+            .await
+            .read_owned()
+            .await;
+        self.stop_run_under_control(&row.session_uid).await
+    }
+
+    /// Stop `session_uid` when the caller already holds `session_control_gate(session_uid)`
+    /// (for example `Daemon::archive` inside `Daemon::git_action`). Never re-acquires
+    /// `session_control_gate` (Tokio's `RwLock` is write-preferring and non-re-entrant).
+    async fn stop_run_under_control(
+        self: &Arc<Self>,
+        session_uid: &str,
+    ) -> protocol::ws::StopRunResult {
+        let _moving = self.move_guard(session_uid).await;
+        crate::claude_host::stop_run(self, session_uid).await
     }
 
     /// [`ClientMessage::SetModel`](protocol::ws::ClientMessage::SetModel) and
@@ -4186,8 +4247,13 @@ impl Daemon {
                 return refuse("This computer could not read its sessions.");
             }
         };
-        // Delivered under the run's move gate, marked or not: a choice and a message that come meanwhile move nothing
-        // until it is answered.
+        // Delivered under the run's control gate then move gate, marked or not: a choice and a
+        // message that come meanwhile move nothing until it is answered, and never race a rewind.
+        let _control = self
+            .session_control_gate(&row.session_uid)
+            .await
+            .read_owned()
+            .await;
         let _moving = self.move_gate(&row.session_uid).await.lock_owned().await;
         if row.agent == protocol::agent::AgentKind::Codex {
             let commands = match self.inner.lock().await.host_links.get(&row.session_uid) {
@@ -5353,6 +5419,8 @@ impl Daemon {
         repos: &HashMap<String, (String, protocol::event::RepoFact)>,
         started: &HashMap<String, (String, String)>,
         pending_reports: &HashSet<String>,
+        active_cuts: &HashMap<String, (u64, Vec<protocol::rewind::RewindCut>)>,
+        undoable_reverts: &HashMap<String, protocol::rewind::UndoCodeRevertState>,
     ) -> Vec<SessionSummary> {
         // A started run names the session that started it while that session is listed and not archived.
         let listed: HashSet<String> = rows.iter().map(|row| row.session_uid.clone()).collect();
@@ -5405,6 +5473,18 @@ impl Daemon {
                 .get(&row.session_uid)
                 .filter(|(cwd, _)| *cwd == row.cwd)
                 .map(|(_, repo)| repo.clone());
+            let (rewind_epoch, session_cuts) = active_cuts
+                .get(&row.session_uid)
+                .cloned()
+                .unwrap_or_default();
+            let rewind = undoable_reverts.get(&row.session_uid).cloned().map(|undo| {
+                protocol::rewind::SessionRewindState {
+                    available: false,
+                    fidelity: protocol::rewind::RewindFidelity::Exact,
+                    fidelity_note: None,
+                    undo_code_revert: Some(undo),
+                }
+            });
             out.push(SessionSummary {
                 session_uid: row.session_uid.clone(),
                 session_id: row.session_id.clone(),
@@ -5490,6 +5570,9 @@ impl Daemon {
                         session_uid: main.clone(),
                         report_pending: pending_reports.contains(&row.session_uid),
                     }),
+                active_cuts: session_cuts,
+                rewind_epoch,
+                rewind,
             });
         }
         out
@@ -5650,10 +5733,28 @@ impl Daemon {
             .await
             .unwrap_or_default();
         let archived = self.db.archived_runs().await.unwrap_or_default();
-        for uid in started.into_iter().filter(|uid| !archived.contains(uid)) {
+        let main_cwd = main.cwd.clone();
+        let main_key = tokio::task::spawn_blocking(move || canonical_worktree_key(&main_cwd))
+            .await
+            .ok();
+        for uid in started
+            .into_iter()
+            .filter(|uid| uid != &main.session_uid && !archived.contains(uid))
+        {
             let Ok(Some(row)) = self.db.get_session(uid.clone()).await else {
                 continue;
             };
+            // Never recurse into a child sharing `main`'s worktree (`git_gate`) — `archive`
+            // already holds `main`'s `git_gate` and `session_control_gate`, so recursing on the
+            // same worktree would self-deadlock or invert lock order with a child rewind.
+            let child_cwd = row.cwd.clone();
+            let child_key =
+                tokio::task::spawn_blocking(move || canonical_worktree_key(&child_cwd))
+                    .await
+                    .ok();
+            if main_key.is_none() || child_key.is_none() || child_key == main_key {
+                continue;
+            }
             // Its own Archive refuses a branch with commits its starter's branch lacks.
             let timeout = Duration::from_millis(self.config.diff_timeout_ms);
             let git_bin = self.config.git_bin.as_deref();
@@ -5990,6 +6091,19 @@ impl Daemon {
             Ok(Some(row)) => row,
             Ok(None) => return refused(code::UNKNOWN_SESSION, None),
             Err(err) => return refused(code::GIT_FAILED, Some(format!("{err:#}"))),
+        };
+        // Preserve strict lock order (`session_control_gate` -> `git_gate`) without re-entering
+        // Tokio's write-preferring `RwLock`: when `asking == true`, `Daemon::answer` already holds
+        // `session_control_gate(session_uid).read_owned()`.
+        let _control = if asking {
+            None
+        } else {
+            Some(
+                self.session_control_gate(session_uid)
+                    .await
+                    .read_owned()
+                    .await,
+            )
         };
         let gate = self.git_gate(&row.cwd).await;
         let _one_at_a_time = gate.lock().await;
@@ -6358,7 +6472,7 @@ impl Daemon {
             row.lifecycle,
             Lifecycle::Starting | Lifecycle::Live | Lifecycle::Stopping
         ) {
-            match self.stop_run(&row.session_uid).await {
+            match self.stop_run_under_control(&row.session_uid).await {
                 protocol::ws::StopRunResult::Stopping
                 | protocol::ws::StopRunResult::AlreadyEnded => {}
                 protocol::ws::StopRunResult::Refused { reason } => {
@@ -6434,21 +6548,72 @@ impl Daemon {
         done(Some(Box::new(notice)))
     }
 
-    /// Whether a run other than `session_uid` that is starting, live or stopping works in the
-    /// worktree `top` or a folder in it; a registry that cannot be read counts as one.
-    async fn shares_worktree(&self, session_uid: &str, top: &str) -> bool {
+    /// Whether a run other than `session_uid` that is starting, live, stopping, unknown, or
+    /// switching works in the same git worktree (or overlapping folder for non-git paths) as `top`.
+    ///
+    /// Fail-closed: unreadable registry, unresolvable `top`, or an active sibling whose folder
+    /// cannot be resolved to any existing ancestor counts as shared. Runs filesystem resolution
+    /// on `spawn_blocking` so Tokio worker threads never block on slow mounts.
+    pub(crate) async fn shares_worktree(&self, session_uid: &str, top: &str) -> bool {
         let Ok(rows) = self.db.list_sessions().await else {
             return true;
         };
-        let inside = std::path::Path::new(top);
-        rows.iter().any(|other| {
-            other.session_uid != session_uid
-                && matches!(
-                    other.lifecycle,
-                    Lifecycle::Starting | Lifecycle::Live | Lifecycle::Stopping
-                )
-                && std::fs::canonicalize(&other.cwd).is_ok_and(|cwd| cwd.starts_with(inside))
+        let Ok(switching_rows) = self.db.switching_runs().await else {
+            return true;
+        };
+        let switching: HashSet<String> = switching_rows.into_iter().map(|(uid, _)| uid).collect();
+        let sibling_cwds: Vec<String> = rows
+            .into_iter()
+            .filter(|other| {
+                other.session_uid != session_uid
+                    && (matches!(
+                        other.lifecycle,
+                        Lifecycle::Starting
+                            | Lifecycle::Live
+                            | Lifecycle::Stopping
+                            | Lifecycle::Unknown
+                    ) || switching.contains(&other.session_uid))
+            })
+            .map(|other| other.cwd)
+            .collect();
+        if sibling_cwds.is_empty() {
+            // Still validate `top` exists/resolves so missing paths fail closed consistently.
+            let top = top.to_string();
+            return tokio::task::spawn_blocking(move || std::fs::canonicalize(&top).is_err())
+                .await
+                .unwrap_or(true);
+        }
+        let top = top.to_string();
+        tokio::task::spawn_blocking(move || {
+            let Ok(top_canon) = std::fs::canonicalize(&top) else {
+                return true;
+            };
+            let top_wt = enclosing_worktree_root(&top_canon);
+            for raw_cwd in sibling_cwds {
+                let Some(other_canon) = canonicalize_or_existing_ancestor(&raw_cwd) else {
+                    // Active sibling has an unresolvable cwd: fail closed.
+                    return true;
+                };
+                let other_wt = enclosing_worktree_root(&other_canon);
+                match (&top_wt, &other_wt) {
+                    (Some(a), Some(b)) => {
+                        if a == b {
+                            return true;
+                        }
+                    }
+                    _ => {
+                        if other_canon.starts_with(&top_canon)
+                            || top_canon.starts_with(&other_canon)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
         })
+        .await
+        .unwrap_or(true)
     }
 
     /// Whether the run `session_uid` reads ended (`exited`, or `failed`) within `wait`.
@@ -7648,14 +7813,86 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Canonicalize `raw`, or if a leaf subdirectory no longer exists, canonicalize the deepest
+/// existing ancestor and re-append the non-existent suffix. Returns `None` for non-absolute paths
+/// or when no existing ancestor can be resolved.
+fn canonicalize_or_existing_ancestor(raw: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::Path::new(raw);
+    if !path.is_absolute() {
+        return None;
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return Some(canon);
+    }
+    let mut missing = Vec::new();
+    let mut cur = path;
+    loop {
+        let name = cur.file_name()?;
+        missing.push(name.to_os_string());
+        cur = cur.parent()?;
+        if let Ok(mut canon) = std::fs::canonicalize(cur) {
+            for part in missing.into_iter().rev() {
+                canon.push(part);
+            }
+            return Some(canon);
+        }
+    }
+}
+
+/// Nearest enclosing directory containing `.git` (directory or worktree link file), canonicalized.
+fn enclosing_worktree_root(canon: &std::path::Path) -> Option<std::path::PathBuf> {
+    if !canon.is_absolute() {
+        return None;
+    }
+    for ancestor in canon.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        if std::fs::symlink_metadata(ancestor.join(".git")).is_ok() {
+            return Some(std::fs::canonicalize(ancestor).unwrap_or_else(|_| ancestor.to_path_buf()));
+        }
+    }
+    None
+}
+
+/// Canonical worktree key for `cwd`: resolves symlinks (falling back to the deepest existing
+/// canonicalized ancestor when a subdirectory was removed) and walks ancestors to the first
+/// directory containing `.git` (directory or worktree link file), so two runs pointing at
+/// `/repo`, `/repo/sub`, `/repo/deleted-sub`, or a symlinked path to `/repo` serialize on ONE
+/// git mutex while separate linked worktrees keep distinct mutexes. Non-absolute strings are
+/// returned verbatim without probing the process's current working directory.
+pub(crate) fn canonical_worktree_key(cwd: &str) -> String {
+    let Some(canon) = canonicalize_or_existing_ancestor(cwd) else {
+        return cwd.to_string();
+    };
+    if let Some(root) = enclosing_worktree_root(&canon) {
+        return root.to_string_lossy().into_owned();
+    }
+    canon.to_string_lossy().into_owned()
+}
+
+/// A pure string-keyed per-entry gate in `gates` with idle-entry eviction (zero filesystem calls).
+/// Used by non-path keys such as session ULIDs (`report_gates`).
+pub(crate) async fn keyed_gate_in(
+    gates: &Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    key: &str,
+) -> Arc<Mutex<()>> {
+    let mut gates = gates.lock().await;
+    gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+    Arc::clone(gates.entry(key.to_string()).or_default())
+}
+
 /// The git gate of the run folder `cwd` in `gates` ([`Daemon::git_gate`]).
+/// Offloads filesystem canonicalization to `spawn_blocking` so Tokio workers never block.
 pub(crate) async fn git_gate_in(
     gates: &Mutex<HashMap<String, Arc<Mutex<()>>>>,
     cwd: &str,
 ) -> Arc<Mutex<()>> {
-    let mut gates = gates.lock().await;
-    gates.retain(|_, gate| Arc::strong_count(gate) > 1);
-    Arc::clone(gates.entry(cwd.to_string()).or_default())
+    let owned = cwd.to_string();
+    let key = tokio::task::spawn_blocking(move || canonical_worktree_key(&owned))
+        .await
+        .unwrap_or_else(|_| cwd.to_string());
+    keyed_gate_in(gates, &key).await
 }
 
 /// What the list calls the run `row`, by `repos`, the repositories kept for the runs' folders ([`Store::run_repos`]).
@@ -20559,5 +20796,407 @@ mod tests {
             );
             writer.execute_batch("COMMIT").unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn shares_worktree_canonicalizes_symlinked_top_and_fails_closed_when_missing() {
+        let base = std::env::temp_dir().join(format!("cc-shares-{}", protocol::uid::new().unwrap()));
+        let real_repo = base.join("real-repo");
+        let nested = real_repo.join("src");
+        std::fs::create_dir_all(&nested).unwrap();
+        let symlink_repo = base.join("link-repo");
+        std::os::unix::fs::symlink(&real_repo, &symlink_repo).unwrap();
+
+        let daemon = daemon_on(Arc::new(Store::open_temp("shares-wt")), Config::default());
+        let uid_a = protocol::uid::new().unwrap();
+        let uid_b = protocol::uid::new().unwrap();
+        daemon
+            .store
+            .begin_run(
+                &SessionRow {
+                    session_uid: uid_a.clone(),
+                    session_id: "s-a".into(),
+                    cwd: real_repo.to_string_lossy().into_owned(),
+                    claude_session_id: None,
+                    transcript_path: None,
+                    lifecycle: Lifecycle::Live,
+                    created_at: protocol::time::now_rfc3339(),
+                    updated_at: protocol::time::now_rfc3339(),
+                    agent: protocol::agent::AgentKind::Claude,
+                    codex_thread_id: None,
+                },
+                &uid_a,
+                None,
+                None,
+            )
+            .unwrap();
+        daemon
+            .store
+            .begin_run(
+                &SessionRow {
+                    session_uid: uid_b.clone(),
+                    session_id: "s-b".into(),
+                    cwd: nested.to_string_lossy().into_owned(),
+                    claude_session_id: None,
+                    transcript_path: None,
+                    lifecycle: Lifecycle::Live,
+                    created_at: protocol::time::now_rfc3339(),
+                    updated_at: protocol::time::now_rfc3339(),
+                    agent: protocol::agent::AgentKind::Claude,
+                    codex_thread_id: None,
+                },
+                &uid_b,
+                None,
+                None,
+            )
+            .unwrap();
+
+        // Passing the symlinked top MUST still detect the sibling session in real_repo/src.
+        assert!(
+            daemon
+                .shares_worktree(&uid_a, symlink_repo.to_str().unwrap())
+                .await
+        );
+        // Lifecycle::Unknown sibling MUST fail closed (still treated as sharing the worktree).
+        daemon.store.set_lifecycle(&uid_b, Lifecycle::Unknown).unwrap();
+        assert!(
+            daemon
+                .shares_worktree(&uid_a, symlink_repo.to_str().unwrap())
+                .await
+        );
+        // Once sibling exits, worktree is no longer shared.
+        daemon.store.set_lifecycle(&uid_b, Lifecycle::Exited).unwrap();
+        assert!(
+            !daemon
+                .shares_worktree(&uid_a, symlink_repo.to_str().unwrap())
+                .await
+        );
+        // A separate linked worktree nested under `.claude/worktrees/feat` does NOT share main repo.
+        std::fs::create_dir_all(real_repo.join(".git")).unwrap();
+        let nested_wt = real_repo.join(".claude/worktrees/feat");
+        std::fs::create_dir_all(&nested_wt).unwrap();
+        std::fs::write(nested_wt.join(".git"), "gitdir: ../../../.git/worktrees/feat\n").unwrap();
+        let uid_wt = protocol::uid::new().unwrap();
+        daemon
+            .store
+            .begin_run(
+                &SessionRow {
+                    session_uid: uid_wt.clone(),
+                    session_id: "s-wt".into(),
+                    cwd: nested_wt.to_string_lossy().into_owned(),
+                    claude_session_id: None,
+                    transcript_path: None,
+                    lifecycle: Lifecycle::Live,
+                    created_at: protocol::time::now_rfc3339(),
+                    updated_at: protocol::time::now_rfc3339(),
+                    agent: protocol::agent::AgentKind::Claude,
+                    codex_thread_id: None,
+                },
+                &uid_wt,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            !daemon
+                .shares_worktree(&uid_a, symlink_repo.to_str().unwrap())
+                .await,
+            "distinct nested linked worktree must not false-positive on main worktree"
+        );
+        // Missing/unresolvable top path MUST fail closed.
+        assert!(
+            daemon
+                .shares_worktree(&uid_a, base.join("does-not-exist").to_str().unwrap())
+                .await
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn git_gate_converges_symlinks_and_subdirs_while_separating_linked_worktrees() {
+        let base = std::env::temp_dir().join(format!("cc-gitgate-{}", protocol::uid::new().unwrap()));
+        let repo = base.join("repo");
+        let sub = repo.join("crates/app");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        let link = base.join("repo-link");
+        std::os::unix::fs::symlink(&repo, &link).unwrap();
+        let deleted_under_link = link.join("deleted-subdir");
+
+        let linked_wt = base.join("wt-feature");
+        let linked_sub = linked_wt.join("pkg");
+        std::fs::create_dir_all(&linked_sub).unwrap();
+        std::fs::write(
+            linked_wt.join(".git"),
+            "gitdir: ../repo/.git/worktrees/wt-feature\n",
+        )
+        .unwrap();
+
+        let daemon = daemon_on(Arc::new(Store::open_temp("git-gate")), Config::default());
+        let g_root = daemon.git_gate(repo.to_str().unwrap()).await;
+        let g_sub = daemon.git_gate(sub.to_str().unwrap()).await;
+        let g_link = daemon.git_gate(link.to_str().unwrap()).await;
+        let g_deleted = daemon.git_gate(deleted_under_link.to_str().unwrap()).await;
+        let g_wt = daemon.git_gate(linked_wt.to_str().unwrap()).await;
+        let g_wt_sub = daemon.git_gate(linked_sub.to_str().unwrap()).await;
+
+        assert!(Arc::ptr_eq(&g_root, &g_sub));
+        assert!(Arc::ptr_eq(&g_root, &g_link));
+        assert!(
+            Arc::ptr_eq(&g_root, &g_deleted),
+            "missing subdir under symlinked repo must still converge to canonical worktree root"
+        );
+        assert!(Arc::ptr_eq(&g_wt, &g_wt_sub));
+        assert!(!Arc::ptr_eq(&g_root, &g_wt));
+
+        // Pure keyed_gate_in keeps distinct ULIDs isolated even inside a git working directory.
+        let r1 = keyed_gate_in(&daemon.report_gates, "01ULID00000000000000000001").await;
+        let r2 = keyed_gate_in(&daemon.report_gates, "01ULID00000000000000000002").await;
+        assert!(!Arc::ptr_eq(&r1, &r2));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn session_control_gate_allows_concurrent_readers_excludes_writers_and_evicts() {
+        let daemon = daemon_on(Arc::new(Store::open_temp("ctrl-gate")), Config::default());
+        let g1 = daemon.session_control_gate("u-ctrl").await;
+        let g2 = daemon.session_control_gate("u-ctrl").await;
+        assert!(Arc::ptr_eq(&g1, &g2));
+
+        let r1 = g1.clone().read_owned().await;
+        let r2 = g2.clone().read_owned().await;
+        assert!(g1.try_write().is_err(), "writer must wait for active readers");
+        drop(r1);
+        drop(r2);
+
+        let w = g1.clone().write_owned().await;
+        assert!(g2.try_read().is_err(), "reader must wait for active writer");
+        drop(w);
+        drop(g1);
+        drop(g2);
+
+        // Accessing another session evicts the idle entry.
+        let _other = daemon.session_control_gate("u-other").await;
+        assert!(!daemon.session_control_gates.lock().await.contains_key("u-ctrl"));
+    }
+
+    #[tokio::test]
+    async fn append_auto_records_prompt_checkpoints_and_sessions_surface_rewind_cuts() {
+        let daemon = daemon_on(Arc::new(Store::open_temp("auto-ckpt")), Config::default());
+        let uid = protocol::uid::new().unwrap();
+        daemon
+            .store
+            .begin_run(
+                &SessionRow {
+                    session_uid: uid.clone(),
+                    session_id: "s-ckpt".into(),
+                    cwd: "/tmp/p".into(),
+                    claude_session_id: Some("cl-1".into()),
+                    transcript_path: None,
+                    lifecycle: Lifecycle::Live,
+                    created_at: protocol::time::now_rfc3339(),
+                    updated_at: protocol::time::now_rfc3339(),
+                    agent: protocol::agent::AgentKind::Claude,
+                    codex_thread_id: None,
+                },
+                &uid,
+                None,
+                None,
+            )
+            .unwrap();
+
+        let p1 = daemon
+            .ingest(crate::claude_host::person_row(
+                &uid,
+                "u-1",
+                "first prompt",
+                Some("req-1"),
+                None,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        // Slash command must NOT create a rewind checkpoint.
+        let _cmd = daemon
+            .ingest(crate::claude_host::person_row(
+                &uid,
+                "u-cmd",
+                "/compact",
+                Some("req-cmd"),
+                Some("compact"),
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        let p2 = daemon
+            .ingest(crate::claude_host::person_row(
+                &uid,
+                "u-2",
+                "second prompt",
+                Some("req-2"),
+                None,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let ckpts = daemon.store.list_visible_checkpoints(&uid).unwrap();
+        assert_eq!(ckpts.len(), 2);
+        assert_eq!(ckpts[0].prompt_seq, p1.seq);
+        assert_eq!(ckpts[0].turn_index, 1);
+        assert_eq!(ckpts[0].request_uuid.as_deref(), Some("u-1"));
+        assert_eq!(ckpts[1].prompt_seq, p2.seq);
+        assert_eq!(ckpts[1].turn_index, 2);
+        assert_eq!(ckpts[1].request_uuid.as_deref(), Some("u-2"));
+
+        // Commit a cut covering p2 and verify sessions() surfaces active_cuts + rewind_epoch.
+        let op = match daemon
+            .store
+            .begin_rewind_op(
+                "op-auto-1",
+                &uid,
+                "rw-1",
+                p2.seq,
+                protocol::rewind::RewindMode::ConversationOnly,
+                protocol::rewind::RewindFidelity::Exact,
+                protocol::rewind::RewindCut::new(p2.seq, p2.seq).unwrap(),
+                Some(0),
+                None,
+                None,
+                "2026-11-30T00:00:00Z",
+            )
+            .unwrap()
+        {
+            crate::store_rewind::RewindOpClaim::Claimed(op) => op,
+            other => panic!("expected Claimed, got {other:?}"),
+        };
+        daemon
+            .store
+            .commit_rewind_op_with_cut(&op.op_id, "2026-11-30T00:00:01Z")
+            .unwrap();
+
+        let summary = summary_of(&daemon, &uid).await;
+        assert_eq!(summary.rewind_epoch, 1);
+        assert_eq!(
+            summary.active_cuts,
+            vec![protocol::rewind::RewindCut {
+                from_seq: p2.seq,
+                through_seq: p2.seq,
+            }]
+        );
+        // After the cut, the next prompt takes turn_index = 2 again.
+        let p2_retry = daemon
+            .ingest(crate::claude_host::person_row(
+                &uid,
+                "u-2-retry",
+                "edited second prompt",
+                Some("req-2-retry"),
+                None,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        let after = daemon.store.list_visible_checkpoints(&uid).unwrap();
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[1].prompt_seq, p2_retry.seq);
+        assert_eq!(after[1].turn_index, 2);
+    }
+
+    #[tokio::test]
+    async fn session_control_gate_and_git_action_never_deadlock_with_queued_writer() {
+        let _env = crate::ProcessEnvRead::take();
+        let base = std::env::temp_dir().join(format!(
+            "cc-lockorder-{}",
+            protocol::uid::new().unwrap()
+        ));
+        std::fs::create_dir_all(base.join(".git")).unwrap();
+        let cwd = base.to_string_lossy().into_owned();
+
+        let daemon = daemon_on(Arc::new(Store::open_temp("lock-order")), Config::default());
+        let uid = protocol::uid::new().unwrap();
+        daemon
+            .store
+            .begin_run(
+                &SessionRow {
+                    session_uid: uid.clone(),
+                    session_id: "s-lock".into(),
+                    cwd: cwd.clone(),
+                    claude_session_id: None,
+                    transcript_path: None,
+                    lifecycle: Lifecycle::Exited,
+                    created_at: protocol::time::now_rfc3339(),
+                    updated_at: protocol::time::now_rfc3339(),
+                    agent: protocol::agent::AgentKind::Claude,
+                    codex_thread_id: None,
+                },
+                &uid,
+                None,
+                None,
+            )
+            .unwrap();
+
+        // Scenario 1: Reader (like Daemon::answer) holds session_control_gate.read_owned(),
+        // a Rewind writer queues behind it, and the reader calls git_action_as(..., asking=true)
+        // and stop_run_under_control(&uid). Must complete without write-preferring RwLock deadlock.
+        let gate = daemon.session_control_gate(&uid).await;
+        let reader = gate.clone().read_owned().await;
+        let writer_gate = gate.clone();
+        let writer = tokio::spawn(async move {
+            let _w = writer_gate.write_owned().await;
+        });
+        tokio::task::yield_now().await;
+
+        let commit = protocol::ws::GitAction::Commit {
+            message: "msg".into(),
+        };
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            daemon.git_action_as(&uid, "req-ask", &commit, true),
+        )
+        .await
+        .expect("git_action_as(asking=true) must not self-deadlock behind a queued writer");
+        let _ = tokio::time::timeout(Duration::from_secs(5), daemon.stop_run_under_control(&uid))
+            .await
+            .expect("stop_run_under_control must not self-deadlock behind a queued writer");
+        drop(reader);
+        tokio::time::timeout(Duration::from_secs(5), writer)
+            .await
+            .expect("queued writer must acquire once reader drops")
+            .unwrap();
+
+        // Scenario 2: Rewind task holds session_control_gate.write_owned() then acquires git_gate,
+        // concurrently with Daemon::git_action(Archive). Both must finish without AB-BA deadlock.
+        let d_rewind = Arc::clone(&daemon);
+        let uid_r = uid.clone();
+        let cwd_r = cwd.clone();
+        let t_rewind = tokio::spawn(async move {
+            let _w = d_rewind
+                .session_control_gate(&uid_r)
+                .await
+                .write_owned()
+                .await;
+            tokio::task::yield_now().await;
+            let gg = d_rewind.git_gate(&cwd_r).await;
+            let _g = gg.lock().await;
+        });
+        let d_archive = Arc::clone(&daemon);
+        let uid_a = uid.clone();
+        let t_archive = tokio::spawn(async move {
+            let archive = protocol::ws::GitAction::Archive {
+                branch: "feat/x".into(),
+                head_oid: "0123456789abcdef0123456789abcdef01234567".into(),
+            };
+            let _ = d_archive.git_action(&uid_a, "req-arch", &archive).await;
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (r1, r2) = tokio::join!(t_rewind, t_archive);
+            r1.unwrap();
+            r2.unwrap();
+        })
+        .await
+        .expect("concurrent Rewind and Archive must never AB-BA deadlock");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

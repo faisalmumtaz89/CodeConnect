@@ -145,6 +145,10 @@ pub enum ClientMessage {
         before_seq: u64,
         limit: u32,
         request_id: String,
+        /// When true (minor 75), skip events hidden by committed rewind cuts so pagination never
+        /// stalls on an excised span. Absent/false preserves legacy raw-seq pagination.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skip_cut: bool,
     },
     /// Remove one run's record from the Mac.
     ///
@@ -672,6 +676,34 @@ pub enum ClientMessage {
     /// **This computer's CPU, memory and disk, as one sample** (minor 31,
     /// `machine_stats`), answered with one [`ServerMessage::MachineStats`].
     GetMachineStats,
+    /// **Dry-run preview of rewinding `session_id` to `prompt_seq`** (minor 75, `rewind`),
+    /// answered with [`ServerMessage::PreviewRewindResult`]. Read-only: mutates neither the
+    /// session nor the working tree.
+    PreviewRewind {
+        session_id: String,
+        request_id: String,
+        prompt_seq: u64,
+    },
+    /// **Rewind `session_id` back to `prompt_seq`** (minor 75, `rewind`), answered with
+    /// [`ServerMessage::RewindResult`]. Idempotent per `(session_uid, request_id)`.
+    Rewind {
+        session_id: String,
+        request_id: String,
+        prompt_seq: u64,
+        mode: crate::rewind::RewindMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edited_prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_epoch: Option<u64>,
+    },
+    /// **1-click Undo Code Revert for a prior `CodeAndConversation` rewind** (minor 75, `rewind`),
+    /// answered with [`ServerMessage::UndoCodeRevertResult`]. Restores the pre-revert backup
+    /// snapshot without touching the rewound conversation.
+    UndoCodeRevert {
+        session_id: String,
+        request_id: String,
+        op_id: String,
+    },
 
     Ping,
 }
@@ -1037,6 +1069,24 @@ pub enum ServerMessage {
         /// one: every connection to it needs a code.
         tagged: bool,
         computers: Vec<PeerComputer>,
+    },
+    /// The answer to [`ClientMessage::PreviewRewind`] (minor 75).
+    PreviewRewindResult {
+        session_id: String,
+        request_id: String,
+        result: crate::rewind::PreviewRewindResult,
+    },
+    /// The answer to [`ClientMessage::Rewind`] (minor 75).
+    RewindResult {
+        session_id: String,
+        request_id: String,
+        result: crate::rewind::RewindResult,
+    },
+    /// The answer to [`ClientMessage::UndoCodeRevert`] (minor 75).
+    UndoCodeRevertResult {
+        session_id: String,
+        request_id: String,
+        result: crate::rewind::UndoCodeRevertResult,
     },
 
     Pong,
@@ -2057,6 +2107,11 @@ pub struct Capabilities {
     /// `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub conflicts: bool,
+    /// **This daemon honours prompt rewind** ([`ClientMessage::PreviewRewind`],
+    /// [`ClientMessage::Rewind`], [`ClientMessage::UndoCodeRevert`], minor 75). Absent decodes
+    /// `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rewind: bool,
 }
 
 /// The most events one [`ClientMessage::History`] page carries, whatever its
@@ -3154,9 +3209,13 @@ mod tests {
             crate::PROTOCOL_MINOR >= 74,
             "messages as each side's mode asks (`mail` on a read card, the mail notices) are minor 74"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 75,
+            "prompt rewind (`rewind` capability, `active_cuts`, `rewind_epoch`, `skip_cut`) is minor 75"
+        );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 74);
+        assert_eq!(crate::PROTOCOL_MINOR, 75);
     }
 
     /// **The tags, pinned on this side too.**
@@ -3877,6 +3936,7 @@ mod tests {
                 "archive".into(),
             ],
             conflicts: true,
+            rewind: false,
         }
     }
 
@@ -5429,5 +5489,167 @@ mod tests {
             }
             other => panic!("wrong result: {other:?}"),
         }
+    }
+
+    #[test]
+    fn minor_75_rewind_wire_tags_and_backward_compatibility() {
+        use crate::rewind::{
+            CodeRevertCapability, PreviewRewindResult, RewindCut, RewindFidelity, RewindMode,
+            RewindPreview, RewindResult, UndoCodeRevertResult,
+        };
+
+        // 1. History.skip_cut defaults false for minor <75 clients and is omitted when false.
+        let legacy_hist: ClientMessage = serde_json::from_str(
+            r#"{"type":"history","session_id":"u1","before_seq":10,"limit":50,"request_id":"h1"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            legacy_hist,
+            ClientMessage::History {
+                skip_cut: false,
+                ..
+            }
+        ));
+        let legacy_json = serde_json::to_string(&legacy_hist).unwrap();
+        assert!(!legacy_json.contains("skip_cut"), "{legacy_json}");
+
+        let cut_hist = ClientMessage::History {
+            session_id: "u1".into(),
+            before_seq: 10,
+            limit: 50,
+            request_id: "h2".into(),
+            skip_cut: true,
+        };
+        let cut_json = serde_json::to_string(&cut_hist).unwrap();
+        assert!(cut_json.contains("\"skip_cut\":true"), "{cut_json}");
+
+        // 2. Capabilities.rewind defaults false when absent and is omitted when false.
+        let legacy_caps_json = serde_json::to_string(&capabilities_fixture()).unwrap();
+        assert!(!legacy_caps_json.contains("\"rewind\""), "{legacy_caps_json}");
+        let legacy_caps: Capabilities = serde_json::from_str(&legacy_caps_json).unwrap();
+        assert!(!legacy_caps.rewind);
+
+        // 3. Client rewind message tags round-trip cleanly.
+        let preview_req = ClientMessage::PreviewRewind {
+            session_id: "u1".into(),
+            request_id: "p1".into(),
+            prompt_seq: 4,
+        };
+        let s = serde_json::to_string(&preview_req).unwrap();
+        assert!(s.contains("\"type\":\"preview_rewind\""), "{s}");
+        assert!(matches!(
+            serde_json::from_str::<ClientMessage>(&s).unwrap(),
+            ClientMessage::PreviewRewind { prompt_seq: 4, .. }
+        ));
+
+        let rewind_req = ClientMessage::Rewind {
+            session_id: "u1".into(),
+            request_id: "r1".into(),
+            prompt_seq: 4,
+            mode: RewindMode::CodeAndConversation,
+            edited_prompt: Some("new prompt".into()),
+            expected_epoch: Some(0),
+        };
+        let s = serde_json::to_string(&rewind_req).unwrap();
+        assert!(s.contains("\"type\":\"rewind\""), "{s}");
+        assert!(s.contains("\"mode\":\"code_and_conversation\""), "{s}");
+        assert!(matches!(
+            serde_json::from_str::<ClientMessage>(&s).unwrap(),
+            ClientMessage::Rewind {
+                mode: RewindMode::CodeAndConversation,
+                expected_epoch: Some(0),
+                ..
+            }
+        ));
+
+        let undo_req = ClientMessage::UndoCodeRevert {
+            session_id: "u1".into(),
+            request_id: "u1".into(),
+            op_id: "op-1".into(),
+        };
+        let s = serde_json::to_string(&undo_req).unwrap();
+        assert!(s.contains("\"type\":\"undo_code_revert\""), "{s}");
+        assert!(matches!(
+            serde_json::from_str::<ClientMessage>(&s).unwrap(),
+            ClientMessage::UndoCodeRevert { .. }
+        ));
+
+        // 4. Server rewind result message tags round-trip cleanly.
+        let p_res = ServerMessage::PreviewRewindResult {
+            session_id: "u1".into(),
+            request_id: "p1".into(),
+            result: PreviewRewindResult::Ok {
+                preview: RewindPreview {
+                    session_uid: "u1".into(),
+                    prompt_seq: 4,
+                    prompt_text: "orig".into(),
+                    fidelity: RewindFidelity::ReplaySeed,
+                    fidelity_note: Some(RewindFidelity::REPLAY_SEED_NOTE.into()),
+                    code_revert: CodeRevertCapability::Available,
+                    affected_files: vec!["a.rs".into()],
+                    affected_events: 7,
+                    requires_confirm: true,
+                },
+            },
+        };
+        let s = serde_json::to_string(&p_res).unwrap();
+        assert!(s.contains("\"type\":\"preview_rewind_result\""), "{s}");
+        let _: ServerMessage = serde_json::from_str(&s).unwrap();
+
+        let r_res = ServerMessage::RewindResult {
+            session_id: "u1".into(),
+            request_id: "r1".into(),
+            result: RewindResult::Applied {
+                op_id: "op-1".into(),
+                session_uid: "u1".into(),
+                rewind_epoch: 1,
+                cut: RewindCut::new(4, 9).unwrap(),
+                fidelity: RewindFidelity::Exact,
+                code_reverted: true,
+                undo_available: true,
+                edited_prompt_sent: true,
+            },
+        };
+        let s = serde_json::to_string(&r_res).unwrap();
+        assert!(s.contains("\"type\":\"rewind_result\""), "{s}");
+        let _: ServerMessage = serde_json::from_str(&s).unwrap();
+
+        let u_res = ServerMessage::UndoCodeRevertResult {
+            session_id: "u1".into(),
+            request_id: "u1".into(),
+            result: UndoCodeRevertResult::Applied {
+                op_id: "op-1".into(),
+                restored_files: 3,
+            },
+        };
+        let s = serde_json::to_string(&u_res).unwrap();
+        assert!(s.contains("\"type\":\"undo_code_revert_result\""), "{s}");
+        let _: ServerMessage = serde_json::from_str(&s).unwrap();
+
+        // 5. StartOptions backward compatibility: resume_session_at / fork_session omitted by default.
+        let start = crate::host::StartOptions {
+            agent: crate::agent::AgentKind::Claude,
+            cwd: "/tmp/p".into(),
+            claude_path: "/usr/bin/claude".into(),
+            permission_mode: None,
+            trust: crate::host::Trust::Trusted,
+            resume: None,
+            resume_session_at: None,
+            fork_session: false,
+            model: None,
+            effort: None,
+            worktree: None,
+            mail: crate::host::McpCommand {
+                command: "/usr/bin/codeconnect".into(),
+                args: vec![],
+            },
+            additional_directories: vec![],
+        };
+        let s = serde_json::to_string(&start).unwrap();
+        assert!(!s.contains("resume_session_at"), "{s}");
+        assert!(!s.contains("fork_session"), "{s}");
+        let decoded: crate::host::StartOptions = serde_json::from_str(&s).unwrap();
+        assert_eq!(decoded.resume_session_at, None);
+        assert!(!decoded.fork_session);
     }
 }

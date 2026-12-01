@@ -259,6 +259,9 @@ mod tests {
             in_worktree: false,
             repo: None,
             started_by: None,
+            active_cuts: Vec::new(),
+            rewind_epoch: 0,
+            rewind: None,
         }
     }
 

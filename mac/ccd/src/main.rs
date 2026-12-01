@@ -42,6 +42,7 @@ mod start_session;
 mod starts;
 mod state;
 mod store;
+mod store_rewind;
 mod switch;
 mod terminal;
 mod tls;

@@ -126,7 +126,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 ///     acknowledged them unfiled, so on the way up each Claude run whose host may still be running is filed one task
 ///     open whose id names none, once ([`file_unknown_tasks`]): it moves to another account only once that host has
 ///     ended. A version gate, as `6` is. No schema changes.
-const SCHEMA_VERSION: i64 = 7;
+///   * `8` — prompt rewind (minor 75): adds three additive session-scoped tables (`prompt_checkpoints`,
+///     `session_rewind_cuts`, `rewind_ops`). Existing tables are untouched and `events` remains strictly append-only.
+const SCHEMA_VERSION: i64 = 8;
 
 pub struct Store {
     /// The only connection that writes. One, so `BEGIN IMMEDIATE` never has to
@@ -585,6 +587,8 @@ pub struct RunNotes {
     pub cwd: Option<String>,
     pub screen_only: Option<Vec<String>>,
     pub commands: Option<Vec<serde_json::Value>>,
+    /// Claude JSONL user message UUIDs confirmed by `Signal::Delivered` on this host message.
+    pub delivered_uuids: Vec<String>,
 }
 
 /// What a hosted run's command menu is read from ([`Store::hosted_commands`]).
@@ -821,6 +825,9 @@ const SESSION_SCOPED_TABLES: &[&str] = &[
     "run_repos",
     "started_sessions",
     "archived_runs",
+    "prompt_checkpoints",
+    "session_rewind_cuts",
+    "rewind_ops",
 ];
 
 /// One run removed by `codeconnect sessions prune`, and what went with it.
@@ -1619,7 +1626,7 @@ impl Store {
     /// A poisoned mutex means a previous holder panicked mid-statement. SQLite
     /// state is still consistent (the transaction rolled back), so recovering is
     /// strictly better than taking the daemon down.
-    fn write(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn write(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.writer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1638,7 +1645,7 @@ impl Store {
     /// deterministic choice rather than on whichever the loop happened to end
     /// at. Never returns the writer: a read that took the writer's lock would
     /// reintroduce exactly the convoy this split exists to remove.
-    fn read(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn read(&self) -> std::sync::MutexGuard<'_, Connection> {
         let start = self
             .next_reader
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2059,14 +2066,18 @@ impl Store {
         Ok(count as u64)
     }
 
+    #[allow(dead_code)] // Used by tests and raw-log readers; Backlog uses events_after_visible_with_watermark.
     pub fn events_after(
         &self,
         session_uid: &str,
         after_seq: u64,
         limit: u32,
     ) -> Result<Vec<Event>> {
+        let Ok(after) = i64::try_from(after_seq) else {
+            return Ok(Vec::new());
+        };
         let conn = self.read();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id
                FROM events
               WHERE session_uid = ?1 AND seq > ?2
@@ -2074,7 +2085,7 @@ impl Store {
               LIMIT ?3",
         )?;
         let rows = stmt.query_map(
-            params![session_uid, after_seq as i64, limit as i64],
+            params![session_uid, after, i64::from(limit)],
             |row| event_from_row(session_uid, row),
         )?;
         let mut events = Vec::new();
@@ -2082,6 +2093,125 @@ impl Store {
             events.push(row?);
         }
         Ok(events)
+    }
+
+    /// Cut-aware variant of [`Self::events_after`] that omits events falling inside any committed
+    /// rewind cut for `session_uid`. Runs inside one SQLite read snapshot so concurrent rewind
+    /// commits cannot produce torn visibility.
+    #[allow(dead_code)] // Used in Phase 2.3 replay-seed extraction and tests.
+    pub fn events_after_visible(
+        &self,
+        session_uid: &str,
+        after_seq: u64,
+        limit: u32,
+    ) -> Result<Vec<Event>> {
+        let Ok(after) = i64::try_from(after_seq) else {
+            return Ok(Vec::new());
+        };
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT e.seq, e.session_id, e.ts, e.kind, e.payload, e.source, e.source_event_id, e.turn_id, e.item_id
+               FROM events e
+              WHERE e.session_uid = ?1
+                AND e.seq > ?2
+                AND NOT EXISTS (
+                    SELECT 1 FROM session_rewind_cuts c
+                     WHERE c.session_uid = e.session_uid
+                       AND e.seq BETWEEN c.from_seq AND c.through_seq
+                )
+              ORDER BY e.seq ASC
+              LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![session_uid, after, i64::from(limit)],
+            |row| event_from_row(session_uid, row),
+        )?;
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row?);
+        }
+        Ok(events)
+    }
+
+    /// Cut-aware variant of [`Self::events_after`] that also returns the watermark advanced across
+    /// any trailing committed cuts immediately following `after_seq` within the same read snapshot.
+    ///
+    /// When the returned page is empty, callers may safely advance their connection watermark to
+    /// `trailing_watermark` because every cut is immutable and covers only already-persisted seqs;
+    /// the next live event (`through_seq + 1`) then lands cleanly as `Live::Deliver` with no
+    /// spurious `gap_marker`.
+    pub fn events_after_visible_with_watermark(
+        &self,
+        session_uid: &str,
+        after_seq: u64,
+        limit: u32,
+    ) -> Result<(Vec<Event>, u64)> {
+        let Ok(after) = i64::try_from(after_seq) else {
+            return Ok((Vec::new(), after_seq));
+        };
+        let mut conn = self.read();
+        let tx = conn.transaction()?;
+        let events = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT e.seq, e.session_id, e.ts, e.kind, e.payload, e.source, e.source_event_id, e.turn_id, e.item_id
+                   FROM events e
+                  WHERE e.session_uid = ?1
+                    AND e.seq > ?2
+                    AND NOT EXISTS (
+                        SELECT 1 FROM session_rewind_cuts c
+                         WHERE c.session_uid = e.session_uid
+                           AND e.seq BETWEEN c.from_seq AND c.through_seq
+                    )
+                  ORDER BY e.seq ASC
+                  LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(
+                params![session_uid, after, i64::from(limit)],
+                |row| event_from_row(session_uid, row),
+            )?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+        if !events.is_empty() {
+            let last = events.last().map(|e| e.seq).unwrap_or(after_seq);
+            return Ok((events, last));
+        }
+        let raw_cuts = {
+            let mut cut_stmt = tx.prepare_cached(
+                "SELECT from_seq, through_seq FROM session_rewind_cuts
+                  WHERE session_uid = ?1
+                  ORDER BY from_seq ASC, through_seq ASC",
+            )?;
+            let rows = cut_stmt
+                .query_map(params![session_uid], |row| {
+                    let from = u64::try_from(row.get::<_, i64>(0)?).map_err(|_| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            0,
+                            rusqlite::types::Type::Integer,
+                            "negative from_seq".into(),
+                        )
+                    })?;
+                    let through = u64::try_from(row.get::<_, i64>(1)?).map_err(|_| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            1,
+                            rusqlite::types::Type::Integer,
+                            "negative through_seq".into(),
+                        )
+                    })?;
+                    Ok(protocol::rewind::RewindCut {
+                        from_seq: from,
+                        through_seq: through,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let normalized = protocol::rewind::normalize_cuts(&raw_cuts);
+        let trailing = protocol::rewind::trailing_cut_through(&normalized, after_seq);
+        Ok((events, trailing))
     }
 
     /// The newest `limit` events below `before_seq`, oldest first — one earlier
@@ -2093,7 +2223,7 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<Event>> {
         let conn = self.read();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id
                FROM events
               WHERE session_uid = ?1 AND seq < ?2
@@ -2103,7 +2233,7 @@ impl Store {
         // Clamped, because SQLite integers are signed and a mark past `i64::MAX`
         // is still past the tail rather than below the head.
         let before = i64::try_from(before_seq).unwrap_or(i64::MAX);
-        let rows = stmt.query_map(params![session_uid, before, limit as i64], |row| {
+        let rows = stmt.query_map(params![session_uid, before, i64::from(limit)], |row| {
             event_from_row(session_uid, row)
         })?;
         let mut events = Vec::new();
@@ -2114,19 +2244,60 @@ impl Store {
         Ok(events)
     }
 
-    /// A run's facts, rebuilt as the live path keeps them: every event that can decide one, oldest
-    /// first, folded by [`protocol::facts::SessionFacts::observe`]. One read of the run, narrowed in
-    /// SQL to those events under [`protocol::facts`] — a `session_start`, a user line, a Codex or an
-    /// Antigravity run's settings ([`protocol::facts::CODEX_SETTINGS`], [`protocol::facts::ACP_SETTINGS`]), Claude's permission-mode line, a notification,
-    /// a `session_end`, or any hook's — so the facts a restart reads back are the ones the live fold
+    /// Cut-aware variant of [`Self::events_before`] (`ClientMessage::History { skip_cut: true }`)
+    /// that skips excised sequence intervals so backward pagination never stalls on a cut span.
+    pub fn events_before_visible(
+        &self,
+        session_uid: &str,
+        before_seq: u64,
+        limit: u32,
+    ) -> Result<Vec<Event>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT e.seq, e.session_id, e.ts, e.kind, e.payload, e.source, e.source_event_id, e.turn_id, e.item_id
+               FROM events e
+              WHERE e.session_uid = ?1
+                AND e.seq < ?2
+                AND NOT EXISTS (
+                    SELECT 1 FROM session_rewind_cuts c
+                     WHERE c.session_uid = e.session_uid
+                       AND e.seq BETWEEN c.from_seq AND c.through_seq
+                )
+              ORDER BY e.seq DESC
+              LIMIT ?3",
+        )?;
+        let before = i64::try_from(before_seq).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(params![session_uid, before, i64::from(limit)], |row| {
+            event_from_row(session_uid, row)
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row?);
+        }
+        events.reverse();
+        Ok(events)
+    }
+
+    /// A run's facts, rebuilt as the live path keeps them: every visible (non-cut) event that can
+    /// decide one, oldest first, folded by [`protocol::facts::SessionFacts::observe`]. One read of
+    /// the run, narrowed in SQL to those events under [`protocol::facts`] — a `session_start`, a
+    /// user line, a Codex or an Antigravity run's settings ([`protocol::facts::CODEX_SETTINGS`],
+    /// [`protocol::facts::ACP_SETTINGS`]), Claude's permission-mode line, a notification, a
+    /// `session_end`, or any hook's — so the facts a restart reads back are the ones the live fold
     /// would hold, by the same rule.
     pub fn session_facts(&self, session_uid: &str) -> Result<protocol::facts::SessionFacts> {
         let conn = self.read();
         let mut stmt = conn.prepare_cached(
-            "SELECT seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id
-               FROM events
-              WHERE session_uid = ?1 AND (kind IN (?2, ?3, ?4, ?5, ?6, ?7, ?9) OR source = ?8)
-              ORDER BY seq ASC",
+            "SELECT e.seq, e.session_id, e.ts, e.kind, e.payload, e.source, e.source_event_id, e.turn_id, e.item_id
+               FROM events e
+              WHERE e.session_uid = ?1
+                AND (e.kind IN (?2, ?3, ?4, ?5, ?6, ?7, ?9) OR e.source = ?8)
+                AND NOT EXISTS (
+                    SELECT 1 FROM session_rewind_cuts c
+                     WHERE c.session_uid = e.session_uid
+                       AND e.seq BETWEEN c.from_seq AND c.through_seq
+                )
+              ORDER BY e.seq ASC",
         )?;
         let mut rows = stmt.query(params![
             session_uid,
@@ -2679,6 +2850,9 @@ impl Store {
                 ],
             )?;
         }
+        for uuid in &notes.delivered_uuids {
+            crate::store_rewind::bind_delivered_claude_uuid_in_tx(&tx, session_uid, uuid)?;
+        }
         tx.commit()?;
         Ok(Some(filed))
     }
@@ -2916,14 +3090,23 @@ impl Store {
         Ok(true)
     }
 
-    /// Whether the Codex run `session_uid` is in a turn: its newest user message, the
-    /// person's or a mail wake's, has no `turn_complete` after it.
+    /// Whether the Codex run `session_uid` is in a turn: its newest visible user message, the
+    /// person's or a mail wake's, has no visible `turn_complete` after it.
     pub fn codex_turn_running(&self, session_uid: &str) -> Result<bool> {
         let conn = self.read();
         let newest = conn
+            .prepare_cached(
+                "SELECT e.kind FROM events e
+                  WHERE e.session_uid = ?1
+                    AND e.kind IN (?2, ?3)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM session_rewind_cuts c
+                         WHERE c.session_uid = e.session_uid
+                           AND e.seq BETWEEN c.from_seq AND c.through_seq
+                    )
+                  ORDER BY e.seq DESC LIMIT 1",
+            )?
             .query_row(
-                "SELECT kind FROM events WHERE session_uid = ?1 AND kind IN (?2, ?3)
-                  ORDER BY seq DESC LIMIT 1",
                 params![
                     session_uid,
                     EventKind::UserMessage.as_str(),
@@ -3854,6 +4037,22 @@ impl Store {
                 lifecycle: lifecycle_str(Lifecycle::Live).to_string(),
             });
         }
+        // An in-flight rewind holds crash-recovery and pre-revert backup state; never delete its
+        // session until the op commits, fails, or rolls back cleanly.
+        let rewinding: bool = tx.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM rewind_ops
+                  WHERE session_uid = ?1
+                    AND state IN ('prepared', 'code_reverted', 'provider_rewound')
+             )",
+            params![session_uid],
+            |row| row.get(0),
+        )?;
+        if rewinding {
+            return Ok(DeleteOutcome::NotExited {
+                lifecycle: lifecycle_str(Lifecycle::Live).to_string(),
+            });
+        }
         let ended = lifecycle == lifecycle_str(Lifecycle::Exited)
             || lifecycle == lifecycle_str(Lifecycle::Failed);
         if !ended {
@@ -3980,6 +4179,9 @@ impl Store {
                                       AND b.lifecycle NOT IN (?1, ?2))
                     AND NOT EXISTS(SELECT 1 FROM run_hosts AS h
                                     WHERE h.session_uid = a.session_uid AND h.switching IS NOT NULL)
+                    AND NOT EXISTS(SELECT 1 FROM rewind_ops AS r
+                                    WHERE r.session_uid = a.session_uid
+                                      AND r.state IN ('prepared', 'code_reverted', 'provider_rewound'))
                   ORDER BY created_at ASC, session_uid ASC",
             )?;
             let ended = params![
@@ -7084,6 +7286,87 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             session_uid TEXT PRIMARY KEY
         );
 
+        -- Per-prompt rewind checkpoints captured before each turn starts (schema v8, minor 75).
+        -- Links a visible user prompt `prompt_seq` to its provider-specific rollback anchor
+        -- (`claude_user_uuid`, `codex_turn_id`, `acp_session_id`) and optional shadow-git tree OID.
+        CREATE TABLE IF NOT EXISTS prompt_checkpoints(
+            session_uid       TEXT    NOT NULL,
+            prompt_seq        INTEGER NOT NULL,
+            turn_index        INTEGER NOT NULL,
+            prompt_text       TEXT    NOT NULL,
+            request_uuid      TEXT,
+            claude_user_uuid  TEXT,
+            codex_turn_id     TEXT,
+            acp_session_id    TEXT,
+            worktree_root     TEXT,
+            head_oid          TEXT,
+            snapshot_tree_oid TEXT,
+            created_at        TEXT    NOT NULL,
+            PRIMARY KEY (session_uid, prompt_seq)
+        );
+        CREATE INDEX IF NOT EXISTS prompt_checkpoints_req_idx
+            ON prompt_checkpoints(session_uid, request_uuid)
+            WHERE request_uuid IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS prompt_checkpoints_codex_turn_idx
+            ON prompt_checkpoints(session_uid, codex_turn_id)
+            WHERE codex_turn_id IS NOT NULL;
+
+        -- Logical append-only cuts excised by committed rewinds (schema v8, minor 75).
+        -- Rows in `events` are NEVER deleted; cut-aware readers skip seqs inside these intervals.
+        CREATE TABLE IF NOT EXISTS session_rewind_cuts(
+            session_uid  TEXT    NOT NULL,
+            op_id        TEXT    NOT NULL,
+            from_seq     INTEGER NOT NULL CHECK(from_seq >= 1),
+            through_seq  INTEGER NOT NULL CHECK(through_seq >= from_seq),
+            rewind_epoch INTEGER NOT NULL CHECK(rewind_epoch >= 1),
+            created_at   TEXT    NOT NULL,
+            PRIMARY KEY (session_uid, op_id)
+        );
+        CREATE INDEX IF NOT EXISTS session_rewind_cuts_seq_idx
+            ON session_rewind_cuts(session_uid, from_seq, through_seq);
+
+        -- Durable state machine for every rewind operation (schema v8, minor 75).
+        -- Enables idempotent retries per `(session_uid, request_id)`, startup crash recovery
+        -- before host reconnect, and persistent 1-click Undo Code Revert via `backup_tree_oid`.
+        CREATE TABLE IF NOT EXISTS rewind_ops(
+            op_id               TEXT    PRIMARY KEY,
+            session_uid         TEXT    NOT NULL,
+            request_id          TEXT    NOT NULL,
+            target_prompt_seq   INTEGER NOT NULL CHECK(target_prompt_seq >= 1),
+            mode                TEXT    NOT NULL,
+            fidelity            TEXT    NOT NULL,
+            state               TEXT    NOT NULL,
+            rewind_epoch        INTEGER NOT NULL CHECK(rewind_epoch >= 1),
+            cut_from_seq        INTEGER NOT NULL CHECK(cut_from_seq >= 1),
+            cut_through_seq     INTEGER NOT NULL CHECK(cut_through_seq >= cut_from_seq),
+            target_tree_oid     TEXT,
+            backup_tree_oid     TEXT,
+            worktree_root       TEXT,
+            provider_state_json TEXT,
+            error               TEXT,
+            undo_state          TEXT,
+            created_at          TEXT    NOT NULL,
+            updated_at          TEXT    NOT NULL,
+            UNIQUE (session_uid, request_id)
+        );
+        CREATE INDEX IF NOT EXISTS rewind_ops_session_state_idx
+            ON rewind_ops(session_uid, state);
+        -- DB-enforced single-flight: at most one in-flight rewind op per session.
+        CREATE UNIQUE INDEX IF NOT EXISTS rewind_ops_one_inflight_idx
+            ON rewind_ops(session_uid)
+            WHERE state IN ('prepared', 'code_reverted', 'provider_rewound');
+        -- Partial index serving `all_undoable_code_reverts()` without scanning `rewind_ops`.
+        CREATE INDEX IF NOT EXISTS rewind_ops_undoable_idx
+            ON rewind_ops(session_uid, rewind_epoch, created_at)
+            WHERE state = 'committed'
+              AND mode = 'code_and_conversation'
+              AND backup_tree_oid IS NOT NULL
+              AND undo_state IS NULL;
+        -- Partial index serving startup crash recovery (`list_inflight_rewind_ops()`).
+        CREATE INDEX IF NOT EXISTS rewind_ops_inflight_idx
+            ON rewind_ops(created_at)
+            WHERE state IN ('prepared', 'code_reverted', 'provider_rewound');
+
         CREATE TABLE IF NOT EXISTS run_hosts(
             session_uid     TEXT PRIMARY KEY,
             request_id      TEXT    NOT NULL UNIQUE,
@@ -7872,6 +8155,103 @@ fn append_in_tx(tx: &rusqlite::Transaction<'_>, pending: &PendingEvent) -> Resul
             params![pending.session_uid, title],
         )?;
     }
+    if pending.kind == EventKind::UserMessage
+        && matches!(pending.source, Source::Daemon | Source::Codex)
+        && pending.payload.get("command").is_none()
+    {
+        if let Some(text) = pending.payload["text"].as_str() {
+            let trimmed = text.trim();
+            let first_token = trimmed.split_whitespace().next().unwrap_or("");
+            let is_control_slash = matches!(
+                first_token.to_ascii_lowercase().as_str(),
+                "/compact" | "/clear" | "/compress"
+            );
+            if !trimmed.is_empty() && !is_control_slash && !protocol::ipc::is_mail_nudge(text) {
+                let session_meta: Option<(String, Option<String>)> = tx
+                    .prepare_cached(
+                        "SELECT agent, claude_session_id FROM all_sessions WHERE session_uid = ?1",
+                    )?
+                    .query_row(params![pending.session_uid], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })
+                    .optional()?;
+                let agent = session_meta
+                    .as_ref()
+                    .map(|(agent, _)| AgentKind::from_str_lossy(agent));
+                let request_uuid = pending
+                    .source_event_id
+                    .as_deref()
+                    .and_then(|id| id.strip_prefix("say:").or_else(|| id.strip_prefix("start:")))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let codex_turn_id = if matches!(agent, Some(AgentKind::Codex)) {
+                    pending
+                        .turn_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                } else {
+                    None
+                };
+                // A Codex mid-turn steer or unsuppressed echo shares the active `codex_turn_id`;
+                // keep ONE checkpoint per visible Codex turn so `turn_index` never drifts.
+                let duplicate_codex_turn = match codex_turn_id.as_deref() {
+                    Some(tid) => tx
+                        .prepare_cached(
+                            "SELECT EXISTS(
+                                 SELECT 1 FROM prompt_checkpoints p
+                                  WHERE p.session_uid = ?1
+                                    AND p.codex_turn_id = ?2
+                                    AND NOT EXISTS (
+                                        SELECT 1 FROM session_rewind_cuts c
+                                         WHERE c.session_uid = p.session_uid
+                                           AND p.prompt_seq BETWEEN c.from_seq AND c.through_seq
+                                    )
+                             )",
+                        )?
+                        .query_row(params![pending.session_uid, tid], |row| row.get(0))?,
+                    None => false,
+                };
+                if !duplicate_codex_turn {
+                    let acp_session_id = if matches!(agent, Some(AgentKind::Antigravity)) {
+                        session_meta.and_then(|(_, sid)| sid)
+                    } else {
+                        None
+                    };
+                    let prior_visible: i64 = tx
+                        .prepare_cached(
+                            "SELECT COUNT(*) FROM prompt_checkpoints p
+                              WHERE p.session_uid = ?1
+                                AND NOT EXISTS (
+                                    SELECT 1 FROM session_rewind_cuts c
+                                     WHERE c.session_uid = p.session_uid
+                                       AND p.prompt_seq BETWEEN c.from_seq AND c.through_seq
+                                )",
+                        )?
+                        .query_row(params![pending.session_uid], |row| row.get(0))?;
+                    tx.prepare_cached(
+                        "INSERT OR IGNORE INTO prompt_checkpoints(
+                             session_uid, prompt_seq, turn_index, prompt_text, request_uuid,
+                             claude_user_uuid, codex_turn_id, acp_session_id, worktree_root,
+                             head_oid, snapshot_tree_oid, created_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, NULL, NULL, NULL, ?8)",
+                    )?
+                    .execute(params![
+                        pending.session_uid,
+                        next,
+                        prior_visible.saturating_add(1),
+                        text,
+                        request_uuid,
+                        codex_turn_id,
+                        acp_session_id,
+                        pending.ts,
+                    ])?;
+                }
+            }
+        }
+    }
     if pending.kind == EventKind::Notification
         && pending.payload["notification_type"] == protocol::event::notice::ARCHIVED
     {
@@ -8158,10 +8538,16 @@ fn newest_decided<T>(
     decide: fn(&Event) -> Option<T>,
 ) -> Result<Option<T>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT seq, session_id, ts, kind, payload, source, source_event_id, turn_id, item_id
-           FROM events
-          WHERE session_uid = ?1 AND {filter}
-          ORDER BY seq DESC"
+        "SELECT e.seq, e.session_id, e.ts, e.kind, e.payload, e.source, e.source_event_id, e.turn_id, e.item_id
+           FROM events e
+          WHERE e.session_uid = ?1
+            AND {filter}
+            AND NOT EXISTS (
+                SELECT 1 FROM session_rewind_cuts c
+                 WHERE c.session_uid = e.session_uid
+                   AND e.seq BETWEEN c.from_seq AND c.through_seq
+            )
+          ORDER BY e.seq DESC"
     ))?;
     let mut rows = stmt.query(rusqlite::params_from_iter(
         std::iter::once(session_uid).chain(bind.iter().copied()),
@@ -13366,7 +13752,7 @@ mod tests {
         // Written out rather than compared against the constant that produced
         // it: a version on disk is a fact other builds read, and a test that
         // asks the schema what the schema said would agree with any answer.
-        assert_eq!(version, 7, "the schema version other builds will read");
+        assert_eq!(version, 8, "the schema version other builds will read");
         assert_eq!(version, SCHEMA_VERSION);
         // **One answer ledger, and it is the generalized one.** `mutation_ledger`
         // was built for "answer, compose, interrupt" and its conflict law is
@@ -13377,6 +13763,10 @@ mod tests {
         assert!(table_exists(&conn, "mutation_ledger").unwrap());
         assert!(!table_exists(&conn, "codex_answers").unwrap());
         assert!(column_exists(&conn, "events", "session_uid").unwrap());
+        // Schema v8 additive rewind tables.
+        assert!(table_exists(&conn, "prompt_checkpoints").unwrap());
+        assert!(table_exists(&conn, "session_rewind_cuts").unwrap());
+        assert!(table_exists(&conn, "rewind_ops").unwrap());
         // Both halves of the fleet and the view that reads them, built by the
         // first open.
         assert!(table_exists(&conn, "codex_sessions").unwrap());
@@ -13394,6 +13784,68 @@ mod tests {
         // No retired column is ever built, so a first start has nothing to
         // remove and every start after it has nothing either.
         assert!(retired_columns_present(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn v7_database_migrates_cleanly_to_v8_preserving_sessions_and_events() {
+        let (store, path) = temp_store();
+        let key = SessionKey::new("01MIGRATEV7V80000000000001", "cc-mig");
+        store
+            .begin_run(
+                &SessionRow {
+                    session_uid: key.uid.clone(),
+                    session_id: key.name.clone(),
+                    cwd: "/tmp/mig".into(),
+                    claude_session_id: Some("cl-mig".into()),
+                    transcript_path: None,
+                    lifecycle: Lifecycle::Live,
+                    created_at: "2026-11-30T00:00:00Z".into(),
+                    updated_at: "2026-11-30T00:00:00Z".into(),
+                    agent: AgentKind::Claude,
+                    codex_thread_id: None,
+                },
+                &key.uid,
+                None,
+                None,
+            )
+            .unwrap();
+        let ev = PendingEvent::new(
+            &key,
+            EventKind::UserMessage,
+            serde_json::json!({ "text": "keep me across upgrade" }),
+            Source::Daemon,
+        );
+        store.append_event(&ev).unwrap();
+        drop(store);
+
+        // Downgrade on disk to an authentic v7 layout: drop v8 tables and set user_version = 7.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE prompt_checkpoints;
+                 DROP TABLE session_rewind_cuts;
+                 DROP TABLE rewind_ops;
+                 PRAGMA user_version = 7;",
+            )
+            .unwrap();
+        }
+
+        // Re-opening upgrades cleanly to v8 while preserving every session and event.
+        let upgraded = Store::open(&path).unwrap();
+        assert!(upgraded.get_session(&key.uid).unwrap().is_some());
+        let events = upgraded.events_after(&key.uid, 0, 10).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload["text"], "keep me across upgrade");
+        drop(upgraded);
+
+        let conn = Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 8);
+        assert!(table_exists(&conn, "prompt_checkpoints").unwrap());
+        assert!(table_exists(&conn, "session_rewind_cuts").unwrap());
+        assert!(table_exists(&conn, "rewind_ops").unwrap());
     }
 
     /// Every push target as `(device_id, token, environment, credential)`, in

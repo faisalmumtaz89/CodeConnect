@@ -977,6 +977,8 @@ mod tests {
                         permission_mode: None,
                         trust: protocol::host::Trust::Trusted,
                         resume: None,
+                        resume_session_at: None,
+                        fork_session: false,
                         model: None,
                         effort: None,
                         worktree: worktree.map(str::to_string),

@@ -126,6 +126,12 @@ pub struct StartOptions {
     /// The Claude session to continue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    /// Optional Claude JSONL entry UUID to rewind/resume at (`--resume-session-at=<uuid>`, minor 75).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_session_at: Option<String>,
+    /// Fork the resumed Claude session into a new session ID (`--fork-session`, minor 75).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork_session: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The effort claude starts at (`--effort`): a relaunch's, the effort the run ended with. Absent, claude's own
@@ -390,6 +396,8 @@ mod tests {
                     permission_mode: None,
                     trust: Trust::Trusted,
                     resume: None,
+                    resume_session_at: None,
+                    fork_session: false,
                     model: None,
                     effort: None,
                     worktree: Some("feature-x".into()),
@@ -409,6 +417,8 @@ mod tests {
                     permission_mode: Some("acceptEdits".into()),
                     trust: Trust::NotTrusted,
                     resume: Some("5f0c1e2a-0000-4000-8000-000000000001".into()),
+                    resume_session_at: None,
+                    fork_session: false,
                     model: Some("opus".into()),
                     effort: Some("high".into()),
                     worktree: None,
@@ -426,6 +436,8 @@ mod tests {
                     permission_mode: None,
                     trust: Trust::Trusted,
                     resume: None,
+                    resume_session_at: None,
+                    fork_session: false,
                     model: None,
                     effort: None,
                     worktree: None,

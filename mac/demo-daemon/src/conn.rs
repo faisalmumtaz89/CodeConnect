@@ -382,6 +382,7 @@ where
             before_seq,
             limit,
             request_id,
+            skip_cut: _,
         } => history.ask(HistoryRequest::new(
             fleet.resolve(&session_id),
             session_id,
@@ -517,6 +518,57 @@ where
             )
             .await?
         }
+        ClientMessage::PreviewRewind {
+            session_id,
+            request_id,
+            ..
+        } => {
+            send(
+                sink,
+                &ServerMessage::PreviewRewindResult {
+                    session_id,
+                    request_id,
+                    result: protocol::rewind::PreviewRewindResult::Refused {
+                        reason: "this demonstration daemon does not support rewind".into(),
+                    },
+                },
+            )
+            .await?
+        }
+        ClientMessage::Rewind {
+            session_id,
+            request_id,
+            ..
+        } => {
+            send(
+                sink,
+                &ServerMessage::RewindResult {
+                    session_id,
+                    request_id,
+                    result: protocol::rewind::RewindResult::Refused {
+                        reason: "this demonstration daemon does not support rewind".into(),
+                    },
+                },
+            )
+            .await?
+        }
+        ClientMessage::UndoCodeRevert {
+            session_id,
+            request_id,
+            ..
+        } => {
+            send(
+                sink,
+                &ServerMessage::UndoCodeRevertResult {
+                    session_id,
+                    request_id,
+                    result: protocol::rewind::UndoCodeRevertResult::Refused {
+                        reason: "this demonstration daemon does not support rewind".into(),
+                    },
+                },
+            )
+            .await?
+        }
     }
     Ok(())
 }
@@ -578,6 +630,7 @@ fn capabilities() -> Capabilities {
         changes: false,
         git_actions: Vec::new(),
         conflicts: false,
+        rewind: false,
     }
 }
 

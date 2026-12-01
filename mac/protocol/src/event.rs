@@ -165,6 +165,11 @@ pub mod notice {
     /// This run read a message ([`crate::ws::MailFact`], minor 74), filed when its read reached it, one per message
     /// in the order read.
     pub const MAIL_RECEIVED: &str = "mail_received";
+    /// This run was rewound to an earlier prompt (`{op_id, target_prompt_seq, rewind_epoch, cut, mode, fidelity,
+    /// code_reverted, undo_available}`, minor 75).
+    pub const REWOUND: &str = "rewound";
+    /// A previous code revert on this run was undone (`{op_id, restored_files}`, minor 75).
+    pub const CODE_REVERT_UNDONE: &str = "code_revert_undone";
 }
 
 /// Where a message a run sent stands (minor 74), as the apps say it: the `state` of
@@ -644,6 +649,21 @@ pub struct SessionSummary {
     /// other run, and from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<StartedBy>,
+    /// Canonical sorted, disjoint inclusive sequence intervals logically excised by committed
+    /// rewinds (minor 75). Empty when this run has never been rewound.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_cuts: Vec<crate::rewind::RewindCut>,
+    /// Monotonic counter incremented on every committed rewind of this run (minor 75). Used to
+    /// fence stale host events and prevent concurrent rewind races. Omitted when 0.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub rewind_epoch: u64,
+    /// Per-session rewind capability and persistent 1-click Undo Code Revert status (minor 75).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewind: Option<crate::rewind::SessionRewindState>,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 /// The session a run was started by ([`SessionSummary::started_by`]).
@@ -986,6 +1006,9 @@ mod tests {
             in_worktree: false,
             repo: None,
             started_by: None,
+            active_cuts: Vec::new(),
+            rewind_epoch: 0,
+            rewind: None,
         };
         let dead = summary("01K1B3XQ8ZC0DE5FGH7JKMNPQR", Lifecycle::Exited);
         let live = summary("01K1B3XZZZC0DE5FGH7JKMNPQR", Lifecycle::Live);

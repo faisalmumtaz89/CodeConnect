@@ -561,7 +561,7 @@ const REPORT_BYTES: usize = protocol::ipc::MAIL_TEXT_BYTES;
 /// end does.
 pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end: Option<u64>) {
     // One at a time per run, so a turn's report and its run's end, or two turns, never both decide on the same flags.
-    let gate = crate::state::git_gate_in(&daemon.report_gates, uid).await;
+    let gate = crate::state::keyed_gate_in(&daemon.report_gates, uid).await;
     let _one_at_a_time = gate.lock().await;
     // After any start under way has kept its sessions and told its session they started ([`launch`]), so a turn that
     // ended while its own start was still keeping it reports, and after that session's "started": never longer than
@@ -735,7 +735,7 @@ pub(crate) async fn owe_report(daemon: &Daemon, uid: &str) {
         return;
     }
     // After a report under way, so that report does not clear what this read owes.
-    let gate = crate::state::git_gate_in(&daemon.report_gates, uid).await;
+    let gate = crate::state::keyed_gate_in(&daemon.report_gates, uid).await;
     let _after_it = gate.lock().await;
     if let Ok(Some(started)) = daemon.db.started_session(uid.to_string()).await {
         if let Err(err) = daemon

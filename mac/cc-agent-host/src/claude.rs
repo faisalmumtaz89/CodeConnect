@@ -322,8 +322,24 @@ fn build_claude_args(options: &StartOptions) -> Vec<String> {
         args.push(format!("--model={model}"));
     }
     args.push("--permission-prompt-tool=stdio".to_string());
-    if let Some(resume) = &options.resume {
+    if let Some(resume) = options
+        .resume
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         args.push(format!("--resume={resume}"));
+        if let Some(at) = options
+            .resume_session_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            args.push(format!("--resume-session-at={at}"));
+        }
+        if options.fork_session {
+            args.push("--fork-session".to_string());
+        }
     }
     // Starting a session runs without a card in every folder: ccd asks the person about it itself, as its one ask.
     // In a trusted folder listing sessions runs without a card too: it shows no other session's words. Reading and
@@ -1493,6 +1509,8 @@ mod tests {
             trust: Trust::Trusted,
             permission_mode: Some("default".into()),
             resume: None,
+            resume_session_at: None,
+            fork_session: false,
             model: Some("claude-sonnet-4-6".into()),
             effort: Some("high".into()),
             worktree: None,
@@ -1507,6 +1525,49 @@ mod tests {
             == "--allowedTools=mcp__codeconnect__msg_sessions,mcp__codeconnect__sessions_start"));
         assert!(!trusted.iter().any(|a| a == "--strict-mcp-config"));
         assert!(trusted.iter().any(|a| a == "--add-dir=/tmp/uploads"));
+        assert!(!trusted.iter().any(|a| a.starts_with("--resume")));
+        assert!(!trusted.iter().any(|a| a == "--fork-session"));
+
+        let mut rewind_opts = base.clone();
+        rewind_opts.resume = Some("sess-old".into());
+        rewind_opts.resume_session_at = Some("entry-uuid-42".into());
+        rewind_opts.fork_session = true;
+        let rewound = build_claude_args(&rewind_opts);
+        assert!(rewound.iter().any(|a| a == "--resume=sess-old"));
+        assert!(rewound
+            .iter()
+            .any(|a| a == "--resume-session-at=entry-uuid-42"));
+        assert!(rewound.iter().any(|a| a == "--fork-session"));
+
+        // Negative gating: without --resume, neither --resume-session-at nor --fork-session is emitted.
+        let mut no_resume = base.clone();
+        no_resume.resume = None;
+        no_resume.resume_session_at = Some("entry-uuid-42".into());
+        no_resume.fork_session = true;
+        let no_resume_args = build_claude_args(&no_resume);
+        assert!(!no_resume_args.iter().any(|a| a.starts_with("--resume")));
+        assert!(!no_resume_args.iter().any(|a| a == "--fork-session"));
+
+        // Blank/whitespace resume_session_at must never emit `--resume-session-at=`.
+        let mut blank_at = base.clone();
+        blank_at.resume = Some("  sess-old  ".into());
+        blank_at.resume_session_at = Some("   ".into());
+        blank_at.fork_session = true;
+        let blank_at_args = build_claude_args(&blank_at);
+        assert!(blank_at_args.iter().any(|a| a == "--resume=sess-old"));
+        assert!(!blank_at_args
+            .iter()
+            .any(|a| a.starts_with("--resume-session-at")));
+        assert!(blank_at_args.iter().any(|a| a == "--fork-session"));
+
+        // Blank/whitespace resume suppresses all resume/fork flags.
+        let mut blank_resume = base.clone();
+        blank_resume.resume = Some("   ".into());
+        blank_resume.resume_session_at = Some("entry-uuid-42".into());
+        blank_resume.fork_session = true;
+        let blank_resume_args = build_claude_args(&blank_resume);
+        assert!(!blank_resume_args.iter().any(|a| a.starts_with("--resume")));
+        assert!(!blank_resume_args.iter().any(|a| a == "--fork-session"));
 
         let mut untrusted_opts = base;
         untrusted_opts.trust = Trust::NotTrusted;
