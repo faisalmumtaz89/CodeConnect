@@ -1,11 +1,5 @@
 import SwiftUI
 
-#if canImport(UIKit)
-import UIKit
-#else
-import AppKit
-#endif
-
 /// An agent's mark at `size` points, in the foreground style around it: the agent's icon from `AgentIcons.xcassets`
 /// drawn as a template (`Resources/AgentIcons.md`), or, for an agent without one, its SF Symbol (`AgentKind.mark`),
 /// bold, scaled from the size it takes in the 18 pt circle.
@@ -33,14 +27,4 @@ public struct AgentIcon: View {
 
     /// The icon's size inside the 18 pt circle, which the symbols' own sizes are drawn for.
     public static let markSize: CGFloat = 12
-
-    /// `agent-<wire id>` where the catalog has that image.
-    static func catalogName(_ wireID: String) -> String? {
-        let name = "agent-\(wireID)"
-        #if canImport(UIKit)
-        return UIImage(named: name, in: .module, with: nil) == nil ? nil : name
-        #else
-        return Bundle.module.image(forResource: name) == nil ? nil : name
-        #endif
-    }
 }

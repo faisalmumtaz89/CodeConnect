@@ -1,5 +1,11 @@
 import Foundation
 
+#if canImport(UIKit)
+    import UIKit
+#else
+    import AppKit
+#endif
+
 /// Swift mirror of `mac/protocol/src/{ws,event,ipc}.rs`.
 ///
 /// Hand-written `Codable` conformances throughout, for two reasons:
@@ -392,6 +398,16 @@ public enum AgentKind: Sendable, Hashable {
         public let size: Double
         /// The catalog image named for the agent's wire id, `agent-<id>`; nil when the catalog has none.
         public var icon: String? = nil
+
+        /// `agent-<wire id>` where the Kit's catalog has that image: a lookup in the bundle, safe from any thread.
+        static func icon(for wireID: String) -> String? {
+            let name = "agent-\(wireID)"
+            #if canImport(UIKit)
+            return UIImage(named: name, in: .module, with: nil) == nil ? nil : name
+            #else
+            return Bundle.module.image(forResource: name) == nil ? nil : name
+            #endif
+        }
     }
 
     /// The agent's own icon, keyed by its wire id, so any agent the daemon names gets its icon once the catalog has it.
@@ -412,7 +428,7 @@ public enum AgentKind: Sendable, Hashable {
         case .acp: mark = Mark(symbol: "sparkles", size: 8.5)
         case .unsupported: mark = Mark(symbol: "questionmark", size: 8)
         }
-        mark.icon = AgentIcon.catalogName(rawValue)
+        mark.icon = Mark.icon(for: rawValue)
         return mark
     }
 

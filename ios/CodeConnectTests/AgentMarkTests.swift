@@ -29,4 +29,14 @@ final class AgentMarkTests: XCTestCase {
         XCTAssertEqual(AgentKind.unsupported("newagent").mark, AgentKind.Mark(symbol: "questionmark", size: 8))
         XCTAssertNil(AgentKind.unsupported("kimi").mark.icon)
     }
+
+    /// An agent whose id only resembles another's file name gets no icon: the catalog holds one image per agent, named
+    /// for that agent alone, so "claude-brand" is a question mark, not Claude's mark.
+    func testAnIdShapedLikeAnotherAgentsFileKeepsTheQuestionMark() {
+        for id in ["claude-brand", "codex-brand", "antigravity-brand", "omp-brand", "droid-brand", "qwen-code-brand",
+            "devin-brand"]
+        {
+            XCTAssertEqual(AgentKind.unsupported(id).mark, AgentKind.Mark(symbol: "questionmark", size: 8), id)
+        }
+    }
 }
