@@ -12,9 +12,7 @@
 //!     capture, forward semver scanning, and SemVer pre-release ordering.
 //!   * Trust preflight enforces [`NotTrustedPolicy::RefuseUntrusted`] before spawning.
 //!   * Availability probing honors [`ModelDiscoverySpec`]: `LiveSessionOnly` never spawns
-//!     `session/new` at rest; `InitializeOnly` runs a bounded session-free `initialize`
-//!     (`protocolVersion == 1`) plus optional read-only model-listing RPC, cached by
-//!     `(path, size, mtime, version)`.
+//!     anything at rest; models come from the live session.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -22,24 +20,18 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use protocol::acp::common::default_extract_menus;
 use protocol::acp::spec::{AcpSpec, ModelDiscoverySpec, NotTrustedPolicy};
 use protocol::acp::AcpProvider;
 use protocol::agent::AgentKind;
 use protocol::host::Trust;
-use protocol::ws::{AgentAvailability, AgentModel, StartFailure, StartSessionResult};
-use serde_json::{json, Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use protocol::ws::{AgentAvailability, StartFailure, StartSessionResult};
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::start_session::{
     agent_command, agy_offer, end_agent, home_in, login_shell_path, missing,
-    not_installed_in_tests, path_hits, startable, this_computer, KnownAgents, Offer, PROBE_TIMEOUT,
+    not_installed_in_tests, path_hits, startable, this_computer, KnownAgents, PROBE_TIMEOUT,
 };
 
-/// Upper bound on a single JSON-RPC line read during an at-rest `InitializeOnly` probe (2 MiB).
-const MAX_PROBE_LINE_BYTES: usize = 2 * 1024 * 1024;
-/// Most non-matching lines skipped while waiting for one JSON-RPC reply during an at-rest probe.
-const MAX_PROBE_SKIPPED_LINES: usize = 128;
 /// Upper bound on bytes read from each stream (`stdout`, `stderr`) during `version_check` (256 KiB).
 const MAX_VERSION_OUTPUT_BYTES: usize = 256 * 1024;
 /// Sentinel printed to stdout and stderr right before exec'ing the target CLI in `version_check`
@@ -294,10 +286,9 @@ pub(crate) async fn probe_availability(
     let Some(path) = binary_path_in(spec, environment, configured, login_path, launcher) else {
         return unavailable(missing(&agent).1);
     };
-    let version = match version_check_cached(spec, Some(known), environment, &path).await {
-        Ok(version) => version,
-        Err((_, detail)) => return unavailable(detail),
-    };
+    if let Err((_, detail)) = version_check_cached(spec, Some(known), environment, &path).await {
+        return unavailable(detail);
+    }
     match spec.model_discovery {
         ModelDiscoverySpec::AntigravityOffer => {
             let offer = agy_offer(known, environment, &path, account)
@@ -307,19 +298,6 @@ pub(crate) async fn probe_availability(
         }
         ModelDiscoverySpec::LiveSessionOnly => {
             startable(&agent, None, Vec::new(), &this_computer())
-        }
-        ModelDiscoverySpec::InitializeOnly { list_models_method } => {
-            let offer = initialize_only_offer(
-                spec,
-                known,
-                environment,
-                &path,
-                version.as_deref(),
-                list_models_method,
-            )
-            .await
-            .unwrap_or_default();
-            startable(&agent, offer.signed_in, offer.models, &this_computer())
         }
     }
 }
@@ -435,188 +413,6 @@ fn binary_fingerprint(path: &Path, version: Option<&str>) -> String {
     }
 }
 
-/// Session-free ACP `initialize` probe (plus optional read-only `list_models_method` RPC),
-/// cached in `known` by binary fingerprint. Never calls `session/new` or `authenticate`.
-async fn initialize_only_offer(
-    spec: &AcpSpec,
-    known: &KnownAgents,
-    environment: &HashMap<OsString, OsString>,
-    path: &Path,
-    version: Option<&str>,
-    list_models_method: Option<&str>,
-) -> Option<Offer> {
-    let agent = AgentKind::Acp(spec.provider);
-    let fingerprint = binary_fingerprint(path, version);
-    if let Some(kept) = known.offered(&agent, None, &fingerprint) {
-        return Some(kept);
-    }
-    let acp_args: Vec<OsString> = spec.acp_args.iter().map(OsString::from).collect();
-    let mut command = scrubbed_agent_command(spec, environment, path, &acp_args, None);
-    command
-        .current_dir(home_in(environment))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = crate::spawn::spawn(&mut command).ok()?;
-    let asked = async {
-        let mut stdin = child.stdin.take()?;
-        let mut reader = BufReader::new(child.stdout.take()?);
-        let init_params = build_probe_init_params(spec);
-        let init_reply = probe_rpc(&mut stdin, &mut reader, 1, "initialize", init_params).await?;
-        let init_result = init_reply.get("result").filter(|v| v.is_object())?;
-        if init_result.get("protocolVersion").and_then(Value::as_i64) != Some(1) {
-            return None;
-        }
-        let extract = spec.hooks.extract_menus.unwrap_or(default_extract_menus);
-        let mut menus = extract(init_result, &Value::Null);
-        if menus.models.is_empty() {
-            if let Some(method) = list_models_method {
-                let extra_result = probe_rpc(&mut stdin, &mut reader, 2, method, json!({}))
-                    .await
-                    .and_then(|reply| reply.get("result").cloned())
-                    .unwrap_or(Value::Null);
-                if !extra_result.is_null() {
-                    menus = extract(init_result, &extra_result);
-                }
-            }
-        }
-        let models: Vec<AgentModel> = menus
-            .models
-            .iter()
-            .filter_map(|entry| {
-                let value = entry
-                    .get("value")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())?
-                    .to_string();
-                let label = entry
-                    .get("displayName")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| value.clone());
-                let detail = entry
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                Some(AgentModel {
-                    value,
-                    label,
-                    detail,
-                })
-            })
-            .collect();
-        Some(Offer {
-            models,
-            signed_in: None,
-            tier: None,
-            menu: Vec::new(),
-        })
-    };
-    let offer = tokio::time::timeout(PROBE_TIMEOUT, asked)
-        .await
-        .ok()
-        .flatten();
-    end_agent(&mut child).await;
-    if let Some(offer) = &offer {
-        if !offer.models.is_empty() {
-            known.keep(&agent, None, &fingerprint, offer.clone());
-        }
-    }
-    offer
-}
-
-fn build_probe_init_params(spec: &AcpSpec) -> Value {
-    let mut client_caps = Map::new();
-    client_caps.insert(
-        "fs".into(),
-        json!({ "readTextFile": false, "writeTextFile": false }),
-    );
-    client_caps.insert("terminal".into(), json!(false));
-    if spec.capabilities.advertise_elicitation_form {
-        client_caps.insert("elicitation".into(), json!({ "form": {} }));
-    }
-    if !spec.capabilities.client_capability_meta.is_empty() {
-        let mut meta = Map::new();
-        for (k, v) in spec.capabilities.client_capability_meta {
-            meta.insert((*k).to_string(), Value::Bool(*v));
-        }
-        client_caps.insert("_meta".into(), Value::Object(meta));
-    }
-    let mut params = Map::new();
-    params.insert("protocolVersion".into(), json!(1));
-    params.insert("clientCapabilities".into(), Value::Object(client_caps));
-    if let Some((name, version)) = spec.client_info {
-        params.insert(
-            "clientInfo".into(),
-            json!({ "name": name, "version": version }),
-        );
-    }
-    Value::Object(params)
-}
-
-async fn probe_rpc<R: AsyncRead + Unpin>(
-    stdin: &mut tokio::process::ChildStdin,
-    reader: &mut BufReader<R>,
-    id: u64,
-    method: &str,
-    params: Value,
-) -> Option<Value> {
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": method,
-        "params": params,
-    });
-    let mut line = serde_json::to_string(&request).ok()?;
-    line.push('\n');
-    stdin.write_all(line.as_bytes()).await.ok()?;
-    stdin.flush().await.ok()?;
-
-    for _ in 0..MAX_PROBE_SKIPPED_LINES {
-        let raw = read_bounded_line(reader, MAX_PROBE_LINE_BYTES).await?;
-        if let Ok(value) = serde_json::from_str::<Value>(&raw) {
-            if value["id"] == id && value.get("method").is_none_or(Value::is_null) {
-                return Some(value);
-            }
-        }
-    }
-    None
-}
-
-/// Read one `\n`-terminated line up to `max_bytes` from `reader`, returning `None` on EOF,
-/// I/O error, or oversized line (preventing unbounded memory growth on hostile/broken stdout).
-async fn read_bounded_line<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-    max_bytes: usize,
-) -> Option<String> {
-    let mut buf = Vec::new();
-    loop {
-        let available = reader.fill_buf().await.ok()?;
-        if available.is_empty() {
-            return (!buf.is_empty()).then(|| String::from_utf8_lossy(&buf).into_owned());
-        }
-        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-            if buf.len().saturating_add(pos) > max_bytes {
-                return None;
-            }
-            buf.extend_from_slice(&available[..pos]);
-            reader.consume(pos + 1);
-            if buf.last() == Some(&b'\r') {
-                buf.pop();
-            }
-            return Some(String::from_utf8_lossy(&buf).into_owned());
-        }
-        let len = available.len();
-        if buf.len().saturating_add(len) > max_bytes {
-            return None;
-        }
-        buf.extend_from_slice(available);
-        reader.consume(len);
-    }
-}
-
 /// Return the slice strictly after the first exact `sentinel` line, discarding any earlier
 /// login-shell startup banners.
 fn after_sentinel<'a>(text: &'a str, sentinel: &str) -> Option<&'a str> {
@@ -693,8 +489,6 @@ fn parse_ascii_u32(segment: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::acp::spec::AcpHooks;
-    use protocol::host::InitializeAnswer;
     use std::os::unix::fs::PermissionsExt;
 
     struct TestDir(PathBuf);
@@ -962,189 +756,5 @@ echo "test-acp v1.2.5"
         spec.min_versions = &[];
         let never_run = make_executable(tmp.path(), "never-run", "exit 99");
         assert_eq!(version_check(&spec, &env, &never_run).await.unwrap(), None);
-    }
-
-    #[tokio::test]
-    async fn initialize_only_probe_checks_protocol_version_null_method_and_caches_by_path() {
-        let tmp = TestDir::new("init");
-        let home = tmp.path().join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let env = test_env(&home);
-        let count_file = tmp.path().join("calls.txt");
-
-        let bin = make_executable(
-            tmp.path(),
-            "probe-acp",
-            &format!(
-                r#"
-echo x >> "{}"
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"session/new"'*) exit 99 ;;
-    *'"method":"initialize"'*)
-      echo '{{"jsonrpc":"2.0","id":1,"method":null,"result":{{"protocolVersion":1,"_meta":{{"models":["m1"]}}}}}}'
-      ;;
-    *'"method":"custom/list_models"'*)
-      echo '{{"jsonrpc":"2.0","id":2,"result":{{"models":[{{"value":"","displayName":"Blank"}},{{"value":"model-a","displayName":"Model A","description":"Fast"}}]}}}}'
-      exit 0
-      ;;
-  esac
-done
-"#,
-                count_file.display()
-            ),
-        );
-
-        fn extract(_init: &Value, extra: &Value) -> InitializeAnswer {
-            InitializeAnswer {
-                commands: Vec::new(),
-                models: extra["models"].as_array().cloned().unwrap_or_default(),
-                account: protocol::host::Account { api_provider: None },
-                claude_code_version: None,
-                modes: Vec::new(),
-            }
-        }
-
-        let mut spec = base_test_spec();
-        spec.acp_args = &["acp"];
-        spec.model_discovery = ModelDiscoverySpec::InitializeOnly {
-            list_models_method: Some("custom/list_models"),
-        };
-        spec.hooks = AcpHooks {
-            extract_menus: Some(extract),
-            ..AcpHooks::NONE
-        };
-
-        let known = KnownAgents::default();
-        let first =
-            initialize_only_offer(&spec, &known, &env, &bin, None, Some("custom/list_models"))
-                .await
-                .expect("probe returns models");
-        assert_eq!(first.models.len(), 1, "empty value model must be skipped");
-        assert_eq!(first.models[0].value, "model-a");
-        assert_eq!(first.models[0].label, "Model A");
-        assert_eq!(first.models[0].detail.as_deref(), Some("Fast"));
-
-        // Second probe on the same binary hits cache without spawning again.
-        let second =
-            initialize_only_offer(&spec, &known, &env, &bin, None, Some("custom/list_models"))
-                .await
-                .expect("cached probe returns models");
-        assert_eq!(second, first);
-        let calls = std::fs::read_to_string(&count_file).unwrap();
-        assert_eq!(calls.lines().count(), 1, "second call must hit cache");
-
-        // Incompatible protocolVersion != 1 fails closed.
-        let wrong_proto = make_executable(
-            tmp.path(),
-            "proto2-acp",
-            r#"
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
-      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2}}'
-      exit 0
-      ;;
-  esac
-done
-"#,
-        );
-        assert!(initialize_only_offer(
-            &spec,
-            &KnownAgents::default(),
-            &env,
-            &wrong_proto,
-            None,
-            Some("custom/list_models"),
-        )
-        .await
-        .is_none());
-    }
-
-    #[tokio::test]
-    async fn read_bounded_line_rejects_oversized_lines() {
-        let big = format!("{}\n", "a".repeat(256));
-        let mut reader = BufReader::new(big.as_bytes());
-        assert!(read_bounded_line(&mut reader, 64).await.is_none());
-
-        let small = "hello\r\nworld\n";
-        let mut reader = BufReader::new(small.as_bytes());
-        assert_eq!(
-            read_bounded_line(&mut reader, 64).await.as_deref(),
-            Some("hello")
-        );
-        assert_eq!(
-            read_bounded_line(&mut reader, 64).await.as_deref(),
-            Some("world")
-        );
-        assert_eq!(read_bounded_line(&mut reader, 64).await, None);
-    }
-
-    #[tokio::test]
-    async fn initialize_only_offer_supports_grok_model_discovery() {
-        let tmp = TestDir::new("grk-probe");
-        let env = test_env(tmp.path());
-
-        // Grok v1.0.70+: `initialize._meta.modelState` already has models -> skips `x.ai/models/list`.
-        let grok_v1_bin = make_executable(
-            tmp.path(),
-            "grok-v1",
-            r#"
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
-      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"_meta":{"modelState":{"availableModels":[{"modelId":"grok-4.6","name":"Grok 4.6","description":"Frontier"}]}}}}'
-      ;;
-    *'"method":"x.ai/models/list"'*)
-      exit 98
-      ;;
-  esac
-done
-"#,
-        );
-        let grok_offer = initialize_only_offer(
-            AcpProvider::Grok.spec(),
-            &KnownAgents::default(),
-            &env,
-            &grok_v1_bin,
-            None,
-            Some("x.ai/models/list"),
-        )
-        .await
-        .expect("grok initialize models");
-        assert_eq!(grok_offer.models.len(), 1);
-        assert_eq!(grok_offer.models[0].value, "grok-4.6");
-        assert_eq!(grok_offer.models[0].detail.as_deref(), Some("Frontier"));
-
-        // Older Grok without `_meta.modelState` falls back cleanly to `x.ai/models/list`.
-        let grok_fallback_bin = make_executable(
-            tmp.path(),
-            "grok-fb",
-            r#"
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
-      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
-      ;;
-    *'"method":"x.ai/models/list"'*)
-      echo '{"jsonrpc":"2.0","id":2,"result":{"result":{"availableModels":[{"modelId":"grok-4.5","name":"Grok 4.5"}]}}}'
-      exit 0
-      ;;
-  esac
-done
-"#,
-        );
-        let grok_fb_offer = initialize_only_offer(
-            AcpProvider::Grok.spec(),
-            &KnownAgents::default(),
-            &env,
-            &grok_fallback_bin,
-            None,
-            Some("x.ai/models/list"),
-        )
-        .await
-        .expect("grok fallback models");
-        assert_eq!(grok_fb_offer.models.len(), 1);
-        assert_eq!(grok_fb_offer.models[0].value, "grok-4.5");
     }
 }

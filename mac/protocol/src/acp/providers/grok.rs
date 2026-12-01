@@ -58,9 +58,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
-    model_discovery: ModelDiscoverySpec::InitializeOnly {
-        list_models_method: Some("x.ai/models/list"),
-    },
+    model_discovery: ModelDiscoverySpec::LiveSessionOnly,
     config_ids: ConfigIdSpec {
         default_model_id: "model",
         default_effort_id: "reasoning_effort",

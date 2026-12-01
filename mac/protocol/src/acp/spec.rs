@@ -186,12 +186,6 @@ pub enum ModelDiscoverySpec {
     LiveSessionOnly,
     /// Antigravity's dedicated `agy_offer` probe (kept isolated to Antigravity).
     AntigravityOffer,
-    /// Session-free `initialize` probe, optionally followed by a read-only custom RPC method
-    /// (e.g. Grok reading `_meta.modelState` from `initialize` with `Some("x.ai/models/list")`
-    /// fallback).
-    InitializeOnly {
-        list_models_method: Option<&'static str>,
-    },
 }
 
 /// How model, effort, and mode config options are addressed for a provider.
