@@ -2487,8 +2487,7 @@ public final class AppModel {
             // display line all say it already — three restatements per viewport
             // of one fact — and the width is worth more spent on the argument,
             // which is the only thing on the row that lets a fleet be triaged.
-            let argument = ToolSummary.principalArgument(
-                tool: approval.card.toolName, input: approval.card.toolInput)?.firstLine
+            let argument = approval.card.argumentBesideName?.firstLine
             return "\(approval.card.toolName) \(argument ?? "")".trimmingCharacters(
                 in: .whitespaces)
         case .notice(let notice):
@@ -2519,8 +2518,7 @@ public final class AppModel {
             return shown.pendingApprovals.last.map { approval in
                 FleetActivity(
                     tool: approval.card.toolName,
-                    argument: ToolSummary.principalArgument(tool: approval.card.toolName, input: approval.card.toolInput)?
-                        .firstLine)
+                    argument: approval.card.argumentBesideName?.firstLine)
             }
         }
         for item in shown.timeline.reversed() {

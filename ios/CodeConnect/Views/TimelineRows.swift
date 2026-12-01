@@ -876,9 +876,7 @@ struct ApprovalRow: View {
                 .ccType(CC.type.reading)
                 .foregroundStyle(CC.text.primary)
                 .ccToolLabelColumn(disabled: typeSize.isAccessibilitySize)
-            if let argument = ToolSummary.principalArgument(
-                tool: approval.card.toolName, input: approval.card.toolInput)
-            {
+            if let argument = approval.card.argumentBesideName {
                 // The kit's container-less mono run, shared with the fleet row
                 // and the Deck's accessory bar. It wraps rather than truncating
                 // at accessibility sizes: measured at AX5, cut to one line this
@@ -1036,8 +1034,7 @@ struct ApprovalRow: View {
         if let startAsk { return StartAskWords.heading(startAsk.rows.count) }
         let tool = approval.card.toolName
         guard
-            let argument = ToolSummary.principalArgument(
-                tool: tool, input: approval.card.toolInput)?.firstLine,
+            let argument = approval.card.argumentBesideName?.firstLine,
             !argument.isEmpty
         else { return tool }
         return "\(tool), \(argument)"

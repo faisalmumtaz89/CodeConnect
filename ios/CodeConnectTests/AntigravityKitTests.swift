@@ -95,7 +95,8 @@ final class AntigravityKitTests: XCTestCase {
 
     /// agy's two card shapes as ccd filed them in a real run (0.19.39, 2026-12-01): a command, titled by its own
     /// command line with the command in `CommandLine`, and a file edit, its file in `Path`. Each matches its hash and
-    /// its rendering, so the card shows what will run, as a Claude card does, and never the unverifiable sentence.
+    /// its rendering, so the card shows what will run, as a Claude card does, and never the unverifiable sentence;
+    /// beside its name it draws the command once.
     func testAnAntigravityCardShowsTheCommandOrFileItAsksAbout() throws {
         let command = #"""
             {"display_text": "ls -la && ls -la fx 2>/dev/null || true\n{\"CommandLine\":\"ls -la && ls -la fx 2>/dev/null || true\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"List directory contents\"}", "generation": 0, "identity_bound": true, "payload_hash": "a8b932d69e234a246d186cf2a0fee9bd3286aac36f8ad41784f1ab30a8223c4f", "question_hold": "held", "request_id": "bfefbfe2-93aa-4bd9-9b48-2649bd2c02bc/1", "risk": {"class": "medium"}, "tool_input": {"CommandLine": "ls -la && ls -la fx 2>/dev/null || true", "WaitMsBeforeAsync": 5000, "toolSummary": "List directory contents"}, "tool_name": "ls -la && ls -la fx 2>/dev/null || true"}
@@ -111,6 +112,8 @@ final class AntigravityKitTests: XCTestCase {
             XCTAssertTrue(card.verification.hashMatchesDisplayText, shown)
             XCTAssertTrue(card.verification.renderMatchesDisplayText, shown)
             XCTAssertEqual(card.primaryText(verification: card.verification, agent: .antigravity), shown)
+            // Beside its name (fleet row, timeline row) the command card's name is its command: not drawn twice.
+            XCTAssertEqual(card.argumentBesideName, frame == command ? nil : shown)
         }
     }
 

@@ -82,6 +82,13 @@ extension ApprovalCard {
         return argument
     }
 
+    /// The argument drawn beside the card's name (a fleet row, a timeline row, what VoiceOver says): nil where it is
+    /// the name again, as on an Antigravity command card, which agy titles by its own command line.
+    public var argumentBesideName: String? {
+        let argument = ToolSummary.principalArgument(tool: toolName, input: toolInput)
+        return argument?.firstLine == toolName.firstLine ? nil : argument
+    }
+
     /// The card's "Full tool input": every field the tool was called with.
     public var shownToolInput: String {
         toolInput.prettyJSONString

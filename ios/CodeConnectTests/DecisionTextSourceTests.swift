@@ -3,7 +3,8 @@ import XCTest
 /// Which raw reads of an agent's text the views make, line by line.
 ///
 /// An agent's words reach a view through a model that has already made them
-/// `displaySafe` — `ToolSummary`, `CodexCard`, `QuestionCard`, `NoticeItem`,
+/// `displaySafe` — `ToolSummary` (and `ApprovalCard.argumentBesideName`, through it),
+/// `CodexCard`, `QuestionCard`, `NoticeItem`,
 /// `FleetRow`, `RunLabel`, `prettyJSONString`,
 /// and `AgentProse.inline` after it parses Markdown (`DecisionSurfaceTextTests`).
 ///
@@ -28,19 +29,6 @@ final class DecisionTextSourceTests: XCTestCase {
 
     private static let rules: [Rule] = [
         Rule(pattern: #"toolInput"#, sites: [
-            // `ToolSummary.principalArgument`, wrapped; none for an ask to start sessions, named by its heading.
-            ("FleetView.swift", [
-                "argument: ask == nil",
-                "? ToolSummary.principalArgument(tool: tool, input: front.card.toolInput)?.firstLine : nil),",
-            ]),
-            ("TimelineRows.swift", [
-                "if let argument = ToolSummary.principalArgument(",
-                "tool: approval.card.toolName, input: approval.card.toolInput)",
-            ]),
-            ("TimelineRows.swift", [
-                "let argument = ToolSummary.principalArgument(",
-                "tool: tool, input: approval.card.toolInput)?.firstLine,",
-            ]),
             // `ToolSummary.intent`, wrapped.
             ("DecisionCard.swift", [
                 "let intent = ToolSummary.intent(",

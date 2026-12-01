@@ -1444,7 +1444,7 @@ struct FleetView: View {
             activity: FleetActivity(
                 tool: ask.map { StartAskWords.heading($0.rows.count) } ?? tool,
                 argument: ask == nil
-                    ? ToolSummary.principalArgument(tool: tool, input: front.card.toolInput)?.firstLine : nil),
+                    ? front.card.argumentBesideName?.firstLine : nil),
             risk: front.shownRisk(profile: owner.daemonProfile),
             truncation: .head)
     }
