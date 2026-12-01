@@ -9,6 +9,9 @@ import SwiftUI
 struct StoppedCardsStrip: View {
     let model: AppModel
     let key: String
+    /// The cards shown before the list scrolls; the heading stays. Fewer while a request waits under the strip, so the
+    /// request keeps the room its own answer needs.
+    var shownRows = 4
     /// The card whose words are open to edit, by request id.
     @State private var editing: String?
     @State private var words = ""
@@ -19,8 +22,6 @@ struct StoppedCardsStrip: View {
     /// Why a card's send did not go, by request id, in the reply box's own words.
     @State private var notes: [String: String] = [:]
 
-    /// The rows shown before the list scrolls; the heading stays.
-    private static let shownRows = 4
     private static let rowHeight: CGFloat = 32
 
     private func rows(_ cards: [StoppedCards.Card]) -> some View {
@@ -37,10 +38,10 @@ struct StoppedCardsStrip: View {
         if !cards.isEmpty {
             VStack(spacing: 0) {
                 heading(cards)
-                if cards.count <= Self.shownRows {
+                if cards.count <= shownRows {
                     rows(cards)
                 } else {
-                    ScrollView { rows(cards) }.frame(height: CGFloat(Self.shownRows) * (Self.rowHeight + 1))
+                    ScrollView { rows(cards) }.frame(height: CGFloat(shownRows) * (Self.rowHeight + 1))
                 }
             }
             // While catching up, a card may be one another device already settled: nothing on it acts until then.

@@ -75,7 +75,8 @@ struct SessionPane: View {
     @ViewBuilder private var foot: some View {
         LimitBand(model: model, key: row.id)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { limitHeight = $0 }
-        StoppedCardsStrip(model: model, key: row.id)
+        StoppedCardsStrip(
+            model: model, key: row.id, shownRows: model.shown(for: row.id)?.pendingApprovals.isEmpty == false ? 1 : 4)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { stoppedHeight = $0 }
         // What waits on you sits at the foot, outside the conversation's scroll, in at most half the pane with
         // the reply box when that shows, so the window holds them both at its smallest; its answers take the
