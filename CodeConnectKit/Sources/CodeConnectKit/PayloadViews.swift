@@ -600,9 +600,10 @@ public enum ToolSummary {
         case CodexCard.mcpToolName:
             guard let called = input["tool"]?.stringValue else { return nil }
             return input["server"]?.stringValue.map { "\($0) · \(called)" } ?? called
+        // Antigravity's cards are titled by agy, so they land here: its command in `CommandLine`, its file in `Path`.
         default:
             return input.firstString(
-                "command", "file_path", "path", "pattern", "url", "query", "description")
+                "command", "CommandLine", "file_path", "path", "Path", "pattern", "url", "query", "description")
         }
     }
 
