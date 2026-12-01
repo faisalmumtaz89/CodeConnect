@@ -15762,15 +15762,16 @@ mod tests {
                 None
             );
             for (seq, (step, turn)) in steps.iter().enumerate() {
-                let acp = |message: serde_json::Value| match protocol::acp_map::read(
+                let acp = |mut message: serde_json::Value| match protocol::acp::map::read(
+                    protocol::acp::AcpProvider::Antigravity,
                     &session,
                     "start",
                     seq as u64,
                     Some(turn),
-                    &message,
+                    &mut message,
                 ) {
-                    protocol::acp_map::Read::Events(events) => events,
-                    protocol::acp_map::Read::Chunk { .. } => unreachable!(),
+                    protocol::acp::map::Read::Events(events) => events,
+                    protocol::acp::map::Read::Chunk { .. } => unreachable!(),
                 };
                 let tool = |kind: &str, status: &str| {
                     acp(

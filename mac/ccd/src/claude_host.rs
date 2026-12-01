@@ -1028,7 +1028,7 @@ async fn relaunched_send(
 /// order. It applies the run's `state` and the outcome of the run's start, which makes
 /// the run `live` or `failed` and is told to `begun` once committed; `begun` hears instead
 /// why the link ended if it ends first. A `live` run's SDK messages are its events
-/// ([`apply_sdk`]), and an Antigravity run's `acp` lines are ([`protocol::acp_map`]), a run of
+/// ([`apply_sdk`]), and an ACP run's `acp` lines are ([`protocol::acp::map`]), a run of
 /// its chunks joined and acknowledged at the next other line ([`file_joined`]); the host sends
 /// none before the outcome. A `live` run's `exited` ends the
 /// run (H6, `Daemon::end_hosted_run`). After a refusal claude's `exited` changes nothing
@@ -1606,7 +1606,7 @@ async fn file_joined(
     turns: &mut Turns,
     write: &mut OwnedWriteHalf,
 ) -> Result<(), String> {
-    let event = protocol::acp_map::joined(
+    let event = protocol::acp::map::joined(
         key,
         &open.run,
         open.thought,
