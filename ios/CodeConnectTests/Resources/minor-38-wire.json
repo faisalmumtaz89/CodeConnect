@@ -42,6 +42,56 @@
   },
   "hello_ack_capabilities": {
     "accounts": true,
+    "agents": [
+      {
+        "asks_folder_trust": true,
+        "compact_command": "/compact",
+        "display_name": "Claude",
+        "id": "claude",
+        "product_name": "Claude Code",
+        "protocol": "claude_sdk",
+        "safe_modes": [
+          "default",
+          "acceptEdits",
+          "plan"
+        ],
+        "supports_accounts": true,
+        "supports_agent_sign_in": false,
+        "supports_mcp_bridge": true
+      },
+      {
+        "asks_folder_trust": true,
+        "display_name": "Codex",
+        "id": "codex",
+        "product_name": "Codex",
+        "protocol": "codex_app_server",
+        "safe_modes": [
+          "auto",
+          "read-only",
+          "plan"
+        ],
+        "supports_accounts": true,
+        "supports_agent_sign_in": false,
+        "supports_mcp_bridge": true
+      },
+      {
+        "asks_folder_trust": false,
+        "compact_command": "/compact",
+        "display_name": "Antigravity",
+        "id": "antigravity",
+        "product_name": "Antigravity",
+        "protocol": "acp",
+        "safe_modes": [
+          "default",
+          "accept-edits",
+          "auto",
+          "plan"
+        ],
+        "supports_accounts": true,
+        "supports_agent_sign_in": true,
+        "supports_mcp_bridge": true
+      }
+    ],
     "browse_folders": true,
     "can_approve_reliably": true,
     "changes": true,

@@ -2459,6 +2459,13 @@ pub(crate) fn capabilities(
         },
         // A run's conflicts with its base, read for a paired device, as its repository is.
         conflicts: paired,
+        // Descriptors for every agent this daemon can host (minor 75), derived from the same
+        // `supported_agents()` list that gates IPC and session starts.
+        agents: daemon
+            .supported_agents()
+            .iter()
+            .filter_map(protocol::ws::AgentDescriptor::for_agent)
+            .collect(),
     }
 }
 

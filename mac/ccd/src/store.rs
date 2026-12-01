@@ -2765,6 +2765,117 @@ impl Store {
         Ok(newest.as_deref() == Some(EventKind::SessionStart.as_str()))
     }
 
+    /// Whether the ACP run `session_uid` is currently executing or about to execute a turn.
+    ///
+    /// Unlike Claude Code, ACP runs do not emit `SessionStart` per turn: each prompt
+    /// (`say:<uuid>` or `wake:<uuid>`) is matched by a `TurnComplete` carrying `turn_id = <uuid>`
+    /// (or a `not_sent:<uuid>` when dropped by Stop). An in-flight `text_mutations` claim,
+    /// unmatched prompt, open `turn_id`, or unclosed tool call without a `turn_id` reports `true`;
+    /// an idle run between turns (including after a stopped wake turn whose `mail_wake.outstanding`
+    /// remains set until the next uncancelled turn) reports `false`.
+    pub fn acp_turn_running(&self, session_uid: &str) -> Result<bool> {
+        let conn = self.read();
+        let in_flight: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM text_mutations
+                            WHERE session_uid = ?1 AND status = 'applying')",
+            params![session_uid],
+            |row| row.get(0),
+        )?;
+        if in_flight {
+            return Ok(true);
+        }
+        // Only pull lightweight metadata rows and extract `$.tool_use_id` in SQL so large
+        // tool/message payloads are never materialized into RAM on this hot path.
+        let mut stmt = conn.prepare(
+            "SELECT kind, source_event_id, turn_id,
+                    CASE WHEN (kind = ?3 AND COALESCE(turn_id, '') = '')
+                           OR kind = ?4
+                         THEN json_extract(payload, '$.tool_use_id')
+                    END
+               FROM events
+              WHERE session_uid = ?1
+                AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND kind = ?2), 0)
+                AND (kind IN (?3, ?4, ?5)
+                     OR source_event_id LIKE 'say:%'
+                     OR source_event_id LIKE 'wake:%'
+                     OR source_event_id LIKE 'not_sent:%'
+                     OR COALESCE(turn_id, '') != '')
+              ORDER BY seq",
+        )?;
+        let events = stmt
+            .query_map(
+                params![
+                    session_uid,
+                    EventKind::SessionEnd.as_str(),
+                    EventKind::ToolCall.as_str(),
+                    EventKind::ToolResult.as_str(),
+                    EventKind::TurnComplete.as_str(),
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let ended: std::collections::HashSet<&str> = events
+            .iter()
+            .filter(|(kind, ..)| kind == EventKind::TurnComplete.as_str())
+            .map(|(_, _, turn, _)| turn.as_str())
+            .filter(|turn| !turn.is_empty())
+            .collect();
+        let dropped: std::collections::HashSet<&str> = events
+            .iter()
+            .filter_map(|(_, id, ..)| id.strip_prefix("not_sent:"))
+            .collect();
+        let mut open_unowned_tools: std::collections::HashSet<&str> =
+            std::collections::HashSet::new();
+        for (kind, id, turn, tool_use_id) in &events {
+            if let Some(asked) = id.strip_prefix("say:").or_else(|| id.strip_prefix("wake:")) {
+                if !ended.contains(asked) && !dropped.contains(asked) {
+                    return Ok(true);
+                }
+            }
+            if !turn.is_empty() && !ended.contains(turn.as_str()) {
+                return Ok(true);
+            }
+            if kind == EventKind::ToolCall.as_str() {
+                if turn.is_empty() {
+                    if let Some(call) = tool_use_id.as_deref().filter(|s| !s.is_empty()) {
+                        open_unowned_tools.insert(call);
+                    }
+                }
+            } else if kind == EventKind::ToolResult.as_str() && !open_unowned_tools.is_empty() {
+                if let Some(call) = tool_use_id.as_deref().filter(|s| !s.is_empty()) {
+                    open_unowned_tools.remove(call);
+                }
+            }
+        }
+        Ok(!open_unowned_tools.is_empty())
+    }
+
+    /// The UUIDs of every `wake:<uuid>` event filed for `session_uid` since its newest
+    /// `session_end`, so an Interrupt that drops queued wakes can mark them `not_sent:<uuid>`.
+    pub fn wake_uuids_since_end(&self, session_uid: &str) -> Result<Vec<String>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare(
+            "SELECT substr(source_event_id, 6) FROM events
+              WHERE session_uid = ?1
+                AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND kind = ?2), 0)
+                AND source_event_id LIKE 'wake:%'
+              ORDER BY seq",
+        )?;
+        let rows = stmt
+            .query_map(params![session_uid, EventKind::SessionEnd.as_str()], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// **Whether the run `session_uid` is certainly quiet, by what ccd has filed of it** ([`crate::switch::moves`]):
     /// a turn of its process has completed and none has begun since; no message of the person's sent it waits to be
     /// taken or answered (a claim still `applying`, or one filed after its last turn began, which may run as a turn
@@ -15357,5 +15468,194 @@ mod tests {
         for (case, steps) in busy {
             assert!(!filed(&steps), "{case}: not quiet");
         }
+    }
+
+    #[test]
+    fn acp_turn_running_tracks_active_and_idle_turns_accurately() {
+        let (store, _path) = temp_store();
+        let session = key("AT", "at-1");
+        let mut row = session_row(&session);
+        row.agent = AgentKind::ANTIGRAVITY;
+        assert_eq!(
+            store.begin_run(&row, &session.uid, None, None).unwrap(),
+            None
+        );
+
+        // Freshly opened ACP run waiting for first message is idle.
+        assert!(!store.acp_turn_running(&session.uid).unwrap());
+
+        // In-flight text_mutations claim makes it busy before any event is filed.
+        store
+            .claim_text_mutation(
+                &session.uid,
+                "req-1",
+                "h1",
+                Some("hello"),
+                "2026-11-30T00:00:00Z",
+            )
+            .unwrap();
+        assert!(store.acp_turn_running(&session.uid).unwrap());
+        store.release_text_mutation(&session.uid, "req-1").unwrap();
+        assert!(!store.acp_turn_running(&session.uid).unwrap());
+
+        // Prompt filed (`say:m1`) without TurnComplete is busy.
+        store
+            .append_event(&crate::claude_host::person_row(
+                &session.uid,
+                "m1",
+                "hello",
+                None,
+                None,
+            ))
+            .unwrap();
+        assert!(store.acp_turn_running(&session.uid).unwrap());
+
+        // Queued follow-up (`say:m2`) dropped by Stop (`not_sent:m2`) + cancelled `m1` ends busy state.
+        store
+            .append_event(&crate::claude_host::person_row(
+                &session.uid,
+                "m2",
+                "queued",
+                None,
+                None,
+            ))
+            .unwrap();
+        store
+            .append_event(&crate::claude_host::not_sent_notice(
+                &session.uid,
+                "m2",
+                "req-2",
+            ))
+            .unwrap();
+        store
+            .append_event(
+                &PendingEvent::new(
+                    &session,
+                    EventKind::TurnComplete,
+                    json!({"stop_reason": "cancelled"}),
+                    Source::Acp,
+                )
+                .with_source_event_id("start/turn/1")
+                .with_turn_id(Some("m1".into())),
+            )
+            .unwrap();
+        assert!(!store.acp_turn_running(&session.uid).unwrap());
+
+        // An event belonging to an open turn_id without TurnComplete is busy.
+        store
+            .append_event(
+                &PendingEvent::new(
+                    &session,
+                    EventKind::ToolCall,
+                    json!({"tool_use_id": "call-1", "tool_name": "Read", "tool_input": {}}),
+                    Source::Acp,
+                )
+                .with_source_event_id("start/tool/2")
+                .with_turn_id(Some("m3".into())),
+            )
+            .unwrap();
+        assert!(store.acp_turn_running(&session.uid).unwrap());
+
+        // A SessionEnd clears stale pre-crash turns for the next incarnation.
+        store
+            .append_event(&PendingEvent::new(
+                &session,
+                EventKind::SessionEnd,
+                json!({"reason": "process_ended"}),
+                Source::Daemon,
+            ))
+            .unwrap();
+        assert!(!store.acp_turn_running(&session.uid).unwrap());
+
+        // An unowned ToolCall (no turn_id) keeps the run busy until its ToolResult arrives.
+        store
+            .append_event(
+                &PendingEvent::new(
+                    &session,
+                    EventKind::ToolCall,
+                    json!({"tool_use_id": "stray-1", "tool_name": "Run", "tool_input": {}}),
+                    Source::Acp,
+                )
+                .with_source_event_id("start/tool/3"),
+            )
+            .unwrap();
+        assert!(store.acp_turn_running(&session.uid).unwrap());
+        store
+            .append_event(
+                &PendingEvent::new(
+                    &session,
+                    EventKind::ToolResult,
+                    json!({"tool_use_id": "stray-1", "content": "ok"}),
+                    Source::Acp,
+                )
+                .with_source_event_id("start/result/4"),
+            )
+            .unwrap();
+        assert!(!store.acp_turn_running(&session.uid).unwrap());
+
+        // A running wake turn that was cancelled (leaving mail_wake.outstanding = 1) must
+        // report idle rather than wedging git actions until the next user turn.
+        store
+            .append_event(
+                &PendingEvent::new(
+                    &session,
+                    EventKind::Notification,
+                    json!({"notification_type": protocol::event::notice::MAIL_NUDGE, "message": "mail"}),
+                    Source::Daemon,
+                )
+                .with_source_event_id("wake:w1"),
+            )
+            .unwrap();
+        store
+            .write()
+            .execute(
+                "INSERT OR REPLACE INTO mail_wake(session_uid, outstanding) VALUES (?1, 1)",
+                params![&session.uid],
+            )
+            .unwrap();
+        assert!(store.acp_turn_running(&session.uid).unwrap());
+        assert_eq!(store.wake_uuids_since_end(&session.uid).unwrap(), vec!["w1"]);
+        store
+            .append_event(
+                &PendingEvent::new(
+                    &session,
+                    EventKind::TurnComplete,
+                    json!({"stop_reason": "cancelled"}),
+                    Source::Acp,
+                )
+                .with_source_event_id("start/turn/5")
+                .with_turn_id(Some("w1".into())),
+            )
+            .unwrap();
+        assert!(
+            !store.acp_turn_running(&session.uid).unwrap(),
+            "cancelled wake turn must not stay busy even while mail_wake.outstanding == 1"
+        );
+
+        // A queued wake dropped by Stop (marked `not_sent:<uuid>`) must not wedge busy state.
+        store
+            .append_event(
+                &PendingEvent::new(
+                    &session,
+                    EventKind::Notification,
+                    json!({"notification_type": protocol::event::notice::MAIL_NUDGE, "message": "mail"}),
+                    Source::Daemon,
+                )
+                .with_source_event_id("wake:w2"),
+            )
+            .unwrap();
+        assert!(store.acp_turn_running(&session.uid).unwrap());
+        store
+            .append_event(
+                &PendingEvent::new(
+                    &session,
+                    EventKind::Other("wake_not_sent".into()),
+                    json!({"reason": "stopped"}),
+                    Source::Daemon,
+                )
+                .with_source_event_id("not_sent:w2"),
+            )
+            .unwrap();
+        assert!(!store.acp_turn_running(&session.uid).unwrap());
     }
 }

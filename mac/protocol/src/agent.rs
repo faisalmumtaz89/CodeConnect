@@ -163,6 +163,25 @@ impl AgentKind {
     pub fn runs_in_agent_host(&self) -> bool {
         matches!(self, AgentKind::Claude | AgentKind::Acp(_))
     }
+
+    /// Whether starting a session in a new folder asks the folder-trust question.
+    /// Fails closed (`true`) for unknown agents.
+    pub fn asks_folder_trust(&self) -> bool {
+        match self {
+            AgentKind::Acp(provider) => provider.spec().capabilities.asks_folder_trust,
+            AgentKind::Claude | AgentKind::Codex | AgentKind::Unsupported(_) => true,
+        }
+    }
+
+    /// Whether this agent honors CodeConnect's `codeconnect mcp` bridge (mail / session messaging).
+    /// Fails closed (`false`) for unknown agents.
+    pub fn supports_mcp_bridge(&self) -> bool {
+        match self {
+            AgentKind::Claude | AgentKind::Codex => true,
+            AgentKind::Acp(provider) => provider.spec().capabilities.supports_mcp_bridge,
+            AgentKind::Unsupported(_) => false,
+        }
+    }
 }
 
 #[cfg(test)]

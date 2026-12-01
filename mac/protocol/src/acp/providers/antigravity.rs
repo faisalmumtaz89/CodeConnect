@@ -23,7 +23,9 @@ pub const SPEC: AcpSpec = AcpSpec {
     binary_aliases: &["agy"],
     acp_args: &["acp"],
     version_args: &["--version"],
-    min_version: Some((1, 5, 5)),
+    // `agy` reports no `--version` (`start_session.rs` caches its offer by binary size/mtime
+    // and wire compatibility is gated by ACP `protocolVersion == 1`).
+    min_version: None,
     home_install_dirs: &[".local/bin"],
     static_env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
     scrub_env: &[],
@@ -44,6 +46,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         reopen_moves_session: false,
         retry_busy_prompts: false,
         has_account_facts: true,
+        supports_accounts: true,
         supports_agent_sign_in: true,
         launches_with_model: false,
     },

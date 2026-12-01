@@ -457,6 +457,16 @@ impl Db {
             .await
     }
 
+    pub async fn acp_turn_running(&self, session_uid: String) -> Result<bool> {
+        self.run(move |store| store.acp_turn_running(&session_uid))
+            .await
+    }
+
+    pub async fn wake_uuids_since_end(&self, session_uid: String) -> Result<Vec<String>> {
+        self.run(move |store| store.wake_uuids_since_end(&session_uid))
+            .await
+    }
+
     pub async fn certainly_quiet(&self, session_uid: String, sending: String) -> Result<bool> {
         self.run(move |store| store.certainly_quiet(&session_uid, &sending))
             .await

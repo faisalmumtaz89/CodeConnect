@@ -133,6 +133,8 @@ pub struct AcpCapabilities {
     pub retry_busy_prompts: bool,
     /// Whether this provider has dedicated account/usage facts polling in `ccd` (Antigravity only).
     pub has_account_facts: bool,
+    /// Whether `ccd` supports multi-account switching (`accounts.rs`) for this provider (Antigravity only).
+    pub supports_accounts: bool,
     /// Whether this provider supports CodeConnect multi-account sign-in (`accounts.rs`, Antigravity only).
     pub supports_agent_sign_in: bool,
     /// Whether the provider accepts `--model` at CLI launch time (OMP).
@@ -152,6 +154,7 @@ impl AcpCapabilities {
         reopen_moves_session: false,
         retry_busy_prompts: false,
         has_account_facts: false,
+        supports_accounts: false,
         supports_agent_sign_in: false,
         launches_with_model: false,
     };
@@ -177,8 +180,12 @@ pub enum ModelDiscoverySpec {
     LiveSessionOnly,
     /// Antigravity's dedicated `agy_offer` probe (kept isolated to Antigravity).
     AntigravityOffer,
-    /// Session-free initialize / custom RPC probe (e.g. Cursor `cursor/list_available_models`, Grok `_meta.modelState`).
-    InitializeOnly,
+    /// Session-free `initialize` probe, optionally followed by a read-only custom RPC method
+    /// (e.g. Cursor `Some("cursor/list_available_models")`, Grok `None` reading `_meta.modelState`
+    /// directly from `initialize`).
+    InitializeOnly {
+        list_models_method: Option<&'static str>,
+    },
 }
 
 /// How model, effort, and mode config options are addressed for a provider.

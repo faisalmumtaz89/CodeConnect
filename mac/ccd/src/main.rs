@@ -11,6 +11,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod accounts;
+mod acp_probe;
 mod apns;
 mod apns_sender;
 mod claude_host;

@@ -1063,14 +1063,13 @@ async fn link(
         lifecycle == Lifecycle::Failed,
     );
     let mut stopping = lifecycle == Lifecycle::Stopping;
-    // An Antigravity run's words or thoughts so far: its chunk lines, unacknowledged, so
+    // An ACP run's words or thoughts so far: its chunk lines, unacknowledged, so
     // the host keeps them until the joined text is committed.
     let mut joining: Option<Joining> = None;
-    let acp_provider = match daemon.db.get_session(uid.clone()).await {
+    let mut acp_provider = match daemon.db.get_session(uid.clone()).await {
         Ok(Some(row)) => row.agent.as_acp(),
         _ => None,
-    }
-    .unwrap_or(protocol::acp::AcpProvider::Antigravity);
+    };
     let key = SessionKey::new(&uid, &uid);
     let ended = loop {
         let line = tokio::select! {
@@ -1090,6 +1089,15 @@ async fn link(
         let mut read = serde_json::from_str::<FromHost>(&line);
         let acp_events = match &mut read {
             Ok(FromHost::Acp { seq, turn, message }) if live => {
+                if acp_provider.is_none() {
+                    acp_provider = match daemon.db.get_session(uid.clone()).await {
+                        Ok(Some(row)) => row.agent.as_acp(),
+                        _ => None,
+                    };
+                }
+                let Some(provider) = acp_provider else {
+                    break "received an ACP message for a non-ACP session".to_string();
+                };
                 let will_open_join = match (
                     &joining,
                     message
@@ -1103,7 +1111,7 @@ async fn link(
                 };
                 let pending_session = will_open_join.then(|| acp_session(message)).flatten();
                 match protocol::acp::map::read(
-                    acp_provider,
+                    provider,
                     &key,
                     &start_uuid,
                     *seq,
@@ -1132,7 +1140,7 @@ async fn link(
                         open.last = *seq;
                         continue;
                     }
-                    protocol::acp::map::Read::Events(events) => Some(events),
+                    protocol::acp::map::Read::Events(events) => Some((provider, events)),
                 }
             }
             _ => None,
@@ -1369,11 +1377,11 @@ async fn link(
                 }
             }
             Ok(FromHost::Acp { seq, turn, message }) if live => {
-                let Some(mut events) = acp_events else {
+                let Some((provider, mut events)) = acp_events else {
                     unreachable!("a live run's acp line is read above")
                 };
                 // Context usage, several times a turn: the newest is filed once, as the turn ends.
-                if let Some(context) = protocol::acp::map::usage_of(acp_provider, &message) {
+                if let Some(context) = protocol::acp::map::usage_of(provider, &message) {
                     turns.acp_usage = Some(context);
                 }
                 if let Some(end) = events
@@ -1393,7 +1401,7 @@ async fn link(
                     }
                     // A turn spends from the plan's limits, as claude's rate_limit_event says of Claude's:
                     // only providers with account/usage polling (Antigravity) trigger refresh_facts.
-                    if acp_provider.spec().capabilities.has_account_facts {
+                    if provider.spec().capabilities.has_account_facts {
                         let daemon = Arc::clone(&daemon);
                         tokio::spawn(async move {
                             crate::start_session::refresh_facts(&daemon).await
@@ -1520,9 +1528,14 @@ struct Joining {
     run: String,
 }
 
-/// The ACP session an `acp` line's `session/update` names; a prompt's reply names none.
+/// The ACP session an `acp` line names: `params.sessionId` on updates, or `result.sessionId`
+/// on the opening `session/new` / `session/resume` / `session/load` reply.
 fn acp_session(message: &serde_json::Value) -> Option<String> {
-    message["params"]["sessionId"].as_str().map(str::to_string)
+    message["params"]["sessionId"]
+        .as_str()
+        .or_else(|| message["result"]["sessionId"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// The joined chunks as one event, committed with the cursor at their last line, then
@@ -2183,7 +2196,7 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
     let mut model_changed = false;
     for (model, effort, mode) in parts {
         let is_model = model.is_some();
-        let told = apply_setting(daemon, uid, model, effort, mode).await;
+        let told = apply_setting(daemon, uid, agent, model, effort, mode).await;
         let before = |reason: &str| {
             if model_changed {
                 format!("The model was changed; the effort was not: {reason}")
@@ -2201,9 +2214,9 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
             }
             Told::NoAnswer => {
                 return SettingResult::Indeterminate {
-                    reason: before(
-                        "Claude didn’t answer, so the change may or may not have been made.",
-                    ),
+                    reason: before(&format!(
+                        "{agent} didn’t answer, so the change may or may not have been made."
+                    )),
                 }
             }
         }
@@ -2213,7 +2226,12 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
             applies: Applies::Now,
         };
     }
-    let applies = match daemon.db.turn_running(uid.to_string()).await {
+    let running = if acp_provider.is_some() {
+        daemon.db.acp_turn_running(uid.to_string()).await
+    } else {
+        daemon.db.turn_running(uid.to_string()).await
+    };
+    let applies = match running {
         Ok(false) => Applies::Now,
         Ok(true) => Applies::NextTurn,
         Err(err) => {
@@ -2228,6 +2246,7 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
 async fn apply_setting(
     daemon: &Daemon,
     uid: &str,
+    agent: &str,
     model: Option<String>,
     effort: Option<String>,
     mode: Option<String>,
@@ -2258,7 +2277,7 @@ async fn apply_setting(
     match tokio::time::timeout(SETTING_WAIT, told).await {
         Ok(Ok((true, _))) => Told::Done,
         Ok(Ok((false, detail))) => {
-            Told::Refused(detail.unwrap_or_else(|| "Claude didn’t take the change.".into()))
+            Told::Refused(detail.unwrap_or_else(|| format!("{agent} didn’t take the change.")))
         }
         Ok(Err(_)) | Err(_) => Told::NoAnswer,
     }
@@ -2669,11 +2688,13 @@ async fn relaunch(
             (_, bin) => bin,
         };
         let binary = match &kept.agent {
-            AgentKind::Acp(protocol::acp::AcpProvider::Antigravity) => {
-                crate::start_session::agy_path(&environment, configured_bin)
-                    .await
-                    .ok_or_else(|| "Antigravity isn’t installed here".to_string())?
-            }
+            AgentKind::Acp(provider) => crate::acp_probe::preflight_binary_and_version(
+                *provider,
+                &environment,
+                configured_bin,
+            )
+            .await
+            .map_err(|(_, detail)| detail)?,
             AgentKind::Claude => {
                 crate::start_session::claude_preflight(&environment, account.as_ref(), configured_bin)
                     .await
@@ -2724,6 +2745,16 @@ async fn relaunch(
     } else {
         kept.trust
     };
+    if let AgentKind::Acp(provider) = &kept.agent {
+        if let Err((_, detail)) = crate::acp_probe::check_trust(provider.spec(), trust) {
+            if switching {
+                crate::switch::relaunch_failed(daemon, uid, detail.clone()).await;
+            }
+            let reason =
+                format!("This session could not start again ({detail}); nothing was sent.");
+            return refuse_relaunch(daemon, uid, request_id, &reason).await;
+        }
+    }
     let model = match daemon.selected_model(uid).await {
         Ok(Some(selected)) => Some(selected),
         Ok(None) => kept.model.clone(),
@@ -3468,8 +3499,9 @@ async fn settle_stop(
 }
 
 /// A `send_not_sent` notice for each of the run's messages whose uuid the interrupt's receipt
-/// lists as `cancelled`: claude never ran them. A uuid that names none is ignored. Each
-/// notice's source event id is its message's, so a replay files it once.
+/// lists as `cancelled`, plus an internal `wake_not_sent` marker (`not_sent:<uuid>`) for any
+/// queued mail wake dropped by Stop so `acp_turn_running` and `acp_quiet` never wedge on it.
+/// Each notice's source event id is its uuid, so a replay files it once.
 async fn not_sent(
     daemon: &Daemon,
     uid: &str,
@@ -3483,15 +3515,44 @@ async fn not_sent(
         .send_request_ids(uid.to_string())
         .await
         .map_err(|err| format!("{err:#}"))?;
-    Ok(sends
+    let mut matched_sends = std::collections::HashSet::new();
+    let mut events: Vec<PendingEvent> = sends
         .into_iter()
         .filter_map(|request_id| {
             let uuid = send_uuid(uid, &request_id);
-            cancelled
-                .contains(&uuid)
-                .then(|| not_sent_notice(uid, &uuid, &request_id))
+            if cancelled.contains(&uuid) {
+                matched_sends.insert(uuid.clone());
+                Some(not_sent_notice(uid, &uuid, &request_id))
+            } else {
+                None
+            }
         })
-        .collect())
+        .collect();
+    if matched_sends.len() < cancelled.len() {
+        let wakes = daemon
+            .db
+            .wake_uuids_since_end(uid.to_string())
+            .await
+            .map_err(|err| format!("{err:#}"))?;
+        let mut seen_wakes = std::collections::HashSet::new();
+        for wake_uuid in wakes {
+            if !matched_sends.contains(&wake_uuid)
+                && cancelled.contains(&wake_uuid)
+                && seen_wakes.insert(wake_uuid.clone())
+            {
+                events.push(
+                    PendingEvent::new(
+                        &SessionKey::new(uid, uid),
+                        EventKind::Other("wake_not_sent".into()),
+                        serde_json::json!({ "reason": "stopped" }),
+                        Source::Daemon,
+                    )
+                    .with_source_event_id(format!("not_sent:{wake_uuid}")),
+                );
+            }
+        }
+    }
+    Ok(events)
 }
 
 /// The `send_not_sent` notice for the app's send `request_id`, the message `uuid`, which the
@@ -19942,5 +20003,35 @@ mod tests {
             "a line before the outcome: {early_start:?}"
         );
         assert_eq!(early_kept, "live", "a line before the outcome");
+    }
+
+    #[test]
+    fn acp_session_reads_both_params_and_opening_result_session_id() {
+        assert_eq!(
+            acp_session(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "sessionId": "sess-from-update" }
+            }))
+            .as_deref(),
+            Some("sess-from-update")
+        );
+        assert_eq!(
+            acp_session(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": { "sessionId": "sess-from-new", "configOptions": [] }
+            }))
+            .as_deref(),
+            Some("sess-from-new")
+        );
+        assert_eq!(
+            acp_session(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": { "sessionId": "" }
+            })),
+            None
+        );
     }
 }
