@@ -322,7 +322,7 @@ async fn read_loop(
                         expires_at,
                         host: daemon.endpoint.host.clone(),
                         port: daemon.endpoint.port,
-                        tls: daemon.endpoint.tls,
+                        tls: daemon.serves_tls(),
                         allow_ssh: protocol::ipc::AlwaysFalse,
                     },
                     Err(err) => DaemonFrame::Error {

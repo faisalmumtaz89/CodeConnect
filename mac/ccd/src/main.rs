@@ -116,9 +116,12 @@ async fn run() -> Result<()> {
     let plan = resolve_bind(&config).await;
     let bind = plan.bind;
     tls::install_crypto_provider();
-    let (acceptor, endpoint) = resolve_transport(&config, &plan).await;
+    let (acceptor, endpoint, tls_until_ms) = resolve_transport(&config, &plan).await;
     let certificate = acceptor.is_some();
     let daemon = Daemon::new(config, Arc::clone(&store), push, endpoint);
+    if let Some(until) = tls_until_ms {
+        let _ = daemon.tls_until_ms.set(until);
+    }
     // Told once, from the one place that knows it: `daemon_info` serves this
     // to the CLI's reachability advisory, which must reason about the socket
     // that exists, not the name the QR advertises.
@@ -1729,11 +1732,13 @@ async fn resolve_name(hostname: String) -> std::io::Result<Vec<IpAddr>> {
 /// Every failure here is a degradation to plaintext on the same host, never a
 /// daemon that refuses to start, and each one is reported in the operator's
 /// terms at the point the reason is known. `tailscale` is the one to ask for a
-/// certificate when none is cached.
+/// certificate when none is cached. The certificate's `notAfter` is told to
+/// `until`, for [`state::Daemon::serves_tls`].
 async fn certificate_for(
     hostname: String,
     refresh_days: u64,
     tailscale: Option<std::path::PathBuf>,
+    until: &std::sync::OnceLock<i64>,
 ) -> Option<tokio_rustls::TlsAcceptor> {
     match tls::ensure(&hostname, refresh_days, tailscale).await {
         Ok(material) => match tls::acceptor(&material) {
@@ -1743,6 +1748,7 @@ async fn certificate_for(
                     material.hostname,
                     material.days_remaining(protocol::time::now_unix_ms()),
                 );
+                let _ = until.set(material.not_after_ms);
                 Some(acceptor)
             }
             Err(err) => {
@@ -1790,15 +1796,24 @@ async fn certificate_for(
 async fn resolve_transport(
     config: &Config,
     plan: &BindPlan,
-) -> (Option<tokio_rustls::TlsAcceptor>, Endpoint) {
-    resolve_transport_with(
+) -> (Option<tokio_rustls::TlsAcceptor>, Endpoint, Option<i64>) {
+    let until = std::sync::OnceLock::new();
+    let (acceptor, endpoint) = resolve_transport_with(
         config,
         plan,
         || tls::magic_dns_name(config.tailscale_bin()),
         resolve_name,
-        |hostname| certificate_for(hostname, config.cert_refresh_days, config.tailscale_bin()),
+        |hostname| {
+            certificate_for(
+                hostname,
+                config.cert_refresh_days,
+                config.tailscale_bin(),
+                &until,
+            )
+        },
     )
-    .await
+    .await;
+    (acceptor, endpoint, until.get().copied())
 }
 
 /// The transport decision, with all three things that leave this Mac handed in:
@@ -3307,13 +3322,21 @@ mod tests {
         config.tls_hostname = Some("203.0.113.9".into());
         let plan = plan_bind(&config, &tailnet(), true);
 
-        let (wired, wired_endpoint) = resolve_transport(&config, &plan).await;
+        let (wired, wired_endpoint, _) = resolve_transport(&config, &plan).await;
+        let until = std::sync::OnceLock::new();
         let (spelled_out, spelled_out_endpoint) = resolve_transport_with(
             &config,
             &plan,
             || tls::magic_dns_name(config.tailscale_bin()),
             resolve_name,
-            |hostname| certificate_for(hostname, config.cert_refresh_days, config.tailscale_bin()),
+            |hostname| {
+                certificate_for(
+                    hostname,
+                    config.cert_refresh_days,
+                    config.tailscale_bin(),
+                    &until,
+                )
+            },
         )
         .await;
 
@@ -3513,13 +3536,17 @@ mod tests {
             // anything builds a `ServerConfig`.
             tls::install_crypto_provider();
 
-            let (acceptor, endpoint) = resolve_transport(&config, &plan).await;
+            let (acceptor, endpoint, until) = resolve_transport(&config, &plan).await;
             assert_eq!(endpoint.host, HOSTNAME, "the certified name is the QR host");
             assert!(
                 endpoint.tls,
                 "the production wiring reached a certifier that found the certificate on disk"
             );
             assert!(acceptor.is_some(), "and took up the acceptor built from it");
+            assert!(
+                until.is_some(),
+                "and told when that certificate stops being valid"
+            );
             return;
         }
 

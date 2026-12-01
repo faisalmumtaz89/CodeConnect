@@ -630,6 +630,11 @@ WireGuard encrypted the path before it touched a network. Where
 carries no part of that link, nothing else encrypts it, and that is the trade
 the key exists to make.
 
+The certificate is read when ccd starts and served until it restarts. Once it
+passes its expiry no client can validate it, so from then on `capabilities.tls`,
+the pairing code and `daemon_info` say `false`, and a phone stays on the `ws://` that works
+until a restart renews the certificate.
+
 **Plaintext is admitted only where the bytes are private already.** The
 credential is a bearer token, and a connection carries the event log and the
 approval path — so `ws://` is served on loopback, and on this

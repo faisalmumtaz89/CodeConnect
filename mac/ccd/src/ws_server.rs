@@ -2410,8 +2410,8 @@ pub(crate) fn capabilities(
         // credential attached, and every relayed send would be refused.
         push: mode == crate::apns::PushMode::Direct,
         push_relay: mode == crate::apns::PushMode::Relay,
-        // What the listener holds, not what this connection used.
-        tls: daemon.endpoint.tls,
+        // What the listener holds and can still serve, not what this connection used.
+        tls: daemon.serves_tls(),
         tls_active,
         diff: crate::git::git_bin(daemon.config.git_bin.as_deref()).is_some(),
         risk_class: true,
@@ -2876,6 +2876,36 @@ mod tests {
             codex_thread_id: None,
         };
         assert_eq!(daemon.store.begin_run(&row, uid, None, None).unwrap(), None);
+    }
+
+    /// **A certificate past its `notAfter` is not advertised.** The listener keeps serving the certificate it
+    /// started with; once that has expired no client can validate it, and one told the daemon can encrypt drops
+    /// the plain connection that works to try `wss://` again, for as long as the daemon runs.
+    #[tokio::test]
+    async fn a_certificate_past_its_end_is_not_advertised() {
+        let holding = |until: Option<i64>| {
+            let daemon = Daemon::new(
+                protocol::config::Config::default(),
+                Arc::new(crate::store::Store::open_temp("ccd-ws-tls")),
+                Arc::new(crate::apns::LoggingPushSender::new()),
+                crate::state::Endpoint {
+                    host: "test.ts.net".into(),
+                    port: 8787,
+                    tls: true,
+                },
+            );
+            if let Some(until) = until {
+                daemon.tls_until_ms.set(until).unwrap();
+            }
+            capabilities(&daemon, false, false, true).tls
+        };
+        let now = protocol::time::now_unix_ms();
+        assert!(holding(Some(now + 86_400_000)), "a certificate still valid");
+        assert!(
+            holding(None),
+            "a listener whose certificate's end was never told"
+        );
+        assert!(!holding(Some(now - 1)), "a certificate past its end");
     }
 
     /// A daemon with a private store holding exactly one paired device.

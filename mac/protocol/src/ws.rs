@@ -1868,8 +1868,8 @@ pub struct Capabilities {
     /// a client seeing both true takes `push` and registers directly.
     #[serde(default)]
     pub push_relay: bool,
-    /// The listener holds a `tailscale cert` and accepts `wss://`. Says nothing
-    /// about *this* connection — see `tls_active`.
+    /// The listener holds a `tailscale cert` that has not expired and accepts
+    /// `wss://`. Says nothing about *this* connection — see `tls_active`.
     pub tls: bool,
     /// Whether this particular connection is encrypted. The daemon accepts both
     /// schemes on one port during the migration, so "the server can do TLS" and

@@ -143,6 +143,10 @@ pub struct Daemon {
     /// the tests — which never open a real listener — say nothing instead of
     /// inventing an address.
     pub bind_ip: std::sync::OnceLock<String>,
+    /// When the certificate the listener serves stops being valid (its `notAfter`, unix ms), told by `main` once
+    /// it holds one. The listener keeps serving that certificate until ccd restarts, so past this the daemon no
+    /// longer says it can encrypt ([`Daemon::serves_tls`]).
+    pub tls_until_ms: std::sync::OnceLock<i64>,
     /// Which daemon this is (`protocol::machine_id_path`), told by `main` once it
     /// has read or minted it, and sent in every `hello_ack`. A `OnceLock` for the
     /// same reason as `bind_ip`: the tests never mint one, and say none.
@@ -616,6 +620,17 @@ impl Waiting {
 }
 
 impl Daemon {
+    /// Whether this daemon can encrypt a connection: its listener holds a certificate that has not expired. One
+    /// served past its `notAfter` fails every client's validation, and a client told the daemon can encrypt would
+    /// drop the plain connection that works to try `wss://` again, and again.
+    pub fn serves_tls(&self) -> bool {
+        self.endpoint.tls
+            && self
+                .tls_until_ms
+                .get()
+                .is_none_or(|&until| protocol::time::now_unix_ms() < until)
+    }
+
     pub fn new(
         config: Config,
         store: Arc<Store>,
@@ -636,6 +651,7 @@ impl Daemon {
             ring_order: tokio::sync::Mutex::new(()),
             endpoint,
             bind_ip: std::sync::OnceLock::new(),
+            tls_until_ms: std::sync::OnceLock::new(),
             machine_id: std::sync::OnceLock::new(),
             exe_identity: std::sync::OnceLock::new(),
             listener_refusal: std::sync::OnceLock::new(),
@@ -1006,7 +1022,7 @@ impl Daemon {
             launchd_label: self.launchd_label.clone(),
             endpoint_host: self.endpoint.host.clone(),
             endpoint_port: self.endpoint.port,
-            tls: self.endpoint.tls,
+            tls: self.serves_tls(),
             bind_ip: self.bind_ip.get().cloned(),
             exe_path: self.exe_identity.get().map(|(path, _)| path.clone()),
             exe_sha: self.exe_identity.get().map(|(_, sha)| sha.clone()),
