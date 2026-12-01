@@ -1894,7 +1894,7 @@ async fn claude_probe(
         .await
         .ok_or_else(|| missing(&AgentKind::Claude))?;
     let version = version_at_floor(environment, &AgentKind::Claude, &path, CLAUDE_FLOOR).await?;
-    let signed_in = claude_signed_in(environment, account, &path).await;
+    let signed_in = start_signed_in(environment, account, &path).await;
     Ok(ReadyClaude {
         path,
         version,
@@ -2087,6 +2087,48 @@ async fn login_path_hits(
     .and_then(|output| last_line(&output.stdout))
     .map(|path| protocol::claude_bin::hits_on(OsStr::new(&path), Some(home), name))
     .unwrap_or_default()
+}
+
+/// The start sign-in checks running now, one per claude, environment and account. `auth status` starts the whole
+/// claude program, so starts asked at once share one check rather than each running its own.
+type SignInCheck = Arc<tokio::sync::OnceCell<Option<bool>>>;
+type SignInKey = (
+    PathBuf,
+    HashMap<OsString, OsString>,
+    Option<crate::accounts::AccountEnv>,
+);
+static START_SIGN_IN_CHECKS: Mutex<Vec<(SignInKey, SignInCheck)>> = Mutex::new(Vec::new());
+
+/// [`claude_signed_in`] for a start: a start asked while another start's check of the same claude, environment and
+/// account is running takes that check's answer; one asked after it has ended runs its own, so nothing is kept over
+/// time. Only starts share: an account's own checks (its refresh, its removal's check after logout) each run their own.
+pub(crate) async fn start_signed_in(
+    environment: &HashMap<OsString, OsString>,
+    account: Option<&crate::accounts::AccountEnv>,
+    path: &Path,
+) -> Option<bool> {
+    let key = (path.to_path_buf(), environment.clone(), account.cloned());
+    let check = {
+        let mut checks = START_SIGN_IN_CHECKS.lock().unwrap();
+        match checks.iter().find(|(running, _)| *running == key) {
+            Some((_, check)) => Arc::clone(check),
+            None => {
+                let check = SignInCheck::default();
+                checks.push((key, Arc::clone(&check)));
+                check
+            }
+        }
+    };
+    *check
+        .get_or_init(|| async {
+            let said = claude_signed_in(environment, account, path).await;
+            START_SIGN_IN_CHECKS
+                .lock()
+                .unwrap()
+                .retain(|(_, running)| !Arc::ptr_eq(running, &check));
+            said
+        })
+        .await
 }
 
 /// Whether `claude auth status` says the claude at `path` is signed in: exit 0 with
@@ -7129,6 +7171,167 @@ esac"#;
             assert!(reached(&result), "{result:?}");
         }
         assert_eq!(rig.runs(), 4);
+    }
+
+    /// How many times the rig's claude was asked `auth status`.
+    fn auth_checks(rig: &Rig) -> usize {
+        rig.claude_runs()
+            .lines()
+            .filter(|run| *run == "auth status")
+            .count()
+    }
+
+    /// Wait until the rig's claude has been asked `auth status` `n` times, failing the test after 10 s.
+    async fn wait_for_auth_checks(rig: &Rig, n: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while auth_checks(rig) < n {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "auth status asked {} times, never {n}",
+                auth_checks(rig)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Start probes of the rig's claude ([`claude_probe`]), one on each of `accounts`, asked at once while its
+    /// `auth status` is held; the sign-in each read once it is let go.
+    async fn checks_at_once(
+        rig: &Rig,
+        accounts: &[Option<&crate::accounts::AccountEnv>],
+    ) -> Vec<Option<bool>> {
+        let hold = format!("{}.auth_hold", rig.claude.display());
+        std::fs::write(&hold, "").unwrap();
+        let claude = rig.claude.display().to_string();
+        let asked = futures_util::future::join_all(accounts.iter().map(|account| async {
+            claude_probe(&rig.env, *account, Some(&claude))
+                .await
+                .unwrap()
+                .signed_in
+        }));
+        let release = async {
+            wait_for_auth_checks(rig, 1).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            std::fs::remove_file(&hold).unwrap();
+        };
+        tokio::join!(asked, release).0
+    }
+
+    /// **Starts asked at once share one sign-in check**: ten starts arriving while a check of the same claude is running
+    /// take its answer, so `auth status` runs once, not ten times.
+    #[tokio::test]
+    async fn sign_in_checks_asked_at_once_run_claude_once() {
+        let rig = recording("auth-once");
+        assert_eq!(
+            checks_at_once(&rig, &[None; 10]).await,
+            vec![Some(true); 10]
+        );
+        assert_eq!(auth_checks(&rig), 1);
+    }
+
+    /// **Each account's sign-in is its own check**: checks asked at once on two accounts and on the Default run one
+    /// `auth status` each, never one answer for all three.
+    #[tokio::test]
+    async fn sign_in_checks_on_different_accounts_are_not_shared() {
+        let rig = recording("auth-accounts");
+        let account = |label: &str| {
+            let row = crate::store::Account {
+                id: protocol::uid::new().unwrap(),
+                agent: "claude".into(),
+                label: label.into(),
+            };
+            crate::accounts::AccountEnv::for_account(&rig.root, &row)
+                .unwrap()
+                .unwrap()
+        };
+        let (a, b) = (account("A"), account("B"));
+        let asked = [None, Some(&a), Some(&b), None, Some(&a), Some(&b)];
+        assert_eq!(checks_at_once(&rig, &asked).await, vec![Some(true); 6]);
+        assert_eq!(auth_checks(&rig), 3);
+    }
+
+    /// **A check asked after one has ended runs its own**: nothing is kept over time, so a sign-out is seen at the next
+    /// start.
+    #[tokio::test]
+    async fn a_sign_in_check_after_one_has_ended_runs_its_own() {
+        let rig = recording("auth-again");
+        assert_eq!(
+            start_signed_in(&rig.env, None, &rig.claude).await,
+            Some(true)
+        );
+        rig.claude_says("auth", "{\n  \"loggedIn\": false\n}\n");
+        rig.claude_says("auth_exit", "1");
+        assert_eq!(
+            start_signed_in(&rig.env, None, &rig.claude).await,
+            Some(false)
+        );
+        assert_eq!(auth_checks(&rig), 2);
+    }
+
+    /// **Starts whose environments differ never share a check**: one that points Claude Code's sign-in store elsewhere
+    /// is asked its own `auth status`.
+    #[tokio::test]
+    async fn start_checks_in_different_environments_are_not_shared() {
+        let rig = recording("auth-env");
+        let mut moved = rig.env.clone();
+        moved.insert(
+            OsString::from("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
+            rig.root.join("other-store").into_os_string(),
+        );
+        let hold = format!("{}.auth_hold", rig.claude.display());
+        std::fs::write(&hold, "").unwrap();
+        let asked = futures_util::future::join(
+            start_signed_in(&rig.env, None, &rig.claude),
+            start_signed_in(&moved, None, &rig.claude),
+        );
+        let release = async {
+            wait_for_auth_checks(&rig, 2).await;
+            std::fs::remove_file(&hold).unwrap();
+        };
+        assert_eq!(tokio::join!(asked, release).0, (Some(true), Some(true)));
+        assert_eq!(auth_checks(&rig), 2);
+    }
+
+    /// **An account's own check never takes another's answer**: a check asked after a sign-out (an account's removal
+    /// confirms its logout this way) while an earlier check, begun before the sign-out, is still running reads the
+    /// sign-out itself.
+    #[tokio::test]
+    async fn a_check_outside_a_start_never_takes_a_running_checks_answer() {
+        let rig = recording("auth-own");
+        let hold = format!("{}.auth_hold", rig.claude.display());
+        std::fs::write(&hold, "").unwrap();
+        let before = claude_signed_in(&rig.env, None, &rig.claude);
+        let after = async {
+            wait_for_auth_checks(&rig, 1).await;
+            rig.claude_says("auth", "{\n  \"loggedIn\": false\n}\n");
+            rig.claude_says("auth_exit", "1");
+            let asked = claude_signed_in(&rig.env, None, &rig.claude);
+            let release = async {
+                wait_for_auth_checks(&rig, 2).await;
+                std::fs::remove_file(&hold).unwrap();
+            };
+            tokio::join!(asked, release).0
+        };
+        let (_, after) = tokio::join!(before, after);
+        assert_eq!(after, Some(false));
+        assert_eq!(auth_checks(&rig), 2);
+    }
+
+    /// **A shared check that fails answers every start that waited on it the same, and the next start asks again.**
+    #[tokio::test]
+    async fn a_failed_shared_check_answers_every_waiter_and_the_next_start_retries() {
+        let rig = recording("auth-failed");
+        rig.claude_says("auth", "Not logged in.\n");
+        rig.claude_says("auth_exit", "2");
+        assert_eq!(checks_at_once(&rig, &[None; 5]).await, vec![None; 5]);
+        assert_eq!(auth_checks(&rig), 1);
+        rig.claude_says("auth", "{\n  \"loggedIn\": true\n}\n");
+        rig.claude_says("auth_exit", "0");
+        assert_eq!(
+            start_signed_in(&rig.env, None, &rig.claude).await,
+            Some(true)
+        );
+        assert_eq!(auth_checks(&rig), 2);
     }
 
     /// **The probe runs claude itself, never the launcher**, and adds no
