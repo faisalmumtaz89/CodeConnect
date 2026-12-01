@@ -14384,7 +14384,8 @@ mod tests {
     }
 
     /// **A read of a run's repository and a commit in it never run git at once**: started
-    /// together, every git child of one ends before the next begins.
+    /// together, every git child of one ends before the next begins, but for the read's own remotes, read beside its
+    /// changed files' listing.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_read_and_a_commit_take_turns_with_git() {
@@ -14399,7 +14400,7 @@ mod tests {
         std::fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\necho start >> '{log}'\nsleep 0.05\n'{git}' \"$@\"\ns=$?\necho end >> '{log}'\nexit $s\n",
+                "#!/bin/sh\ncase \" $* \" in\n  *\" for-each-ref \"*) k=remotes ;;\n  *\" --numstat \"*|*\" --others \"*|*\" --show-toplevel \"*) k=listing ;;\n  *) k=other ;;\nesac\necho \"start $k\" >> '{log}'\nsleep 0.05\n'{git}' \"$@\"\ns=$?\necho \"end $k\" >> '{log}'\nexit $s\n",
                 log = log.display(),
                 git = crate::git::git_bin(None).unwrap().display()
             ),
@@ -14430,12 +14431,25 @@ mod tests {
             .map(str::to_string)
             .collect();
         assert!(lines.len() > 4, "{lines:?}");
-        for pair in lines.chunks(2) {
-            assert_eq!(
-                pair,
-                ["start", "end"],
-                "two git children at once: {lines:?}"
-            );
+        let mut running: Vec<&str> = Vec::new();
+        for line in &lines {
+            let (event, kind) = line.split_once(' ').unwrap();
+            if event == "start" {
+                let alongside = running.first().map(|other| {
+                    let mut pair = [*other, kind];
+                    pair.sort();
+                    pair
+                });
+                assert!(
+                    running.len() < 2
+                        && (alongside.is_none() || alongside == Some(["listing", "remotes"])),
+                    "two git children at once: {lines:?}"
+                );
+                running.push(kind);
+            } else {
+                let at = running.iter().position(|other| *other == kind).unwrap();
+                running.remove(at);
+            }
         }
         let _ = std::fs::remove_file(&log);
         let _ = std::fs::remove_file(&wrapper);

@@ -523,7 +523,7 @@ pub async fn diff_stat(
 const RUN_GIT_DEADLINE: Duration = Duration::from_secs(20);
 
 /// A run's repository for its Changes panel; `Err` is the note saying why there is none.
-/// Git's children run one after another, each within `timeout`, all within
+/// Git's children run one after another, the changed files' beside the remotes', each within `timeout`, all within
 /// [`RUN_GIT_DEADLINE`], with the diff's switches: no fsmonitor, external diff or textconv
 /// program runs. A filter the repository's attributes name (Git LFS) still runs, and the
 /// diff listing may refresh the index, as any `git status` or `git diff` does. `changed`
@@ -581,17 +581,25 @@ async fn run_git_inner(
         ));
     }
     let head = parse_status(&status.stdout);
-    let listed = files(&git, cwd, head.oid.as_ref().map(|_| "HEAD"), timeout)
-        .await
-        .ok_or("git could not list the changed files")?;
-    let Remotes { base, pushed } = remotes(
-        &git,
-        cwd,
-        head.branch.as_deref(),
-        head.oid.as_deref(),
-        timeout,
-    )
-    .await;
+    // The remotes need only what status read, so they are read beside the changed files; a listing that fails is
+    // answered at once, the remotes' read dropped with its child.
+    let (listed, Remotes { base, pushed }) = tokio::try_join!(
+        async {
+            files(&git, cwd, head.oid.as_ref().map(|_| "HEAD"), timeout)
+                .await
+                .ok_or("git could not list the changed files")
+        },
+        async {
+            Ok(remotes(
+                &git,
+                cwd,
+                head.branch.as_deref(),
+                head.oid.as_deref(),
+                timeout,
+            )
+            .await)
+        },
+    )?;
     let base = started.cloned().or(base);
     // Counted from the commit status read, so a commit made during the read cannot make
     // `ahead` disagree with `head_oid`.
@@ -2631,6 +2639,47 @@ mod tests {
             }
             assert!(took < others_earliest, "{case}: answered after {took:?}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bin);
+    }
+
+    /// **A run's changed files that cannot be listed are answered without waiting for its remotes**, read beside
+    /// them. A wrapper fails the listing's diff while the remotes' read takes 5 s: the answer comes before that read
+    /// could.
+    #[tokio::test]
+    async fn a_failed_listing_is_answered_without_waiting_for_the_remotes() {
+        let dir = temp_dir("listing-fails");
+        git_sync(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git_sync(&dir, &["add", "a.txt"]);
+        git_sync(&dir, &["commit", "-q", "-m", "a"]);
+        std::fs::write(dir.join("a.txt"), "b\n").unwrap();
+        let bin = temp_dir("listing-fails-bin");
+        let wrapper = bin.join("git");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in\n  *\" --numstat \"*) echo broken >&2; exit 1 ;;\n  *\" for-each-ref \"*) exec sleep 5 ;;\nesac\nexec '{}' \"$@\"\n",
+                git_bin(None).unwrap().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let begun = std::time::Instant::now();
+        let read = run_git(
+            dir.to_str().unwrap(),
+            wrapper.to_str(),
+            None,
+            Duration::from_secs(30),
+        )
+        .await;
+        let took = begun.elapsed();
+        assert_eq!(read.unwrap_err(), "git could not list the changed files");
+        assert!(took < Duration::from_secs(5), "answered after {took:?}");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&bin);
     }
