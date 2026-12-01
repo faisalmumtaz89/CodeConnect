@@ -251,10 +251,11 @@ pub enum NotificationAction {
     FailureNotice { message: String, auth_required: bool },
 }
 
-/// Environment lookup function passed into pure auth-method selection hooks.
-pub type EnvLookupFn = fn(&str) -> Option<String>;
+/// Environment lookup function passed into pure auth-method selection hooks (reflecting the
+/// child's scrubbed/effective spawn environment, never raw host env vars that were scrubbed).
+pub type EnvLookupFn<'a> = &'a dyn Fn(&str) -> Option<String>;
 /// Hook that selects an ACP `authenticate` method ID from advertised methods and environment.
-pub type SelectAuthMethodFn = fn(&[String], EnvLookupFn) -> Option<String>;
+pub type SelectAuthMethodFn = fn(&[String], EnvLookupFn<'_>) -> Option<String>;
 /// Hook that projects a provider-specific interactive RPC into a canonical card + reply codec.
 pub type CustomRequestFn = fn(&str, &Value, &str) -> Result<Option<ProjectedInteraction>, RpcError>;
 /// Hook that encodes structured question answers into a provider-specific JSON-RPC result.
@@ -272,7 +273,9 @@ pub struct AcpHooks {
     /// Mutate a `session/update` `tool_call` / `tool_call_update` object in-place to normalize
     /// provider quirks (`rawInput`, `rawOutput`, `content`, `diff`) without cloning the envelope.
     pub normalize_tool_update: Option<fn(&mut Value)>,
-    /// Override the displayed tool name extracted from a `tool_call` / `tool_call_update` object.
+    /// Extract a structured tool identifier (e.g. `_meta.toolName` — never free-form `title` or
+    /// command arguments) from a `tool_call` / `tool_call_update` object. Used both for timeline
+    /// tool naming and structured MCP bridge tool identification.
     pub tool_name: Option<fn(&Value) -> Option<&str>>,
     /// Handle non-interactive agent-to-client RPCs immediately (e.g. `craft/drainMidTurnQueue`,
     /// `cursor/update_todos`, `_x.ai/exit_plan_mode`).

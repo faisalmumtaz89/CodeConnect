@@ -25,6 +25,8 @@ use crate::acp::{spawn_acp, AcpDriver};
 use crate::claude::{spawn_claude, start_facts, ClaudeDriver, SettingCommand};
 use crate::link::{parse_canonical_ack, ConnHandle, Facts, Link, Outgoing};
 
+/// Active driver for this host process (singleton per process, held in `HostState`).
+#[allow(clippy::large_enum_variant)]
 pub enum Driver {
     None,
     Claude(ClaudeDriver),
@@ -347,9 +349,10 @@ fn apply_line(
                             st.driver = Driver::Claude(ClaudeDriver::new(uuid, prompt, options));
                             Some(false)
                         }
-                        AgentKind::Acp(_) => {
+                        AgentKind::Acp(provider) => {
                             st.facts = start_facts(&options);
-                            st.driver = Driver::Acp(AcpDriver::new(uuid, prompt, options));
+                            st.driver =
+                                Driver::Acp(AcpDriver::new(provider.spec(), uuid, prompt, options));
                             Some(true)
                         }
                         ref other => {

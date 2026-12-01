@@ -1,0 +1,300 @@
+//! Dynamic ACP config-option tracking and serialized settings runner (`SetModel`, `SetMode`).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use protocol::acp::common::find_config_id_by_category;
+use protocol::acp::spec::AcpSpec;
+use serde_json::{json, Value};
+use tokio::sync::Notify;
+
+use crate::claude::SettingCommand;
+use crate::link::Outgoing;
+use crate::HostState;
+
+use super::driver::AcpPhase;
+
+/// Per-session ACP configuration option IDs discovered from `session/new` / `session/load` /
+/// `session/resume`, `config_option_update` notifications, and `session/set_config_option` replies.
+#[derive(Debug, Clone)]
+pub(super) struct ConfigState {
+    pub model_config_id: String,
+    pub effort_config_id: String,
+    pub mode_config_id: Option<String>,
+    /// True only when a `category == "model"` entry was actually advertised in `configOptions`.
+    pub has_model_config_option: bool,
+    pub has_legacy_models: bool,
+    pub has_legacy_modes: bool,
+}
+
+impl ConfigState {
+    pub fn from_spec(spec: &'static AcpSpec) -> Self {
+        Self {
+            model_config_id: spec.config_ids.default_model_id.to_string(),
+            effort_config_id: spec.config_ids.default_effort_id.to_string(),
+            mode_config_id: None,
+            has_model_config_option: false,
+            has_legacy_models: false,
+            has_legacy_modes: false,
+        }
+    }
+
+    pub fn update_from_opening(&mut self, open_result: &Value) {
+        self.has_legacy_models = open_result.get("models").is_some_and(Value::is_object);
+        self.has_legacy_modes = open_result.get("modes").is_some_and(Value::is_object);
+        if let Some(opts) = open_result.get("configOptions") {
+            self.update_from_config_options(opts);
+        }
+    }
+
+    pub fn update_from_config_options(&mut self, config_options: &Value) {
+        if let Some(id) = find_config_id_by_category(config_options, "model") {
+            self.model_config_id = id;
+            self.has_model_config_option = true;
+        }
+        if let Some(id) = find_config_id_by_category(config_options, "thought_level") {
+            self.effort_config_id = id;
+        }
+        if let Some(id) = find_config_id_by_category(config_options, "mode") {
+            self.mode_config_id = Some(id);
+        }
+    }
+}
+
+/// Issue an ACP setting RPC and return either the raw reply `Value` or `(rpc_error_code, message)`.
+async fn acp_set_raw(
+    state_rc: &Rc<RefCell<HostState>>,
+    spec: &'static AcpSpec,
+    session_id: &str,
+    method: &str,
+    mut params: Value,
+) -> Result<Value, (Option<i64>, String)> {
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert("sessionId".into(), Value::String(session_id.to_string()));
+    }
+    let rx = {
+        let mut st = state_rc.borrow_mut();
+        let crate::Driver::Acp(drv) = &mut st.driver else {
+            return Err((None, "the session is not taking settings".into()));
+        };
+        if drv.phase == AcpPhase::Ended || drv.stop_requested || drv.stdin_closed {
+            return Err((None, "the session is not taking settings".into()));
+        }
+        drv.rpc_call(method, params)
+    };
+    let reply = rx
+        .await
+        .map_err(|_| (None, format!("{} ended", spec.binary_name)))?;
+    if let Some(err) = reply.get("error") {
+        let code = err.get("code").and_then(Value::as_i64);
+        let msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{} refused {method}", spec.binary_name));
+        return Err((code, msg));
+    }
+    if let Some(opts) = reply.pointer("/result/configOptions") {
+        let mut st = state_rc.borrow_mut();
+        if let crate::Driver::Acp(drv) = &mut st.driver {
+            drv.config_state.update_from_config_options(opts);
+        }
+    }
+    Ok(reply)
+}
+
+/// Apply a model selection using `session/set_config_option` (when a `model` configOption is
+/// advertised or no legacy `models` object exists) or legacy `session/set_model`.
+pub(super) async fn apply_model(
+    state_rc: &Rc<RefCell<HostState>>,
+    spec: &'static AcpSpec,
+    session_id: &str,
+    model: &str,
+) -> Result<(), String> {
+    let (use_config, config_id) = {
+        let st = state_rc.borrow();
+        let crate::Driver::Acp(drv) = &st.driver else {
+            return Err("the session is not taking settings".into());
+        };
+        (
+            drv.config_state.has_model_config_option || !drv.config_state.has_legacy_models,
+            drv.config_state.model_config_id.clone(),
+        )
+    };
+    if use_config {
+        acp_set_raw(
+            state_rc,
+            spec,
+            session_id,
+            "session/set_config_option",
+            json!({ "configId": config_id, "value": model }),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|(_, msg)| msg)
+    } else {
+        acp_set_raw(
+            state_rc,
+            spec,
+            session_id,
+            "session/set_model",
+            json!({ "modelId": model }),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|(_, msg)| msg)
+    }
+}
+
+/// Apply a reasoning-effort / thought-level selection using the dynamically discovered `configId`.
+pub(super) async fn apply_effort(
+    state_rc: &Rc<RefCell<HostState>>,
+    spec: &'static AcpSpec,
+    session_id: &str,
+    effort: &str,
+) -> Result<(), String> {
+    let config_id = {
+        let st = state_rc.borrow();
+        let crate::Driver::Acp(drv) = &st.driver else {
+            return Err("the session is not taking settings".into());
+        };
+        drv.config_state.effort_config_id.clone()
+    };
+    acp_set_raw(
+        state_rc,
+        spec,
+        session_id,
+        "session/set_config_option",
+        json!({ "configId": config_id, "value": effort }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|(_, msg)| msg)
+}
+
+/// Apply a permission mode selection via `session/set_mode` or `session/set_config_option`,
+/// translating provider-specific busy-mode errors through `spec.hooks.is_mode_change_busy`.
+pub(super) async fn apply_mode(
+    state_rc: &Rc<RefCell<HostState>>,
+    spec: &'static AcpSpec,
+    session_id: &str,
+    mode: &str,
+) -> Result<(), String> {
+    let mode_config_id = {
+        let st = state_rc.borrow();
+        let crate::Driver::Acp(drv) = &st.driver else {
+            return Err("the session is not taking settings".into());
+        };
+        if spec.config_ids.use_set_mode_rpc {
+            None
+        } else {
+            drv.config_state.mode_config_id.clone()
+        }
+    };
+    let res = if let Some(config_id) = mode_config_id {
+        acp_set_raw(
+            state_rc,
+            spec,
+            session_id,
+            "session/set_config_option",
+            json!({ "configId": config_id, "value": mode }),
+        )
+        .await
+    } else {
+        acp_set_raw(
+            state_rc,
+            spec,
+            session_id,
+            "session/set_mode",
+            json!({ "modeId": mode }),
+        )
+        .await
+    };
+    res.map(|_| ()).map_err(|(code, msg)| {
+        if let (Some(c), Some(check_busy)) = (code, spec.hooks.is_mode_change_busy) {
+            if check_busy(c, &msg) {
+                return "mode cannot be changed while a turn is running".to_string();
+            }
+        }
+        msg
+    })
+}
+
+/// Serialized background task applying queued `SetModel` and `SetMode` commands in FIFO order.
+pub(super) async fn run_acp_settings(
+    state_rc: Rc<RefCell<HostState>>,
+    spec: &'static AcpSpec,
+    notify: Rc<Notify>,
+) {
+    loop {
+        enum NextSetting {
+            Run(SettingCommand, String),
+            Refuse(SettingCommand),
+            Wait,
+            Stop,
+        }
+        let next = {
+            let mut st = state_rc.borrow_mut();
+            match &mut st.driver {
+                crate::Driver::Acp(drv) if drv.phase == AcpPhase::Ended => NextSetting::Stop,
+                crate::Driver::Acp(drv)
+                    if drv.open_failed || drv.stop_requested || drv.stdin_closed =>
+                {
+                    match drv.queued_settings.pop_front() {
+                        Some(cmd) => NextSetting::Refuse(cmd),
+                        None => NextSetting::Wait,
+                    }
+                }
+                crate::Driver::Acp(drv) if drv.early_acp.is_none() && drv.session_id.is_some() => {
+                    match drv.queued_settings.pop_front() {
+                        Some(cmd) => NextSetting::Run(cmd, drv.session_id.clone().unwrap()),
+                        None => NextSetting::Wait,
+                    }
+                }
+                crate::Driver::Acp(_) => NextSetting::Wait,
+                _ => NextSetting::Stop,
+            }
+        };
+        let (cmd, sid) = match next {
+            NextSetting::Stop => return,
+            NextSetting::Wait => {
+                notify.notified().await;
+                continue;
+            }
+            NextSetting::Refuse(cmd) => {
+                state_rc.borrow_mut().link.send(Outgoing::outcome_refused(
+                    cmd.uuid().to_string(),
+                    "the session is not taking settings",
+                ));
+                continue;
+            }
+            NextSetting::Run(cmd, sid) => (cmd, sid),
+        };
+        let uuid = cmd.uuid().to_string();
+        let res = match cmd {
+            SettingCommand::SetMode { mode, .. } => apply_mode(&state_rc, spec, &sid, &mode).await,
+            SettingCommand::SetModel {
+                model: None,
+                effort: None,
+                ..
+            } => Err("nothing to change".to_string()),
+            SettingCommand::SetModel { model, effort, .. } => {
+                let mut r = Ok(());
+                if let Some(m) = model {
+                    r = apply_model(&state_rc, spec, &sid, &m).await;
+                }
+                if r.is_ok() {
+                    if let Some(e) = effort {
+                        r = apply_effort(&state_rc, spec, &sid, &e).await;
+                    }
+                }
+                r
+            }
+        };
+        let mut st = state_rc.borrow_mut();
+        match res {
+            Ok(()) => st.link.send(Outgoing::outcome_done(uuid)),
+            Err(detail) => st.link.send(Outgoing::outcome_refused(uuid, detail)),
+        }
+    }
+}

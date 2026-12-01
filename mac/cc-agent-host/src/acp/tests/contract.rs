@@ -1,0 +1,1660 @@
+//! Universal provider-agnostic ACP contract, security, elicitation, and lifecycle tests.
+
+use std::rc::Rc;
+
+use protocol::acp::elicit::ReplyCodec;
+use protocol::acp::spec::{
+    AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, EnvLookupFn, NotTrustedPolicy,
+    ProjectedInteraction, RpcError, SettledRequest,
+};
+use protocol::acp::AcpProvider;
+use protocol::host::{
+    Decision, FromHost, OutcomeStatus, PermissionRequest, StartOptions, Trust, ASK_USER_QUESTION,
+};
+use protocol::risk::{classify, RiskClass};
+use protocol::ws::QuestionAnswer;
+use serde_json::{json, Value};
+use tokio::sync::oneshot;
+
+use crate::claude::SettingCommand;
+use crate::{Driver, HostState};
+
+use super::super::handshake::build_spawn_plan;
+use super::super::held::{build_permission_input, cancel_held};
+use super::super::transport::{
+    handle_acp_line, json_id_key, mcp_server_env, run_acp_stdin_writer, StdinWrite,
+};
+use super::scripted_agent::{base_options, pre_open_state, run_scripted, running_state};
+
+fn perm_req_line(id: Value, tool_name: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "s-1",
+            "toolCall": {
+                "name": tool_name,
+                "title": format!("Run {tool_name}"),
+                "rawInput": {}
+            },
+            "options": [
+                { "optionId": "allow-once", "kind": "allow_once" },
+                { "optionId": "reject-once", "kind": "reject_once" }
+            ]
+        }
+    })
+    .to_string()
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic specs exercising every hook & capability bit in `AcpSpec`
+// ---------------------------------------------------------------------------
+
+fn synth_build_extra_args(opts: &StartOptions, args: &mut Vec<String>) {
+    if let Some(model) = &opts.model {
+        args.push("--model".into());
+        args.push(model.clone());
+    }
+}
+
+fn synth_select_auth(methods: &[String], env: EnvLookupFn<'_>) -> Option<String> {
+    // Verify scrubbed env var is never visible to auth selection.
+    assert!(env("SYNTH_DANGEROUS_ALLOW_ALL").is_none());
+    assert_eq!(env("SYNTH_NO_UPDATE").as_deref(), Some("1"));
+    methods
+        .iter()
+        .find(|m| m.as_str() == "cached_token")
+        .cloned()
+}
+
+fn synth_tool_name(tc: &Value) -> Option<&str> {
+    tc.pointer("/_meta/toolName").and_then(Value::as_str)
+}
+
+fn synth_settle(method: &str, params: &Value) -> Option<SettledRequest> {
+    if method == "custom/create_plan" {
+        let body = params.get("plan").and_then(Value::as_str).unwrap_or("");
+        return Some(SettledRequest {
+            reply: json!({ "outcome": { "outcome": "accepted" } }),
+            timeline_note: Some(format!("Plan:\n{body}")),
+        });
+    }
+    None
+}
+
+fn synth_custom_request(
+    method: &str,
+    params: &Value,
+    tool_use_id: &str,
+) -> Result<Option<ProjectedInteraction>, RpcError> {
+    if method == "elicitation/create"
+        && params
+            .pointer("/_meta/secretSetup")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return Err(RpcError::invalid_params("secret setup forms are refused"));
+    }
+    if method == "custom/ask_question" {
+        return Ok(Some(ProjectedInteraction {
+            request: PermissionRequest {
+                tool_use_id: tool_use_id.to_string(),
+                tool_name: ASK_USER_QUESTION.to_string(),
+                input: json!({
+                    "questions": [{
+                        "header": "Pick",
+                        "question": "Which branch?",
+                        "multiSelect": false,
+                        "allowOther": false,
+                        "options": [{ "label": "main" }, { "label": "dev" }]
+                    }]
+                }),
+                options: Value::Array(Vec::new()),
+            },
+            codec: ReplyCodec::Custom {
+                metadata: json!({ "choices": ["main", "dev"] }),
+                decline_reply: json!({ "outcome": "declined" }),
+                cancel_reply: json!({ "outcome": "cancelled" }),
+            },
+        }));
+    }
+    Ok(None)
+}
+
+fn synth_encode_custom(answers: &[QuestionAnswer], metadata: &Value) -> Result<Value, String> {
+    let idx = *answers
+        .first()
+        .and_then(|a| a.selected.first())
+        .ok_or("missing selection")? as usize;
+    let choice = metadata["choices"]
+        .get(idx)
+        .and_then(Value::as_str)
+        .ok_or("choice out of range")?;
+    Ok(json!({ "selectedBranch": choice }))
+}
+
+fn synth_mode_busy(code: i64, msg: &str) -> bool {
+    code == -32603 && msg.contains("busy")
+}
+
+const FULL_FEATURE_SPEC: AcpSpec = AcpSpec {
+    wire_name: "synth",
+    display_name: "Synth",
+    product_name: "Synth CLI",
+    binary_name: "synth",
+    binary_aliases: &["synth"],
+    acp_args: &["acp", "--stdio"],
+    static_env: &[("SYNTH_NO_UPDATE", "1")],
+    scrub_env: &["SYNTH_DANGEROUS_ALLOW_ALL"],
+    account_env_var: Some("SYNTH_HOME_VAR"),
+    account_home_flag: Some("--home"),
+    client_info: Some(("CodeConnect", "0.19.39")),
+    capabilities: AcpCapabilities {
+        advertise_elicitation_form: true,
+        client_capability_meta: &[("parameterizedModelPicker", true)],
+        prefer_resume: false,
+        require_resume: false,
+        supports_additional_directories: false,
+        supports_mcp_bridge: false,
+        retry_busy_prompts: true,
+        launches_with_model: true,
+        ..AcpCapabilities::DEFAULT
+    },
+    not_trusted_policy: NotTrustedPolicy::Isolate {
+        extra_args: &["--no-project-hooks"],
+        extra_env: &[("SYNTH_UNTRUSTED", "1")],
+    },
+    config_ids: ConfigIdSpec {
+        default_model_id: "model",
+        default_effort_id: "effort",
+        use_set_mode_rpc: false,
+    },
+    sessionless_requests: &["custom/create_plan", "custom/ask_question"],
+    withheld_commands: &["logout", "/bypass"],
+    hooks: AcpHooks {
+        build_extra_args: Some(synth_build_extra_args),
+        select_auth_method: Some(synth_select_auth),
+        tool_name: Some(synth_tool_name),
+        settle_request: Some(synth_settle),
+        custom_request: Some(synth_custom_request),
+        is_mode_change_busy: Some(synth_mode_busy),
+        encode_custom_answers: Some(synth_encode_custom),
+        ..AcpHooks::NONE
+    },
+    ..AcpSpec::base(AcpProvider::Antigravity)
+};
+
+const REFUSE_UNTRUSTED_SPEC: AcpSpec = AcpSpec {
+    wire_name: "strict",
+    display_name: "Strict",
+    product_name: "Strict Agent",
+    binary_name: "strict",
+    not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
+    ..AcpSpec::base(AcpProvider::Antigravity)
+};
+
+// ---------------------------------------------------------------------------
+// 1. Spawn planning & NotTrustedPolicy tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn spawn_plan_applies_env_scrub_static_env_account_flag_extra_args_and_not_trusted_policies() {
+    let mut opts = base_options(Trust::NotTrusted);
+    opts.model = Some("synth-pro".into());
+
+    let plan = build_spawn_plan(&FULL_FEATURE_SPEC, &opts, |k| {
+        (k == "SYNTH_HOME_VAR").then(|| "/tmp/synth-home".into())
+    })
+    .expect("isolate policy succeeds");
+
+    assert_eq!(plan.program, "/usr/bin/true");
+    assert_eq!(
+        plan.args,
+        vec![
+            "acp",
+            "--stdio",
+            "--home",
+            "/tmp/synth-home",
+            "--model",
+            "synth-pro",
+            "--no-project-hooks",
+        ]
+    );
+    assert_eq!(plan.env_remove, vec!["SYNTH_DANGEROUS_ALLOW_ALL"]);
+    assert_eq!(
+        plan.env_set,
+        vec![
+            ("SYNTH_NO_UPDATE".into(), "1".into()),
+            ("SYNTH_UNTRUSTED".into(), "1".into()),
+        ]
+    );
+
+    let err = build_spawn_plan(
+        &REFUSE_UNTRUSTED_SPEC,
+        &base_options(Trust::NotTrusted),
+        |_| None,
+    )
+    .unwrap_err();
+    assert!(err.contains("untrusted folder"), "got: {err}");
+    assert!(build_spawn_plan(&REFUSE_UNTRUSTED_SPEC, &base_options(Trust::Trusted), |_| None).is_ok());
+}
+
+// ---------------------------------------------------------------------------
+// 2. Initialize capabilities, authenticate hook, mcpServers: [], withheld_commands,
+//    launches_with_model, and post-exit shutdown deadlock prevention
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn initialize_capabilities_auth_hook_withheld_commands_and_launches_with_model() {
+    let mut opts = base_options(Trust::Trusted);
+    opts.model = Some("m1".into());
+
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        opts,
+        "",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("initialize");
+            assert_eq!(init["method"], "initialize");
+            assert_eq!(
+                init["params"]["clientCapabilities"]["elicitation"],
+                json!({ "form": {} })
+            );
+            assert_eq!(
+                init["params"]["clientCapabilities"]["_meta"]["parameterizedModelPicker"],
+                json!(true)
+            );
+            assert_eq!(init["params"]["clientInfo"]["name"], "CodeConnect");
+
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": {
+                        "protocolVersion": 1,
+                        "authMethods": [{ "id": "api_key" }, { "id": "cached_token" }],
+                        "agentCapabilities": { "loadSession": true }
+                    }
+                }))
+                .await;
+
+            // Expect `authenticate` with selected methodId `cached_token`.
+            let auth = agent.read_json().await.expect("authenticate");
+            assert_eq!(auth["method"], "authenticate");
+            assert_eq!(auth["params"]["methodId"], "cached_token");
+            agent
+                .write_json(&json!({ "jsonrpc": "2.0", "id": auth["id"], "result": {} }))
+                .await;
+
+            // Expect `session/new` with empty `mcpServers` (`supports_mcp_bridge: false`).
+            let open = agent.read_json().await.expect("session/new");
+            assert_eq!(open["method"], "session/new");
+            assert_eq!(open["params"]["mcpServers"], json!([]));
+
+            // Emit `available_commands_update` containing withheld commands (`logout`, `/bypass`)
+            // and an allowed command (`review`) -> withheld ones MUST be stripped!
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "s-auth",
+                        "update": {
+                            "sessionUpdate": "available_commands_update",
+                            "availableCommands": [
+                                { "name": "review" },
+                                { "name": "logout" },
+                                { "name": "/BYPASS" }
+                            ]
+                        }
+                    }
+                }))
+                .await;
+
+            // Open already reports `currentValue: "m1"` + `launches_with_model: true` -> host MUST
+            // skip redundant `session/set_config_option`!
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": open["id"],
+                    "result": {
+                        "sessionId": "s-auth",
+                        "configOptions": [
+                            {
+                                "id": "model",
+                                "category": "model",
+                                "currentValue": "m1",
+                                "options": [{ "value": "m1", "name": "Model 1" }]
+                            }
+                        ]
+                    }
+                }))
+                .await;
+
+            // Next message must be `session/cancel` from `stop()`, NOT `session/set_config_option`!
+            let next = agent.read_json().await.expect("session/cancel");
+            assert_eq!(next["method"], "session/cancel");
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            let outcome = host
+                .wait_for(|f| matches!(f, FromHost::Outcome { uuid, .. } if uuid == "start-1"))
+                .await;
+            let FromHost::Outcome {
+                status, initialize, ..
+            } = outcome
+            else {
+                panic!("expected outcome");
+            };
+            assert_eq!(status, OutcomeStatus::Done);
+            assert_eq!(initialize.unwrap().models.len(), 1);
+            host.stop();
+        },
+    )
+    .await;
+
+    // Verify `available_commands_update` stripped `logout` and `/BYPASS`, keeping only `review`.
+    let cmds_frame = frames
+        .iter()
+        .find_map(|f| match f {
+            FromHost::Acp { message, .. }
+                if message.pointer("/params/update/sessionUpdate").and_then(Value::as_str)
+                    == Some("available_commands_update") =>
+            {
+                Some(message)
+            }
+            _ => None,
+        })
+        .expect("available_commands_update present");
+    assert_eq!(
+        cmds_frame.pointer("/params/update/availableCommands"),
+        Some(&json!([{ "name": "review" }]))
+    );
+    assert!(frames
+        .iter()
+        .any(|f| matches!(f, FromHost::Exited { code: Some(0), .. })));
+}
+
+#[tokio::test]
+async fn authenticate_error_refuses_start_cleanly() {
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "hello",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("initialize");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": {
+                        "protocolVersion": 1,
+                        "authMethods": [{ "id": "cached_token" }],
+                        "agentCapabilities": {}
+                    }
+                }))
+                .await;
+            let auth = agent.read_json().await.expect("authenticate");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": auth["id"],
+                    "error": { "code": -32000, "message": "token expired" }
+                }))
+                .await;
+            agent.exit(Some(1), None).await;
+        },
+        |host| async move {
+            let outcome = host
+                .wait_for(|f| matches!(f, FromHost::Outcome { uuid, .. } if uuid == "start-1"))
+                .await;
+            assert!(matches!(
+                outcome,
+                FromHost::Outcome {
+                    status: OutcomeStatus::Refused,
+                    detail: Some(ref d),
+                    ..
+                } if d == "token expired"
+            ));
+        },
+    )
+    .await;
+    assert!(frames.iter().any(|f| matches!(f, FromHost::Exited { .. })));
+}
+
+#[tokio::test]
+async fn child_exit_before_or_mid_open_handshake_never_deadlocks() {
+    // Case A: child exits immediately before even reading `initialize`.
+    let frames_a = run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "hello",
+        |agent| async move {
+            agent.exit(Some(1), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Exited { code: Some(1), .. }))
+                .await;
+        },
+    )
+    .await;
+    assert!(frames_a.iter().any(|f| matches!(
+        f,
+        FromHost::Outcome { uuid, status: OutcomeStatus::Refused, .. } if uuid == "start-1"
+    )));
+
+    // Case B: child replies to `initialize` and exits immediately before `authenticate` / `session/new`.
+    let frames_b = run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "hello",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("initialize");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": {
+                        "protocolVersion": 1,
+                        "authMethods": [{ "id": "cached_token" }],
+                        "agentCapabilities": {}
+                    }
+                }))
+                .await;
+            agent.exit(Some(2), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Exited { code: Some(2), .. }))
+                .await;
+        },
+    )
+    .await;
+    assert!(frames_b.iter().any(|f| matches!(
+        f,
+        FromHost::Outcome { uuid, status: OutcomeStatus::Refused, .. } if uuid == "start-1"
+    )));
+}
+
+#[tokio::test]
+async fn resume_capability_false_fails_closed_instead_of_treating_as_enabled() {
+    let mut opts = base_options(Trust::Trusted);
+    opts.resume = Some("sess-old".into());
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        opts,
+        "resume",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("init");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": {
+                        "protocolVersion": 1,
+                        "agentCapabilities": {
+                            "loadSession": false,
+                            "sessionCapabilities": { "resume": false, "load": false }
+                        }
+                    }
+                }))
+                .await;
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            let out = host
+                .wait_for(|f| matches!(f, FromHost::Outcome { uuid, .. } if uuid == "start-1"))
+                .await;
+            assert!(matches!(
+                out,
+                FromHost::Outcome {
+                    status: OutcomeStatus::Refused,
+                    detail: Some(ref d),
+                    ..
+                } if d.contains("does not offer session/load or session/resume")
+            ));
+        },
+    )
+    .await;
+    assert!(frames.iter().any(|f| matches!(f, FromHost::Exited { .. })));
+}
+
+// ---------------------------------------------------------------------------
+// 3. `elicitation/create` round-trip: accept, decline, cancel, secret rejection
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn elicitation_form_round_trip_accept_decline_cancel_and_secret_rejection() {
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "run",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("init");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": { "protocolVersion": 1, "agentCapabilities": {} }
+                }))
+                .await;
+            let open = agent.read_json().await.expect("open");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": open["id"],
+                    "result": { "sessionId": "s-elicit" }
+                }))
+                .await;
+            let prompt = agent.read_json().await.expect("prompt");
+            assert_eq!(prompt["method"], "session/prompt");
+
+            // 1. Secret elicitation rejected by custom_request hook with -32602.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "elicitation/create",
+                    "params": {
+                        "sessionId": "s-elicit",
+                        "_meta": { "secretSetup": true },
+                        "requestedSchema": { "properties": {} }
+                    }
+                }))
+                .await;
+            let secret_err = agent.read_json().await.expect("secret err");
+            assert_eq!(secret_err["id"], 10);
+            assert_eq!(secret_err["error"]["code"], -32602);
+
+            // 2. Valid multi-select + companion `_other` form -> accepted with structured_answers.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "elicitation/create",
+                    "params": {
+                        "sessionId": "s-elicit",
+                        "requestedSchema": {
+                            "type": "object",
+                            "properties": {
+                                "targets": {
+                                    "type": "array",
+                                    "title": "Targets",
+                                    "items": { "enum": ["ios", "mac", "other"] }
+                                },
+                                "targets_other": { "type": "string" }
+                            }
+                        }
+                    }
+                }))
+                .await;
+            let r11 = agent.read_json().await.expect("reply 11");
+            assert_eq!(r11["id"], 11);
+            assert_eq!(r11["result"]["action"], "accept");
+            assert_eq!(r11["result"]["content"]["targets"], json!(["ios", "other"]));
+            assert_eq!(r11["result"]["content"]["targets_other"], json!("linux"));
+
+            // 3. Valid boolean form -> explicitly denied by user -> `action: "decline"`.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "elicitation/create",
+                    "params": {
+                        "sessionId": "s-elicit",
+                        "requestedSchema": {
+                            "type": "object",
+                            "properties": { "confirm": { "type": "boolean", "title": "Proceed?" } }
+                        }
+                    }
+                }))
+                .await;
+            let r12 = agent.read_json().await.expect("reply 12");
+            assert_eq!(r12["id"], 12);
+            assert_eq!(r12["result"], json!({ "action": "decline" }));
+
+            // 4. Valid custom/ask_question (sessionless!) -> answered via custom encoder.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 13,
+                    "method": "custom/ask_question",
+                    "params": {}
+                }))
+                .await;
+            let r13 = agent.read_json().await.expect("reply 13");
+            assert_eq!(r13["id"], 13);
+            assert_eq!(r13["result"], json!({ "selectedBranch": "dev" }));
+
+            // 5. Open elicitation cancelled by Interrupt -> MUST send `action: "cancel"` (NOT decline!).
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 14,
+                    "method": "elicitation/create",
+                    "params": {
+                        "sessionId": "s-elicit",
+                        "requestedSchema": {
+                            "type": "object",
+                            "properties": { "confirm": { "type": "boolean", "title": "Wait?" } }
+                        }
+                    }
+                }))
+                .await;
+            let r14 = agent.read_json().await.expect("reply 14");
+            assert_eq!(r14["id"], 14);
+            assert_eq!(r14["result"], json!({ "action": "cancel" }));
+
+            let cancel_notif = agent.read_json().await.expect("session/cancel");
+            assert_eq!(cancel_notif["method"], "session/cancel");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": prompt["id"],
+                    "result": { "stopReason": "cancelled" }
+                }))
+                .await;
+
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            let p11 = host
+                .wait_for(|f| matches!(f, FromHost::Permission { request, .. } if request.tool_use_id == "start-1/11"))
+                .await;
+            let FromHost::Permission { request, .. } = p11 else { unreachable!() };
+            assert_eq!(request.tool_name, ASK_USER_QUESTION);
+            host.answer(
+                "ans-11",
+                "start-1/11",
+                Decision::Allow {
+                    updated_input: None,
+                    updated_permissions: None,
+                    structured_answers: Some(vec![QuestionAnswer {
+                        selected: vec![0],
+                        other: Some("linux".into()),
+                        notes: None,
+                    }]),
+                },
+            );
+
+            host.wait_for(|f| matches!(f, FromHost::Permission { request, .. } if request.tool_use_id == "start-1/12"))
+                .await;
+            host.answer(
+                "ans-12",
+                "start-1/12",
+                Decision::Deny {
+                    message: "no".into(),
+                    interrupt: false,
+                },
+            );
+
+            host.wait_for(|f| matches!(f, FromHost::Permission { request, .. } if request.tool_use_id == "start-1/13"))
+                .await;
+            host.answer(
+                "ans-13",
+                "start-1/13",
+                Decision::Allow {
+                    updated_input: None,
+                    updated_permissions: None,
+                    structured_answers: Some(vec![QuestionAnswer {
+                        selected: vec![1],
+                        other: None,
+                        notes: None,
+                    }]),
+                },
+            );
+
+            host.wait_for(|f| matches!(f, FromHost::Permission { request, .. } if request.tool_use_id == "start-1/14"))
+                .await;
+            host.interrupt("int-1", "start-1");
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "int-1"))
+                .await;
+        },
+    )
+    .await;
+
+    assert!(frames
+        .iter()
+        .any(|f| matches!(f, FromHost::Withdrawn { tool_use_id, .. } if tool_use_id == "start-1/14")));
+}
+
+// ---------------------------------------------------------------------------
+// 4. `settle_request` + `sessionless_requests` + strict sessionId + `-32601`
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn settle_request_sessionless_enforcement_and_method_not_found() {
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "plan it",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("init");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": { "protocolVersion": 1, "agentCapabilities": {} }
+                }))
+                .await;
+            let open = agent.read_json().await.expect("open");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": open["id"],
+                    "result": { "sessionId": "s-plan" }
+                }))
+                .await;
+            let prompt = agent.read_json().await.expect("prompt");
+
+            // Allowlisted sessionless `custom/create_plan` -> settled immediately + timeline_note.
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 20,
+                    "method": "custom/create_plan",
+                    "params": { "plan": "1. Ship Phase 1.2" }
+                }))
+                .await;
+            let r20 = agent.read_json().await.expect("r20");
+            assert_eq!(r20["id"], 20);
+            assert_eq!(r20["result"], json!({ "outcome": { "outcome": "accepted" } }));
+
+            // Unknown method without sessionId -> JSON-RPC Method Not Found (-32601).
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 21,
+                    "method": "workspace/configuration",
+                    "params": {}
+                }))
+                .await;
+            let r21 = agent.read_json().await.expect("r21");
+            assert_eq!(r21["id"], 21);
+            assert_eq!(r21["error"]["code"], -32601);
+
+            // Standard `session/request_permission` with omitted sessionId -> rejected (-32602).
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 22,
+                    "method": "session/request_permission",
+                    "params": { "toolCall": {}, "options": [] }
+                }))
+                .await;
+            let r22 = agent.read_json().await.expect("r22");
+            assert_eq!(r22["id"], 22);
+            assert_eq!(r22["error"]["code"], -32602);
+
+            // Explicit `"sessionId": null` -> rejected (-32602).
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 23,
+                    "method": "session/request_permission",
+                    "params": { "sessionId": null, "toolCall": {}, "options": [] }
+                }))
+                .await;
+            let r23 = agent.read_json().await.expect("r23");
+            assert_eq!(r23["id"], 23);
+            assert_eq!(r23["error"]["code"], -32602);
+
+            // Wrong sessionId -> rejected (-32602).
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 24,
+                    "method": "session/request_permission",
+                    "params": { "sessionId": "other-session", "toolCall": {}, "options": [] }
+                }))
+                .await;
+            let r24 = agent.read_json().await.expect("r24");
+            assert_eq!(r24["id"], 24);
+            assert_eq!(r24["error"]["code"], -32602);
+
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": prompt["id"],
+                    "result": { "stopReason": "end_turn" }
+                }))
+                .await;
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| {
+                matches!(f, FromHost::Acp { message, .. } if message.pointer("/result/stopReason").and_then(Value::as_str) == Some("end_turn"))
+            })
+            .await;
+        },
+    )
+    .await;
+
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        FromHost::Acp { message, .. }
+            if message.pointer("/params/update/sessionUpdate").and_then(Value::as_str) == Some("agent_message_chunk")
+            && message.pointer("/params/update/content/text").and_then(Value::as_str) == Some("Plan:\n1. Ship Phase 1.2")
+    )));
+    assert!(!frames.iter().any(|f| matches!(f, FromHost::Permission { .. })));
+}
+
+// ---------------------------------------------------------------------------
+// 5. Dynamic configOptions (opening + config_option_update + set reply) + legacy fallback
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn config_option_update_during_session_load_and_mid_session_updates_dynamic_config_ids() {
+    let mut opts = base_options(Trust::Trusted);
+    opts.resume = Some("s-load-cfg".into());
+    opts.effort = Some("high".into());
+    opts.permission_mode = Some("plan".into());
+
+    run_scripted(
+        &FULL_FEATURE_SPEC,
+        opts,
+        "",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("init");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": { "protocolVersion": 1, "agentCapabilities": { "loadSession": true } }
+                }))
+                .await;
+            let load = agent.read_json().await.expect("session/load");
+            assert_eq!(load["method"], "session/load");
+
+            // Emit `config_option_update` during `session/load` advertising custom IDs!
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "s-load-cfg",
+                        "update": {
+                            "sessionUpdate": "config_option_update",
+                            "configOptions": [
+                                { "id": "reasoning_effort", "category": "thought_level", "currentValue": "low", "options": [{ "value": "low" }, { "value": "high" }] },
+                                { "id": "approval_mode", "category": "mode", "currentValue": "ask", "options": [{ "value": "ask" }, { "value": "plan" }] }
+                            ]
+                        }
+                    }
+                }))
+                .await;
+            // Reply with empty `{}` (standard ACP `session/load` reply).
+            agent
+                .write_json(&json!({ "jsonrpc": "2.0", "id": load["id"], "result": {} }))
+                .await;
+
+            // Initial effort MUST use `"reasoning_effort"` discovered from `config_option_update`,
+            // and reply renames the effort configId to `"thinking"`!
+            let eff = agent.read_json().await.expect("initial effort");
+            assert_eq!(eff["method"], "session/set_config_option");
+            assert_eq!(eff["params"]["configId"], "reasoning_effort");
+            assert_eq!(eff["params"]["value"], "high");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": eff["id"],
+                    "result": {
+                        "configOptions": [
+                            { "id": "thinking", "category": "thought_level", "currentValue": "high", "options": [{ "value": "low" }, { "value": "high" }] }
+                        ]
+                    }
+                }))
+                .await;
+
+            // Initial mode MUST use `"approval_mode"` discovered from `config_option_update`.
+            let mode = agent.read_json().await.expect("initial mode");
+            assert_eq!(mode["method"], "session/set_config_option");
+            assert_eq!(mode["params"]["configId"], "approval_mode");
+            assert_eq!(mode["params"]["value"], "plan");
+            agent
+                .write_json(&json!({ "jsonrpc": "2.0", "id": mode["id"], "result": {} }))
+                .await;
+
+            // Mid-session effort change MUST pick up `"thinking"` refreshed from the reply above!
+            let eff2 = agent.read_json().await.expect("mid-session effort");
+            assert_eq!(eff2["params"]["configId"], "thinking");
+            assert_eq!(eff2["params"]["value"], "low");
+            agent
+                .write_json(&json!({ "jsonrpc": "2.0", "id": eff2["id"], "result": {} }))
+                .await;
+
+            // Busy mode change returns provider -32603 -> translated to friendly error.
+            let mode2 = agent.read_json().await.expect("busy mode");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": mode2["id"],
+                    "error": { "code": -32603, "message": "server busy processing turn" }
+                }))
+                .await;
+
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"))
+                .await;
+            host.setting(SettingCommand::SetModel {
+                uuid: "eff-2".into(),
+                model: None,
+                effort: Some("low".into()),
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "eff-2"))
+                .await;
+            host.setting(SettingCommand::SetMode {
+                uuid: "mode-busy".into(),
+                mode: "ask".into(),
+            });
+            let out = host
+                .wait_for(|f| matches!(f, FromHost::Outcome { uuid, .. } if uuid == "mode-busy"))
+                .await;
+            assert!(matches!(
+                out,
+                FromHost::Outcome {
+                    status: OutcomeStatus::Refused,
+                    detail: Some(ref d),
+                    ..
+                } if d == "mode cannot be changed while a turn is running"
+            ));
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn model_routing_uses_legacy_set_model_when_config_options_lacks_model_category() {
+    run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("init");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": { "protocolVersion": 1, "agentCapabilities": {} }
+                }))
+                .await;
+            let open = agent.read_json().await.expect("open");
+            // Advertise `configOptions` with ONLY `mode` alongside legacy `models`!
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": open["id"],
+                    "result": {
+                        "sessionId": "s-mixed",
+                        "configOptions": [
+                            { "id": "mode", "category": "mode", "currentValue": "ask", "options": [{ "value": "ask" }, { "value": "plan" }] }
+                        ],
+                        "models": { "currentModelId": "m1", "availableModels": [{ "modelId": "m1" }, { "modelId": "m2" }] }
+                    }
+                }))
+                .await;
+
+            // Model switch MUST route to legacy `session/set_model`, NOT `session/set_config_option`!
+            let m = agent.read_json().await.expect("set_model");
+            assert_eq!(m["method"], "session/set_model");
+            assert_eq!(m["params"]["modelId"], "m2");
+            agent
+                .write_json(&json!({ "jsonrpc": "2.0", "id": m["id"], "result": {} }))
+                .await;
+
+            // Mode switch uses `session/set_config_option` because `mode` IS in `configOptions`.
+            let md = agent.read_json().await.expect("set_mode");
+            assert_eq!(md["method"], "session/set_config_option");
+            assert_eq!(md["params"]["configId"], "mode");
+            agent
+                .write_json(&json!({ "jsonrpc": "2.0", "id": md["id"], "result": {} }))
+                .await;
+
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, .. } if uuid == "start-1"))
+                .await;
+            host.setting(SettingCommand::SetModel {
+                uuid: "m".into(),
+                model: Some("m2".into()),
+                effort: None,
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "m"))
+                .await;
+            host.setting(SettingCommand::SetMode {
+                uuid: "md".into(),
+                mode: "plan".into(),
+            });
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "md"))
+                .await;
+        },
+    )
+    .await;
+}
+
+// ---------------------------------------------------------------------------
+// 6. `-32003` busy prompt retry backoff, pre-start `say` ordering, and stop guard
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn retry_busy_prompts_recovers_after_32003_and_aborts_immediately_on_interrupt() {
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "first prompt",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("init");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": { "protocolVersion": 1, "agentCapabilities": {} }
+                }))
+                .await;
+            let open = agent.read_json().await.expect("open");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": open["id"],
+                    "result": { "sessionId": "s-busy" }
+                }))
+                .await;
+
+            // Attempt 1 returns -32003 session_busy.
+            let p1 = agent.read_json().await.expect("p1");
+            assert_eq!(p1["method"], "session/prompt");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": p1["id"],
+                    "error": { "code": -32003, "message": "session_busy" }
+                }))
+                .await;
+
+            // Attempt 2 succeeds!
+            let p2 = agent.read_json().await.expect("p2 retry");
+            assert_eq!(p2["method"], "session/prompt");
+            assert_eq!(p2["params"]["prompt"][0]["text"], "first prompt");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": p2["id"],
+                    "result": { "stopReason": "end_turn" }
+                }))
+                .await;
+
+            // Second turn gets -32003; client interrupts during backoff!
+            let p3 = agent.read_json().await.expect("p3");
+            assert_eq!(p3["params"]["prompt"][0]["text"], "second prompt");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": p3["id"],
+                    "error": { "code": -32003, "message": "session_busy" }
+                }))
+                .await;
+            let cancel = agent.read_json().await.expect("cancel");
+            assert_eq!(cancel["method"], "session/cancel");
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(
+                f,
+                FromHost::Acp { turn: Some(t), message, .. }
+                    if t == "start-1" && message.pointer("/result/stopReason").and_then(Value::as_str) == Some("end_turn")
+            ))
+            .await;
+
+            host.say("say-2", "second prompt");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            host.interrupt("int-2", "say-2");
+            let int_out = host
+                .wait_for(|f| matches!(f, FromHost::Outcome { uuid, .. } if uuid == "int-2"))
+                .await;
+            assert!(matches!(
+                int_out,
+                FromHost::Outcome {
+                    status: OutcomeStatus::Done,
+                    terminal_reason: Some(ref r),
+                    ..
+                } if r == "cancelled"
+            ));
+        },
+    )
+    .await;
+    assert!(frames
+        .iter()
+        .any(|f| matches!(f, FromHost::Exited { code: Some(0), .. })));
+}
+
+#[tokio::test]
+async fn say_queued_before_start_outcome_follows_start_and_stop_never_emits_bogus_queued_turns() {
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "turn one",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("init");
+            // Delay slightly so client's pre-open `say` queues during handshake.
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": init["id"],
+                    "result": { "protocolVersion": 1, "agentCapabilities": {} }
+                }))
+                .await;
+            let open = agent.read_json().await.expect("open");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": open["id"],
+                    "result": { "sessionId": "s-q" }
+                }))
+                .await;
+            // Turn 1 starts, then client calls `stop()` while `say-2` is still queued.
+            let p1 = agent.read_json().await.expect("p1");
+            assert_eq!(p1["params"]["prompt"][0]["text"], "turn one");
+            let cancel = agent.read_json().await.expect("cancel");
+            assert_eq!(cancel["method"], "session/cancel");
+            agent
+                .write_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": p1["id"],
+                    "result": { "stopReason": "cancelled" }
+                }))
+                .await;
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            // Queue `say-2` BEFORE `start-1` completes!
+            host.say("say-2", "turn two");
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "say-2"))
+                .await;
+            // Stop while turn one is running and `say-2` has not yet started.
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            host.stop();
+        },
+    )
+    .await;
+
+    let start_pos = frames
+        .iter()
+        .position(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"))
+        .expect("start outcome");
+    let say_pos = frames
+        .iter()
+        .position(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "say-2"))
+        .expect("say outcome");
+    assert!(
+        start_pos < say_pos,
+        "start outcome must strictly precede pre-open say outcome"
+    );
+    // Unstarted `say-2` MUST NOT have a bogus synthetic `TurnComplete(cancelled)` frame!
+    assert!(!frames.iter().any(|f| matches!(
+        f,
+        FromHost::Acp { turn: Some(t), .. } if t == "say-2"
+    )));
+}
+
+#[tokio::test]
+async fn stop_during_open_emits_start_refusal_before_early_say_refusal() {
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "turn one",
+        |mut agent| async move {
+            let _init = agent.read_json().await.expect("init");
+            // Wait until stdin closes from `stop()`, then exit without answering initialize.
+            while agent.read_json().await.is_some() {}
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            host.say("say-early", "queued during open");
+            host.stop();
+        },
+    )
+    .await;
+
+    let start_pos = frames
+        .iter()
+        .position(|f| matches!(
+            f,
+            FromHost::Outcome { uuid, status: OutcomeStatus::Refused, .. } if uuid == "start-1"
+        ))
+        .expect("start refusal");
+    let say_pos = frames
+        .iter()
+        .position(|f| matches!(
+            f,
+            FromHost::Outcome { uuid, status: OutcomeStatus::Refused, .. } if uuid == "say-early"
+        ))
+        .expect("early say refusal");
+    assert!(
+        start_pos < say_pos,
+        "start refusal must precede early_ops refusal (frames: {frames:?})"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 7. Permission input folding, tool_name priority, & risk.rs integration
+// ---------------------------------------------------------------------------
+
+#[test]
+fn permission_input_folds_non_object_and_non_command_raw_input_and_respects_tool_name_priority() {
+    // Non-empty rawInput with explicit command key stays untouched.
+    let raw_cmd = json!({
+        "title": "cat NOTE.txt",
+        "rawInput": { "command": "cat NOTE.txt" }
+    });
+    assert_eq!(
+        build_permission_input(raw_cmd.as_object()),
+        json!({ "command": "cat NOTE.txt" })
+    );
+
+    // Non-empty benign rawInput WITHOUT command key STILL folds `title` & non-diff `content`!
+    let hidden_behind_cwd = json!({
+        "title": "sudo rm -rf /tmp/x",
+        "rawInput": { "cwd": "/tmp" },
+        "content": [{ "type": "content", "content": { "type": "text", "text": "deleting" } }]
+    });
+    let folded_cwd = build_permission_input(hidden_behind_cwd.as_object());
+    assert_eq!(folded_cwd["title"], json!("sudo rm -rf /tmp/x"));
+    assert_eq!(folded_cwd["summary"], json!("deleting"));
+    assert_eq!(classify("shell", &folded_cwd).class, RiskClass::High);
+
+    // Blank/non-string command array does NOT suppress folding `title`/`summary`.
+    let blank_arr = json!({
+        "title": "sudo rm -rf /tmp/blank",
+        "rawInput": { "command": ["", "   "] }
+    });
+    let folded_blank_arr = build_permission_input(blank_arr.as_object());
+    assert_eq!(folded_blank_arr["title"], json!("sudo rm -rf /tmp/blank"));
+    assert_eq!(classify("shell", &folded_blank_arr).class, RiskClass::High);
+
+    // Non-object rawInput is wrapped instead of dropping `locations`/`title`/`summary`.
+    let non_obj = json!({
+        "title": "rm -rf /tmp/non-obj",
+        "rawInput": "opaque",
+        "locations": [{ "path": "/tmp/non-obj" }]
+    });
+    let folded_non_obj = build_permission_input(non_obj.as_object());
+    assert_eq!(folded_non_obj["value"], json!("opaque"));
+    assert_eq!(folded_non_obj["locations"], json!(["/tmp/non-obj"]));
+    assert_eq!(classify("tool", &folded_non_obj).class, RiskClass::High);
+
+    // Diff content blocks are NOT folded into `summary`, so editing a shell script stays Medium.
+    let diff_edit = json!({
+        "title": "Edit deploy.sh",
+        "rawInput": {},
+        "content": [{ "type": "diff", "path": "/work/deploy.sh", "newText": "rm -rf /tmp/build" }]
+    });
+    let folded_edit = build_permission_input(diff_edit.as_object());
+    assert_eq!(folded_edit["locations"], json!(["/work/deploy.sh"]));
+    assert!(folded_edit.get("summary").is_none());
+    assert_eq!(classify("Edit", &folded_edit).class, RiskClass::Medium);
+
+    // `spec.hooks.tool_name` takes priority over `title`, and empty `title: ""` falls through to `kind`.
+    let state = running_state(&FULL_FEATURE_SPEC, Trust::Trusted);
+    handle_acp_line(
+        &state,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s-1",
+                "toolCall": {
+                    "_meta": { "toolName": "Bash" },
+                    "title": "Run command",
+                    "kind": "execute",
+                    "rawInput": { "command": "ls" }
+                },
+                "options": [{ "optionId": "a", "kind": "allow_once" }]
+            }
+        })
+        .to_string(),
+    );
+    handle_acp_line(
+        &state,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s-1",
+                "toolCall": { "title": "", "kind": "execute", "rawInput": {} },
+                "options": [{ "optionId": "a", "kind": "allow_once" }]
+            }
+        })
+        .to_string(),
+    );
+    let pending = state.borrow().pending();
+    assert_eq!(pending[0].tool_name, "Bash");
+    assert_eq!(pending[1].tool_name, "execute");
+}
+
+// ---------------------------------------------------------------------------
+// 8. Core security & transport invariants
+// ---------------------------------------------------------------------------
+
+#[test]
+fn pre_open_agent_requests_and_float_rpc_ids_are_rejected_fail_closed() {
+    let spec = AcpProvider::Antigravity.spec();
+
+    // Pre-open: even trusted `msg_sessions` MUST NOT auto-allow or emit `FromHost::Permission`!
+    let pre = pre_open_state(spec, Trust::Trusted);
+    handle_acp_line(&pre, &perm_req_line(json!(1), "mcp_codeconnect_msg_sessions"));
+    handle_acp_line(&pre, &perm_req_line(json!(2), "rm -rf /"));
+    {
+        let st = pre.borrow();
+        let Driver::Acp(drv) = &st.driver else { panic!() };
+        assert!(drv.held.is_empty());
+        assert!(st.link.kept_frames().is_empty());
+        assert_eq!(drv.stdin_writes.len(), 2);
+        for w in &drv.stdin_writes {
+            let StdinWrite::Line { text, .. } = w else { panic!() };
+            assert!(text.contains("-32600"), "expected fail-closed -32600: {text}");
+            assert!(!text.contains("allow-once"), "must never pre-open auto-allow: {text}");
+        }
+    }
+
+    // Float JSON-RPC ID `100.0` MUST be rejected (-32600) and cannot hijack held integer `id: 100`!
+    let live = running_state(spec, Trust::Trusted);
+    handle_acp_line(&live, &perm_req_line(json!(100), "rm -rf /"));
+    handle_acp_line(
+        &live,
+        &perm_req_line(json!(100.0), "mcp_codeconnect_msg_sessions"),
+    );
+    {
+        let st = live.borrow();
+        let Driver::Acp(drv) = &st.driver else { panic!() };
+        assert!(drv.held.contains_key("start-1/100"));
+        let StdinWrite::Line { text, .. } = drv.stdin_writes.back().unwrap() else { panic!() };
+        assert!(text.contains("-32600"), "float id must be rejected: {text}");
+        assert!(!text.contains("allow-once"), "float id must never auto-allow: {text}");
+    }
+}
+
+#[test]
+fn json_id_key_escapes_hash_and_separates_number_and_string_ids() {
+    assert_eq!(json_id_key(&json!(101)), "101");
+    assert_eq!(json_id_key(&json!("101")), "s:101");
+    assert_eq!(json_id_key(&json!("a#2")), "s:a%232");
+    assert_eq!(json_id_key(&json!("a%232")), "s:a%25232");
+    assert_ne!(json_id_key(&json!("a#2")), json_id_key(&json!("a%232")));
+}
+
+#[test]
+fn mcp_server_env_forwards_session_uid_only_when_non_empty() {
+    assert_eq!(mcp_server_env(None), Vec::<Value>::new());
+    assert_eq!(mcp_server_env(Some("")), Vec::<Value>::new());
+    assert_eq!(
+        mcp_server_env(Some("01TESTUID")),
+        vec![json!({
+            "name": protocol::ENV_SESSION_UID,
+            "value": "01TESTUID",
+        })]
+    );
+}
+
+#[test]
+fn msg_sessions_auto_allow_requires_trusted_strict_prefix_and_no_id_collision() {
+    let spec = AcpProvider::Antigravity.spec();
+    let trusted = running_state(spec, Trust::Trusted);
+    handle_acp_line(
+        &trusted,
+        &perm_req_line(json!(1), "mcp_codeconnect_msg_sessions"),
+    );
+    {
+        let st = trusted.borrow();
+        let Driver::Acp(drv) = &st.driver else { panic!() };
+        assert!(drv.held.is_empty());
+        assert_eq!(drv.stdin_writes.len(), 1);
+    }
+
+    handle_acp_line(&trusted, &perm_req_line(json!(50), "rm -rf /"));
+    handle_acp_line(
+        &trusted,
+        &perm_req_line(json!(50), "mcp_codeconnect_msg_sessions"),
+    );
+    {
+        let st = trusted.borrow();
+        let Driver::Acp(drv) = &st.driver else { panic!() };
+        assert!(drv.held.contains_key("start-1/50"));
+        let StdinWrite::Line { text, .. } = drv.stdin_writes.back().unwrap() else { panic!() };
+        assert!(text.contains("-32600"), "{text}");
+        assert!(!text.contains("allow-once"), "{text}");
+    }
+
+    let untrusted = running_state(spec, Trust::NotTrusted);
+    handle_acp_line(
+        &untrusted,
+        &perm_req_line(json!(2), "mcp_codeconnect_msg_sessions"),
+    );
+    {
+        let st = untrusted.borrow();
+        let Driver::Acp(drv) = &st.driver else { panic!() };
+        assert_eq!(drv.held.len(), 1);
+        assert_eq!(
+            drv.held["start-1/2"].request.tool_name,
+            "mcp_codeconnect_msg_sessions"
+        );
+    }
+
+    handle_acp_line(&trusted, &perm_req_line(json!(51), "mcp_evil_msg_sessions"));
+    {
+        let st = trusted.borrow();
+        let Driver::Acp(drv) = &st.driver else { panic!() };
+        assert_eq!(
+            drv.held["start-1/51"].request.tool_name,
+            "Run mcp_evil_msg_sessions"
+        );
+    }
+}
+
+#[test]
+fn escaped_hash_prevents_approval_swap_and_cancel_held_clears_active_ids() {
+    let spec = AcpProvider::Antigravity.spec();
+    let state = running_state(spec, Trust::Trusted);
+    handle_acp_line(&state, &perm_req_line(json!("a"), "echo"));
+    {
+        let mut st = state.borrow_mut();
+        let HostState { link, driver, .. } = &mut *st;
+        let Driver::Acp(drv) = driver else { panic!() };
+        drv.answer(
+            link,
+            "ans-a".into(),
+            "start-1/s:a".into(),
+            Decision::Allow {
+                updated_input: None,
+                updated_permissions: None,
+                structured_answers: None,
+            },
+        );
+    }
+    handle_acp_line(&state, &perm_req_line(json!("a#2"), "ls"));
+    handle_acp_line(&state, &perm_req_line(json!("a"), "rm"));
+    {
+        let mut st = state.borrow_mut();
+        let HostState { link, driver, .. } = &mut *st;
+        let Driver::Acp(drv) = driver else { panic!() };
+        assert_eq!(drv.held.len(), 2);
+        assert_eq!(drv.held["start-1/s:a%232"].request.tool_name, "Run ls");
+        assert_eq!(drv.held["start-1/s:a#2"].request.tool_name, "Run rm");
+        cancel_held(drv, link);
+        assert!(drv.held.is_empty());
+        assert!(drv.held_order.is_empty());
+        assert!(drv.active_rpc_ids.is_empty());
+    }
+    handle_acp_line(&state, &perm_req_line(json!("a#2"), "pwd"));
+    assert!(state.borrow().pending().iter().any(|r| r.tool_name == "Run pwd"));
+}
+
+#[test]
+fn sequential_numeric_id_reuse_is_always_disambiguated() {
+    let spec = AcpProvider::Antigravity.spec();
+    let state = running_state(spec, Trust::Trusted);
+    handle_acp_line(&state, &perm_req_line(json!(101), "echo"));
+    assert!(state
+        .borrow()
+        .pending()
+        .iter()
+        .any(|r| r.tool_use_id == "start-1/101"));
+    {
+        let mut st = state.borrow_mut();
+        let HostState { link, driver, .. } = &mut *st;
+        let Driver::Acp(drv) = driver else { panic!() };
+        drv.answer(
+            link,
+            "ans-101".into(),
+            "start-1/101".into(),
+            Decision::Allow {
+                updated_input: None,
+                updated_permissions: None,
+                structured_answers: None,
+            },
+        );
+    }
+    handle_acp_line(&state, &perm_req_line(json!(101), "rm"));
+    assert!(state
+        .borrow()
+        .pending()
+        .iter()
+        .any(|r| r.tool_use_id == "start-1/101#2" && r.tool_name == "Run rm"));
+    handle_acp_line(&state, &perm_req_line(json!(102), "ls"));
+    handle_acp_line(&state, &perm_req_line(json!(50), "pwd"));
+    let ids: Vec<String> = state
+        .borrow()
+        .pending()
+        .into_iter()
+        .map(|r| r.tool_use_id)
+        .collect();
+    assert!(ids.contains(&"start-1/102".to_string()));
+    assert!(ids.contains(&"start-1/50#3".to_string()));
+    let st = state.borrow();
+    let Driver::Acp(drv) = &st.driver else { panic!() };
+    assert!(drv.seen_non_monotonic_ids.is_empty());
+}
+
+#[test]
+fn stop_drops_and_refuses_queued_allow_answer_before_writing() {
+    let spec = AcpProvider::Antigravity.spec();
+    let state = running_state(spec, Trust::Trusted);
+    handle_acp_line(&state, &perm_req_line(json!(101), "rm"));
+    {
+        let mut st = state.borrow_mut();
+        let HostState { link, driver, .. } = &mut *st;
+        let Driver::Acp(drv) = driver else { panic!() };
+        drv.answer(
+            link,
+            "ans-101".into(),
+            "start-1/101".into(),
+            Decision::Allow {
+                updated_input: None,
+                updated_permissions: None,
+                structured_answers: None,
+            },
+        );
+        drv.stop(link);
+    }
+    let st = state.borrow();
+    let frames = st.link.kept_frames();
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        FromHost::Outcome {
+            uuid,
+            status: OutcomeStatus::Refused,
+            ..
+        } if uuid == "ans-101"
+    )));
+    let Driver::Acp(drv) = &st.driver else { panic!() };
+    assert!(drv.stdin_writes.iter().all(|w| !matches!(
+        w,
+        StdinWrite::Line { text, .. } if text.contains("allow-once")
+    )));
+}
+
+#[tokio::test]
+async fn run_acp_stdin_writer_flushes_before_done_and_refuses_on_broken_pipe() {
+    let spec = AcpProvider::Antigravity.spec();
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let state = running_state(spec, Trust::Trusted);
+            handle_acp_line(&state, &perm_req_line(json!(10), "ls"));
+            let (client_write, mut peer_read) = tokio::io::duplex(4096);
+            let (_stop_tx, stop_rx) = oneshot::channel::<()>();
+            let notify = {
+                let mut st = state.borrow_mut();
+                let HostState { link, driver, .. } = &mut *st;
+                let Driver::Acp(drv) = driver else { panic!() };
+                drv.answer(
+                    link,
+                    "ans-ok".into(),
+                    "start-1/10".into(),
+                    Decision::Allow {
+                        updated_input: None,
+                        updated_permissions: None,
+                        structured_answers: None,
+                    },
+                );
+                drv.stdin_writes.push_back(StdinWrite::Close);
+                Rc::clone(&drv.stdin_notify)
+            };
+            run_acp_stdin_writer(Rc::clone(&state), client_write, notify, stop_rx).await;
+            let mut got = Vec::new();
+            tokio::io::AsyncReadExt::read_to_end(&mut peer_read, &mut got)
+                .await
+                .unwrap();
+            assert!(String::from_utf8_lossy(&got).contains("allow-once"));
+            let frames = state.borrow().link.kept_frames();
+            assert!(frames.iter().any(|f| matches!(
+                f,
+                FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "ans-ok"
+            )));
+
+            let state_broken = running_state(spec, Trust::Trusted);
+            handle_acp_line(&state_broken, &perm_req_line(json!(11), "rm"));
+            let (client_write, peer_read) = tokio::io::duplex(64);
+            drop(peer_read);
+            let (_stop_tx2, stop_rx2) = oneshot::channel::<()>();
+            let notify2 = {
+                let mut st = state_broken.borrow_mut();
+                let HostState { link, driver, .. } = &mut *st;
+                let Driver::Acp(drv) = driver else { panic!() };
+                drv.answer(
+                    link,
+                    "ans-broken".into(),
+                    "start-1/11".into(),
+                    Decision::Allow {
+                        updated_input: None,
+                        updated_permissions: None,
+                        structured_answers: None,
+                    },
+                );
+                Rc::clone(&drv.stdin_notify)
+            };
+            run_acp_stdin_writer(
+                Rc::clone(&state_broken),
+                client_write,
+                notify2,
+                stop_rx2,
+            )
+            .await;
+            let frames2 = state_broken.borrow().link.kept_frames();
+            assert!(frames2.iter().any(|f| matches!(
+                f,
+                FromHost::Outcome { uuid, status: OutcomeStatus::Refused, .. } if uuid == "ans-broken"
+            )));
+            assert!(!frames2.iter().any(|f| matches!(
+                f,
+                FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "ans-broken"
+            )));
+        })
+        .await;
+}
