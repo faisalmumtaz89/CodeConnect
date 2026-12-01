@@ -2702,18 +2702,19 @@ impl Store {
         let seq = i64::try_from(seq).context("a host sequence number past i64")?;
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let moved = tx.execute(
-            "UPDATE run_hosts SET cursor = ?5
+        let moved = tx
+            .prepare_cached(
+                "UPDATE run_hosts SET cursor = ?5
               WHERE session_uid = ?1 AND host_pid = ?2
                 AND host_start_sec = ?3 AND host_start_usec = ?4 AND cursor < ?5",
-            params![
+            )?
+            .execute(params![
                 session_uid,
                 host.pid,
                 host.birth.start_sec,
                 host.birth.start_usec,
                 seq
-            ],
-        )?;
+            ])?;
         if moved != 1 {
             return Ok(None);
         }
@@ -7917,20 +7918,20 @@ fn append_in_tx(tx: &rusqlite::Transaction<'_>, pending: &PendingEvent) -> Resul
     // the Claude table alone it reads a live Codex run as gone and drops the
     // event as if it were a dedup miss — silently, because `Ok(None)` is
     // exactly what a duplicate returns.
-    let known: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM all_sessions WHERE session_uid = ?1)",
-        params![pending.session_uid],
-        |row| row.get(0),
-    )?;
+    let known: bool = tx
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM all_sessions WHERE session_uid = ?1)")?
+        .query_row(params![pending.session_uid], |row| row.get(0))?;
     if !known {
         return Ok(None);
     }
 
     if let Some(source_event_id) = &pending.source_event_id {
         let existing: Option<i64> = tx
-            .query_row(
+            .prepare_cached(
                 "SELECT seq FROM events
                   WHERE session_uid = ?1 AND source = ?2 AND source_event_id = ?3",
+            )?
+            .query_row(
                 params![
                     pending.session_uid,
                     pending.source.as_str(),
@@ -7944,43 +7945,37 @@ fn append_in_tx(tx: &rusqlite::Transaction<'_>, pending: &PendingEvent) -> Resul
         }
     }
 
-    let next: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_uid = ?1",
-        params![pending.session_uid],
-        |row| row.get(0),
-    )?;
+    let next: i64 = tx
+        .prepare_cached("SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_uid = ?1")?
+        .query_row(params![pending.session_uid], |row| row.get(0))?;
 
     let payload = serde_json::to_string(&pending.payload)?;
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO events(session_uid, session_id, seq, ts, kind, payload, source,
                             source_event_id, turn_id, item_id)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
-            pending.session_uid,
-            pending.session_id,
-            next,
-            pending.ts,
-            pending.kind.as_str(),
-            payload,
-            pending.source.as_str(),
-            pending.source_event_id,
-            pending.turn_id,
-            pending.item_id,
-        ],
-    )?;
+    )?
+    .execute(params![
+        pending.session_uid,
+        pending.session_id,
+        next,
+        pending.ts,
+        pending.kind.as_str(),
+        payload,
+        pending.source.as_str(),
+        pending.source_event_id,
+        pending.turn_id,
+        pending.item_id,
+    ])?;
     if let Some(title) = run_title(pending) {
-        tx.execute(
-            "INSERT OR IGNORE INTO run_titles(session_uid, title) VALUES(?1, ?2)",
-            params![pending.session_uid, title],
-        )?;
+        tx.prepare_cached("INSERT OR IGNORE INTO run_titles(session_uid, title) VALUES(?1, ?2)")?
+            .execute(params![pending.session_uid, title])?;
     }
     if pending.kind == EventKind::Notification
         && pending.payload["notification_type"] == protocol::event::notice::ARCHIVED
     {
-        tx.execute(
-            "INSERT OR IGNORE INTO archived_runs(session_uid) VALUES(?1)",
-            params![pending.session_uid],
-        )?;
+        tx.prepare_cached("INSERT OR IGNORE INTO archived_runs(session_uid) VALUES(?1)")?
+            .execute(params![pending.session_uid])?;
     }
 
     Ok(Some(Event {
@@ -11622,6 +11617,186 @@ mod tests {
             assert_eq!(
                 statement.get_status(rusqlite::StatementStatus::RePrepare),
                 0
+            );
+        }
+    }
+
+    /// **A hosted run's events are filed with statements the writer keeps, as each was filed before**: three host
+    /// messages and a stale one replayed. The first holds a tool event, its duplicate, a titled message and an archive;
+    /// the second another titled message, another archive and an event for a session nobody knows; the third one tool
+    /// event. Then a second run files an event under the first one's source id, as its own first. Every row and every
+    /// answer is the one each statement gives, and each kept statement ran more than once.
+    #[test]
+    fn a_hosted_runs_events_are_filed_with_statements_the_writer_keeps() {
+        let (store, _path) = temp_store();
+        let run = key("GH", "cc-1");
+        begin(&store, &run);
+        let host = ProcessIdentity {
+            pid: 4242,
+            birth: protocol::proc_identity::BirthIdentity {
+                start_sec: 1,
+                start_usec: 0,
+            },
+        };
+        store.record_host(&run.uid, &host, None).unwrap();
+        let tool = |id: &str| pending(&run, EventKind::ToolCall, Some(id));
+        let said = |id: &str, text: &str| {
+            let mut event = PendingEvent::new(
+                &run,
+                EventKind::UserMessage,
+                json!({"text": text}),
+                Source::Daemon,
+            );
+            event.source_event_id = Some(id.to_string());
+            event
+        };
+        let archived = |id: &str| {
+            let mut event = PendingEvent::new(
+                &run,
+                EventKind::Notification,
+                json!({"notification_type": protocol::event::notice::ARCHIVED}),
+                Source::Daemon,
+            );
+            event.source_event_id = Some(id.to_string());
+            event
+        };
+        let stranger = pending(&key("GZ", "cc-9"), EventKind::ToolCall, Some("s1"));
+        let filed = |seq: u64, events: Vec<PendingEvent>| {
+            store
+                .append_host_message(&run.uid, &host, seq, &events, &RunNotes::default())
+                .unwrap()
+                .map(|events| {
+                    events
+                        .iter()
+                        .map(|e| (e.seq, e.source_event_id.clone().unwrap()))
+                        .collect::<Vec<_>>()
+                })
+        };
+        let ids = |list: &[(u64, &str)]| {
+            Some(
+                list.iter()
+                    .map(|(seq, id)| (*seq, id.to_string()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            filed(
+                1,
+                vec![
+                    tool("t1"),
+                    tool("t1"),
+                    said("u1", "first title"),
+                    archived("n1")
+                ]
+            ),
+            ids(&[(1, "t1"), (2, "u1"), (3, "n1")])
+        );
+        assert_eq!(
+            filed(
+                2,
+                vec![said("u2", "second title"), archived("n2"), stranger]
+            ),
+            ids(&[(4, "u2"), (5, "n2")])
+        );
+        assert_eq!(
+            filed(2, vec![tool("t2")]),
+            None,
+            "a stale cursor files nothing"
+        );
+        assert_eq!(filed(3, vec![tool("t3")]), ids(&[(6, "t3")]));
+        let other = key("GJ", "cc-2");
+        begin(&store, &other);
+        let other_host = ProcessIdentity { pid: 4343, ..host };
+        store.record_host(&other.uid, &other_host, None).unwrap();
+        let other_events = vec![
+            pending(&other, EventKind::ToolCall, Some("t1")),
+            pending(&other, EventKind::ToolCall, Some("t9")),
+        ];
+        let others: Vec<(u64, String)> = store
+            .append_host_message(
+                &other.uid,
+                &other_host,
+                1,
+                &other_events,
+                &RunNotes::default(),
+            )
+            .unwrap()
+            .unwrap()
+            .iter()
+            .map(|e| (e.seq, e.source_event_id.clone().unwrap()))
+            .collect();
+        assert_eq!(
+            Some(others),
+            ids(&[(1, "t1"), (2, "t9")]),
+            "the second run's own seqs and its own t1"
+        );
+        let conn = store.write_uncounted();
+        let stored: Vec<(i64, String)> = conn
+            .prepare("SELECT seq, source_event_id FROM events WHERE session_uid = ?1 ORDER BY seq")
+            .unwrap()
+            .query_map(params![run.uid], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let stored: Vec<(i64, &str)> = stored.iter().map(|(seq, id)| (*seq, id.as_str())).collect();
+        assert_eq!(
+            stored,
+            [
+                (1, "t1"),
+                (2, "u1"),
+                (3, "n1"),
+                (4, "u2"),
+                (5, "n2"),
+                (6, "t3")
+            ]
+        );
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(
+            count("SELECT COUNT(*) FROM events"),
+            8,
+            "the stranger's event is not filed"
+        );
+        let title: String = conn
+            .query_row(
+                "SELECT title FROM run_titles WHERE session_uid = ?1",
+                params![run.uid],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "first title");
+        assert_eq!(count("SELECT COUNT(*) FROM archived_runs"), 1);
+        let cursor: i64 = conn
+            .query_row(
+                "SELECT cursor FROM run_hosts WHERE session_uid = ?1",
+                params![run.uid],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cursor, 3);
+        for sql in [
+            "SELECT EXISTS(SELECT 1 FROM all_sessions WHERE session_uid = ?1)",
+            "SELECT seq FROM events
+                  WHERE session_uid = ?1 AND source = ?2 AND source_event_id = ?3",
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_uid = ?1",
+            "INSERT INTO events(session_uid, session_id, seq, ts, kind, payload, source,
+                            source_event_id, turn_id, item_id)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT OR IGNORE INTO run_titles(session_uid, title) VALUES(?1, ?2)",
+            "INSERT OR IGNORE INTO archived_runs(session_uid) VALUES(?1)",
+            "UPDATE run_hosts SET cursor = ?5
+              WHERE session_uid = ?1 AND host_pid = ?2
+                AND host_start_sec = ?3 AND host_start_usec = ?4 AND cursor < ?5",
+        ] {
+            let statement = conn.prepare_cached(sql).unwrap();
+            // Kept from the messages above: a new statement would have run none and compiled nothing again.
+            assert!(
+                statement.get_status(rusqlite::StatementStatus::Run) > 1,
+                "not kept: {sql}"
+            );
+            assert_eq!(
+                statement.get_status(rusqlite::StatementStatus::RePrepare),
+                0,
+                "compiled again: {sql}"
             );
         }
     }
