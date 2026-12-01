@@ -70,9 +70,28 @@ import Foundation
             case "wide": wide
             case "code": code
             case "nested": nested
+            case "links": links
             default: reply
             }
         }
+
+        /// A review shaped as agents write one: a heading, a numbered list linking the project's files, a rule, a second
+        /// heading and a paragraph with a web link. Its file links name files a test launch's folder holds.
+        static let links = """
+            ## Where the project stands
+
+            1. **The plan has outgrown its readers.** [PLAN.md](PLAN.md) is long and [notes/](notes/) holds the rest, \
+            while [README.md](README.md) still describes the first version.
+            2. **Pinned to one toolchain.** The build is set in [config/build.toml](config/build.toml) and patched by \
+            [focus.patch](focus.patch), so a toolchain update means checking both again.
+
+            ---
+
+            ## Bottom line
+
+            The core works and is tested; the next step is bringing the readme up to date. The release steps are \
+            described at [the release guide](https://example.com/guide/releases).
+            """
 
         static let plain = """
             The upgrade fix is in. I read the old `cache_dir` once, write it under the new key, and print one line that \

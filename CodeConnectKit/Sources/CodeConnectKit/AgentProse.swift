@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// A pipe table, parsed — headers, per-column alignment, and rows that are
 /// all exactly `headers.count` wide, because the parser refuses ragged rows
@@ -486,7 +487,10 @@ public enum AgentProse {
     /// `displaySafe` on what the markdown *reads as*, run by run with each
     /// run's attributes kept: `&#x202e;` holds no override until it is parsed,
     /// and then it is one.
-    public static func inline(_ text: String) -> AttributedString {
+    ///
+    /// A link stays a link only when it has somewhere to go (`AgentLink.target`): the web's always, a file's only with
+    /// `fileLinks`, where the session's files are on this device. Any other link reads as its words.
+    public static func inline(_ text: String, fileLinks: Bool = false) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let safe = neutralizeLoneTildes(text)
@@ -496,6 +500,7 @@ public enum AgentProse {
         for run in parsed.runs {
             var piece = AttributedString(String(parsed[run.range].characters).displaySafe)
             piece.setAttributes(run.attributes)
+            if let link = run.link, AgentLink.target(link, fileLinks: fileLinks) == nil { piece.link = nil }
             shown += piece
         }
         return shown
@@ -549,5 +554,46 @@ public enum AgentProse {
             i += 1
         }
         return out
+    }
+}
+
+/// Where a link in an agent's words goes: a web page, or a file of the session's by its path as written (relative to
+/// the session's folder, or absolute), without its `#fragment`.
+public enum AgentLink: Equatable {
+    case web(URL)
+    case file(String)
+
+    /// `http`/`https` is the web; with `fileLinks`, no scheme or `file` is a file. Nil for anything else.
+    public static func target(_ url: URL, fileLinks: Bool) -> AgentLink? {
+        switch url.scheme?.lowercased() {
+        case "http", "https": return .web(url)
+        case nil, "file": return fileLinks && !url.path.isEmpty ? .file(url.path) : nil
+        default: return nil
+        }
+    }
+
+    /// What a click on a file link does, decided when it is clicked.
+    public enum Click: Equatable {
+        /// In its default app, or a folder in the file browser.
+        case open
+        /// Shown in the file browser, never opened: whatever it is, it is not run.
+        case reveal
+        /// Gone since the agent wrote it.
+        case missing
+    }
+
+    /// Text that is not a script, HTML or XML (pages that run scripts where they open) and not executable, a PDF, an
+    /// image, or a folder that is not a package opens; everything else, scripts, web pages, executables, apps,
+    /// installers, disk images, aliases and types the system does not know, is revealed.
+    public static func click(
+        exists: Bool, isDirectory: Bool, isPackage: Bool, isExecutable: Bool, type: UTType?
+    ) -> Click {
+        guard exists else { return .missing }
+        if isDirectory { return isPackage ? .reveal : .open }
+        guard !isExecutable, let type else { return .reveal }
+        if type.conforms(to: .text) {
+            return type.conforms(to: .script) || type.conforms(to: .html) || type.conforms(to: .xml) ? .reveal : .open
+        }
+        return type.conforms(to: .pdf) || type.conforms(to: .image) ? .open : .reveal
     }
 }
