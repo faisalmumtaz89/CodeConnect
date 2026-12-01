@@ -741,20 +741,22 @@ final class CatchUpTests: XCTestCase {
 
     /// Two sends one Stop cancelled, as the daemon files them: each send answered `.sent` first (its identity
     /// cleared), then the person's rows, then the notices in send order (claude_host.rs `a_stop_aborts_…`).
-    private func twoStopped() async throws -> (AppModel, Sent, [StoppedCards.Card]) {
+    private func twoStopped(_ words: [String] = ["and the docs", "and the tests"]) async throws
+        -> (AppModel, Sent, [StoppedCards.Card])
+    {
         let (model, wire) = await caughtUp([Row(uid: a, lastSeq: 2)])
         model.connection.sendTextStub = { _, _ in .sent(matched: "cc-1") }
-        _ = await model.send(text: "and the docs", to: a)
+        _ = await model.send(text: words[0], to: a)
         let first = try XCTUnwrap(model.connection.sendTextIdentities.last?.requestID)
-        _ = await model.send(text: "and the tests", to: a)
+        _ = await model.send(text: words[1], to: a)
         let second = try XCTUnwrap(model.connection.sendTextIdentities.last?.requestID)
-        inject(model, userMessageFrame(a, seq: 3, requestID: first, text: "and the docs"))
-        inject(model, userMessageFrame(a, seq: 4, requestID: second, text: "and the tests"))
+        inject(model, userMessageFrame(a, seq: 3, requestID: first, text: words[0]))
+        inject(model, userMessageFrame(a, seq: 4, requestID: second, text: words[1]))
         inject(model, sendNotSentFrame(a, seq: 5, requestID: first))
         inject(model, sendNotSentFrame(a, seq: 6, requestID: second))
         await settle(model)
         let cards = model.stoppedCards(for: a)
-        XCTAssertEqual(cards.map(\.text), ["and the docs", "and the tests"], "both, in the order they were sent")
+        XCTAssertEqual(cards.map(\.text), words, "both, in the order they were sent")
         XCTAssertEqual(cards.map(\.requestID), [first, second])
         XCTAssertEqual(model.drafts(for: a)?.reply ?? "", "", "the reply box is never filled")
         return (model, wire, cards)
@@ -836,6 +838,38 @@ final class CatchUpTests: XCTestCase {
         await model.deleteStopped(cards[0], from: a)
         XCTAssertEqual(texts.all, ["and the docs"], "the words were typed once")
         XCTAssertEqual(wire.settles, ["\(cards[0].requestID) sent"], "settled once")
+    }
+
+    /// The first send's answer never comes back (it reached the computer; the link lost the reply); every later one
+    /// is answered.
+    private func firstSendUnanswered(_ model: AppModel) -> Texts {
+        let texts = Texts()
+        model.connection.sendTextStub = { _, text in
+            let first = await MainActor.run { () -> Bool in
+                texts.all.append(text)
+                return texts.all.count == 1
+            }
+            if first { throw ConnectionError.sentButUnanswered }
+            return .sent(matched: "cc-1")
+        }
+        return texts
+    }
+
+    /// **A card with another's words is its own message** (attack-codex-r3, 1): A's send went unanswered; B, with the
+    /// same words, is then sent. B goes under its own id, not as A's retry, and only B is settled. A retried is A again.
+    func testACardWithTheSameWordsAsAnUnansweredOneIsItsOwnMessage() async throws {
+        let (model, wire, cards) = try await twoStopped(["continue", "continue"])
+        _ = firstSendUnanswered(model)
+        let sends = model.connection.sendTextIdentities.count
+        guard case .indeterminate = await model.sendStopped(cards[0], to: a) else { return XCTFail("A unanswered") }
+        _ = await model.sendStopped(cards[1], to: a)
+        _ = await model.sendStopped(cards[0], to: a)
+        let ids = model.connection.sendTextIdentities.dropFirst(sends).map(\.requestID)
+        XCTAssertEqual(ids.count, 3)
+        guard ids.count == 3 else { return }
+        XCTAssertNotEqual(ids[0], ids[1], "B is its own message, not A's retry")
+        XCTAssertEqual(ids[0], ids[2], "A retried is A")
+        XCTAssertEqual(wire.settles, ["\(cards[1].requestID) sent", "\(cards[0].requestID) sent"])
     }
 
     /// **A device coming back shows no card until its catch-up has landed** (attack-codex-r1, 2): another device

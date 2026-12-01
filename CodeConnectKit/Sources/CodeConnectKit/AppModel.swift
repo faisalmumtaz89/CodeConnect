@@ -4394,8 +4394,10 @@ public final class AppModel {
         // (same session, text, and submit flag) reuses the original id on
         // purpose: that is the retry the ledger exists to recognise, and the
         // daemon replays the settled outcome instead of typing again.
-        let mutation = SendMutationKey(key: key, text: trimmed, submit: submit, files: files)
-        let requestID = pendingSendIdentities[mutation] ?? identity ?? UUID().uuidString.lowercased()
+        // A stopped card's send carries the card's own identity, which is already its retry: it neither takes nor
+        // leaves one of the reply box's, so a card with another's words is never sent as that one's retry.
+        let mutation = identity == nil ? SendMutationKey(key: key, text: trimmed, submit: submit, files: files) : nil
+        let requestID = identity ?? mutation.flatMap { pendingSendIdentities[$0] } ?? UUID().uuidString.lowercased()
         let payloadHash = SendTextIdentity.payloadHash(
             session: key, text: trimmed, submit: submit, attachments: files)
         let moving = summary(for: key)?.switching != nil
@@ -4406,32 +4408,32 @@ public final class AppModel {
             listAgainAfterAMove(moving)
             switch result {
             case .sent(let matched):
-                pendingSendIdentities[mutation] = nil
+                if let mutation { pendingSendIdentities[mutation] = nil }
                 filesSent(files, from: key)
                 return .sent(matched: matched)
             case .refused(let reason):
                 // A refusal promises nothing was typed, so the next attempt
                 // is a fresh mutation, not a retry of this one.
-                pendingSendIdentities[mutation] = nil
+                if let mutation { pendingSendIdentities[mutation] = nil }
                 return .refused(reason)
             case .duplicate(_, let appliedAt):
-                pendingSendIdentities[mutation] = nil
+                if let mutation { pendingSendIdentities[mutation] = nil }
                 filesSent(files, from: key)
                 return .alreadyApplied(appliedAt: appliedAt)
             case .indeterminate(let reason):
-                retainIdentityIfListed(mutation, requestID)
+                if let mutation { retainIdentityIfListed(mutation, requestID) }
                 return .indeterminate(reason)
             }
         } catch ConnectionError.sentButUnanswered {
             // It left the phone and no answer came back: nobody knows whether
             // it was typed, which is what indeterminate says. The identity is
             // kept, so the next attempt is the recognisable retry.
-            retainIdentityIfListed(mutation, requestID)
+            if let mutation { retainIdentityIfListed(mutation, requestID) }
             return .indeterminate(ConnectionError.sentButUnanswered.localizedDescription)
         } catch {
             // The transport died before an answer. The mutation may have been
             // claimed, so the identity is kept for the same reason as above.
-            retainIdentityIfListed(mutation, requestID)
+            if let mutation { retainIdentityIfListed(mutation, requestID) }
             return .failed(error.localizedDescription)
         }
     }
