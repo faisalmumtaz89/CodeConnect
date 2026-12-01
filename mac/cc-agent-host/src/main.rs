@@ -562,7 +562,11 @@ mod tests {
         ));
         assert!(matches!(
             &frames[1],
-            protocol::host::FromHost::Exited { code: Some(1), signal: None, .. }
+            protocol::host::FromHost::Exited {
+                code: Some(1),
+                signal: None,
+                ..
+            }
         ));
 
         // Link was marked finished so acknowledging both emitted frames drains cleanly.

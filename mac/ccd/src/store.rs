@@ -2947,9 +2947,10 @@ impl Store {
               ORDER BY seq",
         )?;
         let rows = stmt
-            .query_map(params![session_uid, EventKind::SessionEnd.as_str()], |row| {
-                row.get::<_, String>(0)
-            })?
+            .query_map(
+                params![session_uid, EventKind::SessionEnd.as_str()],
+                |row| row.get::<_, String>(0),
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -16018,7 +16019,10 @@ mod tests {
             )
             .unwrap();
         assert!(store.acp_turn_running(&session.uid).unwrap());
-        assert_eq!(store.wake_uuids_since_end(&session.uid).unwrap(), vec!["w1"]);
+        assert_eq!(
+            store.wake_uuids_since_end(&session.uid).unwrap(),
+            vec!["w1"]
+        );
         store
             .append_event(
                 &PendingEvent::new(

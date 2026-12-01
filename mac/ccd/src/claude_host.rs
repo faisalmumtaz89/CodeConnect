@@ -1291,9 +1291,9 @@ async fn link(
                             &account.unwrap_or_else(|| crate::accounts::default_key(&agent_kind)),
                         );
                         let daemon = Arc::clone(&daemon);
-                        tokio::spawn(async move {
-                            crate::start_session::refresh_facts(&daemon).await
-                        });
+                        tokio::spawn(
+                            async move { crate::start_session::refresh_facts(&daemon).await },
+                        );
                     }
                 }
                 let initialize = match initialize.as_ref().map(serde_json::to_string).transpose() {
@@ -1460,9 +1460,9 @@ async fn link(
                     // only providers with account/usage polling (Antigravity) trigger refresh_facts.
                     if provider.spec().capabilities.has_account_facts {
                         let daemon = Arc::clone(&daemon);
-                        tokio::spawn(async move {
-                            crate::start_session::refresh_facts(&daemon).await
-                        });
+                        tokio::spawn(
+                            async move { crate::start_session::refresh_facts(&daemon).await },
+                        );
                     }
                 }
                 let session = acp_session(&message);
@@ -2156,37 +2156,42 @@ pub(crate) async fn set_setting(daemon: &Daemon, uid: &str, setting: Setting) ->
     let agent = acp_provider
         .map(|p| p.spec().display_name)
         .unwrap_or("Claude");
-    let mode_confirmed = matches!(&setting, Setting::Mode { confirmed: true, .. });
-    let parts: Vec<(Option<String>, Option<String>, Option<String>)> = match setting {
-        Setting::Model {
-            model: None,
-            effort: None,
-        } => return refused("Choose a model or an effort; nothing was changed."),
-        Setting::Model { model, effort } => model
-            .map(|model| (Some(model), None, None))
-            .into_iter()
-            .chain(effort.map(|effort| (None, Some(effort), None)))
-            .collect(),
-        // An ACP run's modes are the provider's own, checked against its menus and safe_modes below.
-        Setting::Mode { mode, .. } if acp_provider.is_some() => vec![(None, None, Some(mode))],
-        Setting::Mode { mode, confirmed } => {
-            match MODES.iter().find(|(value, _, _)| *value == mode) {
-                None => {
-                    return refused(
-                        "That permission mode isn’t offered in this session; nothing was changed.",
-                    )
-                }
-                Some((_, label, true)) if !confirmed => {
-                    return refused(&format!(
-                        "Turning on {label} needs your confirmation in the app; nothing was \
-                         changed."
-                    ))
-                }
-                Some(_) => {}
-            }
-            vec![(None, None, Some(mode))]
+    let mode_confirmed = matches!(
+        &setting,
+        Setting::Mode {
+            confirmed: true,
+            ..
         }
-    };
+    );
+    let parts: Vec<(Option<String>, Option<String>, Option<String>)> =
+        match setting {
+            Setting::Model {
+                model: None,
+                effort: None,
+            } => return refused("Choose a model or an effort; nothing was changed."),
+            Setting::Model { model, effort } => model
+                .map(|model| (Some(model), None, None))
+                .into_iter()
+                .chain(effort.map(|effort| (None, Some(effort), None)))
+                .collect(),
+            // An ACP run's modes are the provider's own, checked against its menus and safe_modes below.
+            Setting::Mode { mode, .. } if acp_provider.is_some() => vec![(None, None, Some(mode))],
+            Setting::Mode { mode, confirmed } => {
+                match MODES.iter().find(|(value, _, _)| *value == mode) {
+                    None => return refused(
+                        "That permission mode isn’t offered in this session; nothing was changed.",
+                    ),
+                    Some((_, label, true)) if !confirmed => {
+                        return refused(&format!(
+                            "Turning on {label} needs your confirmation in the app; nothing was \
+                         changed."
+                        ))
+                    }
+                    Some(_) => {}
+                }
+                vec![(None, None, Some(mode))]
+            }
+        };
     match daemon.db.hosted_link(uid.to_string()).await {
         Ok(Some(linked)) if linked.lifecycle == Lifecycle::Live => {}
         Ok(Some(_)) => return refused("This session isn’t running, so nothing was changed."),
@@ -2753,13 +2758,17 @@ async fn relaunch(
             .await
             .map_err(|(_, detail)| detail)?,
             AgentKind::Claude => {
-                crate::start_session::claude_preflight(&environment, account.as_ref(), configured_bin)
-                    .await
-                    .map_err(|refusal| match refusal {
-                        StartSessionResult::Failed { detail, .. } => detail,
-                        _ => "Claude Code cannot start here".to_string(),
-                    })?
-                    .path
+                crate::start_session::claude_preflight(
+                    &environment,
+                    account.as_ref(),
+                    configured_bin,
+                )
+                .await
+                .map_err(|refusal| match refusal {
+                    StartSessionResult::Failed { detail, .. } => detail,
+                    _ => "Claude Code cannot start here".to_string(),
+                })?
+                .path
             }
             other => {
                 return Err(format!(

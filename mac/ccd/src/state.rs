@@ -9998,7 +9998,9 @@ mod tests {
         );
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
         daemon
-            .ingest(crate::claude_host::person_row(acp_uid, "t1", "hi", None, None))
+            .ingest(crate::claude_host::person_row(
+                acp_uid, "t1", "hi", None, None,
+            ))
             .await
             .unwrap();
         assert_eq!(
@@ -21351,12 +21353,10 @@ mod tests {
             options: json!({}),
         };
         // Missing session row MUST fail closed (Err), never fall back to AgentKind::Claude.
-        assert!(
-            daemon
-                .host_card_asked("01NONEXISTENT0000000000000", host, 1, req.clone())
-                .await
-                .is_err()
-        );
+        assert!(daemon
+            .host_card_asked("01NONEXISTENT0000000000000", host, 1, req.clone())
+            .await
+            .is_err());
 
         let answers = vec![protocol::ws::QuestionAnswer {
             selected: vec![0],

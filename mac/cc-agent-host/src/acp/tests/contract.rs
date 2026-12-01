@@ -236,7 +236,12 @@ fn spawn_plan_applies_env_scrub_static_env_account_flag_extra_args_and_not_trust
     )
     .unwrap_err();
     assert!(err.contains("untrusted folder"), "got: {err}");
-    assert!(build_spawn_plan(&REFUSE_UNTRUSTED_SPEC, &base_options(Trust::Trusted), |_| None).is_ok());
+    assert!(build_spawn_plan(
+        &REFUSE_UNTRUSTED_SPEC,
+        &base_options(Trust::Trusted),
+        |_| None
+    )
+    .is_ok());
 }
 
 // ---------------------------------------------------------------------------
@@ -358,7 +363,9 @@ async fn initialize_capabilities_auth_hook_withheld_commands_and_launches_with_m
         .iter()
         .find_map(|f| match f {
             FromHost::Acp { message, .. }
-                if message.pointer("/params/update/sessionUpdate").and_then(Value::as_str)
+                if message
+                    .pointer("/params/update/sessionUpdate")
+                    .and_then(Value::as_str)
                     == Some("available_commands_update") =>
             {
                 Some(message)
@@ -712,9 +719,9 @@ async fn elicitation_form_round_trip_accept_decline_cancel_and_secret_rejection(
     )
     .await;
 
-    assert!(frames
-        .iter()
-        .any(|f| matches!(f, FromHost::Withdrawn { tool_use_id, .. } if tool_use_id == "start-1/14")));
+    assert!(frames.iter().any(
+        |f| matches!(f, FromHost::Withdrawn { tool_use_id, .. } if tool_use_id == "start-1/14")
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -835,7 +842,9 @@ async fn settle_request_session_enforcement_and_method_not_found() {
             if message.pointer("/params/update/sessionUpdate").and_then(Value::as_str) == Some("agent_message_chunk")
             && message.pointer("/params/update/content/text").and_then(Value::as_str) == Some("Plan:\n1. Ship Phase 1.2")
     )));
-    assert!(!frames.iter().any(|f| matches!(f, FromHost::Permission { .. })));
+    assert!(!frames
+        .iter()
+        .any(|f| matches!(f, FromHost::Permission { .. })));
 }
 
 // ---------------------------------------------------------------------------
@@ -1221,10 +1230,12 @@ async fn stop_during_open_emits_start_refusal_before_early_say_refusal() {
 
     let start_pos = frames
         .iter()
-        .position(|f| matches!(
-            f,
-            FromHost::Outcome { uuid, status: OutcomeStatus::Refused, .. } if uuid == "start-1"
-        ))
+        .position(|f| {
+            matches!(
+                f,
+                FromHost::Outcome { uuid, status: OutcomeStatus::Refused, .. } if uuid == "start-1"
+            )
+        })
         .expect("start refusal");
     let say_pos = frames
         .iter()
@@ -1362,18 +1373,31 @@ fn pre_open_agent_requests_and_float_rpc_ids_are_rejected_fail_closed() {
 
     // Pre-open: even trusted `msg_sessions` MUST NOT auto-allow or emit `FromHost::Permission`!
     let pre = pre_open_state(spec, Trust::Trusted);
-    handle_acp_line(&pre, &perm_req_line(json!(1), "mcp_codeconnect_msg_sessions"));
+    handle_acp_line(
+        &pre,
+        &perm_req_line(json!(1), "mcp_codeconnect_msg_sessions"),
+    );
     handle_acp_line(&pre, &perm_req_line(json!(2), "rm -rf /"));
     {
         let st = pre.borrow();
-        let Driver::Acp(drv) = &st.driver else { panic!() };
+        let Driver::Acp(drv) = &st.driver else {
+            panic!()
+        };
         assert!(drv.held.is_empty());
         assert!(st.link.kept_frames().is_empty());
         assert_eq!(drv.stdin_writes.len(), 2);
         for w in &drv.stdin_writes {
-            let StdinWrite::Line { text, .. } = w else { panic!() };
-            assert!(text.contains("-32600"), "expected fail-closed -32600: {text}");
-            assert!(!text.contains("allow-once"), "must never pre-open auto-allow: {text}");
+            let StdinWrite::Line { text, .. } = w else {
+                panic!()
+            };
+            assert!(
+                text.contains("-32600"),
+                "expected fail-closed -32600: {text}"
+            );
+            assert!(
+                !text.contains("allow-once"),
+                "must never pre-open auto-allow: {text}"
+            );
         }
     }
 
@@ -1386,11 +1410,18 @@ fn pre_open_agent_requests_and_float_rpc_ids_are_rejected_fail_closed() {
     );
     {
         let st = live.borrow();
-        let Driver::Acp(drv) = &st.driver else { panic!() };
+        let Driver::Acp(drv) = &st.driver else {
+            panic!()
+        };
         assert!(drv.held.contains_key("start-1/100"));
-        let StdinWrite::Line { text, .. } = drv.stdin_writes.back().unwrap() else { panic!() };
+        let StdinWrite::Line { text, .. } = drv.stdin_writes.back().unwrap() else {
+            panic!()
+        };
         assert!(text.contains("-32600"), "float id must be rejected: {text}");
-        assert!(!text.contains("allow-once"), "float id must never auto-allow: {text}");
+        assert!(
+            !text.contains("allow-once"),
+            "float id must never auto-allow: {text}"
+        );
     }
 }
 
@@ -1426,7 +1457,9 @@ fn msg_sessions_auto_allow_requires_trusted_strict_prefix_and_no_id_collision() 
     );
     {
         let st = trusted.borrow();
-        let Driver::Acp(drv) = &st.driver else { panic!() };
+        let Driver::Acp(drv) = &st.driver else {
+            panic!()
+        };
         assert!(drv.held.is_empty());
         assert_eq!(drv.stdin_writes.len(), 1);
     }
@@ -1438,9 +1471,13 @@ fn msg_sessions_auto_allow_requires_trusted_strict_prefix_and_no_id_collision() 
     );
     {
         let st = trusted.borrow();
-        let Driver::Acp(drv) = &st.driver else { panic!() };
+        let Driver::Acp(drv) = &st.driver else {
+            panic!()
+        };
         assert!(drv.held.contains_key("start-1/50"));
-        let StdinWrite::Line { text, .. } = drv.stdin_writes.back().unwrap() else { panic!() };
+        let StdinWrite::Line { text, .. } = drv.stdin_writes.back().unwrap() else {
+            panic!()
+        };
         assert!(text.contains("-32600"), "{text}");
         assert!(!text.contains("allow-once"), "{text}");
     }
@@ -1452,7 +1489,9 @@ fn msg_sessions_auto_allow_requires_trusted_strict_prefix_and_no_id_collision() 
     );
     {
         let st = untrusted.borrow();
-        let Driver::Acp(drv) = &st.driver else { panic!() };
+        let Driver::Acp(drv) = &st.driver else {
+            panic!()
+        };
         assert_eq!(drv.held.len(), 1);
         assert_eq!(
             drv.held["start-1/2"].request.tool_name,
@@ -1463,7 +1502,9 @@ fn msg_sessions_auto_allow_requires_trusted_strict_prefix_and_no_id_collision() 
     handle_acp_line(&trusted, &perm_req_line(json!(51), "mcp_evil_msg_sessions"));
     {
         let st = trusted.borrow();
-        let Driver::Acp(drv) = &st.driver else { panic!() };
+        let Driver::Acp(drv) = &st.driver else {
+            panic!()
+        };
         assert_eq!(
             drv.held["start-1/51"].request.tool_name,
             "Run mcp_evil_msg_sessions"
@@ -1506,7 +1547,11 @@ fn escaped_hash_prevents_approval_swap_and_cancel_held_clears_active_ids() {
         assert!(drv.active_rpc_ids.is_empty());
     }
     handle_acp_line(&state, &perm_req_line(json!("a#2"), "pwd"));
-    assert!(state.borrow().pending().iter().any(|r| r.tool_name == "Run pwd"));
+    assert!(state
+        .borrow()
+        .pending()
+        .iter()
+        .any(|r| r.tool_name == "Run pwd"));
 }
 
 #[test]
@@ -1551,7 +1596,9 @@ fn sequential_numeric_id_reuse_is_always_disambiguated() {
     assert!(ids.contains(&"start-1/102".to_string()));
     assert!(ids.contains(&"start-1/50#3".to_string()));
     let st = state.borrow();
-    let Driver::Acp(drv) = &st.driver else { panic!() };
+    let Driver::Acp(drv) = &st.driver else {
+        panic!()
+    };
     assert!(drv.seen_non_monotonic_ids.is_empty());
 }
 
@@ -1586,7 +1633,9 @@ fn stop_drops_and_refuses_queued_allow_answer_before_writing() {
             ..
         } if uuid == "ans-101"
     )));
-    let Driver::Acp(drv) = &st.driver else { panic!() };
+    let Driver::Acp(drv) = &st.driver else {
+        panic!()
+    };
     assert!(drv.stdin_writes.iter().all(|w| !matches!(
         w,
         StdinWrite::Line { text, .. } if text.contains("allow-once")

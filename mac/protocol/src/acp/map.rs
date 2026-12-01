@@ -64,7 +64,8 @@ fn read_with_spec<'a>(
     message: &'a mut Value,
 ) -> Read<'a> {
     if let Some(norm) = spec.hooks.normalize_tool_update {
-        let is_tool_update = message.get("method").and_then(Value::as_str) == Some("session/update")
+        let is_tool_update = message.get("method").and_then(Value::as_str)
+            == Some("session/update")
             && matches!(
                 message
                     .get("params")
@@ -74,10 +75,7 @@ fn read_with_spec<'a>(
                 Some("tool_call" | "tool_call_update")
             );
         if is_tool_update {
-            if let Some(update) = message
-                .get_mut("params")
-                .and_then(|p| p.get_mut("update"))
-            {
+            if let Some(update) = message.get_mut("params").and_then(|p| p.get_mut("update")) {
                 norm(update);
             }
         }
@@ -292,12 +290,18 @@ fn opening_settings(result: &Value) -> Option<Value> {
         _ => serde_json::Map::new(),
     };
     if !current.contains_key("model") {
-        if let Some(m) = result.pointer("/models/currentModelId").and_then(Value::as_str) {
+        if let Some(m) = result
+            .pointer("/models/currentModelId")
+            .and_then(Value::as_str)
+        {
             current.insert("model".into(), m.into());
         }
     }
     if !current.contains_key("mode") {
-        if let Some(mode) = result.pointer("/modes/currentModeId").and_then(Value::as_str) {
+        if let Some(mode) = result
+            .pointer("/modes/currentModeId")
+            .and_then(Value::as_str)
+        {
             current.insert("mode".into(), mode.into());
         }
     }
@@ -425,16 +429,18 @@ fn result(spec: &AcpSpec, update: &Value, call: &str) -> Option<Value> {
                 Value::Object(obj) => {
                     // Pick at most one primary output alias and one error alias so overlapping
                     // fields (e.g. `stdout` + `output`) are never duplicated.
-                    if let Some(primary) = ["stdout", "output", "content"]
-                        .iter()
-                        .find_map(|k| obj.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
-                    {
+                    if let Some(primary) = ["stdout", "output", "content"].iter().find_map(|k| {
+                        obj.get(*k)
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                    }) {
                         text_output.push(primary.to_string());
                     }
-                    if let Some(err_out) = ["stderr", "error"]
-                        .iter()
-                        .find_map(|k| obj.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
-                    {
+                    if let Some(err_out) = ["stderr", "error"].iter().find_map(|k| {
+                        obj.get(*k)
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                    }) {
                         if text_output.first().map(String::as_str) != Some(err_out) {
                             text_output.push(err_out.to_string());
                         }
@@ -486,9 +492,14 @@ mod tests {
                 "configOptions": [{ "category": "mode", "currentValue": "plan" }]
             }
         });
-        let Read::Events(events) =
-            read(AcpProvider::Antigravity, &session(), "r1", 5, Some("t1"), &mut msg)
-        else {
+        let Read::Events(events) = read(
+            AcpProvider::Antigravity,
+            &session(),
+            "r1",
+            5,
+            Some("t1"),
+            &mut msg,
+        ) else {
             panic!("expected events");
         };
         assert!(events.iter().any(|e| e.kind == EventKind::TurnComplete));
@@ -507,9 +518,14 @@ mod tests {
                 "models": { "currentModelId": "claude-sonnet" }
             }
         });
-        let Read::Events(events) =
-            read(AcpProvider::Antigravity, &session(), "r1", 2, None, &mut msg)
-        else {
+        let Read::Events(events) = read(
+            AcpProvider::Antigravity,
+            &session(),
+            "r1",
+            2,
+            None,
+            &mut msg,
+        ) else {
             panic!("expected events");
         };
         assert_eq!(events.len(), 1);
@@ -533,9 +549,14 @@ mod tests {
                 }
             }
         });
-        let Read::Events(events) =
-            read(AcpProvider::Antigravity, &session(), "r1", 3, None, &mut msg)
-        else {
+        let Read::Events(events) = read(
+            AcpProvider::Antigravity,
+            &session(),
+            "r1",
+            3,
+            None,
+            &mut msg,
+        ) else {
             panic!("expected events");
         };
         assert_eq!(events.len(), 1);
@@ -567,8 +588,7 @@ mod tests {
                 }
             }
         });
-        let Read::Events(events) =
-            read(AcpProvider::QwenCode, &session(), "r1", 4, None, &mut msg)
+        let Read::Events(events) = read(AcpProvider::QwenCode, &session(), "r1", 4, None, &mut msg)
         else {
             panic!("expected events");
         };
@@ -649,7 +669,8 @@ mod tests {
 
     #[test]
     fn every_provider_fixture_replays_cleanly_through_map() {
-        let fixtures_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/acp");
+        let fixtures_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/acp");
         for &provider in AcpProvider::ALL {
             let wire = provider.wire_name();
             let path = fixtures_dir.join(format!("{wire}.jsonl"));
@@ -670,9 +691,8 @@ mod tests {
                 if line.trim().is_empty() {
                     continue;
                 }
-                let mut msg: Value = serde_json::from_str(line).unwrap_or_else(|e| {
-                    panic!("{wire}.jsonl line {}: invalid JSON: {e}", idx + 1)
-                });
+                let mut msg: Value = serde_json::from_str(line)
+                    .unwrap_or_else(|e| panic!("{wire}.jsonl line {}: invalid JSON: {e}", idx + 1));
                 if let Some(u) = usage_of(provider, &msg) {
                     if let Some(used) = u.used {
                         saw_usage_used = Some(used);
@@ -681,7 +701,14 @@ mod tests {
                         saw_usage_size = Some(size);
                     }
                 }
-                match read(provider, &session(), "run-1", idx as u64, Some("turn-1"), &mut msg) {
+                match read(
+                    provider,
+                    &session(),
+                    "run-1",
+                    idx as u64,
+                    Some("turn-1"),
+                    &mut msg,
+                ) {
                     Read::Chunk { text, .. } => {
                         assert!(!text.is_empty());
                         saw_chunk = true;

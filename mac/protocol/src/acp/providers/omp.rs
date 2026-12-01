@@ -65,9 +65,7 @@ fn build_extra_args(options: &StartOptions, args: &mut Vec<String>) {
     if model.is_empty()
         || model.starts_with('-')
         || model.contains('\0')
-        || model
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace())
+        || model.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return;
     }
@@ -158,9 +156,7 @@ fn parse_omp_details(
         }
     };
     let timed_out = details.get("timedOut").and_then(Value::as_bool) == Some(true);
-    let has_signal = details
-        .get("signal")
-        .is_some_and(|v| !v.is_null());
+    let has_signal = details.get("signal").is_some_and(|v| !v.is_null());
     // Match Orca strictly: `async` and `service` must be absent (even `null` forbids inferring 0).
     let has_async = details.contains_key("async");
     let has_service = details.contains_key("service");
@@ -209,9 +205,15 @@ fn normalize_tool_update(update: &mut Value) {
             });
 
         if let Some((raw_obj, _, _)) = &raw_parsed {
-            let has_canonical = ["exitCode", "exit_code", "stdout", "stderr", "output_for_prompt"]
-                .iter()
-                .any(|k| raw_obj.get(*k).is_some_and(|v| !v.is_null()))
+            let has_canonical = [
+                "exitCode",
+                "exit_code",
+                "stdout",
+                "stderr",
+                "output_for_prompt",
+            ]
+            .iter()
+            .any(|k| raw_obj.get(*k).is_some_and(|v| !v.is_null()))
                 || raw_obj.get("signal").is_some_and(|v| !v.is_null())
                 || raw_obj.get("timed_out") == Some(&Value::Bool(true));
             if has_canonical {
@@ -225,7 +227,10 @@ fn normalize_tool_update(update: &mut Value) {
                 arr.iter()
                     .filter_map(|block| {
                         if block.get("type").and_then(Value::as_str) == Some("text") {
-                            block.get("text").and_then(Value::as_str).map(str::to_string)
+                            block
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
                         } else {
                             None
                         }
@@ -318,12 +323,19 @@ mod tests {
         ] {
             let mut args = vec!["acp".into()];
             build_extra_args(&opts(Some(bad), None), &mut args);
-            assert_eq!(args, vec!["acp"], "unsafe model `{bad:?}` must not be passed");
+            assert_eq!(
+                args,
+                vec!["acp"],
+                "unsafe model `{bad:?}` must not be passed"
+            );
         }
 
         // Resumed sessions must not inject `--model` on CLI argv.
         let mut resumed_args = vec!["acp".into()];
-        build_extra_args(&opts(Some("anthropic/claude-4"), Some("s-1")), &mut resumed_args);
+        build_extra_args(
+            &opts(Some("anthropic/claude-4"), Some("s-1")),
+            &mut resumed_args,
+        );
         assert_eq!(resumed_args, vec!["acp"]);
     }
 

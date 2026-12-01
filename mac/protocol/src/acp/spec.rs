@@ -91,7 +91,14 @@ impl AcpSpec {
             not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
             model_discovery: ModelDiscoverySpec::LiveSessionOnly,
             config_ids: ConfigIdSpec::DEFAULT,
-            safe_modes: &["default", "ask", "plan", "read-only", "accept-edits", "normal"],
+            safe_modes: &[
+                "default",
+                "ask",
+                "plan",
+                "read-only",
+                "accept-edits",
+                "normal",
+            ],
             mcp_tool_prefixes: &[
                 "mcp_codeconnect_",
                 "mcp__codeconnect__",
@@ -256,7 +263,10 @@ pub enum NotificationAction {
     /// Suppress this notification from timeline mapping.
     Suppress,
     /// Surface an explicit failure/notice message as an error event.
-    FailureNotice { message: String, auth_required: bool },
+    FailureNotice {
+        message: String,
+        auth_required: bool,
+    },
 }
 
 /// Environment lookup function passed into pure auth-method selection hooks (reflecting the
@@ -308,14 +318,23 @@ impl std::fmt::Debug for AcpHooks {
             .field("build_extra_args", &self.build_extra_args.is_some())
             .field("select_auth_method", &self.select_auth_method.is_some())
             .field("extract_menus", &self.extract_menus.is_some())
-            .field("normalize_tool_update", &self.normalize_tool_update.is_some())
+            .field(
+                "normalize_tool_update",
+                &self.normalize_tool_update.is_some(),
+            )
             .field("tool_name", &self.tool_name.is_some())
             .field("settle_request", &self.settle_request.is_some())
             .field("custom_request", &self.custom_request.is_some())
-            .field("classify_notification", &self.classify_notification.is_some())
+            .field(
+                "classify_notification",
+                &self.classify_notification.is_some(),
+            )
             .field("extract_usage", &self.extract_usage.is_some())
             .field("is_mode_change_busy", &self.is_mode_change_busy.is_some())
-            .field("encode_custom_answers", &self.encode_custom_answers.is_some())
+            .field(
+                "encode_custom_answers",
+                &self.encode_custom_answers.is_some(),
+            )
             .finish()
     }
 }

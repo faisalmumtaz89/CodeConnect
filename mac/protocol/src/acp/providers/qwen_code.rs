@@ -76,26 +76,29 @@ fn normalize_tool_update(update: &mut Value) {
         return;
     }
 
-    let shell_record = update.get("rawOutput").and_then(Value::as_object).and_then(|o| {
-        if o.get("type").and_then(Value::as_str) != Some("shell_result") {
-            return None;
-        }
-        let output = o.get("output").and_then(Value::as_str)?;
-        // `exitCode` must be present and either `null` or an integer.
-        let exit_val = o.get("exitCode")?;
-        let exit_code = if exit_val.is_null() {
-            None
-        } else {
-            Some(exit_val.as_i64()?)
-        };
-        // `error` is optional/nullable string; fail match on non-string non-null values.
-        let error = match o.get("error") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) => (!s.is_empty()).then(|| s.clone()),
-            Some(_) => return None,
-        };
-        Some((output.to_string(), error, exit_code))
-    });
+    let shell_record = update
+        .get("rawOutput")
+        .and_then(Value::as_object)
+        .and_then(|o| {
+            if o.get("type").and_then(Value::as_str) != Some("shell_result") {
+                return None;
+            }
+            let output = o.get("output").and_then(Value::as_str)?;
+            // `exitCode` must be present and either `null` or an integer.
+            let exit_val = o.get("exitCode")?;
+            let exit_code = if exit_val.is_null() {
+                None
+            } else {
+                Some(exit_val.as_i64()?)
+            };
+            // `error` is optional/nullable string; fail match on non-string non-null values.
+            let error = match o.get("error") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => (!s.is_empty()).then(|| s.clone()),
+                Some(_) => return None,
+            };
+            Some((output.to_string(), error, exit_code))
+        });
 
     let Some((stdout, stderr, exit_code)) = shell_record else {
         return;
@@ -205,15 +208,12 @@ fn custom_request(
         let mut labels = Vec::with_capacity(raw_opts.len());
         let mut ui_opts = Vec::with_capacity(raw_opts.len());
         for opt in raw_opts {
-            let label = opt
-                .get("label")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    RpcError::invalid_params(format!(
-                        "qwen question {} has option missing label",
-                        idx + 1
-                    ))
-                })?;
+            let label = opt.get("label").and_then(Value::as_str).ok_or_else(|| {
+                RpcError::invalid_params(format!(
+                    "qwen question {} has option missing label",
+                    idx + 1
+                ))
+            })?;
             labels.push(label.to_string());
             let mut ui_opt = Map::new();
             ui_opt.insert("label".into(), Value::String(label.to_string()));

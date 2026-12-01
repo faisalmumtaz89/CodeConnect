@@ -66,7 +66,14 @@ pub const SPEC: AcpSpec = AcpSpec {
         default_effort_id: "reasoning_effort",
         use_set_mode_rpc: false,
     },
-    safe_modes: &["default", "ask", "plan", "read-only", "accept-edits", "normal"],
+    safe_modes: &[
+        "default",
+        "ask",
+        "plan",
+        "read-only",
+        "accept-edits",
+        "normal",
+    ],
     // `/always-approve` toggles skip-all-permissions inside Grok's shell; withhold from menus.
     withheld_commands: &["always-approve"],
     compact_command: Some("/compact"),
@@ -160,7 +167,10 @@ fn models_from_state(state: &Value) -> Vec<Value> {
             .unwrap_or(value);
         let mut entry = Map::new();
         entry.insert("value".into(), Value::String(value.to_string()));
-        entry.insert("displayName".into(), Value::String(display_name.to_string()));
+        entry.insert(
+            "displayName".into(),
+            Value::String(display_name.to_string()),
+        );
         if let Some(desc) = model
             .get("description")
             .and_then(Value::as_str)
@@ -717,7 +727,8 @@ mod tests {
             "xai.api_key".to_string(),
         ];
         assert_eq!(
-            select_auth_method(&advertised, &|k| (k == "XAI_API_KEY").then(|| "sk-1".into())),
+            select_auth_method(&advertised, &|k| (k == "XAI_API_KEY")
+                .then(|| "sk-1".into())),
             Some("xai.api_key".into())
         );
         assert_eq!(
@@ -844,9 +855,21 @@ mod tests {
             .codec
             .encode_answers(
                 &[
-                    QuestionAnswer { selected: vec![1], other: None, notes: None },
-                    QuestionAnswer { selected: vec![], other: None, notes: None },
-                    QuestionAnswer { selected: vec![0], other: None, notes: None },
+                    QuestionAnswer {
+                        selected: vec![1],
+                        other: None,
+                        notes: None
+                    },
+                    QuestionAnswer {
+                        selected: vec![],
+                        other: None,
+                        notes: None
+                    },
+                    QuestionAnswer {
+                        selected: vec![0],
+                        other: None,
+                        notes: None
+                    },
                 ],
                 Some(encode_custom_answers),
             )
@@ -855,9 +878,21 @@ mod tests {
             .codec
             .encode_answers(
                 &[
-                    QuestionAnswer { selected: vec![0], other: Some("injected".into()), notes: None },
-                    QuestionAnswer { selected: vec![0], other: None, notes: None },
-                    QuestionAnswer { selected: vec![0], other: None, notes: None },
+                    QuestionAnswer {
+                        selected: vec![0],
+                        other: Some("injected".into()),
+                        notes: None
+                    },
+                    QuestionAnswer {
+                        selected: vec![0],
+                        other: None,
+                        notes: None
+                    },
+                    QuestionAnswer {
+                        selected: vec![0],
+                        other: None,
+                        notes: None
+                    },
                 ],
                 Some(encode_custom_answers),
             )

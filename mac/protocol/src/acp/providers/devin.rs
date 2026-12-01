@@ -84,7 +84,9 @@ fn custom_request(
         return Ok(None);
     }
     if params.get("mode").and_then(Value::as_str) == Some("url") {
-        return Err(RpcError::invalid_params("unsupported elicitation mode: url"));
+        return Err(RpcError::invalid_params(
+            "unsupported elicitation mode: url",
+        ));
     }
     let meta = params.get("_meta");
     let allow_other = meta

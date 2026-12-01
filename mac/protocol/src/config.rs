@@ -433,7 +433,8 @@ fn deserialize_agent_bins<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    let opt = Option::<std::collections::BTreeMap<String, Option<String>>>::deserialize(deserializer)?;
+    let opt =
+        Option::<std::collections::BTreeMap<String, Option<String>>>::deserialize(deserializer)?;
     let mut out = std::collections::BTreeMap::new();
     if let Some(map) = opt {
         for (k, v) in map {
@@ -559,9 +560,7 @@ impl Config {
         for (key, value) in std::mem::take(&mut self.agent_bins) {
             let kind = crate::agent::AgentKind::from_str_lossy(&key);
             if matches!(kind, crate::agent::AgentKind::Unsupported(_)) {
-                eprintln!(
-                    "codeconnect: config agent_bins has unknown agent {key:?}; ignoring it"
-                );
+                eprintln!("codeconnect: config agent_bins has unknown agent {key:?}; ignoring it");
                 continue;
             }
             if !is_valid_agent_bin_path(&value) {
@@ -920,9 +919,15 @@ mod tests {
         )
         .unwrap()
         .sanitised();
-        assert_eq!(cfg_null_entry.agent_bin(&AgentKind::Claude), Some("/opt/claude"));
+        assert_eq!(
+            cfg_null_entry.agent_bin(&AgentKind::Claude),
+            Some("/opt/claude")
+        );
         assert!(cfg_null_entry.has_explicit_agent_bin(&AgentKind::Claude));
-        assert_eq!(cfg_null_entry.agent_bin(&AgentKind::ANTIGRAVITY), Some("/opt/agy"));
+        assert_eq!(
+            cfg_null_entry.agent_bin(&AgentKind::ANTIGRAVITY),
+            Some("/opt/agy")
+        );
         assert!(!cfg_null_entry.has_explicit_agent_bin(&AgentKind::ANTIGRAVITY));
 
         // Precedence: valid agent_bins entry overrides legacy flat field.
@@ -931,7 +936,10 @@ mod tests {
         )
         .unwrap()
         .sanitised();
-        assert_eq!(cfg_override.agent_bin(&AgentKind::ANTIGRAVITY), Some("/override/agy"));
+        assert_eq!(
+            cfg_override.agent_bin(&AgentKind::ANTIGRAVITY),
+            Some("/override/agy")
+        );
 
         // Fail-closed: malformed explicit agent_bins values return None (never falling back to
         // legacy flat fields) while keeping has_explicit_agent_bin == true.
@@ -951,10 +959,16 @@ mod tests {
             };
             cfg.agent_bins.insert("antigravity".into(), bad.into());
             // Works both before and after sanitised().
-            assert!(cfg.has_explicit_agent_bin(&AgentKind::ANTIGRAVITY), "{bad:?}");
+            assert!(
+                cfg.has_explicit_agent_bin(&AgentKind::ANTIGRAVITY),
+                "{bad:?}"
+            );
             assert_eq!(cfg.agent_bin(&AgentKind::ANTIGRAVITY), None, "{bad:?}");
             let cfg = cfg.sanitised();
-            assert!(cfg.has_explicit_agent_bin(&AgentKind::ANTIGRAVITY), "{bad:?}");
+            assert!(
+                cfg.has_explicit_agent_bin(&AgentKind::ANTIGRAVITY),
+                "{bad:?}"
+            );
             assert_eq!(cfg.agent_bin(&AgentKind::ANTIGRAVITY), None, "{bad:?}");
         }
 
@@ -965,6 +979,9 @@ mod tests {
         .unwrap()
         .sanitised();
         assert!(!cfg_unknown.agent_bins.contains_key("not-an-agent"));
-        assert_eq!(cfg_unknown.agent_bin(&AgentKind::Claude), Some("/opt/claude"));
+        assert_eq!(
+            cfg_unknown.agent_bin(&AgentKind::Claude),
+            Some("/opt/claude")
+        );
     }
 }

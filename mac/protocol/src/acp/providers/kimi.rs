@@ -164,7 +164,11 @@ fn custom_request(
         let Some(text) = text else {
             continue;
         };
-        if let Some(rest) = text.strip_prefix(APPROVAL_PREFIX).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(rest) = text
+            .strip_prefix(APPROVAL_PREFIX)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             if primary_action.is_none() {
                 primary_action = Some(rest);
             }
@@ -294,7 +298,10 @@ mod tests {
             "rawOutput": "Process exited with code 2\nCommand failed with exit code: 2."
         });
         normalize_tool_update(&mut bare_fail);
-        assert_eq!(bare_fail["rawOutput"], json!({ "stdout": "", "exitCode": 2 }));
+        assert_eq!(
+            bare_fail["rawOutput"],
+            json!({ "stdout": "", "exitCode": 2 })
+        );
 
         // Non-newline prefix must not match.
         let mut no_nl = json!({
@@ -386,8 +393,10 @@ mod tests {
                 }]
             }
         });
-        assert!(custom_request("session/request_permission", &mail_params, "u/2")
-            .unwrap()
-            .is_none());
+        assert!(
+            custom_request("session/request_permission", &mail_params, "u/2")
+                .unwrap()
+                .is_none()
+        );
     }
 }

@@ -137,7 +137,10 @@ mod tests {
             Some(("", -9))
         );
         // Must require start-of-string or newline before exit line.
-        assert_eq!(parse_shell_result("inline[Process exited with code 0]"), None);
+        assert_eq!(
+            parse_shell_result("inline[Process exited with code 0]"),
+            None
+        );
         // O(n) check on huge run of blank lines.
         let huge = format!("hi{}[Process exited with code 0]", "\n".repeat(10_000));
         assert_eq!(parse_shell_result(&huge), Some(("hi", 0)));
@@ -155,7 +158,10 @@ mod tests {
             ]
         });
         normalize_tool_update(&mut update);
-        assert_eq!(update["rawOutput"], json!({ "stdout": "hello", "exitCode": 0 }));
+        assert_eq!(
+            update["rawOutput"],
+            json!({ "stdout": "hello", "exitCode": 0 })
+        );
         assert_eq!(update["content"].as_array().unwrap().len(), 1);
         assert_eq!(update["content"][0]["content"]["text"], "other note");
     }

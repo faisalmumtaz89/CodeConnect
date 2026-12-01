@@ -293,6 +293,9 @@ mod tests {
             json!(["low", "medium", "high", "custom"])
         );
         assert_eq!(ans.models[1]["supportedEffortLevels"], json!([]));
-        assert_eq!(ans.modes, vec![json!({ "value": "default", "label": "Default" })]);
+        assert_eq!(
+            ans.modes,
+            vec![json!({ "value": "default", "label": "Default" })]
+        );
     }
 }

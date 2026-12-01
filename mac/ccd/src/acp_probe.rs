@@ -89,13 +89,13 @@ pub(crate) fn binary_path_in(
     login_path: Option<&str>,
     launcher: Option<&Path>,
 ) -> Option<PathBuf> {
-    let owned_launcher = launcher.is_none().then(|| crate::state::codex_launcher().ok()).flatten();
+    let owned_launcher = launcher
+        .is_none()
+        .then(|| crate::state::codex_launcher().ok())
+        .flatten();
     let launcher_ref = launcher.or(owned_launcher.as_deref());
     if let Some(explicit) = configured {
-        return protocol::claude_bin::first_runnable(
-            vec![PathBuf::from(explicit)],
-            launcher_ref,
-        );
+        return protocol::claude_bin::first_runnable(vec![PathBuf::from(explicit)], launcher_ref);
     }
     let home = home_in(environment);
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -112,10 +112,7 @@ pub(crate) fn binary_path_in(
             candidates.push(Path::new(system_dir).join(alias));
         }
     }
-    protocol::claude_bin::first_runnable(
-        not_installed_in_tests(candidates, None),
-        launcher_ref,
-    )
+    protocol::claude_bin::first_runnable(not_installed_in_tests(candidates, None), launcher_ref)
 }
 
 /// Resolve the runnable binary for an ACP provider by fetching the login-shell `PATH` once.
@@ -641,13 +638,12 @@ pub(crate) fn parse_semver_in(text: &str) -> Option<ParsedVersion> {
         line.split_whitespace().find_map(|word| {
             parse_semver_token(word)
                 .or_else(|| {
-                    word.rsplit_once('/')
-                        .and_then(|(_, tail)| {
-                            parse_semver_token(tail).or_else(|| {
-                                tail.rsplit_once(':')
-                                    .and_then(|(_, t2)| parse_semver_token(t2))
-                            })
+                    word.rsplit_once('/').and_then(|(_, tail)| {
+                        parse_semver_token(tail).or_else(|| {
+                            tail.rsplit_once(':')
+                                .and_then(|(_, t2)| parse_semver_token(t2))
                         })
+                    })
                 })
                 .or_else(|| {
                     word.rsplit_once(':')
@@ -761,8 +757,7 @@ mod tests {
     #[test]
     fn parse_semver_scans_forward_handles_delimiters_and_prerelease_ordering() {
         // Multi-line output: leading CLI version wins over trailing runtime/update version.
-        let v = parse_semver_in("my-cli 0.4.0\nNode.js v22.11.0\nUpdate available: 0.9.0")
-            .unwrap();
+        let v = parse_semver_in("my-cli 0.4.0\nNode.js v22.11.0\nUpdate available: 0.9.0").unwrap();
         assert_eq!(v.number, (0, 4, 0));
         assert!(!v.is_prerelease);
         assert!(!v.meets_floor((0, 5, 0)));
@@ -779,7 +774,10 @@ mod tests {
         assert!(build.meets_floor((1, 2, 0)));
 
         // Combined slash + colon delimiter and trailing sentence period.
-        assert_eq!(parse_semver_in("pkg/cli:2.0.10").unwrap().number, (2, 0, 10));
+        assert_eq!(
+            parse_semver_in("pkg/cli:2.0.10").unwrap().number,
+            (2, 0, 10)
+        );
         assert_eq!(
             parse_semver_in("running version 1.2.3.").unwrap().number,
             (1, 2, 3)
@@ -870,7 +868,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn version_check_enforces_floors_caching_shell_banner_isolation_and_immediate_flood_abort() {
+    async fn version_check_enforces_floors_caching_shell_banner_isolation_and_immediate_flood_abort(
+    ) {
         let tmp = TestDir::new("ver");
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -917,7 +916,10 @@ echo "test-acp v1.2.5"
             .unwrap();
         assert_eq!(ver2.as_deref(), Some("1.2.5"));
         assert_eq!(
-            std::fs::read_to_string(&count_file).unwrap().lines().count(),
+            std::fs::read_to_string(&count_file)
+                .unwrap()
+                .lines()
+                .count(),
             1,
             "second version_check_cached must hit KnownAgents cache"
         );
@@ -1014,32 +1016,20 @@ done
         };
 
         let known = KnownAgents::default();
-        let first = initialize_only_offer(
-            &spec,
-            &known,
-            &env,
-            &bin,
-            None,
-            Some("custom/list_models"),
-        )
-        .await
-        .expect("probe returns models");
+        let first =
+            initialize_only_offer(&spec, &known, &env, &bin, None, Some("custom/list_models"))
+                .await
+                .expect("probe returns models");
         assert_eq!(first.models.len(), 1, "empty value model must be skipped");
         assert_eq!(first.models[0].value, "model-a");
         assert_eq!(first.models[0].label, "Model A");
         assert_eq!(first.models[0].detail.as_deref(), Some("Fast"));
 
         // Second probe on the same binary hits cache without spawning again.
-        let second = initialize_only_offer(
-            &spec,
-            &known,
-            &env,
-            &bin,
-            None,
-            Some("custom/list_models"),
-        )
-        .await
-        .expect("cached probe returns models");
+        let second =
+            initialize_only_offer(&spec, &known, &env, &bin, None, Some("custom/list_models"))
+                .await
+                .expect("cached probe returns models");
         assert_eq!(second, first);
         let calls = std::fs::read_to_string(&count_file).unwrap();
         assert_eq!(calls.lines().count(), 1, "second call must hit cache");
@@ -1059,18 +1049,16 @@ while IFS= read -r line; do
 done
 "#,
         );
-        assert!(
-            initialize_only_offer(
-                &spec,
-                &KnownAgents::default(),
-                &env,
-                &wrong_proto,
-                None,
-                Some("custom/list_models"),
-            )
-            .await
-            .is_none()
-        );
+        assert!(initialize_only_offer(
+            &spec,
+            &KnownAgents::default(),
+            &env,
+            &wrong_proto,
+            None,
+            Some("custom/list_models"),
+        )
+        .await
+        .is_none());
     }
 
     #[tokio::test]

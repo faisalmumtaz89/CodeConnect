@@ -42,9 +42,7 @@ pub struct FormFieldSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReplyCodec {
     /// Standard `session/request_permission` with `(option_id, kind)` choices.
-    Permission {
-        options: Vec<(String, String)>,
-    },
+    Permission { options: Vec<(String, String)> },
     /// Standard ACP `elicitation/create` (`reply_key: "action"`) or Grok `_x.ai/mcp/elicit` (`reply_key: "outcome"`).
     AcpForm {
         fields: Vec<FormFieldSpec>,
@@ -341,7 +339,14 @@ pub fn project_permission_question(
     default_question: &str,
     context: &str,
 ) -> Result<ProjectedInteraction, RpcError> {
-    project_permission_question_with(tool_use_id, params, header, default_question, context, false)
+    project_permission_question_with(
+        tool_use_id,
+        params,
+        header,
+        default_question,
+        context,
+        false,
+    )
 }
 
 /// Variant of [`project_permission_question`] where `prefer_content_prompt = true` reads the
@@ -458,7 +463,9 @@ pub fn project_acp_form(
 ) -> Result<ProjectedInteraction, RpcError> {
     if let Some(mode_val) = params.get("mode").filter(|v| !v.is_null()) {
         let Some(mode) = mode_val.as_str() else {
-            return Err(RpcError::invalid_params("elicitation mode must be a string"));
+            return Err(RpcError::invalid_params(
+                "elicitation mode must be a string",
+            ));
         };
         if mode != "form" {
             return Err(RpcError::invalid_params(format!(
@@ -500,7 +507,10 @@ pub fn project_acp_form(
                 if let Some(base_schema) = props.get(base) {
                     // Only pair with an actual choice field (never boolean or plain free-text
                     // string, preventing chained `x`, `x_other`, `x_other_custom` swallowing).
-                    let base_type = base_schema.get("type").and_then(Value::as_str).unwrap_or("");
+                    let base_type = base_schema
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     let base_has_choices = (base_type == "string"
                         && (base_schema.get("enum").is_some()
                             || base_schema.get("oneOf").is_some()
@@ -894,10 +904,7 @@ mod tests {
             }
         });
         let proj = project_acp_form("u/5", &params, "action", false, None).unwrap();
-        assert_eq!(
-            proj.request.input["questions"].as_array().unwrap().len(),
-            2
-        );
+        assert_eq!(proj.request.input["questions"].as_array().unwrap().len(), 2);
 
         // Duplicate space-folded labels fail closed with -32602.
         let dup = json!({
@@ -941,7 +948,9 @@ mod tests {
             single.encode_answers(&[ans(vec![1], None)], None).unwrap(),
             json!({"outcome": {"outcome": "selected", "optionId": "opt-b"}})
         );
-        assert!(single.encode_answers(&[ans(vec![], Some("hi"))], None).is_err());
+        assert!(single
+            .encode_answers(&[ans(vec![], Some("hi"))], None)
+            .is_err());
         assert_eq!(
             single.encode_decline().unwrap(),
             json!({"outcome": {"outcome": "selected", "optionId": "opt-reject"}})
@@ -965,7 +974,10 @@ mod tests {
                 .unwrap(),
             json!({"meta": {"k": 1}, "count": 1})
         );
-        assert_eq!(custom.encode_decline().unwrap(), json!({"outcome": "declined"}));
+        assert_eq!(
+            custom.encode_decline().unwrap(),
+            json!({"outcome": "declined"})
+        );
         assert_eq!(custom.encode_cancel(), json!({"outcome": "cancelled"}));
     }
 

@@ -78,32 +78,37 @@ fn strip_shell_exit_trailer(content: &str) -> &str {
 /// `type == "shell_exit"` entry's `exitCode`, strip the `<shellId: ...>` trailer when present,
 /// normalize `rawOutput` to `{ stdout, exitCode? }`, and remove the duplicate text block.
 fn normalize_tool_update(update: &mut Value) {
-    let parsed = update.get("rawOutput").and_then(Value::as_object).and_then(|raw_obj| {
-        let original = raw_obj.get("content").and_then(Value::as_str)?;
-        let exit_code = match raw_obj.get("contents") {
-            None => None,
-            Some(Value::Array(arr)) => {
-                // Validate each element matches `{ type: string, exitCode?: int }`.
-                for entry in arr {
-                    let obj = entry.as_object()?;
-                    obj.get("type").and_then(Value::as_str)?;
-                    if let Some(ec) = obj.get("exitCode") {
-                        ec.as_i64()?;
+    let parsed = update
+        .get("rawOutput")
+        .and_then(Value::as_object)
+        .and_then(|raw_obj| {
+            let original = raw_obj.get("content").and_then(Value::as_str)?;
+            let exit_code = match raw_obj.get("contents") {
+                None => None,
+                Some(Value::Array(arr)) => {
+                    // Validate each element matches `{ type: string, exitCode?: int }`.
+                    for entry in arr {
+                        let obj = entry.as_object()?;
+                        obj.get("type").and_then(Value::as_str)?;
+                        if let Some(ec) = obj.get("exitCode") {
+                            ec.as_i64()?;
+                        }
                     }
+                    // Match Orca's `contents.find(e => e.type === 'shell_exit')?.exitCode`.
+                    arr.iter()
+                        .find(|entry| {
+                            entry.get("type").and_then(Value::as_str) == Some("shell_exit")
+                        })
+                        .and_then(|entry| entry.get("exitCode").and_then(Value::as_i64))
                 }
-                // Match Orca's `contents.find(e => e.type === 'shell_exit')?.exitCode`.
-                arr.iter()
-                    .find(|entry| entry.get("type").and_then(Value::as_str) == Some("shell_exit"))
-                    .and_then(|entry| entry.get("exitCode").and_then(Value::as_i64))
-            }
-            Some(_) => return None,
-        };
-        let stdout = match exit_code {
-            Some(_) => strip_shell_exit_trailer(original).to_string(),
-            None => original.to_string(),
-        };
-        Some((original.to_string(), stdout, exit_code))
-    });
+                Some(_) => return None,
+            };
+            let stdout = match exit_code {
+                Some(_) => strip_shell_exit_trailer(original).to_string(),
+                None => original.to_string(),
+            };
+            Some((original.to_string(), stdout, exit_code))
+        });
 
     let Some((original_owned, stdout, exit_code)) = parsed else {
         return;
@@ -140,9 +145,7 @@ mod tests {
         );
         // Leftmost match on the final line when shellId itself contains `<shellId: `.
         assert_eq!(
-            strip_shell_exit_trailer(
-                "ok\n<shellId: a <shellId: b completed with exit code 0>"
-            ),
+            strip_shell_exit_trailer("ok\n<shellId: a <shellId: b completed with exit code 0>"),
             "ok"
         );
         // Rejects `>` or `\n` inside shellId, empty shellId, or non-integer exit code.
@@ -196,7 +199,10 @@ mod tests {
             }
         });
         normalize_tool_update(&mut first_missing_code);
-        assert_eq!(first_missing_code["rawOutput"], json!({ "stdout": raw_text }));
+        assert_eq!(
+            first_missing_code["rawOutput"],
+            json!({ "stdout": raw_text })
+        );
 
         // Non-array `contents` leaves update untouched (matches Zod validation).
         let mut bad_contents = json!({

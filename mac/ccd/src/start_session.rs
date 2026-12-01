@@ -72,15 +72,17 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
             configured_for(&AgentKind::Claude)
                 .ok()
                 .and_then(|bin| claude_path_in(&environment, bin, login_path)),
-            configured_for(&AgentKind::ANTIGRAVITY).ok().and_then(|bin| {
-                crate::acp_probe::binary_path_in(
-                    protocol::acp::AcpProvider::Antigravity.spec(),
-                    &environment,
-                    bin,
-                    login_path,
-                    None,
-                )
-            }),
+            configured_for(&AgentKind::ANTIGRAVITY)
+                .ok()
+                .and_then(|bin| {
+                    crate::acp_probe::binary_path_in(
+                        protocol::acp::AcpProvider::Antigravity.spec(),
+                        &environment,
+                        bin,
+                        login_path,
+                        None,
+                    )
+                }),
         )
     } else {
         (None, None, None)
@@ -318,15 +320,17 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
     let claude = configured_for(&AgentKind::Claude)
         .ok()
         .and_then(|bin| claude_path_in(&environment, bin, login_path));
-    let agy = configured_for(&AgentKind::ANTIGRAVITY).ok().and_then(|bin| {
-        crate::acp_probe::binary_path_in(
-            protocol::acp::AcpProvider::Antigravity.spec(),
-            &environment,
-            bin,
-            login_path,
-            None,
-        )
-    });
+    let agy = configured_for(&AgentKind::ANTIGRAVITY)
+        .ok()
+        .and_then(|bin| {
+            crate::acp_probe::binary_path_in(
+                protocol::acp::AcpProvider::Antigravity.spec(),
+                &environment,
+                bin,
+                login_path,
+                None,
+            )
+        });
     if let Some(asked) = signed {
         let agents = crate::accounts::Agents {
             codex: codex.as_deref(),
@@ -1264,12 +1268,10 @@ async fn hosted_start(
         None => (path.to_string(), None),
         // Claude makes its own (`--worktree`), and its checkout runs none of the repository's hooks
         // (claude 2.1.332); ACP agents have no such flag, so ccd makes one for them as for Codex.
-        Some(StartWorktree::New { name }) if !agent.is_acp() => {
-            match check_worktree_name(name) {
-                Ok(()) => (path.to_string(), Some(name.as_str())),
-                Err(why) => return failed(StartFailure::LaunchFailed, why),
-            }
-        }
+        Some(StartWorktree::New { name }) if !agent.is_acp() => match check_worktree_name(name) {
+            Ok(()) => (path.to_string(), Some(name.as_str())),
+            Err(why) => return failed(StartFailure::LaunchFailed, why),
+        },
         Some(worktree) => match place(
             environment,
             daemon.config.git_bin.as_deref(),
@@ -1963,16 +1965,17 @@ async fn agent_availability_in(
             )
             .await
         }
-        AgentKind::Claude => match claude_probe_in(environment, account, configured, login_path).await
-        {
-            Err((_, detail)) => unavailable(detail),
-            Ok(ready) => startable(
-                agent,
-                ready.signed_in,
-                claude_models(known, environment, account, &ready).await,
-                &this_computer(),
-            ),
-        },
+        AgentKind::Claude => {
+            match claude_probe_in(environment, account, configured, login_path).await {
+                Err((_, detail)) => unavailable(detail),
+                Ok(ready) => startable(
+                    agent,
+                    ready.signed_in,
+                    claude_models(known, environment, account, &ready).await,
+                    &this_computer(),
+                ),
+            }
+        }
         AgentKind::Codex => match codex_probe_in(environment, configured, login_path).await {
             Err((_, detail)) => unavailable(detail),
             Ok(ready) => {
@@ -2293,9 +2296,7 @@ pub(crate) async fn gh_path(
 
 /// The `PATH` the user's login shell in `environment` sets up, read once so a probe wave can
 /// search every agent's binaries in-process without spawning one login shell per provider.
-pub(crate) async fn login_shell_path(
-    environment: &HashMap<OsString, OsString>,
-) -> Option<String> {
+pub(crate) async fn login_shell_path(environment: &HashMap<OsString, OsString>) -> Option<String> {
     probe_output(
         environment,
         None,
@@ -7968,8 +7969,14 @@ esac"#;
             signed_in: None,
         };
         // Core 3 are always kept even when uninstalled.
-        assert!(include_in_projects(&avail(AgentKind::Claude, false), &config));
-        assert!(include_in_projects(&avail(AgentKind::Codex, false), &config));
+        assert!(include_in_projects(
+            &avail(AgentKind::Claude, false),
+            &config
+        ));
+        assert!(include_in_projects(
+            &avail(AgentKind::Codex, false),
+            &config
+        ));
         assert!(include_in_projects(
             &avail(AgentKind::ANTIGRAVITY, false),
             &config
@@ -7987,10 +7994,8 @@ esac"#;
 
     #[tokio::test]
     async fn check_agents_fetches_login_shell_path_only_once_per_wave() {
-        let root = std::env::temp_dir().join(format!(
-            "cc-check-agents-{}",
-            protocol::uid::new().unwrap()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("cc-check-agents-{}", protocol::uid::new().unwrap()));
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let counter = root.join("shell-calls.txt");

@@ -164,7 +164,10 @@ pub(super) fn build_initialize_params(spec: &'static AcpSpec) -> Value {
     }
 
     let mut params = Map::new();
-    params.insert("protocolVersion".into(), Value::Number(PROTOCOL_VERSION.into()));
+    params.insert(
+        "protocolVersion".into(),
+        Value::Number(PROTOCOL_VERSION.into()),
+    );
     params.insert("clientCapabilities".into(), Value::Object(caps));
     if let Some((name, version)) = spec.client_info {
         params.insert(
@@ -232,9 +235,7 @@ pub(super) async fn open_acp_session(
         }
         drv.rpc_call("initialize", build_initialize_params(spec))
     };
-    let initialized = init_rx
-        .await
-        .map_err(|_| format!("{binary} ended"))?;
+    let initialized = init_rx.await.map_err(|_| format!("{binary} ended"))?;
     if let Some(err) = initialized.get("error") {
         let msg = err
             .get("message")
@@ -358,7 +359,8 @@ pub(super) async fn open_acp_session(
     } else {
         opening.insert("mcpServers".into(), Value::Array(Vec::new()));
     }
-    if spec.capabilities.supports_additional_directories && !options.additional_directories.is_empty()
+    if spec.capabilities.supports_additional_directories
+        && !options.additional_directories.is_empty()
     {
         opening.insert(
             "additionalDirectories".into(),

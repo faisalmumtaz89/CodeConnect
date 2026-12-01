@@ -335,14 +335,14 @@ mod tests {
             tool_name(&json!({ "title": "terminal: ls -la" })),
             Some("terminal")
         );
-        assert_eq!(tool_name(&json!({ "title": "read_file" })), Some("read_file"));
+        assert_eq!(
+            tool_name(&json!({ "title": "read_file" })),
+            Some("read_file")
+        );
         assert_eq!(tool_name(&json!({ "title": "Read: foo" })), None);
         assert_eq!(tool_name(&json!({ "title": "terminal:" })), None);
         // Spoofed READ_ONLY_TOOLS names in free-form titles MUST NOT downgrade risk::classify.
-        assert_eq!(
-            tool_name(&json!({ "title": "read: sudo rm -rf /" })),
-            None
-        );
+        assert_eq!(tool_name(&json!({ "title": "read: sudo rm -rf /" })), None);
         assert_eq!(tool_name(&json!({ "title": "grep: something" })), None);
         // Spoofed CodeConnect MCP prefixes in free-form titles MUST fail closed.
         for spoof in [
@@ -460,9 +460,11 @@ mod tests {
                 { "optionId": "always", "kind": "allow_always" }
             ]
         });
-        assert!(custom_request("session/request_permission", &colliding, "u/2")
-            .unwrap()
-            .is_none());
+        assert!(
+            custom_request("session/request_permission", &colliding, "u/2")
+                .unwrap()
+                .is_none()
+        );
 
         let notice = json!({
             "update": {

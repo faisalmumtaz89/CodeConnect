@@ -22,7 +22,8 @@ const LOAD_CAPABLE_SPEC: AcpSpec = AcpSpec {
 };
 
 #[tokio::test]
-async fn session_load_suppresses_transcript_replay_but_keeps_metadata_and_same_burst_live_updates() {
+async fn session_load_suppresses_transcript_replay_but_keeps_metadata_and_same_burst_live_updates()
+{
     let mut opts = base_options(Trust::Trusted);
     opts.resume = Some("sess-reloaded".into());
 
@@ -167,17 +168,20 @@ async fn session_load_suppresses_transcript_replay_but_keeps_metadata_and_same_b
 
     // Same-burst post-load update MUST NOT have been dropped!
     assert!(all_acp.iter().any(|m| {
-        m.pointer("/params/update/content/text").and_then(Value::as_str)
+        m.pointer("/params/update/content/text")
+            .and_then(Value::as_str)
             == Some("SAME-BURST-POST-LOAD")
     }));
 
     // Metadata updates during load WERE preserved.
     assert!(all_acp.iter().any(|m| {
-        m.pointer("/params/update/sessionUpdate").and_then(Value::as_str)
+        m.pointer("/params/update/sessionUpdate")
+            .and_then(Value::as_str)
             == Some("available_commands_update")
     }));
     assert!(all_acp.iter().any(|m| {
-        m.pointer("/params/update/sessionUpdate").and_then(Value::as_str)
+        m.pointer("/params/update/sessionUpdate")
+            .and_then(Value::as_str)
             == Some("current_mode_update")
     }));
 

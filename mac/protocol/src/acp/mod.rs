@@ -108,7 +108,10 @@ mod tests {
         let mut display_names = HashSet::new();
         for &provider in AcpProvider::ALL {
             let s = provider.spec();
-            assert_eq!(s.provider, provider, "SPEC.provider mismatch for {provider:?}");
+            assert_eq!(
+                s.provider, provider,
+                "SPEC.provider mismatch for {provider:?}"
+            );
             assert!(!s.wire_name.is_empty());
             assert!(!s.display_name.is_empty());
             assert!(!s.product_name.is_empty());
@@ -137,8 +140,16 @@ mod tests {
                     s.wire_name
                 );
             }
-            assert!(wire_names.insert(s.wire_name), "duplicate wire_name {}", s.wire_name);
-            assert!(display_names.insert(s.display_name), "duplicate display_name {}", s.display_name);
+            assert!(
+                wire_names.insert(s.wire_name),
+                "duplicate wire_name {}",
+                s.wire_name
+            );
+            assert!(
+                display_names.insert(s.display_name),
+                "duplicate display_name {}",
+                s.display_name
+            );
             assert_eq!(AcpProvider::from_wire(s.wire_name), Some(provider));
 
             let kind = AgentKind::Acp(provider);

@@ -165,9 +165,9 @@ pub fn default_extract_menus(_init: &Value, opening: &Value) -> InitializeAnswer
             .into_iter()
             .flatten()
             .filter_map(|m| {
-                let value = ["modelId", "id"].into_iter().find_map(|k| {
-                    m.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
-                })?;
+                let value = ["modelId", "id"]
+                    .into_iter()
+                    .find_map(|k| m.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()))?;
                 let name = m.get("name").and_then(Value::as_str).unwrap_or(value);
                 Some(json!({
                     "value": value,
@@ -518,7 +518,9 @@ mod tests {
         let fallback_ans = default_extract_menus(&Value::Null, &empty_group);
         assert_eq!(
             fallback_ans.models,
-            vec![json!({ "value": "fallback-1", "displayName": "Fallback 1", "supportedEffortLevels": [] })]
+            vec![
+                json!({ "value": "fallback-1", "displayName": "Fallback 1", "supportedEffortLevels": [] })
+            ]
         );
     }
 

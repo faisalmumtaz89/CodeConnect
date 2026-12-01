@@ -25,8 +25,7 @@ mod tests {
                 && !k.starts_with('-')
                 && !k.contains('=')
                 && !k.contains('\0')
-                && k.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         };
         for &provider in AcpProvider::ALL {
             let spec = provider.spec();
