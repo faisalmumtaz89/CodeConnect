@@ -23,7 +23,7 @@ struct StartForm: View {
 
     /// The window's start: what is chosen on each computer, and the start sent. The form keeps none of it, so it is
     /// the same start whenever and however the form is drawn again.
-    @Bindable var draft: StartDraft
+    let draft: StartDraft
     /// The computer button's panel is open.
     @State private var computerMenuOpen = false
     @State private var menuOpen = false

@@ -2,8 +2,7 @@ import CodeConnectKit
 import SwiftUI
 
 // What the New session steps are built from: a recent folder's row, the
-// search field, the first-message pill and the title of the screen a start
-// lands on. What a start knows about its computer, and the rules the steps
+// search field and the title of the screen a start lands on. What a start knows about its computer, and the rules the steps
 // follow, are Kit's (`StartContext`).
 
 // MARK: - Project row

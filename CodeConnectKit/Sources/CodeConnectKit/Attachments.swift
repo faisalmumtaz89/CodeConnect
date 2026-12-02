@@ -224,10 +224,9 @@ extension AppModel {
         setFile(id, of: key, to: end)
     }
 
-    /// Sends one file to the computer in chunks, for `session`'s run or, with none, for a start on this connection:
-    /// `progress` hears each step on the way and stops the upload by answering false. What became of it: arrived, or
+    /// Sends one file to the computer in chunks, for `session`'s run: `progress` hears each step on the way and stops the upload by answering false. What became of it: arrived, or
     /// failed with why.
-    func sendFile(_ file: Attachment, session: String?, progress: (Attachment.State) -> Bool) async -> Attachment.State {
+    func sendFile(_ file: Attachment, session: String, progress: (Attachment.State) -> Bool) async -> Attachment.State {
         guard let data = file.data else { return .failed("\(file.name) can’t be read.") }
         let id = file.id
         let name = file.name

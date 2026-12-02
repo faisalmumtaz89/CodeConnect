@@ -100,11 +100,11 @@ final class FolderTrustLiveUITests: XCTestCase {
         reachReady(app, folder: "proj-a")
         app.buttons["start-go"].tap()
 
-        // 1. The must-fail: the question shows, not "Waiting for first words".
+        // 1. The must-fail: the question shows, not the start's "Opening the session" page.
         let yes = app.buttons["trust-yes"]
         XCTAssertTrue(yes.waitForExistence(timeout: 25) && app.buttons["trust-no"].exists, "the folder-trust question shows")
         XCTAssertFalse(
-            app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Waiting for'")).firstMatch.exists,
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Opening the session'")).firstMatch.exists,
             "must NOT be the forever-Waiting start screen")
         shot(app, "1-folder-question")
 

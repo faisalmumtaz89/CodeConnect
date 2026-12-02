@@ -22,7 +22,7 @@ final class StartBranchWordsTests: XCTestCase {
     /// The Mac's branch menu (screen 34), and its words for the branches a new worktree can start from.
     func testTheMacBranchMenusWords() {
         XCTAssertEqual(StartWords.ownCheckout, "The folder’s own checkout")
-        XCTAssertEqual(StartWords.namedSession, "Branch named session, session-2, …")
+        XCTAssertEqual(StartWords.namedSession, "Named session, session-2, …")
         XCTAssertEqual(StartWords.fromABranch, "From a branch…")
         XCTAssertEqual(StartWords.newBranch.titleStyle, "New Branch…")
         XCTAssertEqual(StartWords.branchList([]), "")
