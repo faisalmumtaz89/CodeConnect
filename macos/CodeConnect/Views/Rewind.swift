@@ -16,10 +16,17 @@ import SwiftUI
     private(set) var rewound = false
 
     func open(_ item: TimelineItem, text: String) {
+        guard !sending else { return }
         self.item = item
         self.text = text
         note = nil
         rewound = false
+    }
+
+    /// Whether sending the edit removes the row at `seq`: it is the message or after it, and the run has not gone back yet.
+    func removes(_ seq: UInt64?) -> Bool {
+        guard let item, !rewound, let seq else { return false }
+        return seq >= item.seq
     }
 
     func close() {
@@ -75,7 +82,7 @@ struct MessageMore: ViewModifier {
 
     private var id: String { "session.message.\(item.id).more" }
     private var open: Bool { menu.shown?.owner == id }
-    private var editable: Bool { edit != nil && model.canRewind(sessionKey: key) }
+    private var editable: Bool { edit.map { !$0.sending } == true && model.canRewind(sessionKey: key) }
 
     func body(content: Content) -> some View {
         content
@@ -118,11 +125,23 @@ struct MessageMore: ViewModifier {
         return items
     }
 
-    private func start() { edit?.open(item, text: text) }
+    private var words: String { AttachedFiles.split(text).words }
+
+    private func start() { edit?.open(item, text: words) }
 
     private func copy() {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        NSPasteboard.general.setString(words, forType: .string)
+    }
+}
+
+/// What the open edit would remove, dimmed: the message and everything after it, until the run has gone back.
+struct EditDim: ViewModifier {
+    let seq: UInt64?
+    @Environment(\.messageEdit) private var edit
+
+    func body(content: Content) -> some View {
+        content.opacity(edit?.removes(seq) == true ? 0.45 : 1)
     }
 }
 
@@ -170,6 +189,7 @@ struct MessageEditPanel: View {
                 .foregroundStyle(Theme.text)
                 .lineLimit(1...5)
                 .focused($focused)
+                .focusedValue(\.composerHoldsEscape, focused ? true : nil)
                 .sendsOnReturn { edit.send(model: model, key: key) }
                 .onExitCommand { if !edit.sending { edit.close() } }
                 .disabled(edit.sending)

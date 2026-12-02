@@ -101,6 +101,8 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     /// place then, folded or not.
     private var folding = ConversationRows.Folding()
     private var itemPlaces: [String] = []
+    /// Every item's seq by its place, so a folded run's row knows where it stands.
+    private var seqs: [String: UInt64] = [:]
     /// The last `show`, made again when the reader opens or closes a run.
     private var refold: () -> Void = {}
     private var entries: [Entry] = []
@@ -233,7 +235,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     func show(
         _ items: [TimelineItem], drawnThrough: UInt64, gap: GapNotice?, working: WorkingLine?, model: AppModel,
         machines: Machines, folder: String?,
-        openSession: OpenSession, rowMenu: RowMenu, edit: MessageEdit? = nil
+        openSession: OpenSession, rowMenu: RowMenu, edit: MessageEdit?
     ) {
         self.edit = edit
         self.model = model
@@ -244,7 +246,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         refold = { [weak self] in
             self?.show(
                 items, drawnThrough: drawnThrough, gap: gap, working: working, model: model, machines: machines,
-                folder: folder, openSession: openSession, rowMenu: rowMenu)
+                folder: folder, openSession: openSession, rowMenu: rowMenu, edit: edit)
         }
         // Folded over every item, the requests `oneWaiting` leaves undrawn among them, so one of those ends a run too.
         let drawn = items
@@ -253,6 +255,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         if let end, !layout.following { arrived += TimelineEnd.rowsAfter(end, in: items) }
         end = TimelineEnd(items, drawnThrough: drawnThrough)
         let places = TimelineItem.places(drawn)
+        seqs = Dictionary(zip(places, drawn.map(\.seq)), uniquingKeysWith: { first, _ in first })
         let folded = folding.fold(
             drawn, places: places, gapAfter: gap.flatMap { drawn.isEmpty ? nil : $0.index(in: drawn) },
             hidden: Set(drawn.map(\.id)).subtracting(items.map(\.id)),
@@ -353,7 +356,9 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private func content(_ entry: Entry) -> AnyView {
         if let run = entry.run {
-            return AnyView(ToolRunLine(toolRun: run) { [weak self] in self?.toggle(run: run.place) }.padding(Self.insets))
+            return AnyView(
+                ToolRunLine(toolRun: run) { [weak self] in self?.toggle(run: run.place) }.padding(Self.insets)
+                    .modifier(EditDim(seq: run.memberPlaces.first.flatMap { seqs[$0] })).environment(\.messageEdit, edit))
         }
         guard let item = entry.item else {
             if entry.place == Self.earlier { return AnyView(Earlier(model: model, key: key).padding(Self.insets)) }

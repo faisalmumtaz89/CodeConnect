@@ -161,11 +161,9 @@ struct ConversationRow: View {
     let model: AppModel
     /// The session it is in.
     let key: String
-    @Environment(\.messageEdit) private var edit
 
     var body: some View {
-        // The message being edited and everything after it go if the edit is sent: dimmed while it is open.
-        row.opacity(edit?.item.map { item.seq >= $0.seq } == true ? 0.45 : 1)
+        row.modifier(EditDim(seq: item.seq))
     }
 
     @ViewBuilder private var row: some View {

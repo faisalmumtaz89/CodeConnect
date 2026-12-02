@@ -51,7 +51,7 @@ struct SessionPane: View {
             // Files dropped anywhere on the conversation go with the next message, so a drop can't miss; the plate
             // stands above the box they land in. Not while the changes stand in its place.
             .takesDroppedFiles(
-                model.canUpload(row.id) && !boxTaken && !inPlace, held: model.files(for: row.id).count,
+                model.canUpload(row.id) && !boxTaken && edit.item == nil && !inPlace, held: model.files(for: row.id).count,
                 plateBottom: replyHeight
             ) { name, size, read in model.attach(name: name, size: size, to: row.id, read: read) }
             .padding(.trailing, changesOpen && !inPlace ? 1 + Self.panelWidth : 0)
@@ -94,8 +94,8 @@ struct SessionPane: View {
             model: model, key: row.id, shownRows: model.shown(for: row.id)?.pendingApprovals.isEmpty == false ? 1 : 4)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { stoppedHeight = $0 }
             // Their messages come after any sent message, so an edit open removes them too: dimmed with the rest.
-            .opacity(edit.item == nil ? 1 : 0.45)
-            .disabled(edit.item != nil)
+            .opacity(edit.removes(.max) ? 0.45 : 1)
+            .disabled(edit.removes(.max))
         // What waits on you sits at the foot, outside the conversation's scroll, in at most half the pane with
         // the reply box when that shows, so the window holds them both at its smallest; its answers take the
         // reply box's place. Not while the reply field holds the keyboard: the box stays the writer's until it
