@@ -122,22 +122,6 @@ public enum StartPlace: Hashable, Sendable {
         }
     }
 
-    /// A new worktree's name from a run's first message: its words in lower case, accents dropped, joined by "-", as
-    /// many whole words as fit in 40 bytes (a first word longer than that cut to it), "run" when the task has no Latin
-    /// letter or digit; one the repository already has gets "-2", "-3", … (`free`).
-    public static func named(fromTask task: String, for agent: StartAgent, in git: StartGit) -> String {
-        let most = 40
-        let words = task.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
-            .split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }
-        var base = ""
-        for word in words {
-            let next = base.isEmpty ? String(word.prefix(most)) : base + "-" + word
-            guard next.utf8.count <= most else { break }
-            base = next
-        }
-        return free(base.isEmpty ? "run" : base, for: agent, in: git)
-    }
-
     /// A new worktree's name the repository doesn't have, as the computer makes it: `name`, else "-2", "-3", … while
     /// the branch the new worktree would get is a branch or a folder of one's path (`fix` beside `fix/login`), or its
     /// folder (each "/" written "+") is already among the main checkout's `.claude/worktrees/`. The computer sees
@@ -391,9 +375,6 @@ public struct SessionStart: Identifiable, Hashable {
     public let machineName: String
     public let sentAt: Date
     public var outcome: StartOutcome?
-    /// The files going with the first message, and how far each has got on this send: every send of the start uploads
-    /// them again, under new ids, as the computer keeps a start's files only for the connection that sent them.
-    public var files: [Attachment] = []
     /// The reader asked this phone to stop retrying the start. It is kept — a
     /// late daemon answer still resolves it — but it is no longer resent and no
     /// longer the one New reopens. It never asserts the computer was told: the
@@ -515,11 +496,6 @@ public final class SessionStarter {
     public func resolve(_ requestID: String, _ outcome: StartOutcome) {
         guard starts[requestID]?.outcome == nil else { return }
         starts[requestID]?.outcome = outcome
-        // Answered, its files' bytes are let go: a start is kept for the app's life. One asking about the folder keeps
-        // them, as the answer sends them again.
-        if case .needsTrust = outcome { return }
-        // Read, then written: one expression doing both would overlap its accesses to `starts`.
-        if let files = starts[requestID]?.files { starts[requestID]?.files = files.map { $0.withoutBytes() } }
     }
 
     /// The reader stops this phone retrying an unanswered start. Kept so a late
@@ -551,19 +527,15 @@ public final class SessionStarter {
     @discardableResult
     public func start(
         project: StartProject, place: StartPlace = .folder, agent: StartAgent, model: String? = nil, prompt: String,
-        trust: FolderTrust? = nil, machineName: String, files: [Attachment] = []
+        trust: FolderTrust? = nil, machineName: String
     ) -> String {
         let requestID = UUID().uuidString.lowercased()
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         starts[requestID] = SessionStart(
             requestID: requestID, project: project, place: place, agent: agent, model: model,
-            prompt: trimmed.isEmpty ? nil : trimmed, trust: trust, machineName: machineName, sentAt: Date(),
-            files: files)
+            prompt: trimmed.isEmpty ? nil : trimmed, trust: trust, machineName: machineName, sentAt: Date())
         return requestID
     }
-
-    /// A start's files as this send has them.
-    func setFiles(_ files: [Attachment], of requestID: String) { starts[requestID]?.files = files }
 
     // MARK: Fixtures
 

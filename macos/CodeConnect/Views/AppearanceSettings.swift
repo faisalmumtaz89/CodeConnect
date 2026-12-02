@@ -865,7 +865,7 @@ struct AppearancePreviewStage: View {
             let panelW = max(120, geo.size.width - inset * 2)
             let panelH = max(80, geo.size.height - inset * 2)
             let boxW = min(236, max(168, panelW * 0.49))
-            let boxH: CGFloat = 54
+            let boxH: CGFloat = 32
             let clearRect = CGRect(
                 x: (panelW - boxW) * 0.5,
                 y: (panelH - boxH) * 0.5,
@@ -882,10 +882,6 @@ struct AppearancePreviewStage: View {
 
                 // Centered miniature StartForm composer box
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("What do you want to work on?")
-                        .font(Theme.ui(10.5))
-                        .foregroundStyle(p.text3)
-                        .lineLimit(1)
                     HStack(spacing: 5) {
                         HStack(spacing: 3) {
                             Image(systemName: "desktopcomputer")

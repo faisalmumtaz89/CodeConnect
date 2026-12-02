@@ -1,24 +1,22 @@
 import CodeConnectKit
 import SwiftUI
 
-/// Where in its repository a start runs, in the box's bar: by default a new worktree whose branch is named from the task
-/// (nothing chosen), else the folder as it is, a worktree the repository has, a new worktree for a branch no checkout
-/// has, or a new one by name. The row is there only while the computer can say what
+/// Where in its repository a start runs, in the box's bar: by default a new worktree named "run", else the next free
+/// "run-2", … (nothing chosen), else the folder as it is, a worktree the repository has, a new worktree for a branch no
+/// checkout has, or a new one by name. The row is there only while the computer can say what
 /// the folder's repository holds and has not said it is outside one (`StartContext.branchAhead`), as the iPhone's
 /// Branch step is; until it has said, the row says it is reading. What it offers and every word are Kit's.
 struct BranchRow: View {
     let context: StartContext
     let folder: StartProject
     let agent: StartAgent?
-    /// The place chosen; nil is the default, a new worktree named from the task.
+    /// The place chosen; nil is the default, a new worktree named "run".
     @Binding var place: StartPlace?
     /// A new worktree's name while one is being named, else nil.
     @Binding var newName: String?
     @Binding var open: Bool
     /// The highest the menu may reach in the form's coordinates (`StartForm.space`).
     let top: CGFloat
-    /// A new worktree's name was kept with Return: the menu has closed, and the keyboard goes back to the form.
-    let named: () -> Void
 
     @Environment(\.startBox) private var startBox
     /// The row, label to last line, in the form's coordinates.
@@ -83,10 +81,7 @@ struct BranchRow: View {
             // be cut that need not be.
             shownRows: shown, width: placed.width,
             naming: newName == nil
-                ? nil : BranchNaming(folder: folder, agent: agent, git: git, newName: $newName) {
-                    open = false
-                    named()
-                },
+                ? nil : BranchNaming(folder: folder, agent: agent, git: git, newName: $newName) { open = false },
             namingHeight: $namingHeight
         ) { chosen in
             switch chosen {
@@ -202,8 +197,8 @@ private func fact(_ label: String, @ViewBuilder value: () -> some View) -> some 
 
 
 /// The places a start can run in a repository (screen 34): the folder's own checkout; a new worktree, by default named
-/// from the task or from a branch no checkout has; the repository's other worktrees (one whose folder is gone is shown,
-/// never chosen); then a new one by name. "From a branch…" lists the branches in the menu's place, as the folder
+/// "run" or from a branch no checkout has; the repository's other worktrees (one whose folder is gone is shown, never
+/// chosen); then a new one by name. "From a branch…" lists the branches in the menu's place, as the folder
 /// browser lists folders: a line naming the list, ".." back, and ← or ⌫ back too.
 ///
 /// Every line, a section's heading included, is one `rowHeight` tall, so a menu cut to `shownRows` ends on a whole
@@ -211,7 +206,7 @@ private func fact(_ label: String, @ViewBuilder value: () -> some View) -> some 
 /// sight under the lines that scroll: naming a new worktree is never scrolled away.
 struct BranchMenu: View {
     enum Choice {
-        /// A new worktree named from the task: nothing chosen.
+        /// A new worktree named "run": nothing chosen.
         case task
         case place(StartPlace)
         /// A new worktree by name, named under "New Branch…".
@@ -220,7 +215,7 @@ struct BranchMenu: View {
 
     let git: StartGit
     let folder: StartProject
-    /// The chosen place, checked; nil is the new worktree named from the task, checked unless one is being named.
+    /// The chosen place, checked; nil is the new worktree named "run", checked unless one is being named.
     let place: StartPlace?
     @Binding var listing: Bool
     /// How many lines show before it scrolls.
@@ -313,7 +308,7 @@ struct BranchMenu: View {
             checked: place == nil && naming == nil, choose: { choose(.task) }
         ) {
             Text(StartWords.newWorktree).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fixedSize()
-            ModelDetail(text: StartWords.namedFromTask)
+            ModelDetail(text: StartWords.namedRun)
         }
         if fromBranch == 1 {
             item(

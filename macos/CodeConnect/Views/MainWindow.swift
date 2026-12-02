@@ -216,7 +216,7 @@ struct MainWindow: View {
             }
             settings = nil
             opened = nil
-            startDraft.requestKeyboard()
+            startDraft.requestOpen()
         }
         .onChange(of: pendingAdd != nil, initial: true) {
             guard let pendingAdd else { return }

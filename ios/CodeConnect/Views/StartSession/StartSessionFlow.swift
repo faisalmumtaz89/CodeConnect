@@ -5,10 +5,9 @@ import SwiftUI
 
 /// Reopening the start sheet to ask the folder question (decision 168, placement
 /// 1B): the sheet lands on the trust step with the folder's path, over the Ready
-/// form rebuilt from the earlier answers — so the typed first message and the
-/// computer, folder, agent and place are all still there, and the question's
-/// Back is a plain sheet pop to that form. Built from the `SessionStart` the
-/// `needsTrust` outcome stands on; the message is the fleet's (`message`).
+/// form rebuilt from the earlier answers — so the computer, folder, agent and
+/// place are all still there, and the question's Back is a plain sheet pop to
+/// that form. Built from the `SessionStart` the `needsTrust` outcome stands on.
 struct StartSeed {
     let context: StartContext
     let project: StartProject
@@ -23,8 +22,9 @@ struct StartSeed {
 
 /// New session, one question a screen: which computer, which folder (a recent
 /// one, or browsed to as in a terminal), which agent, and in a repository
-/// which branch; then Start, with an optional first message. A tap on an
-/// answer moves on; back returns one screen, and in the browser one folder.
+/// which branch; then Start, which opens the session waiting for its first
+/// message in the reply box. A tap on an answer moves on; back returns one
+/// screen, and in the browser one folder.
 struct StartStepsSheet: View {
     /// The paired computers that can start a session now: the first step's
     /// list, live. With none, the step says why.
@@ -47,12 +47,6 @@ struct StartStepsSheet: View {
     /// one is chosen, which is the agent's Default (`pick`).
     @State private var modelValue: String?
     @State private var place = StartPlace.folder
-    /// The first message, held by the fleet above this sheet, so closing the sheet keeps it, as the Mac's
-    /// `StartDraft.message` does.
-    @Binding var message: String
-    /// The files going with the first message, held beside it by the fleet (Kit's `StartDraft`, of which this flow
-    /// uses the files).
-    let files: StartDraft
     @State private var worktreeName = ""
     @State private var showsHidden = false
     @State private var namingFolder = false
@@ -62,7 +56,6 @@ struct StartStepsSheet: View {
     /// The `create_folder` awaiting its answer, and where it was asked.
     @State private var creating: String?
     @State private var creatingIn = ""
-    @FocusState private var composing: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(Machines.self) private var machines
 
@@ -73,17 +66,15 @@ struct StartStepsSheet: View {
     @State private var trustPath: String?
 
     init(
-        contexts: [StartContext], message: Binding<String>, files: StartDraft, seed: StartSeed? = nil,
-        onStarted: @escaping (String) -> Void, onClose: @escaping () -> Void
+        contexts: [StartContext], seed: StartSeed? = nil, onStarted: @escaping (String) -> Void,
+        onClose: @escaping () -> Void
     ) {
         self.contexts = contexts
-        _message = message
-        self.files = files
         self.onStarted = onStarted
         self.onClose = onClose
         guard let seed else { return }
         // Reopened to ask the folder question: rebuild the Ready form from the
-        // earlier answers (computer, folder, agent, place, typed message) with a
+        // earlier answers (computer, folder, agent, place) with a
         // trail that still lets every "Change" step back to its own screen, then
         // land on the trust step over it, so the question's Back is a sheet pop
         // to that form. The branch screen is in the trail only for a repository,
@@ -672,80 +663,20 @@ struct StartStepsSheet: View {
                             StartWords.branch, startPlaceSummary(place, agent: agent, project: project, git: git), .branch,
                             mono: true)
                     }
-                    if typeSize.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: CC.space.xs) {
-                            fileTray
-                            messagePill(project, agent)
-                        }
-                        .padding(CC.space.md)
-                    }
                 }
             }
-            .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("start-list")
-            #if DEBUG
-                .task { AppModel.seedFixtureFiles(files) }
-            #endif
-            // The message rides over the keyboard with Start. At the
-            // accessibility sizes the two left no line to type on: the message
-            // stays in the list, and while it has the keyboard its own send
-            // starts the session.
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !(composing && typeSize.isAccessibilitySize) {
-                    CCActionBar {
-                        // The files sit with the message: over it in the bar, or in the list at the accessibility sizes.
-                        if !typeSize.isAccessibilitySize {
-                            fileTray
-                            messagePill(project, agent)
-                        }
-                        // A file over a limit holds the start: the tray says why.
-                        CCButton("Start", size: .lg, fullWidth: true) { start(project, agent) }
-                            .disabled(filesBlocked != nil)
-                            .accessibilityIdentifier("start-go")
-                    }
+                CCActionBar {
+                    CCButton("Start", size: .lg, fullWidth: true) { start(project, agent) }
+                        .accessibilityIdentifier("start-go")
                 }
             }
         }
-    }
-
-    @ViewBuilder
-    private var fileTray: some View {
-        if !files.files.isEmpty {
-            AttachmentTray(
-                files: files.files, reason: filesBlocked,
-                onRemove: { files.removeFile($0) }, onRetry: { _ in })
-        }
-    }
-
-    /// Why the files hold Start, on the chosen computer.
-    private var filesBlocked: String? {
-        Self.filesHoldStart(
-            files: files.files, reason: files.filesBlockedReason, takesUploads: context.takesUploads,
-            machine: context.machineName)
-    }
-
-    /// A file over a limit, in its own words; else files for a computer that takes none, as the Mac says it.
-    static func filesHoldStart(files: [Attachment], reason: String?, takesUploads: Bool, machine: String) -> String? {
-        if let reason { return reason }
-        if !files.isEmpty, !takesUploads { return "\(machine) can’t take files." }
-        return nil
-    }
-
-    private func messagePill(_ project: StartProject, _ agent: StartAgent) -> some View {
-        StartMessagePill(
-            text: $message, placeholder: "First message", focused: $composing,
-            onSend: typeSize.isAccessibilitySize ? { start(project, agent) } : nil,
-            attach: context.takesUploads
-                ? (room: Attachment.maxCount - files.files.count,
-                   take: { name, size, read in files.attach(name: name, size: size, read: read) })
-                : nil)
     }
 
     private func start(_ project: StartProject, _ agent: StartAgent) {
-        guard filesBlocked == nil else { return }
-        onStarted(
-            context.start(
-                project, place: place, agent: agent, model: pick(agent)?.model, prompt: message, files: files.files))
+        onStarted(context.start(project, place: place, agent: agent, model: pick(agent)?.model))
     }
 
     // MARK: Model
@@ -827,9 +758,7 @@ struct StartStepsSheet: View {
             ScrollView {
                 TrustFolderCard(path: trustPath, computerName: context.machineName) { trust in
                     onStarted(
-                        context.start(
-                            project, place: place, agent: agent, model: pick(agent)?.model, prompt: message,
-                            trust: trust, files: files.files))
+                        context.start(project, place: place, agent: agent, model: pick(agent)?.model, trust: trust))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(CC.space.md)

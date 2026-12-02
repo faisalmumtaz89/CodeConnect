@@ -12,15 +12,10 @@ struct StartPane: View {
     /// The run just started is in the list, by its id.
     let started: (String) -> Void
     /// The form has been shown. It stays when its computer's link drops, which empties the computers that can start,
-    /// so what was typed and chosen is there when the link is back.
+    /// so what was chosen is there when the link is back.
     @State private var formShown = false
-    @State private var height: CGFloat = 0
     /// Where the form, or the page standing in its place, is in the panel: the ground stays calm around it.
     @State private var standing: CGRect = .zero
-    /// The form's chosen computer takes files.
-    @State private var takesFiles = false
-    /// Where the form's box stands in the panel: dropped files' plate stands above it.
-    @State private var box: CGRect = .zero
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,9 +23,7 @@ struct StartPane: View {
             Spacer(minLength: 16)
             Group {
                 if formShown || !machines.startContexts.isEmpty || machines.outstandingStart != nil {
-                    StartForm(
-                        started: started, addComputer: addComputer, whyNone: why, draft: draft, takesFiles: $takesFiles,
-                        box: $box)
+                    StartForm(started: started, addComputer: addComputer, whyNone: why, draft: draft)
                         .onAppear { formShown = true }
                 } else {
                     noComputer
@@ -45,11 +38,7 @@ struct StartPane: View {
         .background(NumericGround(clear: standing).clipShape(RoundedRectangle(cornerRadius: 12)))
         .background(Theme.window, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairline))
-        // Files dropped anywhere on the panel go with the first message, staged until Start sends them; the plate
-        // stands above the box they land in, whose rim lights.
-        .takesDroppedFiles(takesFiles, held: draft.files.count, plateBottom: max(0, height - box.minY), draft.attach)
         .coordinateSpace(.named(StartForm.space))
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .padding(.horizontal, 10)
         .padding(.top, 44)
         .padding(.bottom, 10)
@@ -63,9 +52,8 @@ struct StartPane: View {
                 start.requestID,
                 asking: StartDraft.Ask(
                     computerID: StartContext(model: owner).id, folderPath: start.project.path, place: start.place,
-                    agent: start.agent, model: start.model, message: start.prompt ?? ""))
+                    agent: start.agent, model: start.model))
         }
-        .environment(\.sheetRoom, height)
     }
 
     private var noComputer: some View {

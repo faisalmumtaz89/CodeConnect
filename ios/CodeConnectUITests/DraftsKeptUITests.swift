@@ -1,8 +1,7 @@
 import XCTest
 
 /// What a person types on the phone and has not sent outlives leaving the screen it was typed on, as on the Mac: the
-/// reply, a Deny's reason and a question's answer stay with the run (`RunDrafts`), and the first message stays with the
-/// start until a start is sent.
+/// reply, a Deny's reason and a question's answer stay with the run (`RunDrafts`).
 final class DraftsKeptUITests: XCTestCase {
 
     override func setUpWithError() throws {
@@ -99,39 +98,6 @@ final class DraftsKeptUITests: XCTestCase {
         let again = app.textFields["Other"]
         XCTAssertTrue(again.waitForExistence(timeout: 5), "Other is still chosen")
         XCTAssertEqual(value(again), "kept answer")
-    }
-
-    /// New session, through to the Ready step in a recent folder.
-    private func toReady(_ app: XCUIApplication) {
-        let entry = app.buttons["start-entry"]
-        XCTAssertTrue(entry.waitForExistence(timeout: 20), "New session")
-        entry.tap()
-        let computer = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'start-computer-'")).firstMatch
-        XCTAssertTrue(computer.waitForExistence(timeout: 10), "a computer")
-        computer.tap()
-        let project = app.buttons["start-project-query-parser"]
-        XCTAssertTrue(project.waitForExistence(timeout: 10), "a recent folder")
-        project.tap()
-        let claude = app.buttons["start-agent-claude"]
-        XCTAssertTrue(claude.waitForExistence(timeout: 10), "the agent step")
-        claude.tap()
-        let main = app.buttons["start-place-main"]
-        XCTAssertTrue(main.waitForExistence(timeout: 10), "the branch step")
-        main.tap()
-        XCTAssertTrue(app.buttons["start-go"].waitForExistence(timeout: 10), "the Ready step")
-    }
-
-    func testTheFirstMessageOutlivesClosingTheStartSheet() {
-        let app = launch(["-CC_FIXTURE", "deck", "-CC_FIXTURE_REAL_NAMES", "YES"])
-        toReady(app)
-        let message = field(app, "start-message")
-        XCTAssertTrue(message.waitForExistence(timeout: 5), "the first message")
-        message.tap()
-        message.typeText("kept first message")
-
-        app.buttons["Close"].firstMatch.tap()
-        toReady(app)
-        XCTAssertEqual(value(field(app, "start-message")), "kept first message")
     }
 
     /// The reply box writes into the run's drafts, so it is drawn while the screen lists the run, as on the Mac: a

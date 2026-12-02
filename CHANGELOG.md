@@ -3,6 +3,12 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.43, with the iPhone app 1.1.43
+
+- Starting a session no longer asks for a first message, on the Mac or the iPhone: choose the computer, folder, agent
+  and model, press Start, and write your first message in the session's reply box, which has the keyboard when it
+  opens. On the Mac, a new worktree is named "run" (then "run-2", …) unless you name it.
+
 ## CodeConnect 0.19.42
 
 - An answered permission card on the Mac folds to one line that opens to the details, and a card's heading fits on one

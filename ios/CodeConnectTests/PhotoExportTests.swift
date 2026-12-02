@@ -81,18 +81,4 @@ final class UploadHoldsTests: XCTestCase {
         XCTAssertNotNil(model.filesBlockedReason(for: "u-1"), "the file holds the message")
         XCTAssertFalse(model.settingsHeld("u-1"), "but not the run's model and effort")
     }
-
-    func testFilesForAComputerThatTakesNoneHoldStart() {
-        let draft = StartDraft()
-        draft.attach(name: "a.txt", size: 3) { Data("abc".utf8) }
-        XCTAssertEqual(
-            StartStepsSheet.filesHoldStart(
-                files: draft.files, reason: draft.filesBlockedReason, takesUploads: false, machine: "Jordan’s Mac"),
-            "Jordan’s Mac can’t take files.")
-        XCTAssertNil(
-            StartStepsSheet.filesHoldStart(
-                files: draft.files, reason: draft.filesBlockedReason, takesUploads: true, machine: "Jordan’s Mac"))
-        XCTAssertNil(
-            StartStepsSheet.filesHoldStart(files: [], reason: nil, takesUploads: false, machine: "Jordan’s Mac"))
-    }
 }

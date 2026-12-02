@@ -6,7 +6,7 @@ import XCTest
 /// token. Proves the acceptance facts: a start in a never-seen folder asks (the
 /// must-fail was a start that counted needs-trust as answered and waited for
 /// first words forever); an answer starts the run and is not re-asked; Back from
-/// the question returns to the form with the message and choices intact; Settings
+/// the question returns to the form with the choices intact; Settings
 /// › Folders lists the answers and Forget removes one.
 ///
 ///   xcodebuild test-without-building -xctestrun <path> \
@@ -46,15 +46,9 @@ final class FolderTrustLiveUITests: XCTestCase {
         _ = app.navigationBars["Projects"].waitForExistence(timeout: 6)
     }
 
-    private func messageField(_ app: XCUIApplication) -> XCUIElement {
-        let tv = app.textViews["start-message"].firstMatch
-        if tv.waitForExistence(timeout: 6) { return tv }
-        return app.textFields["start-message"].firstMatch
-    }
-
     /// Open the start sheet and reach the Ready step on a browsed folder under the
-    /// rig home, typing `message` first when given. Leaves the sheet on Ready.
-    private func reachReady(_ app: XCUIApplication, folder: String, message: String?) {
+    /// rig home. Leaves the sheet on Ready.
+    private func reachReady(_ app: XCUIApplication, folder: String) {
         app.buttons["start-entry"].tap()
         let computer = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'start-computer-'")).firstMatch
         XCTAssertTrue(computer.waitForExistence(timeout: 15), "a paired computer to start on")
@@ -73,16 +67,7 @@ final class FolderTrustLiveUITests: XCTestCase {
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: claude)
         XCTAssertEqual(XCTWaiter().wait(for: [enabled], timeout: 25), .completed, "Claude becomes available on the rig")
         claude.tap()
-        if let message {
-            let field = messageField(app)
-            if field.waitForExistence(timeout: 8) { field.tap(); field.typeText(message) }
-        }
-        // The Ready step is reached: its Start is the bar's start-go, or — at the
-        // accessibility sizes where a focused message pill hides the bar — the
-        // pill's own send (start-message-button).
-        XCTAssertTrue(
-            app.buttons["start-go"].waitForExistence(timeout: 20) || app.buttons["start-message-button"].exists,
-            "the Ready step (Start bar, or the pill's send when a focused message hides it)")
+        XCTAssertTrue(app.buttons["start-go"].waitForExistence(timeout: 20), "the Ready step")
     }
 
     /// The fleet header ("N runs · …", or "Nothing running") counts live sessions
@@ -112,7 +97,7 @@ final class FolderTrustLiveUITests: XCTestCase {
     /// Scenarios 1 + 2: a never-seen folder asks, an answer starts, no second ask.
     func test1_questionAsksAndAnswerStartsOnce() throws {
         let app = try launch()
-        reachReady(app, folder: "proj-a", message: "work on proj-a")
+        reachReady(app, folder: "proj-a")
         app.buttons["start-go"].tap()
 
         // 1. The must-fail: the question shows, not "Waiting for first words".
@@ -134,43 +119,30 @@ final class FolderTrustLiveUITests: XCTestCase {
 
         // No second ask: start again in the now-trusted folder → no question.
         backToProjects(app)
-        reachReady(app, folder: "proj-a", message: "work on proj-a")
+        reachReady(app, folder: "proj-a")
         app.buttons["start-go"].tap()
         XCTAssertFalse(app.buttons["trust-yes"].waitForExistence(timeout: 12), "a trusted folder is not asked again")
         shot(app, "2b-no-second-ask")
     }
 
     /// Live re-render of the sheet-step question at whatever size the simulator is
-    /// set to. Starts with a first message (a message-less start is refused, so the
-    /// question would never come), then starts via the control the size presents —
-    /// the Ready bar's start-go, or, at the accessibility sizes where a focused
-    /// message pill hides the bar, the pill's own send — and shoots the question
-    /// with its round Back and both answers.
+    /// set to: Start, then the question with its round Back and both answers.
     func testRenderQuestion() throws {
         let app = try launch()
         // proj-e is this test's own folder — no other test trusts it, so it is
         // always never-seen here and the question shows regardless of suite order.
-        reachReady(app, folder: "proj-e", message: "render the folder question")
-        // Start via the control the size presents. At non-accessibility sizes the
-        // Ready bar's start-go sends and the message pill's button is dictate, so
-        // prefer start-go; only when it is hidden (the accessibility sizes where the
-        // focused pill covers the bar) does the pill's own send start the run.
-        if app.buttons["start-go"].exists {
-            app.buttons["start-go"].tap()
-        } else {
-            app.buttons["start-message-button"].tap()
-        }
+        reachReady(app, folder: "proj-e")
+        app.buttons["start-go"].tap()
         XCTAssertTrue(app.buttons["trust-yes"].waitForExistence(timeout: 25), "the folder question")
         XCTAssertTrue(app.buttons["start-back"].exists, "the sheet's round Back on the question")
         XCTAssertTrue(app.buttons["trust-no"].exists, "both answers present")
         shot(app, "render-question")
     }
 
-    /// Scenario 3: Back from the question returns to the form with the message kept.
-    func test2_backKeepsMessageAndChoices() throws {
+    /// Scenario 3: Back from the question returns to the form with the choices kept.
+    func test2_backKeepsChoices() throws {
         let app = try launch()
-        let typed = "fix the checkout crash"
-        reachReady(app, folder: "proj-b", message: typed)
+        reachReady(app, folder: "proj-b")
         app.buttons["start-go"].tap()
         // The question is now a step of the start sheet: its Back is the sheet's
         // own round control (`start-back`), a pop to the Ready form behind it.
@@ -179,11 +151,6 @@ final class FolderTrustLiveUITests: XCTestCase {
         shot(app, "3-question-before-back")
         app.buttons["start-back"].tap()
         XCTAssertTrue(app.buttons["start-go"].waitForExistence(timeout: 20), "returned to the Ready form")
-        let keptMessage =
-            app.textViews.matching(NSPredicate(format: "value CONTAINS %@", typed)).firstMatch.exists
-            || app.textFields.matching(NSPredicate(format: "value CONTAINS %@", typed)).firstMatch.exists
-            || app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", typed)).firstMatch.exists
-        XCTAssertTrue(keptMessage, "the typed first message survived Back")
         XCTAssertTrue(
             app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'proj-b'")).firstMatch.exists,
             "the chosen folder survived Back")
@@ -198,7 +165,7 @@ final class FolderTrustLiveUITests: XCTestCase {
         // folder first. The rig is fresh per run, so proj-c starts untrusted: the
         // question comes and is answered; if a prior run left it trusted the guard
         // skips and it is already in the store.
-        reachReady(app, folder: "proj-c", message: "work on proj-c")
+        reachReady(app, folder: "proj-c")
         app.buttons["start-go"].tap()
         if app.buttons["trust-yes"].waitForExistence(timeout: 20) { app.buttons["trust-yes"].tap() }
         backToProjects(app)
@@ -235,7 +202,7 @@ final class FolderTrustLiveUITests: XCTestCase {
         // session rows is unreliable once the fleet is non-empty. test4 owns proj-d so
         // the question is always asked here, whatever another test trusted.
         let before = settledAgentCount(app)
-        reachReady(app, folder: "proj-d", message: "work on proj-d")
+        reachReady(app, folder: "proj-d")
         app.buttons["start-go"].tap()
         let yes = app.buttons["trust-yes"]
         XCTAssertTrue(yes.waitForExistence(timeout: 25), "the folder-trust question")

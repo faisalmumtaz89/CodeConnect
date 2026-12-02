@@ -8,7 +8,6 @@ extension RenderCatalog {
     /// Every screen, at L and AX5.
     static let startSession: [RenderScenario] = steps
 
-    private static let message = "Add a --strict flag that rejects trailing commas, with tests"
     /// ccd's `agents` for a computer whose Claude Code is installed but signed
     /// out, in its own sentence (`mac/ccd/src/start_session.rs`, `signed_out`).
     /// ccd's `agents` for a computer whose Claude Code lists its models, in the
@@ -46,25 +45,13 @@ extension RenderCatalog {
         field.typeText(text)
     }
 
-    /// Start with a first message typed: Start, or at the accessibility sizes,
-    /// where the bar steps aside for the keyboard, the message's own send.
-    private static func startTyped(_ app: XCUIApplication, _ driver: RenderDriver) throws {
-        let go = app.buttons["start-go"]
-        try tap(app, go.exists ? "start-go" : "start-message-button", driver)
-    }
-
     private static func starting(_ app: XCUIApplication, _ driver: RenderDriver) throws {
         try driver.requireExists(driver.text(containing: "Starting", in: app), "the starting screen")
     }
 
-    /// The live session: its first message in the timeline, or, with none,
-    /// the keyboard up in its composer.
-    private static func live(_ app: XCUIApplication, _ driver: RenderDriver, withMessage: Bool) throws {
-        if withMessage {
-            try driver.requireExists(driver.text(containing: "--strict flag", in: app), "the first message")
-        } else {
-            try driver.requireExists(app.keyboards.firstMatch, "the keyboard in the composer")
-        }
+    /// The live session, the keyboard up in its reply box for the first message.
+    private static func live(_ app: XCUIApplication, _ driver: RenderDriver) throws {
+        try driver.requireExists(app.keyboards.firstMatch, "the keyboard in the reply box")
         Thread.sleep(forTimeInterval: 0.6)
     }
 
@@ -154,14 +141,6 @@ extension RenderCatalog {
         try toBranches(app, driver)
         try step(app, "start-place-main", driver)
         try driver.requireExists(app.buttons["start-go"], "Start")
-    }
-
-    /// Type into a step's field once it is scrolled to and focused: at AX5
-    /// the first message sits at the end of the list, under the bar.
-    private static func typeIn(_ app: XCUIApplication, _ id: String, _ text: String, _ driver: RenderDriver) throws {
-        try step(app, id, driver)
-        try driver.requireExists(app.keyboards.firstMatch, "the keyboard")
-        app.typeText(text)
     }
 
     private static let newWorktree = "fix-login"
@@ -383,11 +362,6 @@ extension RenderCatalog {
             try step(app, "start-place-fix/unicode-escapes", driver)
             try reveal(app, "start-summary-Branch", driver)
         },
-        RenderScenario(name: "start2-e3-message", purpose: "steps: ready, a first message typed", arguments: args()) {
-            app, driver in
-            try toReady(app, driver)
-            try typeIn(app, "start-message", message, driver)
-        },
         RenderScenario(name: "start2-e4-not-repo", purpose: "steps: ready, a folder outside git", arguments: args()) {
             app, driver in
             try toAgents(app, driver, "dotfiles")
@@ -434,26 +408,12 @@ extension RenderCatalog {
             try tap(app, "start-go", driver)
             try failed(app, driver, "didn’t start on")
         },
-        RenderScenario(name: "start2-g-live", purpose: "steps: live, first message sent", arguments: args()) {
-            app, driver in
-            try toReady(app, driver)
-            try typeIn(app, "start-message", message, driver)
-            try startTyped(app, driver)
-            try live(app, driver, withMessage: true)
-        },
-    ]
-
-    /// The start box with files: a picture and a file waiting for Start, and one over the limit holding it, said
-    /// once under the tray (Kit's `-CC_FIXTURE_FILES`).
-    static let startFiles: [RenderScenario] = [
         RenderScenario(
-            name: "upload-start", purpose: "the start box: + at the message's start, files over it, Start held",
-            arguments: args() + ["-CC_FIXTURE_FILES", "YES"]
+            name: "start2-g-live", purpose: "steps: live, the reply box ready for the first message", arguments: args()
         ) { app, driver in
             try toReady(app, driver)
-            try driver.requireExists(app.descendants(matching: .any)["attach.tile"], "the start's files")
-            try driver.requireExists(app.descendants(matching: .any)["attach.problem"], "why Start waits")
-            try driver.requireExists(app.buttons["attach.menu"], "the + on the first message")
+            try tap(app, "start-go", driver)
+            try live(app, driver)
         },
     ]
 }

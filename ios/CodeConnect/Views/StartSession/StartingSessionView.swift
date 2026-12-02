@@ -6,9 +6,9 @@ import SwiftUI
 /// did not start and what to do about it.
 struct StartingSessionView: View {
     let requestID: String
-    /// The session is live: show its real screen, ready to type into when
-    /// no first message was sent.
-    let onLive: (_ key: String, _ focusComposer: Bool) -> Void
+    /// The session is live: show its real screen, ready to type its first
+    /// message into.
+    let onLive: (_ key: String) -> Void
     /// Back to choosing, from a start that failed.
     let onChooseAgain: () -> Void
     /// The start came back `needsTrust`: nothing ran, and the folder keeps no
@@ -48,7 +48,7 @@ struct StartingSessionView: View {
             if let path, let start { onNeedsTrust(start, path) }
         }
         // `initial`: a computer can answer and list the run before this screen first draws, and that key hands over too.
-        .onChange(of: liveKey, initial: true) { _, key in if let key { onLive(key, start?.prompt == nil) } }
+        .onChange(of: liveKey, initial: true) { _, key in if let key { onLive(key) } }
     }
 
     /// The folder's path when the start came back `needsTrust`, else nil.
@@ -98,20 +98,8 @@ struct StartingSessionView: View {
                                 : StartWords.asking(start.machineName))
                         step(
                             answered ? .running : .waiting,
-                            StartWords.waitingForFirstWords(start.agent.displayName)
-                                + Format.age(context.date.timeIntervalSince(start.sentAt)))
+                            StartWords.openingTheSession + Format.age(context.date.timeIntervalSince(start.sentAt)))
                     }
-                }
-                if let prompt = start.prompt {
-                    VStack(alignment: .leading, spacing: CC.space.xs) {
-                        Text("YOUR FIRST MESSAGE")
-                            .ccType(CC.type.fieldLabel, color: nil)
-                        Text(prompt)
-                            .ccType(CC.type.reading)
-                            .foregroundStyle(CC.text.primary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.leading, TimelineSpine.content)
                 }
                 // While the computer has not answered, the reader can stop this
                 // phone resending the start — so a start whose computer went
