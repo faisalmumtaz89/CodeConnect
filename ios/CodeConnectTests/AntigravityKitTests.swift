@@ -392,7 +392,7 @@ final class AntigravityKitTests: XCTestCase {
         XCTAssertEqual(AgentKind.opencode.compactCommand(using: ocDesc), "/compact")
 
         for wire in [
-            "opencode", "hermes", "omp", "grok", "copilot", "droid", "qwen-code", "devin",
+            "opencode", "hermes", "omp", "grok", "copilot", "droid", "qwen-code",
         ] {
             let decoded = try JSONDecoder().decode(AgentKind.self, from: Data("\"\(wire)\"".utf8))
             XCTAssertTrue(decoded.isAcp, "\(wire) must decode as ACP")
@@ -475,7 +475,6 @@ final class AntigravityKitTests: XCTestCase {
             (.copilot, "Copilot", "GitHub Copilot", "/compact"),
             (.droid, "Droid", "Factory Droid", nil),
             (.qwenCode, "Qwen Code", "Qwen Code", "/compress"),
-            (.devin, "Devin", "Devin", "/compact"),
         ]
         for (kind, display, product, compact) in expectedAcp {
             XCTAssertEqual(kind.displayName, display, kind.rawValue)
@@ -492,9 +491,6 @@ final class AntigravityKitTests: XCTestCase {
             ["model", "effort", "compact", "diff"])
         XCTAssertEqual(
             SlashPalette.rows(for: .copilot).map(\.command),
-            ["model", "effort", "compact", "diff"])
-        XCTAssertEqual(
-            SlashPalette.rows(for: .devin).map(\.command),
             ["model", "effort", "compact", "diff"])
         let compressSent = try JSONDecoder().decode(
             Event.self,

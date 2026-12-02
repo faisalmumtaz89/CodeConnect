@@ -1726,7 +1726,7 @@ async fn run_acp_stdin_writer_flushes_before_done_and_refuses_on_broken_pipe() {
 // The mode a new session starts in: the user's choice, else the provider's asking mode
 // ---------------------------------------------------------------------------
 
-/// A provider whose own default mode runs tools without asking (devin's accept-edits, qwen's auto).
+/// A provider whose own default mode runs tools without asking (qwen's auto).
 const START_MODE_SPEC: AcpSpec = AcpSpec {
     start_mode: Some("ask"),
     ..FULL_FEATURE_SPEC

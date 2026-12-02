@@ -1,5 +1,0 @@
-{"jsonrpc":"2.0","id":2,"result":{"sessionId":"devin-s1","configOptions":[{"id":"model","category":"model","currentValue":"devin-default","options":[{"value":"devin-default","name":"Devin Default"}]},{"id":"mode","category":"mode","currentValue":"ask","options":[{"value":"ask","name":"Ask"},{"value":"accept-edits","name":"Accept Edits"},{"value":"smart","name":"Smart"},{"value":"bypass","name":"Bypass"}]}]}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"devin-s1","update":{"sessionUpdate":"tool_call","toolCallId":"tc-devin-1","kind":"edit","title":"Edit README.md","rawInput":{"path":"README.md"}}}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"devin-s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-devin-1","kind":"edit","status":"completed","content":[{"type":"diff","path":"README.md","newText":"# Updated\n"}]}}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"devin-s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"README updated."}}}}
-{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}

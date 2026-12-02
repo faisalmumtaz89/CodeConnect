@@ -301,7 +301,7 @@ public enum AgentKind: Sendable, Hashable {
     case claude
     case codex
     /// Any known ACP-hosted agent (`antigravity`, `opencode`, `hermes`, `omp`, `grok`,
-    /// `copilot`, `droid`, `qwen-code`, `devin`), which the computer runs on its agent host as it
+    /// `copilot`, `droid`, `qwen-code`), which the computer runs on its agent host as it
     /// runs Claude Code. Unknown wire names decode as `.unsupported`.
     case acp(String)
     /// An agent a newer daemon hosts and this build does not know how to drive.
@@ -315,7 +315,6 @@ public enum AgentKind: Sendable, Hashable {
     public static let copilot: AgentKind = .acp("copilot")
     public static let droid: AgentKind = .acp("droid")
     public static let qwenCode: AgentKind = .acp("qwen-code")
-    public static let devin: AgentKind = .acp("devin")
 
     /// True when this session runs over ACP inside `cc-agent-host`.
     public var isAcp: Bool {
@@ -375,7 +374,7 @@ public enum AgentKind: Sendable, Hashable {
         if let descriptor { return descriptor.compactCommand }
         switch self {
         case .claude, .acp("antigravity"), .acp("opencode"), .acp("omp"), .acp("grok"),
-            .acp("copilot"), .acp("devin"):
+            .acp("copilot"):
             return "/compact"
         case .acp("hermes"), .acp("qwen-code"):
             return "/compress"
@@ -403,7 +402,6 @@ public enum AgentKind: Sendable, Hashable {
         case .acp("hermes"): return Mark(symbol: "paperplane", size: 8)
         case .acp("droid"): return Mark(symbol: "cpu", size: 8.5)
         case .acp("qwen-code"): return Mark(symbol: "wand.and.stars", size: 8.5)
-        case .acp("devin"): return Mark(symbol: "hammer", size: 8.5)
         case .acp("omp"): return Mark(symbol: "function", size: 8.5)
         case .acp: return Mark(symbol: "sparkles", size: 8.5)
         case .unsupported: return Mark(symbol: "questionmark", size: 8)

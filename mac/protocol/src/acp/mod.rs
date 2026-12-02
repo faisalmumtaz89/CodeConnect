@@ -29,7 +29,6 @@ pub enum AcpProvider {
     Copilot,
     Droid,
     QwenCode,
-    Devin,
 }
 
 impl AcpProvider {
@@ -43,7 +42,6 @@ impl AcpProvider {
         AcpProvider::Copilot,
         AcpProvider::Droid,
         AcpProvider::QwenCode,
-        AcpProvider::Devin,
     ];
 
     /// Return the static specification and pure dialect hooks for this provider.
@@ -58,7 +56,6 @@ impl AcpProvider {
             AcpProvider::Copilot => &providers::copilot::SPEC,
             AcpProvider::Droid => &providers::droid::SPEC,
             AcpProvider::QwenCode => &providers::qwen_code::SPEC,
-            AcpProvider::Devin => &providers::devin::SPEC,
         }
     }
 

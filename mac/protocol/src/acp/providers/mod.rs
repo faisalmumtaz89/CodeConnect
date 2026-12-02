@@ -5,7 +5,6 @@
 
 pub mod antigravity;
 pub mod copilot;
-pub mod devin;
 pub mod droid;
 pub mod grok;
 pub mod hermes;

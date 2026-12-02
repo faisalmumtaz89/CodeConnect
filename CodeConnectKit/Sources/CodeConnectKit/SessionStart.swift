@@ -5,7 +5,6 @@ import Observation
 public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
     case claude, codex, antigravity, opencode, hermes, omp, grok, copilot, droid
     case qwenCode = "qwen-code"
-    case devin
 
     public var id: String { rawValue }
 
@@ -25,7 +24,6 @@ public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
         case .copilot: return "GitHub Copilot"
         case .droid: return "Factory Droid"
         case .qwenCode: return "Qwen Code"
-        case .devin: return "Devin"
         }
     }
 
@@ -42,7 +40,6 @@ public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
         case .copilot: return "Copilot"
         case .droid: return "Droid"
         case .qwenCode: return "Qwen Code"
-        case .devin: return "Devin"
         }
     }
 }

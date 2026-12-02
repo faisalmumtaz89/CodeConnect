@@ -754,10 +754,6 @@ mod tests {
                         (Some(15_400), Some(500_000))
                     );
                 }
-                AcpProvider::Devin => {
-                    assert_eq!(tr["status"], "completed");
-                    assert_eq!(tr["aggregated_output"], "README.md\n# Updated\n");
-                }
                 // A real opencode 1.19.6 read (Track 1 gate, 2026-12-02, rig paths cut).
                 AcpProvider::OpenCode => {
                     assert_eq!(tc["kind"], "read");

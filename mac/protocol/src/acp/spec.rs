@@ -130,7 +130,7 @@ pub struct AcpCapabilities {
     pub require_resume: bool,
     /// Whether `session/new` / `session/resume` accepts the non-standard `additionalDirectories` field.
     pub supports_additional_directories: bool,
-    /// Whether the provider's ACP server honors `mcpServers` passed on `session/new` (false for Devin).
+    /// Whether the provider's ACP server honors `mcpServers` passed on `session/new`.
     pub supports_mcp_bridge: bool,
     /// Whether `ccd` should ask the folder-trust question before starting in a new directory.
     pub asks_folder_trust: bool,

@@ -237,20 +237,6 @@
         "supports_accounts": false,
         "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
-      },
-      {
-        "asks_folder_trust": true,
-        "compact_command": "/compact",
-        "display_name": "Devin",
-        "id": "devin",
-        "product_name": "Devin",
-        "protocol": "acp",
-        "safe_modes": [
-          "ask"
-        ],
-        "supports_accounts": false,
-        "supports_agent_sign_in": false,
-        "supports_mcp_bridge": false
       }
     ],
     "browse_folders": true,
