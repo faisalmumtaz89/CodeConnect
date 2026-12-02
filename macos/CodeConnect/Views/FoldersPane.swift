@@ -20,22 +20,16 @@ struct FoldersPane: View {
         let contexts = machines.models
             .filter { $0.machineID != nil && ($0.connection.capabilities?.startsSessions ?? true) }
             .map(StartContext.init(model:))
-        Group {
-            VStack(alignment: .leading, spacing: 18) {
-                // The title as every section's, 24 pt above the first card.
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(FolderWords.paneTitle).font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
-                    Text(FolderWords.paneIntro).font(Theme.ui(13)).foregroundStyle(Theme.text2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.bottom, 6)
-                ForEach(contexts, id: \.id) { computer($0) }
-                Text(FolderWords.forgetHelp).font(Theme.ui(12)).foregroundStyle(Theme.text3)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let refusal {
-                    Text(refusal).font(Theme.ui(12)).foregroundStyle(Theme.red).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("folders.refusal")
-                }
+        SettingsColumn(title: FolderWords.paneTitle, intro: FolderWords.paneIntro) {
+            ForEach(contexts, id: \.id) { computer($0) }
+            // 18 pt under the last group, as a note on it.
+            Text(FolderWords.forgetHelp).font(Theme.ui(13)).foregroundStyle(Theme.text3)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 2)
+                .padding(.top, -18)
+            if let refusal {
+                Text(refusal).font(Theme.ui(13)).foregroundStyle(Theme.red).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("folders.refusal")
             }
         }
         #if DEBUG
@@ -76,42 +70,38 @@ struct FoldersPane: View {
     private func row(_ answer: FolderAnswer, _ context: StartContext) -> some View {
         let id = "folders.\(answer.path)"
         let name = URL(fileURLWithPath: answer.path).lastPathComponent
-        return HStack(spacing: 10) {
-            Image(systemName: "folder").font(.system(size: 12)).foregroundStyle(Theme.text2)
+        return HStack(spacing: 14) {
+            Image(systemName: "folder").font(.system(size: 12.5)).foregroundStyle(Theme.text2).frame(width: 16)
                 .accessibilityHidden(true)
-            Text(context.shown(answer.path)).font(Theme.mono(12.5)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.head)
-            Spacer(minLength: 8)
-            SegmentedTrack(
-                options: [FolderTrust.trusted, .notTrusted], chosen: answer.trust, fill: Theme.window,
-                id: { "\(id).\($0 == .trusted ? "trusted" : "notTrusted")" },
-                choose: { trust in
-                    Task { await send(context) { try await $0.setFolderTrust(path: answer.path, trust: trust) } }
+            Text(context.shown(answer.path)).font(Theme.mono(13)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.head)
+            Spacer(minLength: 0)
+            HStack(spacing: 14) {
+                SettingsSegmented(
+                    options: [FolderTrust.trusted, .notTrusted], chosen: answer.trust,
+                    title: { $0 == .trusted ? FolderWords.trusted : FolderWords.notTrusted },
+                    spoken: { "\($0 == .trusted ? FolderWords.trusted : FolderWords.notTrusted) \(name)" },
+                    id: { "\(id).\($0 == .trusted ? "trusted" : "notTrusted")" },
+                    choose: { trust in
+                        Task { await send(context) { try await $0.setFolderTrust(path: answer.path, trust: trust) } }
+                    })
+                SettingsButton(title: FolderWords.forget, id: "\(id).forget") {
+                    Task { await send(context) { try await $0.forgetFolderTrust(path: answer.path) } }
                 }
-            ) { trust, chosen in
-                Text(trust == .trusted ? FolderWords.trusted : FolderWords.notTrusted)
-                    .font(Theme.ui(12, chosen ? .medium : .regular))
-                    .foregroundStyle(chosen ? Theme.text : Theme.text3)
-                    .padding(.horizontal, 10)
-                    .frame(height: 24)
-                    .accessibilityLabel("\(trust == .trusted ? FolderWords.trusted : FolderWords.notTrusted) \(name)")
+                .accessibilityLabel("\(FolderWords.forget) \(name)")
             }
-            .fixedSize()
-            ActionButton(title: FolderWords.forget, key: nil, prominent: false, id: "\(id).forget") {
-                Task { await send(context) { try await $0.forgetFolderTrust(path: answer.path) } }
-            }
-            .accessibilityLabel("\(FolderWords.forget) \(name)")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .frame(minHeight: 60)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        Text(text).font(Theme.ui(13)).foregroundStyle(Theme.text3).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
     }
 
     /// One request to the computer, a change or else a read; a change that fails is followed by a read.

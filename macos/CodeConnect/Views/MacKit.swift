@@ -175,6 +175,8 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
     /// marked as the model's default, which choosing makes the person's own).
     var offers: ((Option) -> Bool)? = nil
     let choose: (Option) -> Void
+    /// The track's corners; a segment's are this less the track's inset.
+    var radius: CGFloat = trackRadius
     @ViewBuilder let segment: (Option, Bool) -> Segment
 
     var body: some View {
@@ -190,9 +192,9 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
                         segment(option, true).hidden()
                         segment(option, isChosen)
                     }
-                        .background(isChosen ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: trackRadius - trackInset))
+                        .background(isChosen ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: radius - trackInset))
                         .overlay(
-                            RoundedRectangle(cornerRadius: trackRadius - trackInset)
+                            RoundedRectangle(cornerRadius: radius - trackInset)
                                 .strokeBorder(isChosen ? Theme.selectedBorder : .clear)
                         )
                         .contentShape(Rectangle())
@@ -202,12 +204,12 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
                 .modifier(
                     SegmentLight(
                         panelRow: firstPanelRow.map { $0 + offset }, id: id(option), chosen: isChosen, offered: offered,
-                        choose: { choose(option) }))
+                        radius: radius - trackInset, choose: { choose(option) }))
             }
         }
         .padding(trackInset)
-        .background(fill, in: RoundedRectangle(cornerRadius: trackRadius))
-        .overlay(RoundedRectangle(cornerRadius: trackRadius).strokeBorder(Theme.hairline))
+        .background(fill, in: RoundedRectangle(cornerRadius: radius))
+        .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Theme.hairline))
     }
 }
 
@@ -218,13 +220,15 @@ private struct SegmentLight: ViewModifier {
     let id: String
     let chosen: Bool
     let offered: Bool
+    /// The segment's corners.
+    let radius: CGFloat
     let choose: () -> Void
 
     func body(content: Content) -> some View {
         if let panelRow {
             content.buttonStyle(.panelRow).panelRow(panelRow, id: id, choosable: offered, lifts: true, choose: choose)
         } else {
-            content.buttonStyle(.hover(radius: trackRadius - trackInset, over: true, lift: Theme.segmentLift, id: id))
+            content.buttonStyle(.hover(radius: radius, over: true, lift: Theme.segmentLift, id: id))
         }
     }
 }

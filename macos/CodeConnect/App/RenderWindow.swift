@@ -116,6 +116,8 @@
         /// (`-CC_HOVER settings.accounts.<agent>.<id>`), opens its "…"'s menu a moment later, as a click does; an agent's
         /// Default by `default:<agent>`.
         static var openAccountMenu: String? { UserDefaults.standard.string(forKey: "CC_ACCOUNT_MENU") }
+        /// `-CC_COMPUTER_ROW_MENU <machine id>`: that computer's ⋯ menu in Settings › Computers opens a moment after launch.
+        static var openComputerMenu: String? { UserDefaults.standard.string(forKey: "CC_COMPUTER_ROW_MENU") }
         /// `-CC_LIST_END YES`: the run list opens scrolled to its end.
         static var listAtEnd: Bool { UserDefaults.standard.bool(forKey: "CC_LIST_END") }
         /// `-CC_CONFIRM endRun|endNote|remove|removeNote|clear|mode|computer|device|batch|batchRun|signOut`: that ask or notice is up at launch,
@@ -131,8 +133,8 @@
         /// opens it.
         static var opensComputerMenu: Bool { UserDefaults.standard.bool(forKey: "CC_COMPUTER_MENU") }
 
-        /// `-CC_SETTINGS YES`: the window opens on Settings, photographed once its section has what it shows: Devices,
-        /// or the section `-CC_SETTINGS_TAB general|computers|devices|folders|accounts` names.
+        /// `-CC_SETTINGS YES`: the window opens on Settings, photographed once its section has what it shows:
+        /// Computers, or the section `-CC_SETTINGS_TAB general|appearance|computers|folders|accounts` names.
         /// `-CC_SETTINGS_AFTER <seconds>`: the window turns to Settings that long after launch, over whatever opened
         /// meanwhile (the computer menu by `-CC_COMPUTER_MENU`).
         static var settingsAfter: Double? {
@@ -151,7 +153,7 @@
             let named = UserDefaults.standard.string(forKey: "CC_SETTINGS_TAB").flatMap(SettingsSection.init(rawValue:))
             guard UserDefaults.standard.bool(forKey: "CC_SETTINGS") || devices != nil || folders != nil || named != nil
             else { return nil }
-            return named ?? (folders != nil ? .folders : .devices)
+            return named ?? (folders != nil ? .folders : .computers)
         }
 
         /// `-CC_FOLDERS <folders>`: the `folder_trust` frame's `folders` every computer is taken to answer, read from
@@ -183,7 +185,7 @@
         }
 
         /// `-CC_DEVICES <frame>`: the `devices` frame this Mac's daemon is taken to answer (a recorded one, from
-        /// fixtures/wire/devices.json), read from the arguments as given; Settings opens on it.
+        /// fixtures/wire/devices.json), read from the arguments as given; Settings opens on Computers.
         /// `-CC_DEVICES_ASK block|allow`: with the first allowed or blocked entry's question open.
         static var devices: [PairedDevice]? {
             let arguments = ProcessInfo.processInfo.arguments

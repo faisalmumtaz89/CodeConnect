@@ -2,7 +2,7 @@
 public enum ComputerRemoval {
     /// Removing computer `name`, whose system is `system` (`AppModel.machineSystem`): what this device forgets, marked
     /// with the computer's own mark, and where it comes back, the place that holds both routes, the owner's Tailscale
-    /// list and a code. On a Mac that is Add Computer; on the iPhone, Settings, where Add a computer opens the camera
+    /// list and a code. On a Mac that is Settings › Computers' + Add; on the iPhone, Settings, where Add a computer opens the camera
     /// and the Tailscale list is a section of its own.
     public static func ask(name: String?, system: String?, on device: HostDevice = .current) -> AskWords {
         let computer = name ?? "this computer"
@@ -12,7 +12,7 @@ public enum ComputerRemoval {
                 .init(mark: system == "Linux" ? "server.rack" : "desktopcomputer",
                       words: "This \(device.name) forgets \(computer)")
             ],
-            note: device == .mac ? "You can add it again with Add Computer." : "You can add it again from Settings.",
+            note: device == .mac ? "You can add it again with + Add." : "You can add it again from Settings.",
             cancel: "Cancel", confirm: "Remove")
     }
 }

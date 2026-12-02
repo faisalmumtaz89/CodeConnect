@@ -237,12 +237,12 @@ struct RootView: View {
             }
             #if DEBUG
                 .renderLook()
-                // A render of Devices or Folders is photographed by that pane once its list is in.
+                // A render of Computers or Folders is photographed by that page once its list is in.
                 .background(
                     RenderWindow(
                         // A recording of the splash photographs its own frames and quits.
                         ready: RenderWindow.launchRecord == nil
-                            && settings != .devices && settings != .folders
+                            && settings != .computers && settings != .folders
                             && (!RenderWindow.waitsForComputer || machines.pairingError != nil || connected)
                             && (!Setup.runsThisLaunch || setup.settled),
                         showsSheet: (RenderWindow.pairing == nil ? RenderWindow.opensAddComputer : !connected)

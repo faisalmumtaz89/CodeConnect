@@ -96,18 +96,25 @@ public struct DeviceGroup: Hashable, Sendable, Identifiable {
 
     // MARK: Words
 
-    public static let title = "This computer’s devices"
-    /// The Mac Settings tab that shows this list.
-    public static let tabTitle = "Devices"
-    public static let intro = "The phones and other computers that can reach this computer."
+    /// The Mac's Settings › Computers group that shows this list.
+    public static let title = "Can reach this Mac"
+    public static let intro = "The phones and computers that can open this Mac’s sessions. Block one to shut it out without unpairing anything."
     public static let blockedTitle = "Blocked"
     public static let empty = "No phone or other computer has been added yet."
     public static let reading = "Reading this computer’s devices…"
     public static let unreachable = "This computer’s CodeConnect isn’t answering, so its devices can’t be shown."
-    /// Under the app's own entry, which has no Block: blocking it would cut the app off from its own computer.
-    public static let thisDevice = "This Mac"
     public static let blockAction = "Block"
     public static let allowAction = "Allow Again"
+
+    /// What it is, by its mark: "iPhone" or "macOS"; nil while no hello has said.
+    public var kindWord: String? { kind.map { $0 == .iphone ? "iPhone" : "macOS" } }
+
+    /// Its row's line, as of `now`: what it is, then when it was last seen or blocked ("iPhone · last seen 2m ago").
+    public func line(now: Date = Date()) -> String {
+        let said = isBlocked ? blockedLine(now: now) : seenLine(now: now)
+        guard let kindWord else { return said }
+        return "\(kindWord) · \(said.prefix(1).lowercased())\(said.dropFirst())"
+    }
 
     /// Under an allowed device, as of `now`: connected while it was seen in the last 30 seconds (a connected app pings
     /// every 10), else when it last reached this computer.

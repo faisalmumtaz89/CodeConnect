@@ -1,11 +1,12 @@
 import CodeConnectKit
 import SwiftUI
 
-/// Settings: this computer's devices, as its own CodeConnect lists them over its local socket. One entry a phone or
-/// computer (Kit's `DeviceGroup`), with Block; the blocked ones with Allow Again. Each asks first, naming the device.
-/// The app's own entry has no Block, and no entry has Block while the app can't tell which is its own. While this
-/// computer isn't answering, the pane says so rather than show the last list. Every word is Kit's.
-struct DevicesPane: View {
+/// Settings › Computers' second role: the phones and computers this Mac's own CodeConnect lets in, as it lists them over
+/// its local socket, one entry a phone or computer (Kit's `DeviceGroup`), with Block; then Blocked, each with Allow
+/// Again. Each asks first, naming the device. The app's own entry, a row about this Mac itself, isn't listed, and no
+/// entry has Block while the app can't tell which is its own. While this computer isn't answering, the group says so
+/// rather than show the last list. Every word is Kit's.
+struct ReachingDevices: View {
     @Environment(Machines.self) private var machines
     @Environment(Setup.self) private var setup
     /// Nil until this computer has answered, and again whenever a read fails.
@@ -52,25 +53,22 @@ struct DevicesPane: View {
     private var knowsThisDevice: Bool { thisDevice != nil || setup.thisMac(at: address) == nil }
 
     var body: some View {
-        Group {
-            VStack(alignment: .leading, spacing: 18) {
-                // The title as every section's, 24 pt above the first card.
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(DeviceGroup.title).font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
-                    Text(DeviceGroup.intro).font(Theme.ui(13)).foregroundStyle(Theme.text2)
+        VStack(alignment: .leading, spacing: 36) {
+            if let devices {
+                let (allowed, blocked) = DeviceGroup.groups(devices)
+                let others = allowed.filter { group in !group.devices.contains { $0.deviceID == thisDevice } }
+                SettingsGroup(title: DeviceGroup.title, line: DeviceGroup.intro) {
+                    if others.isEmpty { note(DeviceGroup.empty) }
+                    ForEach(others) { row($0) }
                 }
-                .padding(.bottom, 6)
-                if let devices {
-                    let (allowed, blocked) = DeviceGroup.groups(devices)
-                    if allowed.isEmpty, blocked.isEmpty { note(DeviceGroup.empty) }
-                    if !allowed.isEmpty { SettingsGroup { ForEach(allowed) { row($0) } } }
-                    if !blocked.isEmpty { SettingsGroup(title: DeviceGroup.blockedTitle) { ForEach(blocked) { row($0) } } }
-                } else {
+                if !blocked.isEmpty { SettingsGroup(title: DeviceGroup.blockedTitle) { ForEach(blocked) { row($0) } } }
+            } else {
+                SettingsGroup(title: DeviceGroup.title, line: DeviceGroup.intro) {
                     note(answers ? DeviceGroup.reading : DeviceGroup.unreachable)
                 }
-                if let refusal {
-                    Text(refusal).font(Theme.ui(12)).foregroundStyle(Theme.red).fixedSize(horizontal: false, vertical: true)
-                }
+            }
+            if let refusal {
+                Text(refusal).font(Theme.ui(13)).foregroundStyle(Theme.red).fixedSize(horizontal: false, vertical: true)
             }
         }
         #if DEBUG
@@ -89,48 +87,37 @@ struct DevicesPane: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+        SettingsRow(title: Text(text).font(Theme.ui(13)).foregroundStyle(Theme.text3), line: nil, lead: { EmptyView() }) {
+            EmptyView()
+        }
     }
 
+    /// Its kind's mark (iPhone or Mac; the slot kept, empty, until a hello has said which), its name over what it is and
+    /// when it was last seen or blocked, and Block or Allow Again.
     private func row(_ group: DeviceGroup) -> some View {
-        let isThisMac = group.devices.contains { $0.deviceID == thisDevice }
         // By the device Block and Allow Again act on.
         let id = "settings.device.\(group.devices[0].deviceID)"
-        return HStack(alignment: .center, spacing: 12) {
-            // A Mac or an iPhone; the place kept, empty, until a hello has said which.
-            Image(systemName: group.kind == .iphone ? "iphone" : "desktopcomputer")
-                .font(.system(size: 12)).foregroundStyle(Theme.text2).frame(width: 16)
+        return HStack(alignment: .center, spacing: 14) {
+            Image(systemName: group.kind == .iphone ? "iphone" : "display")
+                .font(.system(size: 12.5)).foregroundStyle(Theme.text2).frame(width: 16)
                 .opacity(group.kind == nil ? 0 : 1)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                // The app's own entry is "This Mac", its name under it.
-                Text(isThisMac ? DeviceGroup.thisDevice : group.name).font(Theme.ui(13)).foregroundStyle(Theme.text)
-                AgeText(since: group.isBlocked ? group.blockedAt : isThisMac ? nil : group.lastSeen) { now in
-                    if group.isBlocked {
-                        group.blockedLine(now: now)
-                    } else if isThisMac {
-                        group.name
-                    } else {
-                        group.seenLine(now: now)
-                    }
-                }
-                .font(Theme.ui(11.5))
-                .foregroundStyle(Theme.text3)
-                .fixedSize(horizontal: false, vertical: true)
+                Text(group.name).font(Theme.ui(14)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
+                AgeText(since: group.isBlocked ? group.blockedAt : group.lastSeen) { now in group.line(now: now) }
+                    .font(Theme.ui(13)).foregroundStyle(Theme.text3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 12)
+            Spacer(minLength: 0)
             if group.isBlocked {
-                ActionButton(title: DeviceGroup.allowAction, key: nil, prominent: false, id: "\(id).allow") {
-                    asking = .allow(group)
-                }
-            } else if !isThisMac, knowsThisDevice {
-                ActionButton(title: DeviceGroup.blockAction, key: nil, prominent: false, id: "\(id).block") {
-                    asking = .block(group)
-                }
+                SettingsButton(title: DeviceGroup.allowAction, id: "\(id).allow") { asking = .allow(group) }
+            } else if knowsThisDevice {
+                SettingsButton(title: DeviceGroup.blockAction, id: "\(id).block") { asking = .block(group) }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .frame(minHeight: 60)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
     }

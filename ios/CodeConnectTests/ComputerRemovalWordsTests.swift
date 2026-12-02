@@ -20,6 +20,6 @@ final class ComputerRemovalWordsTests: XCTestCase {
         let mac = ComputerRemoval.ask(name: "lumen5090", system: "Linux", on: .mac)
         XCTAssertEqual(mac.items.map(\.mark), ["server.rack"])
         XCTAssertEqual(mac.items.map(\.words), ["This Mac forgets lumen5090"])
-        XCTAssertEqual(mac.note, "You can add it again with Add Computer.")
+        XCTAssertEqual(mac.note, "You can add it again with + Add.")
     }
 }
