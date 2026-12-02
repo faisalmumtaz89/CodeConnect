@@ -395,7 +395,7 @@ struct StartForm: View {
             .foregroundStyle(Theme.text)
             .inputBoxChip(open: folderOpen, bordered: folder == nil)
         }
-        .buttonStyle(.hover(radius: 8, id: "start.folder"))
+        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, id: "start.folder"))
         .help(folder?.path ?? Self.chooseFolder)
         .accessibilityIdentifier("start.folder")
         .accessibilityValue(folderOpen ? "open" : "closed")
@@ -406,7 +406,7 @@ struct StartForm: View {
                 let placed = PanelPlace.place(widest: browsing ? 440 : 360, leading: folderChip.minX, box: box)
                 folderPanel(context, width: placed.width).openPanel()
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { folderPanelHeight = $0 }
-                    .offset(x: placed.x - folderChip.minX, y: -(InputBoxChip.height + Theme.panelGap))
+                    .offset(x: placed.x - folderChip.minX, y: -(InputBoxMetrics.start.chipHeight + Theme.panelGap))
             }
         }
         .closesPanel($folderOpen)
@@ -569,7 +569,7 @@ struct StartForm: View {
     /// The first message, and in the box's bar the computer, the folder and where in the repository, then the model and
     /// Start (↩). The folder's and the computer's menus open below the bar, the model's and the branch's above it.
     private func composer(_ context: StartContext) -> some View {
-        InputBox(barHeight: 50) {
+        InputBox(barHeight: 44, metrics: .start) {
             // The files going with the first message stand above its words.
             VStack(alignment: .leading, spacing: 12) {
                 if !draft.files.isEmpty {
@@ -582,15 +582,17 @@ struct StartForm: View {
                     .accessibilityLabel("First message")
                     .accessibilityIdentifier("start.message")
                     .textFieldStyle(.plain)
-                    .font(Theme.ui(15))
-                    .lineSpacing(InputBoxLayout.lineSpacing)
-                    .lineLimit(short ? 1...6 : 3...8)
+                    .font(Theme.ui(InputBoxMetrics.start.textSize))
+                    .lineSpacing(InputBoxMetrics.start.lineSpacing)
+                    .lineLimit(short ? 1...6 : 1...8)
                     .focused($messageFocused)
                     // A chat box, as the reply box is: Return starts (`start` keeps the one rule, `startable`), ⇧ or ⌥ Return
                     // adds a line. Without it Return fell to the field's own end of editing, which selected all its text.
                     .sendsOnReturn(start)
-                    // The message area stands at least 96 pt, its insets included.
-                    .frame(minHeight: 96 - 28, alignment: .topLeading)
+                    // The box stands at least `InputBoxMetrics.startHeight`, its bar and the field's top inset included.
+                    .frame(
+                        minHeight: short ? nil : InputBoxMetrics.startHeight - 44 - InputBoxMetrics.start.fieldTop,
+                        alignment: .topLeading)
             }
         } leading: {
             if context.takesUploads { AttachButton(id: "start.attach", take: draft.attach) }
@@ -901,14 +903,14 @@ private struct ComputerButton: View {
             .foregroundStyle(Theme.text2)
             .inputBoxChip(open: open)
         }
-        .buttonStyle(.hover(radius: 8, id: "start.computer"))
+        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, id: "start.computer"))
         .help(chosen.machineName)
         .accessibilityIdentifier("start.computer")
         .accessibilityValue(open ? "open" : "closed")
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(StartForm.space)).minX } action: { minX = $0 }
         // Above the chip, as every menu of the box's bar opens.
         .overlay(alignment: .bottomLeading) {
-            if open { panel.openPanel().offset(x: placed.x - minX, y: -(InputBoxChip.height + Theme.panelGap)) }
+            if open { panel.openPanel().offset(x: placed.x - minX, y: -(InputBoxMetrics.start.chipHeight + Theme.panelGap)) }
         }
         .closesPanel($open)
     }

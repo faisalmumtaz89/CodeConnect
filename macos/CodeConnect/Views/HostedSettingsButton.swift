@@ -58,7 +58,7 @@ struct HostedSettingsButton: View {
                 panel(open)
                     .openPanel()
                     // Clear of the bar's chips by the panels' one gap.
-                    .offset(x: placed(open).x, y: -(InputBoxChip.height + Theme.panelGap))
+                    .offset(x: placed(open).x, y: -(InputBoxMetrics.reply.chipHeight + Theme.panelGap))
             }
         }
         .closesPanel(Binding(get: { open != nil }, set: { if !$0 { open = nil } }))

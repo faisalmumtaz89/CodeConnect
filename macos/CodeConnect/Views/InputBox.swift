@@ -5,28 +5,29 @@ import SwiftUI
 /// row (`BarLayout`). It draws only the box: each place hands in its own field and controls, with their actions, keys
 /// and identifiers.
 struct InputBox<Field: View, Leading: View, Trailing: View>: View {
-    /// 50 before a run, 46 in one.
+    /// 44 before a run, 46 in one.
     let barHeight: CGFloat
+    /// The box's measures: a run's reply box keeps `.reply`; the start form's is `.start`.
+    var metrics: InputBoxMetrics = .reply
     @ViewBuilder let field: Field
     @ViewBuilder let leading: Leading
     @ViewBuilder let trailing: Trailing
     @Environment(\.filesOver) private var filesOver
 
-    static var radius: CGFloat { 16 }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             field
-                .padding(.top, 18)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 10)
-            BarLayout {
+                .padding(.top, metrics.fieldTop)
+                .padding(.horizontal, metrics.fieldSide)
+                .padding(.bottom, metrics.fieldBottom)
+            BarLayout(spacing: metrics.barSpacing) {
                 leading
                 Group { trailing }.layoutValue(key: BarLayout.Trailing.self, value: true)
             }
             .frame(height: barHeight)
-            .padding(.horizontal, InputBoxLayout.barInset)
+            .padding(.horizontal, metrics.barInset)
         }
+        .environment(\.inputBoxMetrics, metrics)
         // Drawn behind the contents, rim and all: a menu opened from the bar may sit over the box's edge and covers it.
         .background {
             surface
@@ -37,25 +38,25 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
     /// A dark fill, darker toward the foot; a fine border; a faint line of light along the inside of its top; the
     /// box's shadows under it.
     private var surface: some View {
-        let shape = RoundedRectangle(cornerRadius: Self.radius)
+        let shape = RoundedRectangle(cornerRadius: metrics.radius)
         let p = Theme.palette
         return ZStack(alignment: .top) {
-            BoxShadow(radius: Self.radius)
+            BoxShadow(radius: metrics.radius)
             shape.fill(LinearGradient(
                 colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom))
             shape.strokeBorder(p.inputBorder)
             Rectangle().fill(p.inputSheen).frame(height: 1)
-                .padding(.horizontal, Self.radius)
+                .padding(.horizontal, metrics.radius)
                 .padding(.top, 1)
         }
     }
 
-    /// The lit rim: a fine line 4 pt outside the box all round, brightest at its top, and brighter while files are
+    /// The lit rim: a fine line `metrics.rimGap` outside the box all round, brightest at its top, and brighter while files are
     /// dragged over where they would land. It takes no clicks.
     private var rim: some View {
         let p = Theme.palette
         let stops = filesOver ? p.inputRimDropStops : p.inputRimStops
-        return RoundedRectangle(cornerRadius: Self.radius + 4)
+        return RoundedRectangle(cornerRadius: metrics.radius + metrics.rimGap)
             .strokeBorder(
                 LinearGradient(
                     stops: [
@@ -65,7 +66,7 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
                     ],
                     startPoint: .top, endPoint: .bottom),
                 lineWidth: !p.isDark && filesOver ? 1.5 : 1)
-            .padding(-4)
+            .padding(-metrics.rimGap)
             .allowsHitTesting(false)
     }
 }
@@ -78,6 +79,7 @@ struct InputBoxSubmit: View {
     let label: String
     let help: String
     let action: () -> Void
+    @Environment(\.inputBoxMetrics) private var metrics
 
     /// The lit fill, the app's active submit fill: the update button wears it too.
     @MainActor static var lit: Color { Theme.submitFill }
@@ -85,14 +87,16 @@ struct InputBoxSubmit: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "arrow.up")
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: metrics.submitGlyph, weight: .bold))
                 .foregroundStyle(enabled ? Theme.onSubmit : Theme.text3)
-                .frame(width: 30, height: 30)
-                .background(enabled ? Self.lit : Theme.palette.inputDisabledSubmit, in: RoundedRectangle(cornerRadius: 9))
+                .frame(width: metrics.submitSize, height: metrics.submitSize)
+                .background(
+                    enabled ? Self.lit : Theme.palette.inputDisabledSubmit,
+                    in: RoundedRectangle(cornerRadius: metrics.submitRadius))
         }
         // The hover style takes a click on its whole frame, so the square's corners press; its faint face is its off look,
         // with no fade on top.
-        .buttonStyle(.hover(radius: 9, over: true, fades: false, id: id))
+        .buttonStyle(.hover(radius: metrics.submitRadius, over: true, fades: false, id: id))
         .disabled(!enabled)
         .help(help)
         .accessibilityLabel(label)
@@ -181,18 +185,66 @@ extension View {
     /// (`BarLayout`).
     func yields(_ order: Int) -> some View { layoutValue(key: BarLayout.Yields.self, value: order) }
 
-    /// A chip in the box's bar, drawn around its label: 8 pt in at the sides, `InputBoxChip.height` tall, corners of 8,
-    /// filled while its menu is `open`; `bordered`, the model chip's fine border. Its whole frame takes a click.
-    @MainActor
+    /// A chip in the box's bar, drawn around its label to the box's measures (`InputBoxMetrics`): its side inset, height
+    /// and corners, filled while its menu is `open`; `bordered`, the model chip's fine border. Its whole frame takes a
+    /// click.
     func inputBoxChip(open: Bool, bordered: Bool = false) -> some View {
-        padding(.horizontal, 8)
-            .frame(height: InputBoxChip.height)
-            .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
+        modifier(InputBoxChipShape(open: open, bordered: bordered))
+    }
+}
+
+private struct InputBoxChipShape: ViewModifier {
+    let open: Bool
+    let bordered: Bool
+    @Environment(\.inputBoxMetrics) private var metrics
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: metrics.chipRadius)
+        content
+            .padding(.horizontal, metrics.chipSide)
+            .frame(height: metrics.chipHeight)
+            .background(open ? Theme.selected : .clear, in: shape)
             .overlay {
-                if bordered { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline) }
+                if bordered { shape.strokeBorder(Theme.hairline) }
             }
             .contentShape(Rectangle())
     }
+}
+
+/// An input box's measures. A run's reply box (`.reply`) keeps its own; the start form's box (`.start`) is drawn at
+/// 720×116: corners 10 with the rim 3 outside them, its words 14 pt on 20 pt lines 13 pt from the top and 16 from the
+/// sides, a 44 pt bar 8 in from the sides, chips 26 tall with corners of 7, and Start 28 with corners of 8.
+struct InputBoxMetrics: Equatable {
+    var radius: CGFloat
+    var rimGap: CGFloat
+    var fieldTop: CGFloat
+    var fieldSide: CGFloat
+    var fieldBottom: CGFloat
+    var textSize: CGFloat
+    var lineSpacing: CGFloat
+    var barInset: CGFloat
+    var barSpacing: CGFloat
+    var chipHeight: CGFloat
+    var chipRadius: CGFloat
+    var chipSide: CGFloat
+    var submitSize: CGFloat
+    var submitRadius: CGFloat
+    var submitGlyph: CGFloat
+
+    static let reply = InputBoxMetrics(
+        radius: 16, rimGap: 4, fieldTop: 18, fieldSide: 20, fieldBottom: 10, textSize: 15, lineSpacing: 5,
+        barInset: 12, barSpacing: 6, chipHeight: 28, chipRadius: 8, chipSide: 8, submitSize: 30, submitRadius: 9,
+        submitGlyph: 13)
+    static let start = InputBoxMetrics(
+        radius: 10, rimGap: 3, fieldTop: 13, fieldSide: 16, fieldBottom: 0, textSize: 14, lineSpacing: 3,
+        barInset: 8, barSpacing: 4, chipHeight: 26, chipRadius: 7, chipSide: 7, submitSize: 28, submitRadius: 8,
+        submitGlyph: 12)
+    /// The start box's least height, its bar included.
+    static let startHeight: CGFloat = 116
+}
+
+extension EnvironmentValues {
+    @Entry var inputBoxMetrics = InputBoxMetrics.reply
 }
 
 /// The box's measures its places share: the bar's side inset, and the message's line spacing (its text at 15 pt
@@ -204,10 +256,9 @@ enum InputBoxLayout {
     static let above: CGFloat = 30 + 4
 }
 
-/// The bar's chips' one size: their words 12.5 pt medium, 6 pt above and below; words cut keep `floor` while the bar
-/// has room for every chip's (`BarLayout`).
+/// The bar's chips' words, 12.5 pt medium; words cut keep `floor` while the bar has room for every chip's
+/// (`BarLayout`). Their size is the box's (`InputBoxMetrics`).
 enum InputBoxChip {
-    static let height: CGFloat = 28
     @MainActor static var font: Font { Theme.ui(12.5, .medium) }
     /// About four letters past "…": a chip cut to it still says which it is.
     static let floor: CGFloat = 40

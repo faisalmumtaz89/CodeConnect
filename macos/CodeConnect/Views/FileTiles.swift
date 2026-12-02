@@ -7,6 +7,7 @@ import SwiftUI
 struct AttachButton: View {
     let id: String
     let take: FileIntake.Take
+    @Environment(\.inputBoxMetrics) private var metrics
 
     var body: some View {
         Button { FileIntake.choose(take) } label: {
@@ -17,7 +18,7 @@ struct AttachButton: View {
                 .frame(width: 12)
                 .inputBoxChip(open: false)
         }
-        .buttonStyle(.hover(radius: 8, id: id))
+        .buttonStyle(.hover(radius: metrics.chipRadius, id: id))
         .help("Attach files")
         .accessibilityLabel("Attach files")
         .accessibilityIdentifier(id)

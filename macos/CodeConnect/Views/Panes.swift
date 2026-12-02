@@ -8,6 +8,20 @@ enum Panes {
     static let runHidden = "panes.runHidden"
 }
 
+extension View {
+    /// The main area's card: what stands beside the list (the start form, an open session, a Settings page) sits on the
+    /// window's ground in a card `Theme.mainCardInset` in from every side of its room, its corners `Theme.mainCardRadius`,
+    /// edged by a 1 pt hairline inside it; the strip around it is the pane's.
+    func mainCard() -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.mainCardRadius, style: .continuous)
+        return background(Theme.window)
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(Theme.hairline, lineWidth: 1).allowsHitTesting(false) }
+            .padding(Theme.mainCardInset)
+            .background(Theme.pane)
+    }
+}
+
 /// Opens a session by its key in the main window: what a row that names another session does when clicked. Every one is
 /// equal: it only ever sets the window's open session, so a view reading it never needs drawing again for it.
 struct OpenSession: Equatable {

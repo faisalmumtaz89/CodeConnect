@@ -34,7 +34,7 @@ struct ModelButton: View {
             .foregroundStyle(pick == nil ? Theme.text3 : Theme.text2)
             .inputBoxChip(open: open, bordered: true)
         }
-        .buttonStyle(.hover(radius: 8, id: "start.model"))
+        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, id: "start.model"))
         .help(label)
         // Nothing to choose while the computer is asked, or when no agent can start here (the form says why).
         .disabled(checking || context.modelChoices.isEmpty)
@@ -43,7 +43,7 @@ struct ModelButton: View {
         // Above the button, clear of it by the panels' one gap.
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(StartForm.space)) } action: { chip = $0 }
         .overlay(alignment: .bottomLeading) {
-            if open { menu.openPanel().offset(x: placed.x - chip.minX, y: -(InputBoxChip.height + Theme.panelGap)) }
+            if open { menu.openPanel().offset(x: placed.x - chip.minX, y: -(InputBoxMetrics.start.chipHeight + Theme.panelGap)) }
         }
         .closesPanel($open)
     }

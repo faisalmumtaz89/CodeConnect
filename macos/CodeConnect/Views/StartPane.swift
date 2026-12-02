@@ -41,19 +41,14 @@ struct StartPane: View {
             Spacer(minLength: 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // One rounded panel inset from the window's edges, clear of the window's controls along its top.
-        .background(NumericGround(clear: standing).clipShape(RoundedRectangle(cornerRadius: 12)))
-        .background(Theme.window, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairline))
+        // The start screen's ground, under the form; the main card (`mainCard`) clips it to its corners.
+        .background(NumericGround(clear: standing))
         // Files dropped anywhere on the panel go with the first message, staged until Start sends them; the plate
         // stands above the box they land in, whose rim lights.
         .takesDroppedFiles(takesFiles, held: draft.files.count, plateBottom: max(0, height - box.minY), draft.attach)
         .coordinateSpace(.named(StartForm.space))
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-        .padding(.horizontal, 10)
-        .padding(.top, 44)
-        .padding(.bottom, 10)
-        .background(Theme.pane)
+        .mainCard()
         // A start this Mac sent with no answer yet, from before the app last quit: the form opens on it.
         .onAppear {
             guard let start = machines.outstandingStart,

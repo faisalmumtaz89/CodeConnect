@@ -89,6 +89,7 @@ struct MainWindow: View {
                         .environment(\.replyFocusRequest, replyFocus)
                         .environment(\.openSession, OpenSession { opened = $0 })
                         .environment(\.headerClearance, clearance(first: !showsList, last: true))
+                        .mainCard()
                 } else if showsStart {
                     if showsList { Rectangle().fill(Theme.hairline).frame(width: 1) }
                     StartPane(draft: startDraft, addComputer: { adding = .computer }, started: started)
@@ -378,7 +379,7 @@ extension MainWindow {
     /// that closes the band.
     fileprivate func clearance(first: Bool, last: Bool) -> EdgeInsets {
         let update = updates?.state == nil ? 0 : 12 + updateWidth + Self.updateGap
-        return EdgeInsets(top: 0, leading: first ? 128 : 0, bottom: 0, trailing: last ? update : 0)
+        return EdgeInsets(top: 0, leading: first ? 128 - Theme.mainCardInset : 0, bottom: 0, trailing: last ? update : 0)
     }
 
     /// The update button's gap before the run header's controls.

@@ -122,7 +122,7 @@ struct BranchRow: View {
             .foregroundStyle(Theme.text)
             .inputBoxChip(open: open)
         }
-        .buttonStyle(.hover(radius: 8, id: "start.branch"))
+        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, id: "start.branch"))
         .help(title)
         .accessibilityIdentifier("start.branch")
         .accessibilityValue(open ? "open" : "closed")
