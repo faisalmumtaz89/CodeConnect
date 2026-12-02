@@ -304,6 +304,12 @@ async fn run() -> Result<()> {
     // completes at all.
     let tailnet_watch = tokio::spawn(watch_for_tailnet(plan.watch_tailnet, daemon.config.clone()));
     let mail_sweep = tokio::spawn(mail::run_mail_sweeps(Arc::clone(&daemon)));
+    // An update swaps the binaries and leaves the restart to this daemon
+    // (`DaemonInfo::restarts_when_idle`).
+    let binary_watch = tokio::spawn(watch_own_binary(
+        Arc::clone(&daemon),
+        managed_by_codeconnect_job(),
+    ));
 
     // Every one of these is meant to run for the life of the process. A task
     // *returning* is therefore a failure, whatever it returned — and it has to
@@ -326,6 +332,9 @@ async fn run() -> Result<()> {
         // process; started by hand it reports and keeps watching instead, so
         // this arm is never how a hand-started daemon ends.
         result = tailnet_watch => Stop::Task(format!("tailnet watcher exited: {result:?}")),
+        // Deliberate too, and on the same terms: an update put new binaries in place, and nothing a
+        // restart would end is under way. Its job starts the new binary.
+        result = binary_watch => Stop::Task(format!("binary watcher exited: {result:?}")),
         () = shutdown_signal() => Stop::Signal,
     };
 
@@ -1363,6 +1372,65 @@ async fn watch_for_tailnet(watch: TailnetWatch, config: Config) {
         report_tailnet_change,
     )
     .await;
+}
+
+/// How often the daemon looks at its own file for new binaries an update put in its place.
+const BINARY_WATCH_EVERY: Duration = Duration::from_secs(30);
+
+/// Return once the file this daemon was started from has been replaced (an update swapped `bin`)
+/// and a restart would end nothing: no run's shell is open, no session is starting, and no file
+/// waits in a start box for its start. Returning ends the process and its job starts the new
+/// binary; every running session's host outlives that and is attached again. A daemon nothing would
+/// start again never returns: an update restarts it itself.
+async fn watch_own_binary(daemon: Arc<state::Daemon>, managed: bool) {
+    let Some((path, started_sha)) = daemon.exe_identity.get().cloned().filter(|_| managed) else {
+        return std::future::pending().await;
+    };
+    let path = std::path::PathBuf::from(path);
+    watch_binary_with(&path, &started_sha, BINARY_WATCH_EVERY, || idle(&daemon)).await;
+    crate::log_info!(
+        "{} was replaced; restarting onto it, with no shell open and no session starting",
+        path.display()
+    );
+}
+
+/// [`watch_own_binary`]'s loop, with its file, pace and idleness handed in: returns once `path` no
+/// longer holds the bytes hashed `started_sha` and `idle` says so. The file is hashed again only
+/// once its identity (inode, size, modification time) changes from what it was when the watch
+/// began.
+async fn watch_binary_with<Idle, Fut>(path: &Path, started_sha: &str, every: Duration, idle: Idle)
+where
+    Idle: Fn() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let identity = |path: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path)
+            .ok()
+            .map(|meta| (meta.ino(), meta.size(), meta.mtime(), meta.mtime_nsec()))
+    };
+    let at_start = identity(path);
+    loop {
+        tokio::time::sleep(every).await;
+        if identity(path) == at_start {
+            continue;
+        }
+        let replaced = protocol::hash::sha256_file_hex(path).is_ok_and(|sha| sha != started_sha);
+        if replaced && idle().await {
+            return;
+        }
+    }
+}
+
+/// Nothing a restart would end is under way: no run's shell is open, no session is starting, and no
+/// upload waits in a start box for its start (the next daemon removes those).
+async fn idle(daemon: &state::Daemon) -> bool {
+    let no_uploads = std::fs::read_dir(uploads::root().join(uploads::PENDING))
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(true);
+    daemon.terminals.none_open()
+        && no_uploads
+        && matches!(daemon.db.any_starting().await, Ok(false))
 }
 
 /// How many probes an unreachable daemon goes without repeating itself.
@@ -2808,6 +2876,57 @@ mod tests {
         ] {
             assert!(!is_local_network(elsewhere.parse().unwrap()), "{elsewhere}");
         }
+    }
+
+    /// The binary watch waits out a busy daemon: replaced bytes alone do not end it, nor does an
+    /// idle daemon whose file is unchanged, or replaced by the same bytes; replaced bytes and
+    /// idleness together do.
+    #[tokio::test]
+    async fn the_binary_watch_returns_only_on_new_bytes_while_idle() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::time::timeout;
+        let dir = scratch_root("binary-watch");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let ccd = dir.0.join("ccd");
+        // Replaced as an update replaces it: a new file in its place, never the old one written
+        // over.
+        let replace = |bytes: &[u8]| {
+            std::fs::remove_file(&ccd).unwrap();
+            std::fs::write(&ccd, bytes).unwrap();
+        };
+        std::fs::write(&ccd, b"release one").unwrap();
+        let started = protocol::hash::sha256_file_hex(&ccd).unwrap();
+        let idle = AtomicBool::new(true);
+        let watch = watch_binary_with(&ccd, &started, Duration::from_millis(20), || async {
+            idle.load(Ordering::SeqCst)
+        });
+        tokio::pin!(watch);
+        let patience = Duration::from_millis(300);
+
+        // The daemon starts with its file as it is.
+        assert!(timeout(Duration::from_millis(50), &mut watch)
+            .await
+            .is_err());
+        // The same bytes put back: not an update, idle or not.
+        replace(b"release one");
+        assert!(
+            timeout(patience, &mut watch).await.is_err(),
+            "the same bytes are not an update"
+        );
+        // New bytes while a shell is open or a session is starting: it waits.
+        idle.store(false, Ordering::SeqCst);
+        replace(b"release two");
+        assert!(
+            timeout(patience, &mut watch).await.is_err(),
+            "a busy daemon is not restarted"
+        );
+        // Nothing under way any more: it returns, and the daemon's job starts the new binary.
+        idle.store(true, Ordering::SeqCst);
+        assert!(
+            timeout(Duration::from_secs(2), &mut watch).await.is_ok(),
+            "new bytes and an idle daemon end it"
+        );
+        let _ = std::fs::remove_dir_all(&dir.0);
     }
 
     #[test]

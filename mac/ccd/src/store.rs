@@ -3589,6 +3589,22 @@ impl Store {
     /// switching, for its next message. The number of runs failed or put back, and the recorded app-server of each
     /// that has one, for the ladder: nothing ccd did not record is signalled. Only before this ccd starts any run of
     /// its own.
+    /// Whether any session, of any agent, is still starting: a restart now would fail it.
+    pub fn any_starting(&self) -> Result<bool> {
+        let conn = self.read();
+        for table in SESSION_TABLES {
+            let starting: bool = conn.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE lifecycle = 'starting')"),
+                [],
+                |row| row.get(0),
+            )?;
+            if starting {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn fail_codex_starts(&self) -> Result<(usize, Vec<WatchedHost>)> {
         let (table, _) = session_tables_for(&AgentKind::Codex);
         let mut conn = self.write();

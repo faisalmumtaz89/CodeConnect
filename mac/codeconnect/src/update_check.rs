@@ -257,8 +257,8 @@ pub struct UpdateDeps<'a> {
     pub verify_checksum: &'a dyn Fn(&std::path::Path, &std::path::Path) -> Result<()>,
     /// Run a binary and return its `--version` line.
     pub probe_version: &'a dyn Fn(&std::path::Path) -> Result<String>,
-    /// Restart the managed daemon; `false` means none is loaded.
-    pub restart_daemon: &'a dyn Fn() -> Result<bool>,
+    /// Bring the managed daemon onto the installed binaries.
+    pub restart_daemon: &'a dyn Fn() -> Result<crate::service::Onto>,
 }
 
 /// `codeconnect update`: install the latest published release.
@@ -290,7 +290,7 @@ pub fn run_update() -> Result<()> {
         #[cfg(target_os = "linux")]
         verify_checksum: &crate::update_install::verify_checksum,
         probe_version: &crate::update_install::version_of,
-        restart_daemon: &crate::service::restart_managed_daemon,
+        restart_daemon: &crate::service::bring_daemon_onto_installed,
     };
     run_update_at(&protocol::root_dir(), &deps)
 }
@@ -335,6 +335,15 @@ fn run_update_at(root: &std::path::Path, deps: &UpdateDeps) -> Result<()> {
         .collect();
     if crate::update_install::set_is_current(&set, &latest_text) {
         println!("codeconnect {latest_text} is the latest release. Nothing to do.");
+        // A daemon still running older binaries (its restart failed after the last install) is
+        // brought onto these.
+        match (deps.restart_daemon)() {
+            Ok(crate::service::Onto::Restarted) => println!("the daemon was restarted onto them."),
+            Ok(_) => {}
+            Err(why) => {
+                anyhow::bail!("the daemon did not restart onto the installed binaries: {why:#}")
+            }
+        }
         return Ok(());
     }
     if latest_text == installed_text && !set.is_empty() {
@@ -388,7 +397,7 @@ pub fn run_install_staged(args: &[String]) -> Result<()> {
         #[cfg(target_os = "linux")]
         verify_checksum: &crate::update_install::verify_checksum,
         probe_version: &crate::update_install::version_of,
-        restart_daemon: &crate::service::restart_managed_daemon,
+        restart_daemon: &crate::service::bring_daemon_onto_installed,
     };
     install_staged_at(
         &protocol::root_dir(),
@@ -707,11 +716,18 @@ fn install_set(
     // already have started and touched state, and undoing an install underneath
     // it is a worse outcome than saying plainly what happened.
     match (deps.restart_daemon)() {
-        Ok(true) => println!("the daemon was restarted; sessions survive it."),
+        Ok(crate::service::Onto::Restarted) => {
+            println!("the daemon was restarted; sessions survive it.")
+        }
+        Ok(crate::service::Onto::WhenIdle) => println!(
+            "the daemon restarts onto it once no shell is open and no session is starting; \
+             sessions keep running."
+        ),
+        Ok(crate::service::Onto::AlreadyOn) => {}
         // Nothing installed here before, so no daemon of these binaries can be
         // running: there is nothing to say.
-        Ok(false) if first_install => {}
-        Ok(false) => {
+        Ok(crate::service::Onto::NoManagedDaemon) if first_install => {}
+        Ok(crate::service::Onto::NoManagedDaemon) => {
             println!("no managed daemon to restart. If one is running, restart it to pick this up.")
         }
         Err(why) => {
@@ -1078,7 +1094,7 @@ mod tests {
         /// Fail the smoke probe of this binary at its installed path.
         refuse_live_probe_of: Option<&'static str>,
         /// What the daemon restart reports.
-        restart: Option<std::result::Result<bool, String>>,
+        restart: Option<std::result::Result<crate::service::Onto, String>>,
     }
 
     struct Ran {
@@ -1251,8 +1267,8 @@ mod tests {
         let restart = || {
             events.borrow_mut().push("restart".to_string());
             match &faults.restart {
-                None => Ok(true),
-                Some(Ok(loaded)) => Ok(*loaded),
+                None => Ok(crate::service::Onto::Restarted),
+                Some(Ok(onto)) => Ok(*onto),
                 Some(Err(why)) => Err(anyhow::anyhow!("{why}")),
             }
         };
@@ -1351,7 +1367,9 @@ mod tests {
             "nothing to do means nothing fetched: {:?}",
             ran.events
         );
-        assert!(!ran.events.contains(&"restart".to_string()));
+        // The daemon is still brought onto the installed set: one left on older binaries by a
+        // failed restart is.
+        assert_eq!(ran.events.last().map(String::as_str), Some("restart"));
         assert_eq!(snapshot(&fixture.live), before);
     }
 

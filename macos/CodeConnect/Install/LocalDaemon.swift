@@ -46,6 +46,12 @@ enum LocalDaemon {
         return try? JSONDecoder().decode(DeviceReply.self, from: reply)
     }
 
+    /// Whether the daemon answering restarts itself onto new binaries put in its place, once no run's shell is open
+    /// and no session is starting (`restarts_when_idle`): an install then leaves the restart to it.
+    static func restartsWhenIdle(root: URL) -> Bool {
+        request(#"{"type":"daemon_info"}"#, root: root)?["restarts_when_idle"] as? Bool == true
+    }
+
     /// Whether the daemon answers its socket at all.
     static func answers(root: URL) -> Bool { address(root: root) != nil }
 

@@ -554,6 +554,12 @@ pub struct DaemonInfo {
     /// `build unknown` rather than guessing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_id: Option<String>,
+    /// The daemon restarts itself onto new binaries put in its place, once no run's shell is open
+    /// and no session is starting, so an updater swaps the files and leaves the restart to it. Only
+    /// a daemon its own job restarts says so; false from a daemon that predates the field, which an
+    /// updater restarts itself.
+    #[serde(default)]
+    pub restarts_when_idle: bool,
 }
 
 impl DaemonInfo {
@@ -659,6 +665,7 @@ mod tests {
             build_id: Some("227f6d4e1791".into()),
             endpoint_port: 8787,
             tls: true,
+            restarts_when_idle: true,
         };
         assert!(info.is_launchd_managed());
 
@@ -672,6 +679,13 @@ mod tests {
         let line = serde_json::to_string(&DaemonFrame::Daemon(info)).unwrap();
         assert!(line.contains("\"type\":\"daemon\""), "{line}");
         let _: DaemonFrame = serde_json::from_str(&line).unwrap();
+        // A daemon predating the field is one an updater restarts itself.
+        let older = line.replace(",\"restarts_when_idle\":true", "");
+        assert_ne!(older, line);
+        let DaemonFrame::Daemon(older) = serde_json::from_str(&older).unwrap() else {
+            panic!("{older}")
+        };
+        assert!(!older.restarts_when_idle);
     }
 
     #[test]

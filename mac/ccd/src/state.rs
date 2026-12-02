@@ -1041,6 +1041,7 @@ impl Daemon {
                     .is_some()
                     .then(protocol::build_identity::build_tag)
             },
+            restarts_when_idle: self.launchd_label.as_deref() == Some(protocol::launchd_label()),
         }
     }
 

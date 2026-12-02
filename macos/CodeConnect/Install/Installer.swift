@@ -4,10 +4,13 @@ import os
 /// The app installs CodeConnect itself: the binaries it carries (`Contents/Helpers`) go into the
 /// CodeConnect folder's `bin`, and the existing `codeconnect daemon install` starts the daemon and keeps it
 /// running at login. One updater, the app's: when the app's binaries differ from those installed, they
-/// are copied again and the daemon reinstalled; sessions survive it (each run's agent host outlives the
-/// daemon). Their notices go beside them, as every release archive carries them (`Contents/Resources`).
+/// are copied again, and a daemon that restarts itself onto new binaries once no shell is open and no
+/// session is starting is left to; an older one is reinstalled. Sessions survive either (each run's agent
+/// host outlives the daemon). Their notices go beside them, as every release archive carries them
+/// (`Contents/Resources`).
 struct Installer {
-    static let binaries = ["ccd", "codeconnect", "cc-agent-host"]
+    /// `ccd` last: a daemon that restarts itself onto new binaries finds the others already in place.
+    static let binaries = ["codeconnect", "cc-agent-host", "ccd"]
     static let notices = ["LICENSE", "AGENT_HOST_NOTICES"]
     /// A copy or a `daemon install` that failed, as the checklist says it. The system's own words go to the log.
     static let failed = "CodeConnect couldn’t set up its background service. Choose Try Again."
@@ -85,6 +88,7 @@ struct Installer {
             return Self.failed
         }
         if wasCurrent, LocalDaemon.answers(root: root) { return nil }
+        if !wasCurrent, LocalDaemon.restartsWhenIdle(root: root) { return nil }
         let (status, output) = Self.run(bin.appendingPathComponent("codeconnect"), ["daemon", "install"])
         guard status == 0 else {
             Self.log.error("codeconnect daemon install exited \(status): \(output, privacy: .public)")

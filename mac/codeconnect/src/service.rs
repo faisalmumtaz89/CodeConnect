@@ -680,19 +680,40 @@ pub fn job_is_loaded() -> bool {
         .unwrap_or(false)
 }
 
-/// Restart the managed daemon so it picks up newly installed binaries, if — and
-/// only if — launchd is holding it.
-///
-/// Returns whether anything was restarted, so the caller can say what happened
-/// rather than implying a restart that did not occur. A daemon somebody started
-/// by hand is left alone: it is theirs, and killing it is not an update's
+/// How the managed daemon comes onto the installed binaries, so the caller says what happened
+/// rather than implying a restart that did not occur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Onto {
+    /// It was restarted onto them.
+    Restarted,
+    /// It restarts itself onto them once no run's shell is open and no session is starting
+    /// (`DaemonInfo::restarts_when_idle`): restarting it now would end those.
+    WhenIdle,
+    /// It already runs them.
+    AlreadyOn,
+    /// No daemon is loaded in the service manager.
+    NoManagedDaemon,
+}
+
+/// Bring the managed daemon onto newly installed binaries, if — and only if — its service manager
+/// is holding it. One that restarts itself is left to; one already running these files is left
+/// alone; an older one, which does neither, is restarted. A daemon somebody started by hand is left
+/// alone: it is theirs, and killing it is not an update's
 /// business.
-pub fn restart_managed_daemon() -> Result<bool> {
+pub fn bring_daemon_onto_installed() -> Result<Onto> {
     if !job_is_loaded() {
-        return Ok(false);
+        return Ok(Onto::NoManagedDaemon);
+    }
+    if let Some(info) = daemon_info() {
+        if info.restarts_when_idle {
+            return Ok(Onto::WhenIdle);
+        }
+        if info.exe_sha.is_some() && stale_binary_line(&info).is_none() {
+            return Ok(Onto::AlreadyOn);
+        }
     }
     restart()?;
-    Ok(true)
+    Ok(Onto::Restarted)
 }
 
 #[cfg(target_os = "macos")]
@@ -1171,6 +1192,7 @@ fn legacy_daemon_probe() -> Option<DaemonInfo> {
         build_id: None,
         endpoint_port: 0,
         tls: false,
+        restarts_when_idle: false,
     })
 }
 
@@ -1861,6 +1883,7 @@ mod tests {
             exe_path: Some(path.to_string_lossy().to_string()),
             exe_sha,
             build_id: None,
+            restarts_when_idle: false,
         };
 
         assert!(

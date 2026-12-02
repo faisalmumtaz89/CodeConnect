@@ -400,6 +400,11 @@ impl Terminals {
         }
     }
 
+    /// Whether no run's shell is open: a restart now would end none.
+    pub(crate) fn none_open(&self) -> bool {
+        self.lock().is_empty()
+    }
+
     /// End every shell, as the daemon stops, and wait for their hang-ups to finish.
     pub(crate) async fn end_all(&self) {
         let shells: Vec<Arc<Shell>> = self.lock().values().cloned().collect();
