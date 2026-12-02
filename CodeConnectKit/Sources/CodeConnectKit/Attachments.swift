@@ -289,6 +289,12 @@ public enum AttachedFiles {
         return (String(text[..<range.lowerBound]), paths)
     }
 
+    /// The typed words with the files' paths after them, as `split` reads them back.
+    public static func joined(_ words: String, _ paths: [String]) -> String {
+        guard !paths.isEmpty else { return words }
+        return (words.isEmpty ? "" : words + "\n\n") + "Attached:\n" + paths.joined(separator: "\n")
+    }
+
     /// An absolute path whose last four components are `uploads`, a run, an upload and a name.
     private static func isUpload(_ path: String) -> Bool {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)

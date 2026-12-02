@@ -4948,6 +4948,18 @@ public final class AppModel {
     @ObservationIgnored private var rewindRequestIDs: [String: String] = [:]
     /// Each session's last rewind, by its op id, for the words it did not send (`sendEdit`).
     @ObservationIgnored private var rewoundOps: [String: String] = [:]
+    /// The files an edited message was sent with, by session and message: an edit changes the words and keeps the files,
+    /// read before the rewind cuts the message.
+    @ObservationIgnored private var editedFiles: [String: [String]] = [:]
+
+    /// `words` with the files the message at `seq` was sent with, as the daemon wrote them after its words.
+    private func keepingFiles(_ words: String, ofMessageAt seq: UInt64, in key: String) -> String {
+        let message = "\(key)\n\(seq)"
+        if let text = states[key]?.events.first(where: { $0.seq == seq })?.userText {
+            editedFiles[message] = AttachedFiles.split(text).paths
+        }
+        return AttachedFiles.joined(words, editedFiles[message] ?? [])
+    }
 
     /// Takes `key`'s conversation back to before the message at `promptSeq` and sends `editedPrompt` as the next turn,
     /// in one request fenced by the session's rewind epoch (the owner's edit-and-resend, boards 61–64).
@@ -4955,9 +4967,10 @@ public final class AppModel {
         let edit = "\(key)\n\(promptSeq)\n\(editedPrompt)"
         let requestID = rewindRequestIDs[edit] ?? "rw-" + UUID().uuidString
         rewindRequestIDs[edit] = requestID
+        let prompt = keepingFiles(editedPrompt, ofMessageAt: promptSeq, in: key)
         guard
             let result = try? await executeRewind(
-                sessionKey: key, promptSeq: promptSeq, editedPrompt: editedPrompt, requestID: requestID)
+                sessionKey: key, promptSeq: promptSeq, editedPrompt: prompt, requestID: requestID)
         else { return .failed(RewindWords.noAnswer) }
         switch result {
         case .applied(let opID, _, _, _, let sent):
@@ -4994,6 +5007,7 @@ public final class AppModel {
     /// alone is the original message's too, which ccd answers as already sent.
     public func sendEdit(sessionKey key: String, promptSeq: UInt64, text: String) async -> Bool {
         if let op = rewoundOps[key], editWent(op, in: key) { return true }
+        let text = keepingFiles(text, ofMessageAt: promptSeq, in: key)
         let attempt: ComposeAttempt
         if summary(for: key)?.isCodex == true {
             attempt = await composeComment(

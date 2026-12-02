@@ -113,4 +113,50 @@ final class RewindTimelineTests: XCTestCase {
         XCTAssertEqual(sends, 0, "nothing sent a second time")
     }
 
+    /// An edit changes the words and keeps the message's files: the rewind's edited prompt, and the words sent again
+    /// after a rewind whose words didn't go, carry the paths the message was sent with. A message of files alone keeps
+    /// them under the new words.
+    func testAnEditKeepsTheFilesTheMessageWasSentWith() async throws {
+        let files = "/h/.codeconnect/uploads/run-1/up-1/shot.png\n/h/.codeconnect/uploads/run-1/up-2/log.txt"
+        for (sent, edit, expected) in [
+            ("look at this\n\nAttached:\n" + files, "look at that", "look at that\n\nAttached:\n" + files),
+            ("Attached:\n" + files, "what is in these", "what is in these\n\nAttached:\n" + files),
+            ("no files here", "still none", "still none"),
+        ] {
+            let model = AppModel(
+                cache: EventCache(),
+                codexSpentLedger: CodexSpentLedger(defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
+            model.connection.simulateConnectedForTesting()
+            model.connection.simulateCapabilitiesForTesting(
+                Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]), minor: 76)
+            model.connection.injectForTesting(.event(try event(1, "user_message", #"{"text":"turn 1"}"#)))
+            let payload = String(data: try JSONSerialization.data(withJSONObject: ["text": sent]), encoding: .utf8)!
+            model.connection.injectForTesting(.event(try event(2, "user_message", payload)))
+            var prompts: [String] = []
+            var texts: [String] = []
+            model.connection.sendStub = { [weak connection = model.connection] message in
+                switch message {
+                case .rewind(let session, let requestID, _, let prompt, _):
+                    prompts.append(prompt)
+                    connection?.injectForTesting(
+                        .rewindResult(
+                            sessionID: session, requestID: requestID,
+                            result: .applied(
+                                opID: "op-1", sessionUID: session, rewindEpoch: 1,
+                                cut: RewindCut(fromSeq: 2, throughSeq: 2)!, editedPromptSent: false)))
+                case .sendText(let session, let text, _, _, _, _):
+                    texts.append(text)
+                    connection?.injectForTesting(.sendTextResult(sessionID: session, result: .sent(matched: "")))
+                default:
+                    break
+                }
+            }
+            let outcome = await model.rewind(sessionKey: uid, promptSeq: 2, editedPrompt: edit)
+            XCTAssertEqual(outcome, .applied(sent: false))
+            _ = await model.sendEdit(sessionKey: uid, promptSeq: 2, text: edit)
+            XCTAssertEqual(prompts, [expected], "the rewind's edited prompt")
+            XCTAssertEqual(texts, [expected], "the words sent again")
+        }
+    }
+
 }
