@@ -253,29 +253,36 @@ Each block starts from the repository root.
    gh api 'repos/{owner}/{repo}/releases/latest' --jq .tag_name   # must print vX.Y.Z
    ```
 
-7. **Update this machine.** Where
-   CodeConnect.app installed CodeConnect, update the app (CodeConnect › Check
-   for Updates…): it installs the new binaries when it next opens, and
-   `codeconnect update` refuses there. Elsewhere:
+7. **Every computer moves by itself; watch two of them do it.** A computer's
+   daemon runs `codeconnect update` once a day and as soon as a newer
+   CodeConnect speaks to it, then restarts onto the release once no terminal
+   is open and no session is starting; a Mac with CodeConnect.app also gets
+   the app from its update feed (Sparkle). Nothing is run by hand. On this
+   machine, after the app's Restart:
 
    ```sh
-   codeconnect update             # installs the release, restarts the daemon
    codeconnect --version          # prints X.Y.Z
    codeconnect daemon status      # "daemon   pid … · version X.Y.Z · build …"
    ```
 
-   A machine on 0.18.0 or earlier cannot take 0.19.0 or later this way:
-   its updater asks for the archives the earlier releases carried. Move it
-   once with the website installer, after which `codeconnect update` works:
+   **The release gate on the release after the first one that carries
+   self-updating, and on every release since:** one Linux computer and one
+   second Mac whose app stays closed, both on the previous release, each with
+   a session streaming and a terminal open, are seen to reach X.Y.Z: within
+   minutes of this Mac's updated app connecting to them, or within a day on
+   their own. Each session is still running after it, with its history
+   unbroken, and the terminal held the restart back until it closed. Until
+   both are seen, the release is not done.
+
+   A computer on a release from before self-updating moves once by hand,
+   with `codeconnect update` (the app, on a Mac with CodeConnect.app), and by
+   itself after that. One on 0.18.0 or earlier cannot take 0.19.0 or later
+   that way: its updater asks for the archives the earlier releases carried.
+   Move it once with the website installer:
 
    ```sh
    curl -fsSL https://codeconnect.sh | sh -s -- --reinstall
    ```
-
-   Nothing tells a machine installed from the command line that a release
-   exists: it moves when someone runs `codeconnect update` there. A Mac where
-   CodeConnect.app installed CodeConnect learns of it from the app's daily
-   update check (Sparkle, `SUEnableAutomaticChecks` in `macos/Info.plist`).
 
 8. **Open the next version**, right after step 6 shows the release as
    latest: one commit to `main` that raises `mac/Cargo.toml`'s version (and

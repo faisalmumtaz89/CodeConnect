@@ -64,7 +64,7 @@ codeconnect pair              # a one-time pairing code, valid for 5 minutes
 codeconnect devices           # list paired devices
 codeconnect revoke <device>   # cut off a device, and others on its Tailscale device
 codeconnect daemon status     # is the daemon running?
-codeconnect update            # install the latest release (the Mac app updates itself)
+codeconnect update            # install the latest release now (it also runs by itself daily)
 ```
 
 ## Documentation
