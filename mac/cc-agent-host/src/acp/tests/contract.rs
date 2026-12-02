@@ -1,5 +1,6 @@
 //! Universal provider-agnostic ACP contract, security, elicitation, and lifecycle tests.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use protocol::acp::elicit::ReplyCodec;
@@ -1363,6 +1364,118 @@ fn permission_input_folds_non_object_and_non_command_raw_input_and_respects_tool
     assert_eq!(pending[1].tool_name, "execute");
 }
 
+/// The agent's own `session/update` lines, as the host forwards them, in order.
+fn forwarded_updates(state: &Rc<RefCell<HostState>>) -> Vec<Value> {
+    state
+        .borrow()
+        .link
+        .kept_frames()
+        .into_iter()
+        .filter_map(|f| match f {
+            FromHost::Acp { message, .. } if message["method"] == "session/update" => Some(message),
+            _ => None,
+        })
+        .collect()
+}
+
+fn update_line(update: Value) -> String {
+    json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": update}}).to_string()
+}
+
+/// A tool call announced with an empty input and given its input by the next update (Qwen Code 0.29.1 and OpenCode, as
+/// recorded) reaches the daemon as one call carrying that input and title; a call announced with its input is forwarded
+/// as it came, before its updates.
+#[test]
+fn a_tool_calls_late_input_is_the_input_its_row_shows() {
+    let recorded = [
+        (
+            json!({"sessionUpdate": "tool_call", "toolCallId": "q1", "status": "pending", "title": "ReadFile",
+                "kind": "read", "locations": [], "rawInput": {}}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "q1", "status": "in_progress",
+                "title": "ReadFile: fx/a.txt", "kind": "read", "rawInput": {"file_path": "/w/fx/a.txt"}}),
+            json!({"file_path": "/w/fx/a.txt"}),
+            "ReadFile: fx/a.txt",
+        ),
+        (
+            json!({"sessionUpdate": "tool_call", "toolCallId": "o1", "title": "read", "kind": "read",
+                "status": "pending", "rawInput": {}}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "o1", "status": "in_progress", "kind": "read",
+                "title": "read", "rawInput": {"filePath": "/w/fx/a.txt"}}),
+            json!({"filePath": "/w/fx/a.txt"}),
+            "read",
+        ),
+    ];
+    // Qwen streams its text and usage between the call and the update that names it (q1, recorded 12-02: 345 ms).
+    let between = [
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": ""}}),
+        json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000}),
+    ];
+    for (call, update, input, title) in recorded {
+        let state = running_state(&FULL_FEATURE_SPEC, Trust::Trusted);
+        handle_acp_line(&state, &update_line(call.clone()));
+        for line in &between {
+            handle_acp_line(&state, &update_line(line.clone()));
+        }
+        handle_acp_line(&state, &update_line(update.clone()));
+        handle_acp_line(
+            &state,
+            &update_line(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": call["toolCallId"],
+                "status": "completed"}),
+            ),
+        );
+        let out = forwarded_updates(&state);
+        let calls: Vec<&Value> = out
+            .iter()
+            .filter(|m| m["params"]["update"]["sessionUpdate"] == "tool_call")
+            .collect();
+        assert_eq!(calls.len(), 1, "one call: {out:?}");
+        assert_eq!(calls[0]["params"]["update"]["rawInput"], input);
+        assert_eq!(calls[0]["params"]["update"]["title"], title);
+        let order: Vec<&Value> = out
+            .iter()
+            .map(|m| &m["params"]["update"]["sessionUpdate"])
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "tool_call",
+                "agent_message_chunk",
+                "usage_update",
+                "tool_call_update",
+                "tool_call_update"
+            ],
+            "the call keeps its place, every line still forwarded"
+        );
+    }
+
+    // A call announced with its input is forwarded at once and as it came.
+    let state = running_state(&FULL_FEATURE_SPEC, Trust::Trusted);
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "a1", "title": "ls -la", "kind": "execute",
+        "status": "pending", "rawInput": {"command": "ls -la"}});
+    handle_acp_line(&state, &update_line(call.clone()));
+    let out = forwarded_updates(&state);
+    assert_eq!(out.len(), 1, "not held");
+    assert_eq!(out[0]["params"]["update"], call);
+    // An empty call waits behind nothing but text: text waits behind it, and any other line releases both unchanged,
+    // in order, ahead of that line.
+    let state = running_state(&FULL_FEATURE_SPEC, Trust::Trusted);
+    let empty = json!({"sessionUpdate": "tool_call", "toolCallId": "e1", "title": "think", "kind": "other",
+        "status": "pending", "rawInput": {}});
+    let text =
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x"}});
+    let plan = json!({"sessionUpdate": "plan", "entries": []});
+    handle_acp_line(&state, &update_line(empty.clone()));
+    handle_acp_line(&state, &update_line(text.clone()));
+    assert!(forwarded_updates(&state).is_empty(), "held");
+    handle_acp_line(&state, &update_line(plan.clone()));
+    let out: Vec<Value> = forwarded_updates(&state)
+        .into_iter()
+        .map(|m| m["params"]["update"].clone())
+        .collect();
+    assert_eq!(out, [empty, text, plan]);
+}
+
 // ---------------------------------------------------------------------------
 // 8. Core security & transport invariants
 // ---------------------------------------------------------------------------
@@ -1783,6 +1896,29 @@ async fn a_new_session_starts_in_the_providers_asking_mode() {
         f,
         FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"
     )));
+    // The opening reply said `auto`; the daemon is told the session is now in the mode it was put in.
+    let forwarded: Vec<&Value> = frames
+        .iter()
+        .filter_map(|f| match f {
+            FromHost::Acp { message, .. } => Some(message),
+            _ => None,
+        })
+        .collect();
+    let opened = forwarded
+        .iter()
+        .position(|m| m.pointer("/result/sessionId").is_some())
+        .expect("the opening reply is forwarded");
+    let moded = forwarded
+        .iter()
+        .position(|m| {
+            m["params"]["update"]["sessionUpdate"] == "current_mode_update"
+                && m["params"]["update"]["currentModeId"] == "ask"
+        })
+        .expect("the start mode is reported");
+    assert!(
+        moded > opened,
+        "the start mode is reported after the opening reply"
+    );
 }
 
 #[tokio::test]

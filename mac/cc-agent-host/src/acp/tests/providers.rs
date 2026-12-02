@@ -28,6 +28,80 @@ async fn answer_start_mode(agent: &mut AgentPipe, start_mode: Option<&str>) {
         .await;
 }
 
+/// The mode a session is put in at its start is the mode the daemon is told, whatever the agent opened in: Antigravity,
+/// OpenCode and OMP, each through its own way of setting a mode.
+#[tokio::test]
+async fn the_shown_mode_is_the_mode_the_session_was_put_in() {
+    for provider in [
+        AcpProvider::Antigravity,
+        AcpProvider::OpenCode,
+        AcpProvider::Omp,
+    ] {
+        let spec = provider.spec();
+        let wire = spec.wire_name;
+        let mut options = base_options(Trust::Trusted);
+        options.permission_mode = Some("plan".into());
+        let frames = run_scripted(
+            spec,
+            options,
+            "ping",
+            move |mut agent| async move {
+                let init = agent.read_json().await.expect("init");
+                agent
+                    .write_json(&json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}))
+                    .await;
+                let open = agent.read_json().await.expect("session/new");
+                agent
+                    .write_json(&json!({"jsonrpc": "2.0", "id": open["id"], "result": {
+                        "sessionId": format!("{wire}-s1"),
+                        "modes": {"currentModeId": "opened", "availableModes": [{"id": "opened"}, {"id": "plan"}]},
+                        "configOptions": [{"id": "mode", "category": "mode", "currentValue": "opened",
+                            "options": [{"value": "opened"}, {"value": "plan"}]}]}}))
+                    .await;
+                let set = agent.read_json().await.expect("mode");
+                let value = set["params"].get("modeId").or(set["params"].get("value"));
+                assert_eq!(value, Some(&json!("plan")), "{wire} mode request: {set}");
+                agent
+                    .write_json(&json!({"jsonrpc": "2.0", "id": set["id"], "result": {}}))
+                    .await;
+                let prompt = agent.read_json().await.expect("prompt");
+                agent
+                    .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}))
+                    .await;
+                agent.exit(Some(0), None).await;
+            },
+            |host| async move {
+                host.wait_for(|f| matches!(f, FromHost::Exited { .. })).await;
+            },
+        )
+        .await;
+        let forwarded: Vec<&Value> = frames
+            .iter()
+            .filter_map(|f| match f {
+                FromHost::Acp { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect();
+        let opened = forwarded
+            .iter()
+            .position(|m| m.pointer("/result/sessionId").is_some())
+            .unwrap_or_else(|| panic!("{wire}: the opening reply is forwarded"));
+        let last_mode = forwarded
+            .iter()
+            .enumerate()
+            .rfind(|(_, m)| m["params"]["update"]["sessionUpdate"] == "current_mode_update")
+            .unwrap_or_else(|| panic!("{wire}: the mode the session was put in is reported"));
+        assert!(
+            last_mode.0 > opened,
+            "{wire}: reported after the opening reply"
+        );
+        assert_eq!(
+            last_mode.1["params"]["update"]["currentModeId"], "plan",
+            "{wire}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn every_compiled_provider_passes_spawn_trust_and_live_turn_contract() {
     for &provider in AcpProvider::ALL {

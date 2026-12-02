@@ -108,6 +108,9 @@ pub struct AcpDriver {
     pub(super) config_state: ConfigState,
     pub(super) early_ops: Vec<EarlyOp>,
     pub(super) early_acp: Option<Vec<Value>>,
+    /// A `tool_call` the agent announced with no input, then the text, thought and usage lines that followed it, held
+    /// until the call's own update or any other line (`transport::release_held`).
+    pub(super) held_call: Vec<Value>,
     pub(super) queued_prompts: VecDeque<QueuedPrompt>,
     pub(super) queued_settings: VecDeque<SettingCommand>,
     pub(super) stdin_writes: VecDeque<StdinWrite>,
@@ -161,6 +164,7 @@ impl AcpDriver {
             config_state: ConfigState::from_spec(spec),
             early_ops: Vec::new(),
             early_acp: Some(Vec::new()),
+            held_call: Vec::new(),
             queued_prompts: VecDeque::new(),
             queued_settings: VecDeque::new(),
             stdin_writes: VecDeque::new(),
@@ -778,6 +782,7 @@ where
                 "the session is not taking settings",
             ));
         }
+        super::transport::release_held(drv, link, &Value::Null);
         drv.exited_sent = true;
     }
     link.send(Outgoing::Exited { code, signal });

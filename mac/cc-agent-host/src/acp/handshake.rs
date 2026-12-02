@@ -455,6 +455,17 @@ pub(super) async fn open_acp_session(
     }
     if let Some(mode) = options.permission_mode.as_deref().or(spec.start_mode) {
         apply_mode(state_rc, spec, &sid, mode).await?;
+        // The opening reply forwarded above names the mode the agent opened in; the daemon is told the one it is in now,
+        // as the agent's own `current_mode_update` would tell it.
+        let mut st = state_rc.borrow_mut();
+        let HostState { link, driver, .. } = &mut *st;
+        if let crate::Driver::Acp(drv) = driver {
+            drv.forward_value(
+                link,
+                json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid,
+                    "update": {"sessionUpdate": "current_mode_update", "currentModeId": mode}}}),
+            );
+        }
     }
 
     Ok(init_menus)

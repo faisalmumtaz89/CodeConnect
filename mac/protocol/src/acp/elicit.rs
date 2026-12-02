@@ -1,9 +1,9 @@
 //! Standard ACP `elicitation/create` (form mode) projection into CodeConnect's `AskUserQuestion`
 //! shape, plus provider-agnostic [`ReplyCodec`] encoding back to exact JSON-RPC replies.
 //!
-//! Zero per-provider coupling lives here: provider-specific interactive protocols (e.g. Grok,
-//! Cursor, Qwen) use [`ReplyCodec::Custom`] + [`super::spec::AcpHooks::encode_custom_answers`],
-//! keeping every dialect isolated inside its own `providers/<name>.rs` file.
+//! Zero per-provider coupling lives here: a provider's own interactive protocol uses [`ReplyCodec::Custom`] +
+//! [`super::spec::AcpHooks::encode_custom_answers`], keeping every dialect isolated inside its own
+//! `providers/<name>.rs` file.
 
 use std::collections::{HashMap, HashSet};
 
@@ -43,14 +43,14 @@ pub struct FormFieldSpec {
 pub enum ReplyCodec {
     /// Standard `session/request_permission` with `(option_id, kind)` choices.
     Permission { options: Vec<(String, String)> },
-    /// Standard ACP `elicitation/create` (`reply_key: "action"`) or Grok `_x.ai/mcp/elicit` (`reply_key: "outcome"`).
+    /// A form: standard ACP `elicitation/create` (`reply_key: "action"`) or a provider's own form request with its own
+    /// reply key.
     AcpForm {
         fields: Vec<FormFieldSpec>,
         reply_key: &'static str,
         allow_inline_write_in: bool,
     },
-    /// Single-select question piggybacked on `session/request_permission` (e.g. Antigravity `interaction_*`,
-    /// Hermes `clarify-*` / `model-confirm-*`, Cursor `__ask_question_skip__`).
+    /// Single-select question piggybacked on `session/request_permission`, its choices the request's options.
     SinglePermissionOption {
         option_ids: Vec<String>,
         /// Optional explicit reject option selected on user decline (falls back to cancelled).
@@ -325,9 +325,8 @@ pub fn schema_requests_secret(params: &Value) -> bool {
     }
 }
 
-/// Project a single-select question piggybacked on ACP `session/request_permission` (e.g.,
-/// Antigravity `interaction_*`, Hermes `clarify-*` / `model-confirm-*`, or Cursor
-/// `__ask_question_skip__`) into an `AskUserQuestion` card (`allowOther: false`) with
+/// Project a single-select question piggybacked on ACP `session/request_permission` (a provider's hook recognises
+/// which requests are questions) into an `AskUserQuestion` card (`allowOther: false`) with
 /// [`ReplyCodec::SinglePermissionOption`].
 ///
 /// Preserves verbatim wire `optionId` values (validating `!oid.trim().is_empty()` without mutating
@@ -338,27 +337,6 @@ pub fn project_permission_question(
     header: &str,
     default_question: &str,
     context: &str,
-) -> Result<ProjectedInteraction, RpcError> {
-    project_permission_question_with(
-        tool_use_id,
-        params,
-        header,
-        default_question,
-        context,
-        false,
-    )
-}
-
-/// Variant of [`project_permission_question`] where `prefer_content_prompt = true` reads the
-/// question text from `toolCall.content` first and promotes `toolCall.title` to the card header
-/// (used by Cursor's `__ask_question_skip__` fallback).
-pub fn project_permission_question_with(
-    tool_use_id: &str,
-    params: &Value,
-    default_header: &str,
-    default_question: &str,
-    context: &str,
-    prefer_content_prompt: bool,
 ) -> Result<ProjectedInteraction, RpcError> {
     let tc = &params["toolCall"];
     let options = params
@@ -415,17 +393,7 @@ pub fn project_permission_question_with(
                     .filter(|s| !s.is_empty())
             })
         });
-    let (header, question) = if prefer_content_prompt {
-        (
-            title_text.unwrap_or(default_header),
-            content_prompt.or(title_text).unwrap_or(default_question),
-        )
-    } else {
-        (
-            default_header,
-            title_text.or(content_prompt).unwrap_or(default_question),
-        )
-    };
+    let question = title_text.or(content_prompt).unwrap_or(default_question);
     Ok(ProjectedInteraction {
         request: PermissionRequest {
             tool_use_id: tool_use_id.to_string(),
@@ -562,6 +530,9 @@ pub fn project_acp_form(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
             });
+        // A lone untitled field asks the form's message; its key is then nothing the person reads, so it is no heading.
+        let asks_the_message =
+            title.is_none() && form_message.is_some() && visible_field_count == 1;
         let mut qtext = match (title, form_message) {
             (Some(t), _) => t.to_string(),
             (None, Some(m)) if visible_field_count == 1 => m.to_string(),
@@ -654,13 +625,16 @@ pub fn project_acp_form(
             .map(|c| json!({ "label": c.label }))
             .collect();
 
-        ui_questions.push(json!({
+        let mut question = json!({
             "question": qtext,
-            "header": key,
             "multiSelect": multi,
             "allowOther": allow_other,
             "options": ui_options,
-        }));
+        });
+        if !asks_the_message {
+            question["header"] = key.clone().into();
+        }
+        ui_questions.push(question);
         fields.push(FormFieldSpec {
             key: key.clone(),
             multi,
@@ -773,6 +747,30 @@ mod tests {
             other: other.map(str::to_string),
             notes: None,
         }
+    }
+
+    /// A form's one untitled field asks the form's own message: its key ("value") names nothing a person reads, and the
+    /// card has no heading; a titled field keeps its key as the heading (OMP 19.4.1's write approval and question, as recorded).
+    #[test]
+    fn a_heading_is_drawn_only_from_a_field_the_person_is_shown() {
+        let approval = json!({"message": "Allow tool: write\nPath: notes/new.txt\nContent:\nhi\n",
+            "requestedSchema": {"type": "object", "properties": {"value": {"type": "string",
+                "enum": ["Approve", "Approve write for this session", "Deny"]}}, "required": ["value"]}});
+        let proj = project_acp_form("u/a", &approval, "action", false, None).unwrap();
+        let question = &proj.request.input["questions"][0];
+        assert_eq!(
+            question["question"],
+            "Allow tool: write\nPath: notes/new.txt\nContent:\nhi"
+        );
+        assert!(question.get("header").is_none(), "{question}");
+
+        let colour = json!({"message": "Fill in the form", "requestedSchema": {"type": "object", "properties": {
+            "colour": {"type": "string", "title": "Which colour do you prefer?",
+                "oneOf": [{"const": "red", "title": "Red"}, {"const": "blue", "title": "Blue"}], "default": "red"},
+            "colour__other": {"type": "string", "title": "Which colour do you prefer? \u{2014} Other",
+                "description": "Your own answer instead"}}}});
+        let proj = project_acp_form("u/c", &colour, "action", true, None).unwrap();
+        assert_eq!(proj.request.input["questions"][0]["header"], "colour");
     }
 
     #[test]

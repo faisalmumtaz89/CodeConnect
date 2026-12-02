@@ -324,6 +324,54 @@ fn is_load_replay_transcript_update(kind: &str) -> bool {
     )
 }
 
+/// A `tool_call` announced with no input, which some agents name in an update a few hundred milliseconds later, after
+/// some text and usage lines (Qwen Code 0.29.1: 206–347 ms): held so its row shows that input (`release_held`).
+fn is_call_without_input(val: &Value) -> bool {
+    let update = &val["params"]["update"];
+    update["sessionUpdate"] == "tool_call" && !has_input(&update["rawInput"])
+}
+
+fn has_input(raw: &Value) -> bool {
+    raw.as_object().is_some_and(|o| !o.is_empty())
+}
+
+/// Text, thought and usage lines, which wait behind a held call so it keeps its place.
+fn streams_past_a_call(val: &Value) -> bool {
+    matches!(
+        val.pointer("/params/update/sessionUpdate")
+            .and_then(Value::as_str),
+        Some("agent_message_chunk" | "agent_thought_chunk" | "usage_update")
+    )
+}
+
+/// Forward the held call, with the input of `next` when `next` is its update and carries one, then the lines held behind
+/// it, in their order.
+pub(super) fn release_held(drv: &mut AcpDriver, link: &mut crate::link::Link, next: &Value) {
+    let mut held = std::mem::take(&mut drv.held_call).into_iter();
+    if let Some(call) = held.next() {
+        drv.forward_value(link, with_late_input(call, next));
+    }
+    for line in held {
+        drv.forward_value(link, line);
+    }
+}
+
+/// The held call, with the input (and the title naming it) of `next` when `next` is that call's update and carries one;
+/// otherwise as it came.
+fn with_late_input(mut held: Value, next: &Value) -> Value {
+    let update = &next["params"]["update"];
+    if update["sessionUpdate"] == "tool_call_update"
+        && update["toolCallId"] == held["params"]["update"]["toolCallId"]
+        && has_input(&update["rawInput"])
+    {
+        held["params"]["update"]["rawInput"] = update["rawInput"].clone();
+        if update["title"].as_str().is_some_and(|t| !t.is_empty()) {
+            held["params"]["update"]["title"] = update["title"].clone();
+        }
+    }
+    held
+}
+
 /// Classify and dispatch a single JSON-RPC line from the ACP child process.
 pub(super) fn handle_acp_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
     let Ok(val) = serde_json::from_str::<Value>(text.trim()) else {
@@ -339,6 +387,13 @@ pub(super) fn handle_acp_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
     };
     if drv.exited_sent {
         return;
+    }
+    if !drv.held_call.is_empty() {
+        if streams_past_a_call(&val) {
+            drv.held_call.push(val);
+            return;
+        }
+        release_held(drv, link, &val);
     }
 
     match (method.as_deref(), has_id) {
@@ -376,6 +431,10 @@ pub(super) fn handle_acp_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
                         filter_withheld_commands(arr, drv.spec.withheld_commands);
                     }
                 }
+            }
+            if is_call_without_input(&val) {
+                drv.held_call.push(val);
+                return;
             }
             drv.forward_value(link, val);
         }
