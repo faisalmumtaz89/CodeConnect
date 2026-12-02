@@ -290,6 +290,11 @@ impl Db {
             .await
     }
 
+    pub async fn first_launch_seq(&self, session_uid: String) -> Result<Option<u64>> {
+        self.run(move |store| store.first_launch_seq(&session_uid))
+            .await
+    }
+
     pub async fn claude_account_candidate_ids(&self, session_uid: String) -> Result<Vec<String>> {
         self.run(move |store| store.claude_account_candidate_ids(&session_uid))
             .await

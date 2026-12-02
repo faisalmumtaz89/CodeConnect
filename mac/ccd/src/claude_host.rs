@@ -2029,6 +2029,33 @@ fn rewind_mode(before_cut: Option<String>, started: Option<String>) -> Option<St
     relaunch_mode(before_cut.or(started), false)
 }
 
+/// The model, mode and effort a rewind's launch inherits: the run's as they stood before the rewound message, so a
+/// setting changed in the turns rewound away never reaches the new claude. Before its first message a run has
+/// filed no mode (claude reports its launch after that message), so a rewind there takes the settings as its first
+/// launch reported them: the run's kept start is the last launch's, which a mode changed since has rewritten.
+async fn rewind_facts(
+    daemon: &Daemon,
+    uid: &str,
+    target_prompt_seq: u64,
+) -> anyhow::Result<protocol::facts::SessionFacts> {
+    let before = daemon
+        .db
+        .session_facts_before(uid.to_string(), target_prompt_seq)
+        .await?;
+    if before.permission_mode.is_some() {
+        return Ok(before);
+    }
+    match daemon.db.first_launch_seq(uid.to_string()).await? {
+        Some(launch) if launch > target_prompt_seq => {
+            daemon
+                .db
+                .session_facts_before(uid.to_string(), launch + 1)
+                .await
+        }
+        _ => Ok(before),
+    }
+}
+
 /// An app's change of a hosted run's settings.
 #[derive(Clone)]
 pub(crate) enum Setting {
@@ -3222,11 +3249,7 @@ pub(crate) async fn relaunch_for_rewind(
     } else {
         kept.trust
     };
-    // Inherit model, permission mode, and effort strictly from visible events BEFORE the
-    // rewound prompt so settings changed in rewound-away turns never leak into the new host.
-    let pre_cut_facts = daemon
-        .db
-        .session_facts_before(uid.to_string(), spec.target_prompt_seq)
+    let pre_cut_facts = rewind_facts(daemon, uid, spec.target_prompt_seq)
         .await
         .map_err(|err| {
             RelaunchRewindError::Definitive(format!(
@@ -4169,6 +4192,65 @@ pub(crate) async fn escalate_stop_after(daemon: Arc<Daemon>, uid: String, grace:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Started in Plan, the plan approved (Accept edits) and a later message edited: the run's kept start now says
+    /// Accept edits, and an edit of the first message still goes back to Plan.
+    #[tokio::test]
+    async fn a_rewind_to_the_first_message_launches_in_the_mode_the_run_was_started_in() {
+        let rig = rig();
+        let uid = protocol::uid::new().unwrap();
+        let row = crate::store::SessionRow {
+            session_uid: uid.clone(),
+            session_id: uid.clone(),
+            cwd: rig.root.display().to_string(),
+            claude_session_id: Some("cs".into()),
+            transcript_path: None,
+            lifecycle: Lifecycle::Exited,
+            created_at: "2026-12-02T00:00:00Z".into(),
+            updated_at: "2026-12-02T00:00:00Z".into(),
+            agent: AgentKind::Claude,
+            codex_thread_id: None,
+        };
+        rig.daemon.store.begin_run(&row, &uid, None, None).unwrap();
+        let key = SessionKey::new(&uid, &uid);
+        let append = |kind: EventKind, payload: serde_json::Value, source: Source| {
+            rig.daemon
+                .store
+                .append_event(&PendingEvent::new(&key, kind, payload, source))
+                .unwrap()
+                .unwrap()
+                .seq
+        };
+        let first = append(
+            EventKind::UserMessage,
+            serde_json::json!({"text": "plan it"}),
+            Source::Daemon,
+        );
+        append(
+            EventKind::SessionStart,
+            serde_json::json!({"permissionMode": "plan", "model": "claude-opus-5-5"}),
+            Source::Sdk,
+        );
+        append(
+            EventKind::Other(protocol::facts::TRANSCRIPT_PERMISSION_MODE.into()),
+            serde_json::json!({"permissionMode": "acceptEdits"}),
+            Source::Transcript,
+        );
+        append(
+            EventKind::UserMessage,
+            serde_json::json!({"text": "build it"}),
+            Source::Daemon,
+        );
+        let facts = rewind_facts(&rig.daemon, &uid, first).await.unwrap();
+        assert_eq!(
+            rewind_mode(
+                facts.permission_mode.map(|fact| fact.value),
+                Some("acceptEdits".into())
+            )
+            .as_deref(),
+            Some("plan")
+        );
+    }
 
     /// **A rewind to the first message launches in the mode the run started in.** Nothing filed a mode before that
     /// message, so the mode the run was started in is the one it stood in: a Plan run edited at its first message

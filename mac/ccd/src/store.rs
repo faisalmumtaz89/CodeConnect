@@ -2440,6 +2440,27 @@ impl Store {
         Ok(facts)
     }
 
+    /// The seq of the first launch report (an SDK init) still visible in the run: what its claude was started with.
+    pub fn first_launch_seq(&self, session_uid: &str) -> Result<Option<u64>> {
+        let conn = self.read();
+        let seq: Option<i64> = conn.query_row(
+            "SELECT MIN(e.seq) FROM events e
+              WHERE e.session_uid = ?1 AND e.kind = ?2 AND e.source = ?3
+                AND NOT EXISTS (
+                    SELECT 1 FROM session_rewind_cuts c
+                     WHERE c.session_uid = e.session_uid
+                       AND e.seq BETWEEN c.from_seq AND c.through_seq
+                )",
+            params![
+                session_uid,
+                EventKind::SessionStart.as_str(),
+                Source::Sdk.as_str()
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(seq.and_then(|seq| u64::try_from(seq).ok()))
+    }
+
     pub fn get_session(&self, session_uid: &str) -> Result<Option<SessionRow>> {
         let conn = self.read();
         let row = conn
