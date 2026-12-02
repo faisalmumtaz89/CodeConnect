@@ -358,8 +358,8 @@ pub(super) fn release_held(drv: &mut AcpDriver, link: &mut crate::link::Link, ne
     }
 }
 
-/// The held call, with the input (and the title naming it) of `next` when `next` is that call's update and carries one;
-/// otherwise as it came.
+/// The held call, with the input (and the title naming it, and the update's own `_meta`, which no longer says the call is
+/// still being prepared) of `next` when `next` is that call's update and carries one; otherwise as it came.
 fn with_late_input(mut held: Value, next: &Value) -> Value {
     let update = &next["params"]["update"];
     if update["sessionUpdate"] == "tool_call_update"
@@ -367,6 +367,9 @@ fn with_late_input(mut held: Value, next: &Value) -> Value {
         && has_input(&update["rawInput"])
     {
         held["params"]["update"]["rawInput"] = update["rawInput"].clone();
+        if update.get("_meta").is_some() {
+            held["params"]["update"]["_meta"] = update["_meta"].clone();
+        }
         if update["title"].as_str().is_some_and(|t| !t.is_empty()) {
             held["params"]["update"]["title"] = update["title"].clone();
         }

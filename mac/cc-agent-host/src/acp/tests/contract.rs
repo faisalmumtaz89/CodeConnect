@@ -1390,9 +1390,11 @@ fn a_tool_calls_late_input_is_the_input_its_row_shows() {
     let recorded = [
         (
             json!({"sessionUpdate": "tool_call", "toolCallId": "q1", "status": "pending", "title": "ReadFile",
-                "kind": "read", "locations": [], "rawInput": {}}),
+                "kind": "read", "locations": [], "rawInput": {},
+                "_meta": {"toolName": "read_file", "provenance": "builtin", "phase": "preparing"}}),
             json!({"sessionUpdate": "tool_call_update", "toolCallId": "q1", "status": "in_progress",
-                "title": "ReadFile: fx/a.txt", "kind": "read", "rawInput": {"file_path": "/w/fx/a.txt"}}),
+                "title": "ReadFile: fx/a.txt", "kind": "read", "rawInput": {"file_path": "/w/fx/a.txt"},
+                "_meta": {"toolName": "read_file", "provenance": "builtin", "startedAt": 1796228761674_u64}}),
             json!({"file_path": "/w/fx/a.txt"}),
             "ReadFile: fx/a.txt",
         ),
@@ -1432,6 +1434,23 @@ fn a_tool_calls_late_input_is_the_input_its_row_shows() {
         assert_eq!(calls.len(), 1, "one call: {out:?}");
         assert_eq!(calls[0]["params"]["update"]["rawInput"], input);
         assert_eq!(calls[0]["params"]["update"]["title"], title);
+        // The daemon reads the call as the agent's own dialect does (Qwen drops a still-preparing call's input), and
+        // the row keeps the input the update gave it.
+        let mut read = calls[0].clone();
+        let provider = if call["toolCallId"] == "q1" {
+            AcpProvider::QwenCode
+        } else {
+            AcpProvider::OpenCode
+        };
+        let _ = protocol::acp::map::read(
+            provider,
+            &protocol::event::SessionKey::new("s", "s"),
+            "run",
+            1,
+            None,
+            &mut read,
+        );
+        assert_eq!(read["params"]["update"]["rawInput"], input, "{read}");
         let order: Vec<&Value> = out
             .iter()
             .map(|m| &m["params"]["update"]["sessionUpdate"])
