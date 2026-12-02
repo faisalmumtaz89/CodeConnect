@@ -9,12 +9,23 @@ final class ModeConfirmationTests: XCTestCase {
     func testClaudeBypassPermissionsWords() {
         let w = ModeConfirmation.words(for: .claude)
         XCTAssertEqual(w.title, "Let Claude work without asking?")
-        XCTAssertEqual(w.items.map(\.words), ["Runs commands and edits files without asking"])
+        XCTAssertEqual(w.items.map(\.words), ["May run commands or edit files without asking"])
         XCTAssertEqual(w.note, "In this session, until you change the mode back.")
-        XCTAssertEqual(w.confirm, "Bypass Permissions")
+        XCTAssertEqual(w.confirm, "Switch Mode")
         XCTAssertEqual(w.cancel, "Keep Asking")
         XCTAssertEqual(
-            w.message, "Runs commands and edits files without asking. In this session, until you change the mode back.")
+            w.message,
+            "May run commands or edit files without asking. In this session, until you change the mode back.")
+    }
+
+    // An ACP agent's own mode (Antigravity's Auto) is not Claude's: the button names the switch, not Claude's mode.
+    func testAcpAgentWords() {
+        let w = ModeConfirmation.words(for: .antigravity)
+        XCTAssertEqual(w.title, "Let Antigravity work without asking?")
+        XCTAssertEqual(w.items.map(\.words), ["May run commands or edit files without asking"])
+        XCTAssertEqual(w.note, "In this session, until you change the mode back.")
+        XCTAssertEqual(w.confirm, "Switch Mode")
+        XCTAssertEqual(w.cancel, "Keep Asking")
     }
 
     func testCodexFullAccessWords() {
