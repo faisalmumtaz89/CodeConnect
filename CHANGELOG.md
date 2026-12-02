@@ -3,6 +3,15 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.44, with the iPhone app 1.1.44
+
+- You can edit a message you already sent in a Claude Code or Codex session, on the Mac or the iPhone: choose Edit
+  Message from its menu, change the words and press Send. The conversation goes back to before that message and the
+  agent answers the edited one; every device shows "Conversation rewound". Your files are not changed, and files
+  attached to the message stay with it. You can't edit while a turn is running or a card is waiting, nor messages
+  sent before this version; a Codex session can be edited only while it is running.
+- Both apps show each agent's own icon: on its sessions, in the agent menu and on the start screen.
+
 ## CodeConnect 0.19.43, with the iPhone app 1.1.43
 
 - You can start OpenCode, OMP, Grok, Qwen Code, Copilot and Hermes from either app, as you start Antigravity:
