@@ -17,6 +17,8 @@ struct BranchRow: View {
     @Binding var open: Bool
     /// The highest the menu may reach in the form's coordinates (`StartForm.space`).
     let top: CGFloat
+    /// A new worktree's name was kept with Return: the menu has closed, and the keyboard goes back to the form.
+    let named: () -> Void
 
     @Environment(\.startBox) private var startBox
     /// The row, label to last line, in the form's coordinates.
@@ -81,7 +83,10 @@ struct BranchRow: View {
             // be cut that need not be.
             shownRows: shown, width: placed.width,
             naming: newName == nil
-                ? nil : BranchNaming(folder: folder, agent: agent, git: git, newName: $newName) { open = false },
+                ? nil : BranchNaming(folder: folder, agent: agent, git: git, newName: $newName) {
+                    open = false
+                    named()
+                },
             namingHeight: $namingHeight
         ) { chosen in
             switch chosen {

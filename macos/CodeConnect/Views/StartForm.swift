@@ -2,9 +2,8 @@ import CodeConnectKit
 import SwiftUI
 
 /// Start an agent on one of the computers that can start one: a recent folder there, or any folder (on this Mac from
-/// the standard folder panel, elsewhere from `FolderBrowser`), where in its repository (`BranchRow`), and the model,
-/// whose menu holds Claude Code's and Codex's: choosing a model chooses the agent. Start opens the run waiting, and the
-/// person writes its first message in the run's reply box.
+/// the standard folder panel, elsewhere from `FolderBrowser`), where in its repository (`BranchRow`), the first
+/// message, and in its box the model, whose menu holds Claude Code's and Codex's: choosing a model chooses the agent.
 /// What each choice offers and says is Kit's (`StartContext`), as on the iPhone; the Mac shows it as one form, in the
 /// window's main area while no run is open (`StartPane`). The computer defaults to the one used last, the model to the
 /// Default of the agent last used in the folder, else of the first one there. Once sent, the form gives way to the
@@ -21,24 +20,32 @@ struct StartForm: View {
     /// Why no computer can start one now, said in the form while its computer's link is down.
     let whyNone: String
 
-    /// The window's start: what is chosen on each computer, and the start sent. The form keeps none of it, so it is
-    /// the same start whenever and however the form is drawn again.
-    let draft: StartDraft
+    /// The window's start: what is chosen on each computer, the first message, and the start sent. The form keeps
+    /// none of it, so it is the same start whenever and however the form is drawn again.
+    @Bindable var draft: StartDraft
+    /// The chosen computer takes files: the panel takes drops for the box while it does.
+    @Binding var takesFiles: Bool
+    @Environment(\.filesDragged) private var filesDragged
     /// The computer button's panel is open.
     @State private var computerMenuOpen = false
     @State private var menuOpen = false
     @State private var branchMenuOpen = false
     /// The Folder box browses the computer's folders in place of its recent ones.
     @State private var browsing = false
+    @Environment(\.sheetRoom) private var room
     /// The folder button's panel is open.
     @State private var folderOpen = false
-    /// Where the box stands in `StartForm.space`, which its panels stay inside.
-    @State private var box: CGRect = .zero
+    /// Where the box stands in `StartForm.space`, which its panels stay inside and the drop plate stands above.
+    @Binding var box: CGRect
     /// The folder chip in `StartForm.space`: its panel starts at its leading edge when it fits, and under it.
     @State private var folderChip: CGRect = .zero
     /// How tall the folder panel stands, and its list in it, as drawn.
     @State private var folderPanelHeight: CGFloat = 0
     @State private var listShown: CGFloat = 0
+    /// The first message has the keyboard: as the form appears, and when New Agent asks for it.
+    @FocusState private var messageFocused: Bool
+    /// The first message's caret, which the form sets when New Agent gives it the keyboard (`giveKeyboard`).
+    @State private var messageSelection: TextSelection?
     /// An ask is up (New Folder's name): Start's keys are its, not Start's.
     @Environment(ConfirmationQueue.self) private var asks
     /// The folder list's rows, measured: the list is as tall as they are, up to its most (`listMost`).
@@ -80,7 +87,8 @@ struct StartForm: View {
     private var ask: StartDraft.Ask? {
         guard let context, let folder, let pick else { return nil }
         return StartDraft.Ask(
-            computerID: context.id, folderPath: folder.path, place: chosenPlace, agent: pick.agent, model: pick.model)
+            computerID: context.id, folderPath: folder.path, place: chosenPlace, agent: pick.agent, model: pick.model,
+            message: draft.message, files: draft.files.map(\.id))
     }
 
     /// The draft's page: the sent start found on its computer, or let go when that computer is gone.
@@ -119,6 +127,12 @@ struct StartForm: View {
         guard let folder else { return "Choose a folder." }
         // Where in the repository it goes is known once the computer has read it (screen 34's default needs it).
         if context.branchAhead(folder), context.git(folder.path) == nil { return StartWords.readingBranches(folder.name) }
+        // Files alone are a first message.
+        if draft.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, draft.files.isEmpty {
+            return StartWords.writeTheFirstMessage
+        }
+        if let reason = draft.filesBlockedReason { return reason }
+        if !draft.files.isEmpty, !context.takesUploads { return "\(context.machineName) can’t take files." }
         if let name = newName?.trimmingCharacters(in: .whitespaces) {
             if name.isEmpty { return StartWords.nameTheWorktree }
             // The rule is drawn in the branch menu, where the name is typed; this says it in Start's tooltip.
@@ -126,6 +140,10 @@ struct StartForm: View {
         }
         return nil
     }
+
+    /// The window has less room than the tallest form needs (under a notice): after the folder list, the heading goes,
+    /// the first message starts at one line and the rows stand closer.
+    private var short: Bool { room < 600 }
 
     /// The place the person chose: a new worktree by the name typed, else the one chosen; nil is the default.
     private var chosenPlace: StartPlace? {
@@ -154,6 +172,8 @@ struct StartForm: View {
             }
         }
         .task(id: contexts.map(\.id)) { contexts.forEach { $0.load() } }
+        // Only while composing: a sent start takes no more files.
+        .onChange(of: context?.takesUploads == true && phase == .composing, initial: true) { takesFiles = $1 }
         // Another folder, or the same path on another computer, has its repository read, as the iPhone's folder step
         // does. Where in it the start goes is the draft's: only the person's own pick of a folder resets it.
         .task(id: [context?.id ?? "", folderPath ?? ""]) {
@@ -200,6 +220,7 @@ struct StartForm: View {
             }
             .task {
                 browsing = RenderWindow.browsed != nil
+                if let words = RenderWindow.startMessage { draft.message = words }
                 if browsing || RenderWindow.opensFolderPanel {
                     // Opened once the render has sized its window: a resize closes an open panel.
                     try? await Task.sleep(for: .seconds(2))
@@ -214,6 +235,10 @@ struct StartForm: View {
                         try? await Task.sleep(for: .milliseconds(200))
                     }
                 }
+                if !RenderWindow.attachedFiles.isEmpty {
+                    for _ in 0..<100 where context?.takesUploads != true { try? await Task.sleep(for: .milliseconds(100)) }
+                    FileIntake.add(RenderWindow.attachedFiles, draft.attach)
+                }
                 guard RenderWindow.startSends else { return }
                 for _ in 0..<150 where blocked != nil { try? await Task.sleep(for: .milliseconds(200)) }
                 start()
@@ -224,9 +249,10 @@ struct StartForm: View {
         // The computer picker is drawn only while there is more than one computer: when one goes away, it is closed,
         // not left open unseen with Start waiting on it.
         .onChange(of: contexts.count) { _, count in if count < 2 { computerMenuOpen = false } }
-        // New Agent: no panel stays open. Taken once, whether the form was there before the request or comes with it.
-        .onAppear { takeOpen(formShown: false) }
-        .onChange(of: draft.wantsOpen) { takeOpen(formShown: true) }
+        // New Agent: the first message takes the keyboard, a turn after the form draws, and no panel stays open. Taken
+        // once, whether the form was there before the request or comes with it.
+        .onAppear { takeKeyboard(formShown: false) }
+        .onChange(of: draft.wantsKeyboard) { takeKeyboard(formShown: true) }
     }
 
     /// The sent start's computer asked the folder question: the card above the box asks it.
@@ -240,17 +266,18 @@ struct StartForm: View {
         StartProgress(
             start: start,
             shown: { owner.shown(for: $0) != nil },
-            again: { backToForm() },
+            again: { backToForm(from: start) },
             stopRetrying: {
                 owner.starter.stopRetrying(start.requestID)
                 draft.withdraw()
             },
-            close: { backToForm() },
+            close: { backToForm(from: start) },
             started: { started($0) })
     }
 
-    /// The box: the computer, the folder and where in the repository, the model and Start. What is still missing shows
-    /// where it is chosen (a folder not chosen is the lit chip), and why Start can't be pressed is Start's tooltip.
+    /// The box: the first message, and in its bar the computer, the folder and where in the repository, the model and
+    /// Start. What is still missing shows where it is chosen (a folder not chosen is the bar's lit chip, the message
+    /// its placeholder), and why Start can't be pressed is Start's tooltip.
     private var form: some View {
         VStack(alignment: .leading, spacing: 10) {
             // The folder question, above the box it asks about (screen 35), 30 pt over its rim: the start's own, whatever
@@ -260,7 +287,7 @@ struct StartForm: View {
                     folder: URL(fileURLWithPath: path).lastPathComponent, computer: sentStart.start.machineName,
                     keys: !asks.isAsking,
                     start: { answer(sentStart.start, $0, in: StartContext(model: sentStart.owner)) },
-                    cancel: { backToForm() }
+                    cancel: { backToForm(from: sentStart.start) }
                 )
                 .padding(.bottom, 20)
             }
@@ -273,7 +300,7 @@ struct StartForm: View {
                     .zIndex(folderOpen || computerMenuOpen || branchMenuOpen || menuOpen ? 1 : 0)
                 if let sentence = pick?.agent.runsWithoutAskingSentence { NoAskNotice(sentence: sentence) }
             } else {
-                // Its computer's link is down: why, where the box stands. What was chosen stays in the
+                // Its computer's link is down: why, where the box stands. What was typed and chosen stays in the
                 // form, and the box comes back with the computer.
                 Text(whyNone)
                     .font(Theme.ui(13.5))
@@ -285,11 +312,12 @@ struct StartForm: View {
         .frame(maxWidth: Self.column, alignment: .leading)
     }
 
-    /// New Agent's request, taken once: the panels close. Not as the form merely appears.
+    /// New Agent's request for the keyboard, taken once: the panels close and the first message has it a turn later.
+    /// Not as the form merely appears: a run closed from the list keeps the list's keys.
     /// `formShown`: the form was on screen before the request; else this press draws it, and its first appearance asks
     /// the computers (`.task(id: contexts…)`).
-    private func takeOpen(formShown: Bool) {
-        guard draft.takeOpenRequest() else { return }
+    private func takeKeyboard(formShown: Bool) {
+        guard draft.takeKeyboardRequest() else { return }
         // A form already open asks each computer again what it offers (`StartDraft.asksAgain`): a Claude Code signed
         // out or removed while it stayed open is no longer offered.
         if draft.asksAgain(formShown: formShown) { contexts.forEach { $0.load() } }
@@ -297,6 +325,7 @@ struct StartForm: View {
         computerMenuOpen = false
         menuOpen = false
         branchMenuOpen = false
+        DispatchQueue.main.async { giveKeyboard($messageFocused, caret: $messageSelection, endOf: draft.message) }
     }
 
     /// The form's own coordinates, top-left origin, in which a menu inside it finds the room it has.
@@ -314,20 +343,22 @@ struct StartForm: View {
             context.resume(requestID)
             draft.didResume()
         case .new:
-            let requestID = context.start(folder, place: startPlace, agent: pick.agent, model: pick.model)
+            let requestID = context.start(
+                folder, place: startPlace, agent: pick.agent, model: pick.model, prompt: ask.message, files: draft.files)
             draft.didSend(requestID, asking: ask)
         }
     }
 
-    /// Back to the form from a start's page.
-    private func backToForm() { draft.compose() }
+    /// Back to the form from a start's page, with its first message put back when the form has none.
+    private func backToForm(from start: SessionStart) { draft.compose(restoring: start.prompt) }
 
     /// The folder question's answer: the start that asked, sent again with it. Only the question on screen is
     /// answered, and only once.
     private func answer(_ asked: SessionStart, _ trust: FolderTrust, in context: StartContext) {
         guard let ask = draft.sent?.ask, draft.sent?.requestID == asked.requestID else { return }
         let requestID = context.start(
-            asked.project, place: asked.place, agent: asked.agent, model: asked.model, trust: trust)
+            asked.project, place: asked.place, agent: asked.agent, model: asked.model, prompt: asked.prompt ?? "",
+            trust: trust, files: asked.files)
         draft.didSend(requestID, asking: ask)
     }
 
@@ -533,14 +564,36 @@ struct StartForm: View {
         return folder
     }
 
-    // MARK: Model
+    // MARK: First message and model
 
-    /// The box: the computer, the folder and where in the repository, then the model and Start (⌘↩). The folder's and
-    /// the computer's menus open below it, the model's and the branch's above it.
+    /// The first message, and in the box's bar the computer, the folder and where in the repository, then the model and
+    /// Start (↩). The folder's and the computer's menus open below the bar, the model's and the branch's above it.
     private func composer(_ context: StartContext) -> some View {
         InputBox(barHeight: 50) {
-            EmptyView()
+            // The files going with the first message stand above its words.
+            VStack(alignment: .leading, spacing: 12) {
+                if !draft.files.isEmpty {
+                    FileTray(files: draft.files, reason: draft.filesBlockedReason, remove: draft.removeFile, retry: { _ in })
+                }
+                TextField(
+                    "", text: $draft.message, selection: $messageSelection,
+                    prompt: Text("What do you want to work on?").foregroundStyle(Theme.text3), axis: .vertical
+                )
+                    .accessibilityLabel("First message")
+                    .accessibilityIdentifier("start.message")
+                    .textFieldStyle(.plain)
+                    .font(Theme.ui(15))
+                    .lineSpacing(InputBoxLayout.lineSpacing)
+                    .lineLimit(short ? 1...6 : 3...8)
+                    .focused($messageFocused)
+                    // A chat box, as the reply box is: Return starts (`start` keeps the one rule, `startable`), ⇧ or ⌥ Return
+                    // adds a line. Without it Return fell to the field's own end of editing, which selected all its text.
+                    .sendsOnReturn(start)
+                    // The message area stands at least 96 pt, its insets included.
+                    .frame(minHeight: 96 - 28, alignment: .topLeading)
+            }
         } leading: {
+            if context.takesUploads { AttachButton(id: "start.attach", take: draft.attach) }
             // Short of room, the words cut first where they say least for their length: the computer's name, then
             // the branch, then the folder; the model's last.
             computerChip(context).yields(0)
@@ -549,7 +602,12 @@ struct StartForm: View {
                 BranchRow(
                     context: context, folder: folder, agent: pick?.agent, place: choice(\.place),
                     newName: choice(\.newName), open: $branchMenuOpen, top: 0
-                )
+                ) {
+                    // A turn after the menu closes, as `takeKeyboard`'s, so AppKit's settling doesn't take it back.
+                    DispatchQueue.main.async {
+                        giveKeyboard($messageFocused, caret: $messageSelection, endOf: draft.message)
+                    }
+                }
                 .yields(1)
             }
         } trailing: {
@@ -557,15 +615,21 @@ struct StartForm: View {
                 .yields(3)
             startButton
         }
+        .pastesFiles(context.takesUploads && messageFocused, draft.attach)
+        .environment(\.filesOver, filesDragged && context.takesUploads)
+        #if DEBUG
+            .task { AppModel.seedFixtureFiles(draft) }
+        #endif
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { box = $0 }
         .environment(\.startBox, box)
     }
 
-    /// Start: filled once it can be pressed, and ⌘↩ (the owner's word, 2026-11-22, over decision 289 for this form). One
-    /// rule for both, `startable`: while an ask or a panel of the form is up, its keys are that ask's or panel's.
+    /// Start: filled once it can be pressed; Return in the first message starts too, and ⌘↩ (the owner's word, 2026-11-22,
+    /// over decision 289 for this form). One rule for all three, `startable`:
+    /// while an ask or a panel of the form is up, its keys are that ask's or panel's.
     private var startButton: some View {
         InputBoxSubmit(
-            enabled: startable, id: "start.start", label: "Start", help: blocked ?? "Start (⌘↩)", action: start)
+            enabled: startable, id: "start.start", label: "Start", help: blocked ?? "Start (↩)", action: start)
             .keyboardShortcut(startable ? KeyboardShortcut(.return, modifiers: .command) : nil)
     }
 }
@@ -616,8 +680,15 @@ private struct StartProgress: View {
                             id: "start.step.asking")
                         step(
                             answered ? .running : .waiting,
-                            StartWords.openingTheSession + Format.age(clock.date.timeIntervalSince(start.sentAt)),
+                            (start.prompt == nil ? StartWords.openingTheSession : StartWords.waitingForFirstWords(start.agent.displayName))
+                                + Format.age(clock.date.timeIntervalSince(start.sentAt)),
                             id: "start.step.waiting")
+                    }
+                }
+                if let prompt = start.prompt {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Your first message").font(Theme.ui(11.5, .medium)).foregroundStyle(Theme.text3)
+                        Text(prompt).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 // While the computer hasn't answered, this Mac can stop sending the start, so one whose computer went

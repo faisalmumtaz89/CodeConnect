@@ -142,8 +142,9 @@ final class FolderTrustWireTests: XCTestCase {
     func testBothStartsAreSentAsTheDaemonReadsThem() async throws {
         let wire = try wire()
         let (model, sent) = try model()
-        let asking = model.startSession(project, agent: .claude, prompt: "fix the tests")
-        let answering = model.startSession(project, agent: .claude, prompt: "fix the tests", trust: .notTrusted)
+        let context = StartContext(model: model)
+        let asking = context.start(project, agent: .claude, prompt: "fix the tests")
+        let answering = context.start(project, agent: .claude, prompt: "fix the tests", trust: .notTrusted)
         await waitUntil({ sent.sent.count >= 2 }, "both starts to be sent")
         let byID = Dictionary(
             uniqueKeysWithValues: try sent.sent.map { message -> (String, JSONValue) in

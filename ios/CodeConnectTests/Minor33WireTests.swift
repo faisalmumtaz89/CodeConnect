@@ -84,7 +84,7 @@ final class Minor33WireTests: XCTestCase {
         let project = StartProject(
             path: "/tmp/ccd-minor-33/app", name: "app", lastUsed: Date(), lastAgent: .claude, gitBranch: "main",
             exists: true)
-        let id = context.model.startSession(project, agent: haiku.agent, model: haiku.model, prompt: "fix the tests")
+        let id = context.start(project, agent: haiku.agent, model: haiku.model, prompt: "fix the tests")
         for _ in 0..<5 { await Task.yield() }
         let start = try XCTUnwrap(sent.messages.last)
         var encoded = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(start)).objectValue ?? [:]

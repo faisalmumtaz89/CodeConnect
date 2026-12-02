@@ -1556,13 +1556,14 @@ public final class AppModel {
     /// `start_session_result` under the returned request id. `trust` is the
     /// person's answer to "trust this folder?", sent with the start and with every
     /// resend of it.
+    /// `files` go with the first message: every send of the start uploads them first, under new ids, for no session.
     public func startSession(
         _ project: StartProject, place: StartPlace = .folder, agent: StartAgent, model: String? = nil, prompt: String,
-        trust: FolderTrust? = nil
+        trust: FolderTrust? = nil, files: [Attachment] = []
     ) -> String {
         let requestID = starter.start(
             project: project, place: place, agent: agent, model: model, prompt: prompt, trust: trust,
-            machineName: machineName ?? HostDevice.current.computer("this computer"))
+            machineName: machineName ?? HostDevice.current.computer("this computer"), files: files)
         #if DEBUG
             if fixturesActive {
                 answerFixtureStart(requestID)
@@ -1587,7 +1588,8 @@ public final class AppModel {
 
     /// One send of one start. A send that fails, or a link that drops before
     /// the answer, is sent again by the next handshake under the same id. One
-    /// send of a start at a time.
+    /// send of a start at a time: a start with files spends a while sending them,
+    /// and a handshake in that while leaves it to the send under way.
     private func sendStart(_ requestID: String) {
         Task {
             // The one send-eligibility check, where the send happens. A start
@@ -1598,10 +1600,12 @@ public final class AppModel {
             else { return }
             startsSending.insert(requestID)
             defer { startsSending.remove(requestID) }
+            guard let ids = await sendStartFiles(requestID) else { return }
             try? await connection.send(
                 .startSession(
                     requestID: requestID, path: start.project.path, agent: start.agent.rawValue,
-                    prompt: start.prompt, worktree: start.place, model: start.model, trust: start.trust))
+                    prompt: start.prompt, worktree: start.place, model: start.model, trust: start.trust,
+                    attachments: ids))
         }
     }
 

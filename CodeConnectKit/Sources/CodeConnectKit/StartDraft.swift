@@ -1,11 +1,10 @@
 import Foundation
 import Observation
 
-/// **One window's start of an agent**, held above the form that draws it: what is chosen on each computer, and the
-/// start sent with what it asked. A start has no first message: the run opens waiting for one in its reply box. The
-/// form owns none of it, so leaving for a run and coming back, a window closed and opened again, a computer switched
-/// and switched back, or a link dropped and returned all show the same start. The answer to a sent start stays the
-/// computer's (`SessionStarter.starts`); the draft reads it.
+/// **One window's start of an agent**, held above the form that draws it: what is chosen on each computer, the first
+/// message, and the start sent with what it asked. The form owns none of it, so leaving for a run and coming back, a
+/// window closed and opened again, a computer switched and switched back, or a link dropped and returned all show the
+/// same start. The answer to a sent start stays the computer's (`SessionStarter.starts`); the draft reads it.
 ///
 /// A start the person withdraws (`withdraw`, with the computer's `stopRetrying`) is remembered with what it asked.
 /// Start pressed again on exactly that ask sends it again under its own id (`StartContext.resume`): the computer answers
@@ -27,7 +26,7 @@ public final class StartDraft {
         public init() {}
     }
 
-    /// What a start asks: the computer, the folder, where in it, the agent and model.
+    /// What a start asks: the computer, the folder, where in it, the agent and model, and the first message.
     public struct Ask: Hashable, Sendable {
         public let computerID: String
         public let folderPath: String
@@ -36,13 +35,21 @@ public final class StartDraft {
         public let place: StartPlace?
         public let agent: StartAgent
         public let model: String?
+        public let message: String
+        /// The draft's files, by their tiles' ids: other files are another ask.
+        public let files: [String]
 
-        public init(computerID: String, folderPath: String, place: StartPlace?, agent: StartAgent, model: String?) {
+        public init(
+            computerID: String, folderPath: String, place: StartPlace?, agent: StartAgent, model: String?, message: String,
+            files: [String] = []
+        ) {
             self.computerID = computerID
             self.folderPath = folderPath
             self.place = place
             self.agent = agent
             self.model = model
+            self.message = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.files = files
         }
     }
 
@@ -70,12 +77,33 @@ public final class StartDraft {
 
     /// The computer chosen, by id; nil leaves it to the form (the one used last).
     public var computerID: String?
+    public var message = ""
+    /// The files going with the first message, in order. They go to the computer with the start, and again with every
+    /// send of it (`AppModel.startSession`): a start's files are spent once it is sent.
+    public private(set) var files: [Attachment] = []
     public private(set) var sent: Sent?
     public private(set) var choices: [String: Choices] = [:]
-    /// New Agent was pressed, and the form has not taken it yet.
-    public private(set) var wantsOpen = false
+    /// New Agent asked for the first message to have the keyboard, and the form has not given it yet.
+    public private(set) var wantsKeyboard = false
 
     public init() {}
+
+    /// Adds a file to the first message, refused on its name and size alone when over a limit (`read` is then never
+    /// called).
+    public func attach(name: String, size: Int, read: () throws -> Data) {
+        var file = Attachment.taking(name: name, size: size, count: files.count, read: read)
+        // Nothing is sent until Start: a file within the limits waits as one that arrived.
+        if case .uploading = file.state { file.state = .arrived }
+        files.append(file)
+    }
+
+    public func removeFile(_ id: String) { files.removeAll { $0.id == id } }
+
+    /// Why the files hold the start back: a file over a limit, in its own words.
+    public var filesBlockedReason: String? {
+        for file in files { if case .refused(let reason) = file.state { return reason } }
+        return nil
+    }
 
     public func choices(on computer: String) -> Choices { choices[computer] ?? Choices() }
 
@@ -129,10 +157,15 @@ public final class StartDraft {
     /// The person stopped the start being sent (with the computer's `stopRetrying`); the form comes back.
     public func withdraw() { sent?.withdrawn = true }
 
-    /// Back to the form from a page (Back, Close, Start Again): the start is let go.
-    public func compose() { sent = nil }
+    /// Back to the form from a page (Back, Close, Start Again): the start is let go, its message put back when the
+    /// form has none.
+    public func compose(restoring prompt: String?) {
+        if message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { message = prompt ?? "" }
+        sent = nil
+    }
 
-    /// The started run is open: the place it started in is spent; the folder and model stay chosen.
+    /// The started run is open: the message, its files and the place it started in are spent; the folder and model stay
+    /// chosen.
     public func didOpen() {
         if let sent {
             edit(on: sent.ask.computerID) {
@@ -140,6 +173,8 @@ public final class StartDraft {
                 $0.newName = nil
             }
         }
+        message = ""
+        files = []
         sent = nil
     }
 
@@ -149,13 +184,13 @@ public final class StartDraft {
         sent = Sent(requestID: requestID, ask: ask)
     }
 
-    /// New Agent: the form closes its panels when it next draws.
-    public func requestOpen() { wantsOpen = true }
+    /// New Agent: the form gives the first message the keyboard when it next draws.
+    public func requestKeyboard() { wantsKeyboard = true }
 
     /// The form takes the request once; true when there was one.
-    public func takeOpenRequest() -> Bool {
-        defer { wantsOpen = false }
-        return wantsOpen
+    public func takeKeyboardRequest() -> Bool {
+        defer { wantsKeyboard = false }
+        return wantsKeyboard
     }
 
     /// When an opening last asked the form's computers (`asksAgain`).

@@ -50,7 +50,7 @@
         /// `-CC_ADD_IPHONE YES`: the same sheet, on its iPhone side.
         static var opensOnIPhone: Bool { UserDefaults.standard.bool(forKey: "CC_ADD_IPHONE") }
 
-        /// `-CC_ADD_AGENT YES`: New Session at launch: the start form.
+        /// `-CC_ADD_AGENT YES`: New Session at launch: the start form, its first message given the keyboard.
         static var opensOnAgent: Bool { UserDefaults.standard.bool(forKey: "CC_ADD_AGENT") }
 
         /// `-CC_RESIZE_AFTER <seconds>`: that long after launch, the main window grows 40 pt wider, as a person
@@ -58,6 +58,8 @@
         static var resizeAfter: Double { UserDefaults.standard.double(forKey: "CC_RESIZE_AFTER") }
         /// `-CC_FOLDER_PANEL YES`: the start form opens with its folder panel open.
         static var opensFolderPanel: Bool { UserDefaults.standard.bool(forKey: "CC_FOLDER_PANEL") }
+        /// `-CC_START_MESSAGE <words>`: the start form's first message, typed.
+        static var startMessage: String? { UserDefaults.standard.string(forKey: "CC_START_MESSAGE") }
         /// `-CC_START_SEND YES`: the start form presses Start once it can (with `-CC_START_OUTCOME` for its answer).
         static var startSends: Bool { UserDefaults.standard.bool(forKey: "CC_START_SEND") }
 
@@ -277,8 +279,8 @@
 
         /// `-CC_OPEN <key>`: the run with this key opens beside the list.
         static var opened: String? { UserDefaults.standard.string(forKey: "CC_OPEN") }
-        /// `-CC_ATTACH_FILES <path>,<path>`: the reply box of the run `-CC_OPEN` opened takes these files once its
-        /// computer takes files, as if chosen with the paperclip (the file panel is a window a test launch
+        /// `-CC_ATTACH_FILES <path>,<path>`: the reply box of the run `-CC_OPEN` opened, or the start form, takes these
+        /// files once its computer takes files, as if chosen with the paperclip (the file panel is a window a test launch
         /// never opens). A run opened later, as a start's own, takes none.
         static var attachedFiles: [URL] {
             (UserDefaults.standard.string(forKey: "CC_ATTACH_FILES") ?? "").split(separator: ",")

@@ -117,6 +117,11 @@ public struct Attachment: Identifiable, Hashable, Sendable {
             id: newID(), name: name, size: data.count, isImage: isImage(data), data: data, state: .uploading(sent: 0))
     }
 
+    /// The same file with its bytes let go: what a start keeps once it is answered.
+    func withoutBytes() -> Attachment {
+        Attachment(id: id, name: name, size: size, isImage: isImage, data: nil, state: state)
+    }
+
     /// The same bytes as a new upload, from the start.
     func again() -> Attachment {
         Attachment(id: Self.newID(), name: name, size: size, isImage: isImage, data: data, state: .uploading(sent: 0))
@@ -224,9 +229,10 @@ extension AppModel {
         setFile(id, of: key, to: end)
     }
 
-    /// Sends one file to the computer in chunks, for `session`'s run: `progress` hears each step on the way and stops the upload by answering false. What became of it: arrived, or
+    /// Sends one file to the computer in chunks, for `session`'s run or, with none, for a start on this connection:
+    /// `progress` hears each step on the way and stops the upload by answering false. What became of it: arrived, or
     /// failed with why.
-    func sendFile(_ file: Attachment, session: String, progress: (Attachment.State) -> Bool) async -> Attachment.State {
+    func sendFile(_ file: Attachment, session: String?, progress: (Attachment.State) -> Bool) async -> Attachment.State {
         guard let data = file.data else { return .failed("\(file.name) can’t be read.") }
         let id = file.id
         let name = file.name
@@ -328,6 +334,14 @@ public enum AttachedFiles {
             ]
         }
 
+        /// `-CC_FIXTURE_FILES YES`: the start box holds a picture, a file and one over the limit. Nothing is sent.
+        public static func seedFixtureFiles(_ draft: StartDraft) {
+            guard UserDefaults.standard.bool(forKey: "CC_FIXTURE_FILES"), draft.files.isEmpty else { return }
+            draft.attach(name: "screenshot.png", size: fixturePicture.count) { fixturePicture }
+            draft.attach(name: "schema.sql", size: 4_210) { Data(count: 4_210) }
+            draft.attach(name: "recording.mov", size: 48_300_000) { Data() }
+        }
+
         /// A small picture for the fixture's image tile: a 96×64 PNG drawn as a page's screenshot.
         static let fixturePicture = Data(
             base64Encoded:
@@ -335,3 +349,30 @@ public enum AttachedFiles {
             ?? Data()
     }
 #endif
+
+extension AppModel {
+    /// A start's files, sent for this send of it, each under a new id: the computer keeps a start's files only for the
+    /// connection that sent them, and a start that was sent has spent them. Their ids in order, or nil when one did not
+    /// arrive: the start fails as one that did not start, its details naming the file and why, and Start again sends them
+    /// again.
+    func sendStartFiles(_ requestID: String) async -> [String]? {
+        guard let start = starter.starts[requestID], !start.files.isEmpty else { return [] }
+        var files = start.files.map { $0.again() }
+        starter.setFiles(files, of: requestID)
+        for index in files.indices {
+            let end = await sendFile(files[index], session: nil) { state in
+                files[index].state = state
+                starter.setFiles(files, of: requestID)
+                return starter.starts[requestID]?.retryStopped == false
+            }
+            files[index].state = end
+            starter.setFiles(files, of: requestID)
+            if case .failed(let reason) = end {
+                starter.resolve(
+                    requestID, .failed(.launchFailed, detail: "\(files[index].name) didn’t reach the computer: \(reason)"))
+                return nil
+            }
+        }
+        return files.map(\.id)
+    }
+}

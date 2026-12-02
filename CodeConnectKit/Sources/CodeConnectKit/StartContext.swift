@@ -27,13 +27,17 @@ public struct StartContext {
     /// Ask again each time: the list is the computer's, and it changes.
     public func load() { model.listProjects() }
 
-    /// A start with no first message: the session opens waiting, and the person writes in its reply box.
+    /// The Mac's start carries the first message and its files; the iPhone's has none, and the session opens waiting
+    /// for it in the reply box.
     public func start(
         _ project: StartProject, place: StartPlace = .folder, agent: StartAgent, model choice: String? = nil,
-        trust: FolderTrust? = nil
+        prompt: String = "", trust: FolderTrust? = nil, files: [Attachment] = []
     ) -> String {
-        model.startSession(project, place: place, agent: agent, model: choice, prompt: "", trust: trust)
+        model.startSession(project, place: place, agent: agent, model: choice, prompt: prompt, trust: trust, files: files)
     }
+
+    /// This computer takes files with a start's first message (`uploads`).
+    public var takesUploads: Bool { model.connection.capabilities?.takesUploads == true }
 
     /// A start this computer was sent and its sender stopped retrying, sent again under its own id.
     public func resume(_ requestID: String) { model.resumeStart(requestID) }

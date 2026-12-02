@@ -7,8 +7,12 @@ import XCTest
 @MainActor
 final class StartDraftTests: XCTestCase {
 
-    private func ask(_ computer: String = "a", model: String? = nil, place: StartPlace? = .folder) -> StartDraft.Ask {
-        StartDraft.Ask(computerID: computer, folderPath: "/w/query-parser", place: place, agent: .claude, model: model)
+    private func ask(_ computer: String = "a", message: String = "Fix the parser.", place: StartPlace? = .folder)
+        -> StartDraft.Ask
+    {
+        StartDraft.Ask(
+            computerID: computer, folderPath: "/w/query-parser", place: place, agent: .claude, model: nil,
+            message: message)
     }
 
     /// Sent and unanswered: the sending page; the start is not forgotten, whatever draws the form.
@@ -25,7 +29,7 @@ final class StartDraftTests: XCTestCase {
         draft.didSend("r1", asking: ask())
         draft.withdraw()
         XCTAssertEqual(draft.phase(outcome: nil, asking: ask(), computerKnown: true), .composing)
-        XCTAssertEqual(draft.send(for: ask(), outcome: nil, computerKnown: true), .resume(requestID: "r1"))
+        XCTAssertEqual(draft.send(for: ask(message: "  Fix the parser.\n"), outcome: nil, computerKnown: true), .resume(requestID: "r1"))
         draft.didResume()
         XCTAssertEqual(draft.phase(outcome: nil, asking: ask(), computerKnown: true), .sending)
     }
@@ -35,9 +39,9 @@ final class StartDraftTests: XCTestCase {
         let draft = StartDraft()
         draft.didSend("r1", asking: ask())
         draft.withdraw()
-        XCTAssertEqual(draft.send(for: ask(model: "sonnet"), outcome: nil, computerKnown: true), .new)
+        XCTAssertEqual(draft.send(for: ask(message: "Fix the lexer."), outcome: nil, computerKnown: true), .new)
         XCTAssertEqual(draft.send(for: ask("b"), outcome: nil, computerKnown: true), .new)
-        draft.didSend("r2", asking: ask(model: "sonnet"))
+        draft.didSend("r2", asking: ask(message: "Fix the lexer."))
         XCTAssertEqual(draft.sent?.requestID, "r2")
         XCTAssertEqual(draft.phase(outcome: nil, asking: ask(), computerKnown: true), .sending)
     }
@@ -78,8 +82,10 @@ final class StartDraftTests: XCTestCase {
         draft.didSend("r1", asking: ask())
         XCTAssertEqual(draft.phase(outcome: .needsTrust(path: "/w/q"), asking: ask(), computerKnown: true), .trust(path: "/w/q"))
         XCTAssertEqual(draft.phase(outcome: .failed(.folderMissing, detail: ""), asking: ask(), computerKnown: true), .failed(.folderMissing, detail: ""))
-        draft.compose()
+        draft.message = ""
+        draft.compose(restoring: "Fix the parser.")
         XCTAssertEqual(draft.phase(outcome: nil, asking: ask(), computerKnown: true), .composing)
+        XCTAssertEqual(draft.message, "Fix the parser.")
     }
 
     /// Each computer keeps its own choices, the place in the repository included, across a switch and back.
@@ -100,12 +106,12 @@ final class StartDraftTests: XCTestCase {
         XCTAssertNil(StartDraft.Choices().place)
     }
 
-    /// New Agent's request is kept until the form draws, and taken once.
-    func testNewAgentsRequestIsTakenOnce() {
+    /// New Agent's keyboard request is kept until the form draws, and taken once.
+    func testNewAgentsKeyboardRequestIsTakenOnce() {
         let draft = StartDraft()
-        draft.requestOpen()
-        XCTAssertTrue(draft.takeOpenRequest())
-        XCTAssertFalse(draft.takeOpenRequest())
+        draft.requestKeyboard()
+        XCTAssertTrue(draft.takeKeyboardRequest())
+        XCTAssertFalse(draft.takeKeyboardRequest())
     }
 
     /// A New Agent on a form already on screen asks its computers again, at most once every 2 s: presses inside 2 s ask
@@ -131,28 +137,30 @@ final class StartDraftTests: XCTestCase {
         XCTAssertTrue(draft.asksAgain(formShown: true, now: first.addingTimeInterval(2)))
     }
 
-    /// The started run opened: its place is spent, its folder stays chosen.
-    func testOpeningTheStartedRunSpendsThePlace() {
+    /// The started run opened: its message and place are spent, its folder stays chosen.
+    func testOpeningTheStartedRunSpendsTheMessageAndPlace() {
         let draft = StartDraft()
         draft.chooseFolder("/w/query-parser", on: "a")
         draft.edit(on: "a") { $0.place = .new("fix-login") }
+        draft.message = "Fix the parser."
         draft.didSend("r1", asking: ask(place: .new("fix-login")))
         draft.didOpen()
+        XCTAssertEqual(draft.message, "")
         XCTAssertNil(draft.sent)
         XCTAssertNil(draft.choices(on: "a").place)
         XCTAssertEqual(draft.choices(on: "a").folderPath, "/w/query-parser")
     }
 
-    /// Withdrawn, the model changed, and the old start reports it started: the form keeps what is chosen; the run
+    /// Withdrawn, the message changed, and the old start reports it started: the form keeps what is typed; the run
     /// joins the list like any other.
     func testAWithdrawnStartIsLetGoOnceTheFormAsksSomethingElse() {
         let draft = StartDraft()
         draft.didSend("r1", asking: ask())
         draft.withdraw()
         XCTAssertEqual(
-            draft.phase(outcome: .started(sessionUID: "s1"), asking: ask(model: "sonnet"), computerKnown: true),
+            draft.phase(outcome: .started(sessionUID: "s1"), asking: ask(message: "Fix the lexer."), computerKnown: true),
             .composing)
-        XCTAssertEqual(draft.phase(outcome: nil, asking: ask(model: "sonnet"), computerKnown: true), .composing)
+        XCTAssertEqual(draft.phase(outcome: nil, asking: ask(message: "Fix the lexer."), computerKnown: true), .composing)
     }
 
     /// The sending computer removed: its start is let go, and Start makes a new one.

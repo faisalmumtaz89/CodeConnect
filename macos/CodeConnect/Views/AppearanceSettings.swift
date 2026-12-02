@@ -814,7 +814,7 @@ struct PreviewModePicker: View {
 // MARK: - Live Preview Stage (640 × 176 pt, Workspace & Live Start Screen Animation)
 
 /// Honest miniature slice of CodeConnect: either the 3-zone Workspace (Sidebar | Conversation + Code + Input |
-/// Diff + Terminal) or the animated Start Screen (Sidebar | Live `NumericGround` + the start box).
+/// Diff + Terminal) or the animated Start Screen (Sidebar | Live `NumericGround` + Start Prompt Box).
 /// Driven purely by the passed `ResolvedPalette` and `TypographyPreferences` so the Theme Editor can
 /// drive it live from a local draft without touching global state.
 struct AppearancePreviewStage: View {
@@ -865,7 +865,7 @@ struct AppearancePreviewStage: View {
             let panelW = max(120, geo.size.width - inset * 2)
             let panelH = max(80, geo.size.height - inset * 2)
             let boxW = min(236, max(168, panelW * 0.49))
-            let boxH: CGFloat = 32
+            let boxH: CGFloat = 54
             let clearRect = CGRect(
                 x: (panelW - boxW) * 0.5,
                 y: (panelH - boxH) * 0.5,
@@ -882,6 +882,10 @@ struct AppearancePreviewStage: View {
 
                 // Centered miniature StartForm composer box
                 VStack(alignment: .leading, spacing: 8) {
+                    Text("What do you want to work on?")
+                        .font(Theme.ui(10.5))
+                        .foregroundStyle(p.text3)
+                        .lineLimit(1)
                     HStack(spacing: 5) {
                         HStack(spacing: 3) {
                             Image(systemName: "desktopcomputer")
@@ -1420,8 +1424,9 @@ struct ThemePreviewCard: View {
             miniStartPattern(style: p.startAnimationStyle, stops: stops, alpha: alpha)
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
 
-            // Centered miniature start box sitting on calm ground
+            // Centered miniature Start prompt box sitting on calm ground
             VStack(alignment: .leading, spacing: 4) {
+                Capsule().fill(p.text3.opacity(0.65)).frame(width: 48, height: 2)
                 HStack(spacing: 3) {
                     RoundedRectangle(cornerRadius: 1.5).fill(p.selected).frame(width: 22, height: 6)
                     RoundedRectangle(cornerRadius: 1.5).fill(p.buttonFill).frame(width: 18, height: 6)
@@ -1438,7 +1443,7 @@ struct ThemePreviewCard: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
-            .frame(width: 92, height: 18)
+            .frame(width: 92, height: 26)
             .background(
                 LinearGradient(colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom),
                 in: RoundedRectangle(cornerRadius: 5, style: .continuous)

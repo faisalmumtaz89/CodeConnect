@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The main window: the run list (`FleetList`) down its leading side, and the run open beside it, or with none open the
 /// start form (`StartPane`); or Settings in their place; before any computer is paired, what to do first in the list's
-/// place. A run is started from the start form: the list head's + and File > New Session (⌘N) leave Settings and close the
-/// open run. A computer is added from a sheet: the list head's computer menu and File >
+/// place. A run is started from the start form: the list head's + and File > New Session (⌘N) leave Settings, close the
+/// open run and give the form the keyboard. A computer is added from a sheet: the list head's computer menu and File >
 /// Add Computer (⇧⌘N); an iPhone from File > Add iPhone.
 struct MainWindow: View {
     @Environment(Machines.self) private var machines
@@ -201,8 +201,8 @@ struct MainWindow: View {
         // host, which closes with every other panel.
         .environment(\.agentsShown, settings == nil)
         .focusedSceneValue(\.adding, $adding)
-        // New Session is the start form in the main area: Settings and the open run close, and the form's panels
-        // close. Before any computer is added there is no form: New Session adds a computer first.
+        // New Session is the start form in the main area: Settings and the open run close, and the form takes the
+        // keyboard. Before any computer is added there is no form: New Session adds a computer first.
         .onChange(of: adding, initial: true) { _, kind in
             guard kind == .agent else { return }
             guard machines.showsFleet else {
@@ -216,7 +216,7 @@ struct MainWindow: View {
             }
             settings = nil
             opened = nil
-            startDraft.requestOpen()
+            startDraft.requestKeyboard()
         }
         .onChange(of: pendingAdd != nil, initial: true) {
             guard let pendingAdd else { return }

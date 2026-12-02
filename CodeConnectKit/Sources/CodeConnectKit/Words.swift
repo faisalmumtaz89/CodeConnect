@@ -940,6 +940,7 @@ public enum StartWords {
     public static func starting(_ agent: String) -> String { "Starting \(agent)…" }
     public static func started(_ computer: String) -> String { "\(computer) started it" }
     public static func asking(_ computer: String) -> String { "Asking \(computer) to start it" }
+    public static func waitingForFirstWords(_ agent: String) -> String { "Waiting for \(agent)’s first words · " }
     public static let openingTheSession = "Opening the session · "
     public static let stopRetrying = "Stop retrying"
     public static func noMoreSends(_ computer: String) -> String {
@@ -974,6 +975,8 @@ public enum StartWords {
     public static let from = "From"
     public static let changes = "Changes"
     public static let changesStay = "Uncommitted changes stay where they are"
+    /// Start waits for the first message: no start goes without one (decision 169).
+    public static let writeTheFirstMessage = "Write the first message."
     public static let nameTheWorktree = "Name the worktree."
     public static let nameBreaksTheRule = "The name breaks the rule above."
 
