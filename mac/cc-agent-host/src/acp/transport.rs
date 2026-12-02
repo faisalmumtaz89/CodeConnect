@@ -249,7 +249,17 @@ pub(super) async fn read_acp_reader<R: AsyncRead + Unpin>(
     let mut scan_from = 0usize;
     let mut skipping_overlong = false;
     loop {
-        match stdout.read(&mut chunk).await {
+        let read = match held_deadline(state_rc) {
+            Some(at) => match tokio::time::timeout_at(at, stdout.read(&mut chunk)).await {
+                Ok(read) => read,
+                Err(_) => {
+                    release_held_unchanged(state_rc);
+                    continue;
+                }
+            },
+            None => stdout.read(&mut chunk).await,
+        };
+        match read {
             Ok(0) => break,
             Ok(n) => {
                 let mut slice = &chunk[..n];
@@ -324,17 +334,12 @@ fn is_load_replay_transcript_update(kind: &str) -> bool {
     )
 }
 
-/// A `tool_call` announced with no input, which some agents name in an update a few hundred milliseconds later, after
-/// some text and usage lines (Qwen Code 0.29.1: 206–347 ms): held so its row shows that input (`release_held`).
-fn is_call_without_input(val: &Value) -> bool {
+/// A `tool_call` announced with no content: some agents give its input, or the rest of it, in an update a few hundred
+/// milliseconds later, after some text and usage lines (Qwen Code 0.29.1 announces `{}`, 206–347 ms; OpenCode a shell
+/// call's `cwd` alone): held to its next line so its row shows that input (`release_held`).
+fn is_held_call(val: &Value) -> bool {
     let update = &val["params"]["update"];
-    update["sessionUpdate"] == "tool_call"
-        && !has_input(&update["rawInput"])
-        && update["content"].as_array().is_none_or(Vec::is_empty)
-}
-
-fn has_input(raw: &Value) -> bool {
-    raw.as_object().is_some_and(|o| !o.is_empty())
+    update["sessionUpdate"] == "tool_call" && update["content"].as_array().is_none_or(Vec::is_empty)
 }
 
 /// Text, thought and usage lines, which wait behind a held call so it keeps its place.
@@ -346,9 +351,32 @@ fn streams_past_a_call(val: &Value) -> bool {
     )
 }
 
+/// How long a held call waits for its next line: its late input comes within a few hundred milliseconds (Qwen Code
+/// 0.29.1: 206–347 ms), while a call whose agent is quiet until it ends (a long command) is shown running by then.
+pub(super) const HELD_CALL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn held_deadline(state_rc: &Rc<RefCell<HostState>>) -> Option<tokio::time::Instant> {
+    match &state_rc.borrow().driver {
+        crate::Driver::Acp(drv) => drv.held_since.map(|since| since + HELD_CALL_WAIT),
+        _ => None,
+    }
+}
+
+/// The held call's wait is over with no line for it: it and the lines behind it go out as they came.
+fn release_held_unchanged(state_rc: &Rc<RefCell<HostState>>) {
+    let mut st = state_rc.borrow_mut();
+    let HostState { link, driver, .. } = &mut *st;
+    if let crate::Driver::Acp(drv) = driver {
+        if !drv.exited_sent {
+            release_held(drv, link, &Value::Null);
+        }
+    }
+}
+
 /// Forward the held call, with the input of `next` when `next` is its update and carries one, then the lines held behind
 /// it, in their order.
 pub(super) fn release_held(drv: &mut AcpDriver, link: &mut crate::link::Link, next: &Value) {
+    drv.held_since = None;
     let mut held = std::mem::take(&mut drv.held_call).into_iter();
     if let Some(call) = held.next() {
         drv.forward_value(link, with_late_input(call, next));
@@ -358,15 +386,22 @@ pub(super) fn release_held(drv: &mut AcpDriver, link: &mut crate::link::Link, ne
     }
 }
 
-/// The held call, with the input (and the title naming it, and the update's own `_meta`, which no longer says the call is
-/// still being prepared) of `next` when `next` is that call's update and carries one; otherwise as it came.
+/// The held call, with the input of `next` (and the title naming it, and the update's own `_meta`, which no longer says
+/// the call is still being prepared) when `next` is that call's update and its input names a key the call's lacks;
+/// otherwise as it came.
 fn with_late_input(mut held: Value, next: &Value) -> Value {
     let update = &next["params"]["update"];
+    let call = &held["params"]["update"];
+    let adds = update["rawInput"]
+        .as_object()
+        .is_some_and(|late| late.keys().any(|key| call["rawInput"].get(key).is_none()));
     if update["sessionUpdate"] == "tool_call_update"
-        && update["toolCallId"] == held["params"]["update"]["toolCallId"]
-        && has_input(&update["rawInput"])
+        && update["toolCallId"] == call["toolCallId"]
+        && adds
     {
-        held["params"]["update"]["rawInput"] = update["rawInput"].clone();
+        let mut input = call["rawInput"].as_object().cloned().unwrap_or_default();
+        input.extend(update["rawInput"].as_object().cloned().unwrap_or_default());
+        held["params"]["update"]["rawInput"] = Value::Object(input);
         if update.get("_meta").is_some() {
             held["params"]["update"]["_meta"] = update["_meta"].clone();
         }
@@ -437,7 +472,8 @@ pub(super) fn handle_acp_line(state_rc: &Rc<RefCell<HostState>>, text: &str) {
                     }
                 }
             }
-            if is_call_without_input(&val) {
+            if is_held_call(&val) {
+                drv.held_since = Some(tokio::time::Instant::now());
                 drv.held_call.push(val);
                 return;
             }

@@ -1406,6 +1406,16 @@ fn a_tool_calls_late_input_is_the_input_its_row_shows() {
             json!({"filePath": "/w/fx/a.txt"}),
             "read",
         ),
+        // OpenCode announces a shell call with its folder only; the update names the command (recorded 12-02).
+        (
+            json!({"sessionUpdate": "tool_call", "toolCallId": "o2", "title": "bash", "kind": "execute",
+                "status": "pending", "locations": [{"path": "/w"}], "rawInput": {"cwd": "/w"}}),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "o2", "status": "in_progress",
+                "kind": "execute", "title": "ls fx", "locations": [{"path": "/w"}],
+                "rawInput": {"command": "ls fx", "cwd": "/w"}}),
+            json!({"command": "ls fx", "cwd": "/w"}),
+            "ls fx",
+        ),
     ];
     // Qwen streams its text and usage between the call and the update that names it (q1, recorded 12-02: 345 ms).
     let between = [
@@ -1468,14 +1478,19 @@ fn a_tool_calls_late_input_is_the_input_its_row_shows() {
         );
     }
 
-    // A call announced with its input is forwarded at once and as it came.
+    // A call announced with its whole input goes out as it came, ahead of its update, which adds nothing to it.
     let state = running_state(&FULL_FEATURE_SPEC, Trust::Trusted);
     let call = json!({"sessionUpdate": "tool_call", "toolCallId": "a1", "title": "ls -la", "kind": "execute",
         "status": "pending", "rawInput": {"command": "ls -la"}});
+    let update = json!({"sessionUpdate": "tool_call_update", "toolCallId": "a1", "status": "in_progress",
+        "title": "ls -la (running)", "rawInput": {"command": "ls -la"}});
     handle_acp_line(&state, &update_line(call.clone()));
-    let out = forwarded_updates(&state);
-    assert_eq!(out.len(), 1, "not held");
-    assert_eq!(out[0]["params"]["update"], call);
+    handle_acp_line(&state, &update_line(update.clone()));
+    let out: Vec<Value> = forwarded_updates(&state)
+        .into_iter()
+        .map(|m| m["params"]["update"].clone())
+        .collect();
+    assert_eq!(out, [call, update]);
     // An empty call waits behind nothing but text: text waits behind it, and any other line releases both unchanged,
     // in order, ahead of that line.
     let state = running_state(&FULL_FEATURE_SPEC, Trust::Trusted);
@@ -2161,4 +2176,34 @@ async fn a_card_asked_after_a_stop_is_cancelled_not_left_open() {
         !open_32 || withdrawn_32,
         "card 32 was left open after the Stop"
     );
+}
+
+/// A held call whose agent then says nothing while the call runs (a long command, its update only at its end; Copilot,
+/// OMP, Qwen and Antigravity, recorded) is shown within a second of its announcement, as it came.
+#[tokio::test]
+async fn a_held_call_is_shown_while_it_runs_even_when_the_agent_is_quiet() {
+    use tokio::io::AsyncWriteExt;
+    let state = running_state(&FULL_FEATURE_SPEC, Trust::Trusted);
+    let (mut agent, stdout) = tokio::io::duplex(4096);
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "title": "Run tests",
+        "status": "pending", "rawInput": {"command": "cargo test"}});
+    let drive = async {
+        agent
+            .write_all(format!("{}\n", update_line(call.clone())).as_bytes())
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let shown = forwarded_updates(&state);
+        drop(agent);
+        shown
+    };
+    let ((), shown) = tokio::join!(
+        crate::acp::transport::read_acp_reader(&state, stdout),
+        drive
+    );
+    let shown: Vec<Value> = shown
+        .into_iter()
+        .map(|m| m["params"]["update"].clone())
+        .collect();
+    assert_eq!(shown, [call], "shown while it runs");
 }

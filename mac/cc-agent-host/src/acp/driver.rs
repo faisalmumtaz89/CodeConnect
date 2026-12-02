@@ -108,9 +108,11 @@ pub struct AcpDriver {
     pub(super) config_state: ConfigState,
     pub(super) early_ops: Vec<EarlyOp>,
     pub(super) early_acp: Option<Vec<Value>>,
-    /// A `tool_call` the agent announced with no input, then the text, thought and usage lines that followed it, held
-    /// until the call's own update or any other line (`transport::release_held`).
+    /// A `tool_call` the agent announced with no content, then the text, thought and usage lines that followed it, held
+    /// until the call's own update, any other line, or [`transport::HELD_CALL_WAIT`] after `held_since`
+    /// (`transport::release_held`).
     pub(super) held_call: Vec<Value>,
+    pub(super) held_since: Option<tokio::time::Instant>,
     pub(super) queued_prompts: VecDeque<QueuedPrompt>,
     pub(super) queued_settings: VecDeque<SettingCommand>,
     pub(super) stdin_writes: VecDeque<StdinWrite>,
@@ -165,6 +167,7 @@ impl AcpDriver {
             early_ops: Vec::new(),
             early_acp: Some(Vec::new()),
             held_call: Vec::new(),
+            held_since: None,
             queued_prompts: VecDeque::new(),
             queued_settings: VecDeque::new(),
             stdin_writes: VecDeque::new(),
