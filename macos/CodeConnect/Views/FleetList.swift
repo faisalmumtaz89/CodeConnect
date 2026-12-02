@@ -281,7 +281,7 @@ struct FleetList: View {
                     // No Done while a batch runs: the batch holds the choice until it has answered. While the card
                     // asks, Esc is the card's.
                     if !batchRunning {
-                        quietButton("Done", id: "fleet.selectDone") { endSelection() }
+                        quietButton("Done", flush: .trailing, id: "fleet.selectDone") { endSelection() }
                             .keyboardShortcut(removingMany == nil ? .cancelAction : nil)
                     }
                 }
@@ -440,12 +440,18 @@ struct FleetList: View {
         if project.earlier > 0 || fewer {
             HStack(spacing: 12) {
                 if project.earlier > 0 {
-                    quietButton(RunListWords.earlier(project.earlier), id: "fleet.project.\(project.name).earlier") {
+                    quietButton(
+                        RunListWords.earlier(project.earlier), flush: .leading,
+                        id: "fleet.project.\(project.name).earlier"
+                    ) {
                         layout.revealed[project.id] = revealed + 1
                     }
                 }
                 if fewer {
-                    quietButton(RunListWords.showFewer, id: "fleet.project.\(project.name).fewer") {
+                    quietButton(
+                        RunListWords.showFewer, flush: project.earlier == 0 ? .leading : [],
+                        id: "fleet.project.\(project.name).fewer"
+                    ) {
                         layout.revealed[project.id] = nil
                     }
                 }
@@ -458,9 +464,9 @@ struct FleetList: View {
     }
 
     /// A word that acts, quiet as the list's notes.
-    private func quietButton(_ title: String, id: String, action: @escaping () -> Void) -> some View {
+    private func quietButton(_ title: String, flush: Edge.Set = [], id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Text(title).font(Theme.ui(11.5)).foregroundStyle(Theme.text3) }
-            .buttonStyle(.hover(radius: 5, id: id))
+            .buttonStyle(.hover(bare: true, flush: flush, id: id))
             .focusable(false)
             .accessibilityIdentifier(id)
     }
@@ -518,6 +524,7 @@ struct FleetList: View {
         let offline = model?.linkHealth.level == .offline
         let more = hovered == row.id || menu.shown?.owner == "fleet.row.\(row.id).more"
             || HoverButtonStyle.forced("fleet.row.\(row.id)")
+            || HoverButtonStyle.forced("fleet.row.\(row.id).more")
         let activate = {
             if selecting || (choosable && NSEvent.modifierFlags.contains(.command)) {
                 // Choosing: a click chooses or lets go; ⌘-click starts choosing with it.
@@ -539,10 +546,8 @@ struct FleetList: View {
                 highlight: highlight, guide: FleetLine.Guide(row, in: project.rows),
                 greyed: project.greyed.contains(row.id))
         }
-        .buttonStyle(.hover(radius: 6, id: "fleet.row.\(row.id)"))
+        .buttonStyle(.hover(radius: 6, choosable: !selecting || (choosable && !batchRunning), id: "fleet.row.\(row.id)"))
         .focusable(false)
-        .padding(.horizontal, 8)
-        .padding(.bottom, 2)
         .accessibilityElement(children: .contain)
         .accessibilityAction { activate() }
         .accessibilityIdentifier("fleet.row.\(row.id)")
@@ -572,7 +577,7 @@ struct FleetList: View {
                     id: "fleet.row.\(row.id).more", action: endable ? .endRun : removable ? .remove : nil,
                     copies: row.summary.cwd, branch: row.summary.gitBranch
                 ) { if endable { ending = row } else { removing = row } }
-                .padding(.trailing, 14)
+                .padding(.trailing, 6)
             }
         }
         // The same menu, at the pointer; none while choosing.
@@ -585,6 +590,8 @@ struct FleetList: View {
             ) { if endable { ending = row } else { removing = row } }
         }
         .onHover { hovered = $0 ? row.id : (hovered == row.id ? nil : hovered) }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 2)
     }
 
     /// What search found, in the list's place: each project with its matches, the matched words lit. A header's + and
@@ -657,18 +664,20 @@ struct FleetList: View {
                 Text(RunListWords.found(count)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fixedSize()
                     .accessibilityIdentifier("fleet.search.found")
             }
-            Button("Esc", action: closeSearch)
-                .buttonStyle(.plain)
-                .font(Theme.ui(10.5, .medium))
-                .foregroundStyle(Theme.text3)
-                .padding(.horizontal, 5)
-                .frame(height: 16)
-                .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: 4))
-                .keyboardShortcut(escapes ? .cancelAction : nil)
-                .focusable(false)
-                .help("Clear Search")
-                .accessibilityLabel("Clear Search")
-                .accessibilityIdentifier("fleet.search.clear")
+            Button(action: closeSearch) {
+                Text("Esc")
+                    .font(Theme.ui(10.5, .medium))
+                    .foregroundStyle(Theme.text3)
+                    .padding(.horizontal, 5)
+                    .frame(height: 16)
+                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: 4))
+            }
+            .buttonStyle(.hover(radius: 4, id: "fleet.search.clear"))
+            .keyboardShortcut(escapes ? .cancelAction : nil)
+            .focusable(false)
+            .help("Clear Search")
+            .accessibilityLabel("Clear Search")
+            .accessibilityIdentifier("fleet.search.clear")
         }
         .padding(.horizontal, 10)
         .frame(height: 30)
@@ -890,8 +899,13 @@ private struct ProjectHeader: View {
     @State private var moreFrame: CGRect = .zero
 
     private var moreID: String { "fleet.project.\(project.name).more" }
-    /// Its "…" and + show: under the pointer, or while its menu is open.
-    private var showsActs: Bool { hovered || menu.shown?.owner == moreID }
+    /// Its "…" and + show: under the pointer, while its menu is open, or under `-CC_HOVER`.
+    private var showsActs: Bool {
+        hovered || menu.shown?.owner == moreID
+            || HoverButtonStyle.forced("fleet.project.\(project.name)")
+            || HoverButtonStyle.forced(moreID)
+            || HoverButtonStyle.forced("fleet.project.\(project.name).newSession")
+    }
 
     /// What VoiceOver reads after its name: folded or open, then its count as drawn.
     private var spoken: String {
@@ -923,14 +937,6 @@ private struct ProjectHeader: View {
             .padding(.trailing, 6)
             .frame(height: 30)
             .background(keyed ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
-            // Its fill and hairline once it is stuck at the list's top, read from where it is drawn, frame by frame.
-            .background {
-                ZStack(alignment: .bottom) {
-                    RoundedRectangle(cornerRadius: 6).fill(Theme.sheet)
-                    Rectangle().fill(Theme.hairline).frame(height: 1)
-                }
-                .visualEffect { content, proxy in content.opacity(proxy.frame(in: .scrollView).minY <= 0 ? 1 : 0) }
-            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: 6, id: "fleet.project.\(project.name)"))
@@ -939,6 +945,15 @@ private struct ProjectHeader: View {
         .accessibilityLabel(project.name)
         .accessibilityValue(spoken)
         .accessibilityIdentifier("fleet.project.\(project.name)")
+        // Its fill and hairline once it is stuck at the list's top, read from where it is drawn, frame by frame.
+        // Drawn behind the button so `HoverButtonStyle`'s hover fill paints over it rather than behind it.
+        .background {
+            ZStack(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: 6).fill(Theme.sheet)
+                Rectangle().fill(Theme.hairline).frame(height: 1)
+            }
+            .visualEffect { content, proxy in content.opacity(proxy.frame(in: .scrollView).minY <= 0 ? 1 : 0) }
+        }
         // VoiceOver, which does not hover, has the "…"'s acts as the header's own.
         .accessibilityActions {
             Button(RunListWords.newSessionHere, action: newHere)
@@ -1102,6 +1117,10 @@ private struct ComputerFilter: View {
         .frame(minWidth: 280)
         .fixedSize()
         .menuCard()
+        // Every click inside the card is its own: one on a header or a gap does nothing below it.
+        .contentShape(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius))
+        .onTapGesture {}
+        .pointerStyle(.default)
     }
 
     private func chooseAdd() {
