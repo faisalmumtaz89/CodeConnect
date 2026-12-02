@@ -394,7 +394,6 @@ struct BranchMenu: View {
             if let detail { ModelDetail(text: detail) }
         }
         .disabled(disabled)
-        .opacity(disabled ? Theme.disabledOpacity : 1)
     }
 
     /// Entry `index`, by `name` to accessibility, its words as `content` draws them; `checked` nil has no check slot.

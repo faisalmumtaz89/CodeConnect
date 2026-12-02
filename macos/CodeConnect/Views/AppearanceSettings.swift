@@ -629,7 +629,7 @@ struct AppearanceSettings: View {
                             }
                         }
                     }
-                    .buttonStyle(.hover(radius: 6, id: rowID))
+                    .buttonStyle(.menuRow(id: rowID))
                     .accessibilityIdentifier(rowID)
                     .accessibilityAddTraits(isChosen ? .isSelected : [])
                 }

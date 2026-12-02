@@ -13,6 +13,7 @@ struct SlashPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(content.rows.enumerated()), id: \.element.id) { index, row in
+                let rowID = "session.slash.\(row.command)"
                 Button { run(row) } label: {
                     MenuRow {
                         Image(systemName: Self.symbol(for: row.command)).font(.system(size: 11))
@@ -22,13 +23,15 @@ struct SlashPanel: View {
                         Text(verbatim: row.title).font(Theme.mono(12)).foregroundStyle(Theme.text).fixedSize()
                         ModelDetail(text: row.subtitle)
                     }
-                    .environment(\.menuRowLit, index == lit)
+                    .environment(\.menuRowLit, index == lit || HoverButtonStyle.forced(rowID))
+                    .environment(\.menuRowExternalGap, true)
                 }
                 .buttonStyle(.panelRow)
                 .onHover { if $0 { light(index) } }
                 .accessibilityLabel(row.title)
-                .accessibilityIdentifier("session.slash.\(row.command)")
+                .accessibilityIdentifier(rowID)
                 .accessibilityAddTraits(index == lit ? .isSelected : [])
+                .padding(.top, MenuMetrics.rowGap)
             }
             if let caption = content.caption {
                 Text(caption).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
