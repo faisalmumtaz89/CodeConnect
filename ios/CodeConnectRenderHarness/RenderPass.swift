@@ -81,6 +81,11 @@ final class RenderPass: XCTestCase {
         try render(at: .ax5, RenderCatalog.startSession)
     }
 
+    /// A computer on another version: its mark and the banner, which keep asking rather than giving up.
+    func testRendersTheVersionRefusalAtLarge() throws {
+        try render(at: .large, RenderCatalog.all.filter { $0.name == "fleet-refused-version" })
+    }
+
     /// The "Not sent: stopped" row, on its own, for a quick look at a Stop-cancelled send.
     func testRendersNotSentStoppedAtLarge() throws {
         try render(at: .large, RenderCatalog.all.filter { $0.name == "session-not-sent-stopped" })
