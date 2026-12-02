@@ -1207,13 +1207,16 @@ private struct LoadMeter: View {
     }
 }
 
-/// The list's foot, and Settings' under its own list: this Mac's Tailscale as its own daemon says it (`peers`), read as
-/// the Add sheet reads it, the whole sign-in, or in its place what is wrong in the words a computer's link uses; then
-/// the gear, into Settings or, in Settings, back out. Nothing until the daemon has said, but the gear. Where this Mac's
-/// daemon answers is read every five seconds, as the Add sheet reads it, so its move from loopback onto Tailscale shows.
+/// The list's foot, and Settings' under its own list: the update's card while it has something to say (`UpdateCard`);
+/// this Mac's Tailscale as its own daemon says it (`peers`), read as the Add sheet reads it, the whole sign-in, or in
+/// its place what is wrong in the words a computer's link uses; then the gear, into Settings or, in Settings, back out.
+/// Nothing until the daemon has said, but the gear. Where this Mac's daemon answers is read every five seconds, as the
+/// Add sheet reads it, so its move from loopback onto Tailscale shows.
 struct ListFoot: View {
     @Environment(Machines.self) private var machines
     @Environment(Setup.self) private var setup
+    /// The app's updater, whose card stands above the foot while it has something to say.
+    @Environment(\.updates) private var updates
     let openSettings: () -> Void
     @State private var address: LocalDaemon.Address?
 
@@ -1228,6 +1231,7 @@ struct ListFoot: View {
     var body: some View {
         let status = directory.map { TailscaleNote.Status($0, onLoopback: TailscaleNote.onLoopback(address)) }
         VStack(spacing: 0) {
+            if let updates, let card = updates.card { UpdateCard(card: card, updates: updates) }
             HStack(spacing: 7) {
                 if let status {
                     Text(status.footWords).font(Theme.ui(12)).foregroundStyle(Theme.text3)

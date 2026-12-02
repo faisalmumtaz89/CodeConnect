@@ -43,41 +43,22 @@ extension FocusedValues {
     @Entry var windowCovered: Bool?
 }
 
-/// One pane's toggle at the window's top edge, as a Mac toolbar's pane toggles are drawn: the icon alone, the hover
-/// plate under the pointer, and its pane's own presence for its state; a hidden pane's icon is a step dimmer.
-struct PaneToggle: View {
-    let symbol: String
-    let shown: Bool
-    let title: String
-    let id: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13))
-                .foregroundStyle(shown ? Theme.text2 : Theme.text3)
-                .frame(width: 28, height: 24)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.hover(radius: 5, id: id))
-        // The window's controls, as a toolbar's: reached by the pointer, the View menu and VoiceOver, not by Tab.
-        .focusable(false)
-        .help(title)
-        .accessibilityLabel(title)
-        .accessibilityIdentifier(id)
-    }
-}
-
 /// The list's toggle, at the end of the list's title row: a 15 pt glyph in a 28 pt square, in the quiet ink.
 struct ListToggle: View {
     let title: String
+    /// A 6 pt dot in the accent at its top trailing corner: the hidden list holds an update that waits for the person.
+    var dot = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: "sidebar.left").font(.system(size: 13.5)).foregroundStyle(Theme.text3)
                 .frame(width: 28, height: 28)
+                .overlay(alignment: .topTrailing) {
+                    if dot {
+                        Circle().fill(Theme.accent).frame(width: 6, height: 6).padding(.top, 5).padding(.trailing, 5)
+                    }
+                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: 7, id: "pane.toggle.list"))

@@ -8,10 +8,11 @@ struct CodeConnectApp: App {
     /// No push registrar: notifications on the Mac need a wire and relay change no step has built.
     @State private var machines: Machines
     @State private var setup: Setup
-    /// Sparkle's updater, shown as the update button alone: started with the app.
+    /// Sparkle's updater, shown as the list's update card alone: started with the app.
     @State private var updates: Updates?
-    /// Check for Updates… opens the window first, where the update button stands.
+    /// Check for Updates… opens the window first, and its list, where the update card answers.
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(Panes.listHidden) private var listHidden = false
     /// Settings, in the main window in the sidebar's place, and its section: kept while the window is closed.
     @State private var settings: SettingsSection?
     /// Help › CodeConnect Support.
@@ -39,9 +40,11 @@ struct CodeConnectApp: App {
             )
             _settings = State(initialValue: RenderWindow.settingsSection)
             _layout = State(initialValue: RenderWindow.layout)
-            _opened = State(initialValue: RenderWindow.opened)
+            _opened = State(initialValue: RenderWindow.opened ?? UpdateHandoff.take(defaults: .standard)?.opened)
         #else
             AppearanceStore.shared.configure(defaults: .standard)
+            // The session that was open when Restart installed this version.
+            _opened = State(initialValue: UpdateHandoff.take(defaults: .standard)?.opened)
         #endif
         let installer = Installer.forThisLaunch()
         let pairing = PairingStore()
@@ -106,7 +109,8 @@ struct CodeConnectApp: App {
                 if let updates {
                     Button("Check for Updates\u{2026}") {
                         openWindow(id: "main")
-                        updates.checkForUpdates()
+                        listHidden = false
+                        updates.checkNow()
                     }
                 }
                 Button("Set Up CodeConnect\u{2026}") { setup.reopen(machines: machines) }

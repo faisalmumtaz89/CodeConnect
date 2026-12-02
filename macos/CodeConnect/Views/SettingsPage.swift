@@ -385,6 +385,53 @@ struct SettingsState: View {
 
 // MARK: - General
 
+/// Settings › General › Updates, mirroring the list's update card: the version and when Sparkle last checked, with
+/// Check for Updates…; with an update ready, that version and Restart to Update; with one that couldn't install,
+/// Sparkle's words and Try Again.
+private struct UpdatesRow: View {
+    let version: String
+    let updates: Updates?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            switch updates?.card {
+            case .ready(let next)?, .restarting(let next)?:
+                SettingsRow(title: "CodeConnect \(next) is ready", line: "Sessions keep running while it restarts.") {
+                    SettingsButton(title: "Restart to Update", id: "settings.updates") {
+                        updates?.restart()
+                    }
+                    .disabled(updates?.card == .restarting(next))
+                }
+            case .failed(let next, let reason)?:
+                let title = next.map { "Couldn’t install \($0)" } ?? "Couldn’t install the update"
+                SettingsRow(title: title, line: reason) {
+                    SettingsButton(title: "Try Again", id: "settings.updates") {
+                        updates?.tryAgain()
+                    }
+                }
+            default:
+                SettingsRow(title: version, line: checkedLine(at: context.date)) {
+                    if let updates {
+                        SettingsButton(title: "Check for Updates…", id: "settings.updates") {
+                            updates.checkNow()
+                        }
+                        .disabled(updates.card == .checking)
+                    }
+                }
+            }
+        }
+    }
+
+    /// "Up to date. Checked just now; …" once Sparkle has checked; before that, only that it checks.
+    private func checkedLine(at now: Date) -> String {
+        let daily = "CodeConnect also checks once a day on its own."
+        guard let checked = updates?.lastChecked else { return "CodeConnect checks once a day on its own." }
+        let ago = now.timeIntervalSince(checked) < 60
+            ? "just now" : RelativeDateTimeFormatter().localizedString(for: checked, relativeTo: now)
+        return "Up to date. Checked \(ago); \(daily)"
+    }
+}
+
 /// This Mac's Tailscale in a sentence, CodeConnect's version and its updates, its service, and where to find help.
 private struct GeneralSettings: View {
     @Environment(Machines.self) private var machines
@@ -420,15 +467,7 @@ private struct GeneralSettings: View {
                     }
                 }
             }
-            SettingsGroup(title: "Updates") {
-                SettingsRow(title: version, line: "CodeConnect looks for a new version on its own, and Update lights up when there is one.") {
-                    if let updates {
-                        SettingsButton(title: "Check for Updates…", id: "settings.updates") {
-                            updates.checkForUpdates()
-                        }
-                    }
-                }
-            }
+            SettingsGroup(title: "Updates") { UpdatesRow(version: version, updates: updates) }
             SettingsGroup(title: "This Mac") {
                 SettingsRow(
                     title: "CodeConnect’s service",

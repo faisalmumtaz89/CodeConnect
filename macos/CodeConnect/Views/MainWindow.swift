@@ -44,10 +44,8 @@ struct MainWindow: View {
     @Environment(ConfirmationQueue.self) private var asks
     /// The window's height, from which the room for a sheet is worked out.
     @State private var height: CGFloat = 0
-    /// The app's updater, whose button stands at the title bar's trailing end while there is an update.
+    /// The app's updater: while the list is hidden, its card waiting in the list's foot dots the list's toggle.
     @Environment(\.updates) private var updates
-    /// How wide the update button stands, while it shows.
-    @State private var updateWidth: CGFloat = 0
     @AppStorage(Panes.listHidden) private var listHidden = false
     @AppStorage(Panes.runHidden) private var runHidden = false
 
@@ -88,7 +86,7 @@ struct MainWindow: View {
                         .id(open.id)
                         .environment(\.replyFocusRequest, replyFocus)
                         .environment(\.openSession, OpenSession { opened = $0 })
-                        .environment(\.headerClearance, clearance(first: !showsList, last: true, inset: Theme.mainCardInset))
+                        .environment(\.headerClearance, clearance(first: !showsList, inset: Theme.mainCardInset))
                         .mainCard()
                 } else if showsStart {
                     if showsList { Rectangle().fill(Theme.hairline).frame(width: 1) }
@@ -152,7 +150,7 @@ struct MainWindow: View {
         // right is the changes panel's toggle.
         .overlay(alignment: .topLeading) {
             let hidden = settings == nil && listHidden && runIsOpen
-            ListToggle(title: listHidden ? "Show List" : "Hide List") {
+            ListToggle(title: listHidden ? "Show List" : "Hide List", dot: hidden && updates?.card?.waits == true) {
                 listHidden.toggle()
                 if listHidden { runHidden = false }
             }
@@ -160,19 +158,19 @@ struct MainWindow: View {
             .padding(.leading, hidden ? 84 : 256 - 13.5 - 28)
             .padding(.top, (Theme.titleRowHeight - 28) / 2)
         }
-        // The update button is the window's, over Settings too.
-        .overlay(alignment: .topTrailing) {
-            if let updates, let state = updates.state {
-                UpdateButton(state: state) { updates.press() }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { updateWidth = $0 }
-                    // Centred 26 pt down, on the window buttons' line.
-                    .frame(height: 24)
-                    .padding(.trailing, 12)
-                    .padding(.top, 14)
-            }
-        }
         .focusedSceneValue(\.runIsOpen, runIsOpen)
         .focusedSceneValue(\.settingsShown, settings != nil)
+        // Restart hands the new copy the open session and every unsent reply.
+        .onAppear {
+            updates?.handoff = { [machines, $opened] in
+                let replies = machines.fleet.reduce(into: [String: String]()) { replies, row in
+                    if let reply = machines.model(forSession: row.id)?.drafts(for: row.id)?.reply, !reply.isEmpty {
+                        replies[row.id] = reply
+                    }
+                }
+                return UpdateHandoff(opened: $opened.wrappedValue, replies: replies)
+            }
+        }
         // While an ask or a sheet covers the window, Settings… waits for it.
         .focusedSceneValue(\.windowCovered, asks.isAsking || adding != nil || setup.shown)
         .background(Theme.window)
@@ -343,7 +341,7 @@ struct MainWindow: View {
             addComputer: { adding = .computer }, openSettings: { settings = .general }
         )
         .frame(width: besideAPane ? 256 : nil)
-        .environment(\.headerClearance, clearance(first: true, last: !besideAPane))
+        .environment(\.headerClearance, clearance(first: true))
         .onKeyPress(keys: [.return]) { press in
             // Not while a field in the list has the keyboard (search's): its Return is its own.
             guard press.modifiers.isEmpty, opened != nil, !changesInPlace, composerHoldsEscape != true else {
@@ -367,18 +365,13 @@ extension MainWindow {
         opened.flatMap { key in machines.fleet.first { $0.id == key } }.flatMap { machines.model(forSession: $0.id) } != nil
     }
 
-    /// Where a pane's header keeps clear of the window's own controls, one gap on both sides: its text and controls
-    /// start 16 pt after the list's toggle beside the window's buttons (which ends 112 pt in) when the pane comes first, and
-    /// end 16 pt before the run's toggle (which starts 40 pt in), and before the update button beside it while that
-    /// shows, when it comes last. Only the header band moves; the pane's content keeps its own inset, under the hairline
-    /// that closes the band. `inset`: how far in from the window the pane's own edge stands (the main card's).
-    fileprivate func clearance(first: Bool, last: Bool, inset: CGFloat = 0) -> EdgeInsets {
-        let update = updates?.state == nil ? 0 : 12 + updateWidth + Self.updateGap
-        return EdgeInsets(top: 0, leading: first ? 128 - inset : 0, bottom: 0, trailing: last ? update : 0)
+    /// Where a pane's header keeps clear of the window's own controls: its text and controls start 16 pt after the
+    /// list's toggle beside the window's buttons (which ends 112 pt in) when the pane comes first. Only the header band
+    /// moves; the pane's content keeps its own inset, under the hairline that closes the band. `inset`: how far in from
+    /// the window the pane's own edge stands (the main card's).
+    fileprivate func clearance(first: Bool, inset: CGFloat = 0) -> EdgeInsets {
+        EdgeInsets(top: 0, leading: first ? 128 - inset : 0, bottom: 0, trailing: 0)
     }
-
-    /// The update button's gap before the run header's controls.
-    fileprivate static let updateGap: CGFloat = 16
 }
 
 extension FocusedValues {

@@ -205,6 +205,8 @@ private struct Composer: View {
         // unanswered send is asked again, if Kit's rule still allows it.
         .onChange(of: model.connection.generation) { _, _ in askUnansweredAgain() }
         .onAppear {
+            // The reply typed before an update's Restart, in the box it was typed in.
+            if kept.reply.isEmpty, let handed = UpdateHandoff.takeReply(for: key) { kept.reply = handed }
             askUnansweredAgain()
             // A command still watched takes a receipt that came while no box showed the run. Its caption's timers, and
             // a landed note's, run on in the box that started them, each acting only on its own value.

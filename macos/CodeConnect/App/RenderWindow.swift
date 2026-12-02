@@ -341,10 +341,30 @@
         /// `-CC_UPDATE_FEED <url>`: the updater starts, with this feed in place of the app's; it checks when asked
         /// (Check for Updates…).
         static var updateFeed: String? { UserDefaults.standard.string(forKey: "CC_UPDATE_FEED") }
-        /// `-CC_UPDATE_STATE <name>`: the update button shows in the state of this name (`Updates.State`). No updater
-        /// starts.
-        static var updateState: Updates.State? {
-            UserDefaults.standard.string(forKey: "CC_UPDATE_STATE").flatMap(Updates.State.init(rawValue:))
+        /// `-CC_UPDATE_CARD checking|uptodate|ready|restarting|failed|updated`: the list's foot shows that update card,
+        /// for `-CC_UPDATE_VERSION <version>` (0.19.43 without it); a failed one gives Sparkle's words for a copy run
+        /// from where it was downloaded. No updater starts.
+        static var updateCard: Updates.Card? {
+            let defaults = UserDefaults.standard
+            let version = defaults.string(forKey: "CC_UPDATE_VERSION") ?? "0.19.43"
+            switch defaults.string(forKey: "CC_UPDATE_CARD") {
+            case "checking": return .checking
+            case "uptodate": return .upToDate
+            case "ready": return .ready(version)
+            case "restarting": return .restarting(version)
+            case "updated": return .updated(version)
+            case "failed":
+                return .failed(version, reason: "CodeConnect can’t be updated if it’s running from the location it "
+                    + "was downloaded to. Quit CodeConnect, move it into your Applications folder, relaunch it from "
+                    + "there and try again.")
+            default: return nil
+            }
+        }
+        /// `-CC_UPDATE_CHECKED <seconds>`: Sparkle last checked that long ago, for Settings' line.
+        static var updateCheckedAgo: TimeInterval? {
+            UserDefaults.standard.object(forKey: "CC_UPDATE_CHECKED").map { _ in
+                UserDefaults.standard.double(forKey: "CC_UPDATE_CHECKED")
+            }
         }
 
         /// `-CC_HOVER <id>,<id>`: the buttons with these identifiers draw as if the pointer were on them, since a test
