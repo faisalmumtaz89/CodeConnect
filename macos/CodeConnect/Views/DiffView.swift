@@ -58,11 +58,14 @@ struct FileDiffView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let expanded {
+                let headerCorners = RectangleCornerRadii(
+                    topLeading: 8, bottomLeading: expanded.wrappedValue ? 0 : 8,
+                    bottomTrailing: expanded.wrappedValue ? 0 : 8, topTrailing: 8)
                 Button { expanded.wrappedValue.toggle() } label: {
                     heading(mark: expanded.wrappedValue ? "chevron.down" : "chevron.right")
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.hover(id: "changes.file.\(file.id).toggle"))
+                .buttonStyle(.hover(corners: headerCorners, id: "changes.file.\(file.id).toggle"))
                 .accessibilityIdentifier("changes.file.\(file.id).toggle")
             } else {
                 heading(mark: "doc.text")
@@ -73,6 +76,7 @@ struct FileDiffView: View {
             }
         }
         .background(Theme.code, in: RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
         #if DEBUG
             .onAppear {
@@ -137,7 +141,8 @@ struct FileDiffView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hover(radius: 0, id: "diff.fold"))
+        .textSelection(.disabled)
         .accessibilityLabel(ChangesWords.foldedLinesSpoken(count))
         .accessibilityHint(ChangesWords.foldedLinesHint)
         .accessibilityIdentifier("diff.fold")
