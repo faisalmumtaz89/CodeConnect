@@ -741,7 +741,10 @@ where
     // Resolve any unanswered JSON-RPC calls so open, prompt, and in-flight settings finish first.
     {
         let mut st = state_rc.borrow_mut();
-        if let crate::Driver::Acp(drv) = &mut st.driver {
+        let HostState { link, driver, .. } = &mut *st;
+        if let crate::Driver::Acp(drv) = driver {
+            // A call still held belongs to the turn the prompt's reply is about to end: out before that reply.
+            super::transport::release_held(drv, link, &Value::Null);
             let stopped = drv.stopped;
             let prompt_id = drv.prompt_call_id;
             let ended_msg = format!("{} ended", spec.binary_name);
@@ -782,7 +785,6 @@ where
                 "the session is not taking settings",
             ));
         }
-        super::transport::release_held(drv, link, &Value::Null);
         drv.exited_sent = true;
     }
     link.send(Outgoing::Exited { code, signal });

@@ -1476,6 +1476,133 @@ fn a_tool_calls_late_input_is_the_input_its_row_shows() {
     assert_eq!(out, [empty, text, plan]);
 }
 
+/// An agent that ends mid-turn with a call still held: the call and the lines behind it go out within that turn, ahead
+/// of the turn's end.
+#[tokio::test]
+async fn a_held_call_is_released_within_its_turn_when_the_agent_ends() {
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "hello",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("initialize");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}))
+                .await;
+            let open = agent.read_json().await.expect("session/new");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": open["id"], "result": {"sessionId": "s-1"}}))
+                .await;
+            let _prompt = agent.read_json().await.expect("prompt");
+            for update in [
+                json!({"sessionUpdate": "tool_call", "toolCallId": "q1", "status": "pending", "title": "ReadFile",
+                    "kind": "read", "rawInput": {}}),
+                json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000}),
+            ] {
+                agent
+                    .write_json(&json!({"jsonrpc": "2.0", "method": "session/update",
+                        "params": {"sessionId": "s-1", "update": update}}))
+                    .await;
+            }
+            agent.exit(Some(1), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Exited { .. })).await;
+        },
+    )
+    .await;
+    let call = frames
+        .iter()
+        .position(|f| {
+            matches!(f, FromHost::Acp { message, .. }
+                if message["params"]["update"]["sessionUpdate"] == "tool_call")
+        })
+        .expect("the held call is forwarded");
+    assert!(
+        matches!(&frames[call], FromHost::Acp { turn: Some(_), .. }),
+        "within its turn: {:?}",
+        frames[call]
+    );
+    let usage = frames
+        .iter()
+        .position(|f| {
+            matches!(f, FromHost::Acp { message, .. }
+                if message["params"]["update"]["sessionUpdate"] == "usage_update")
+        })
+        .expect("the usage line is forwarded");
+    assert!(matches!(
+        &frames[usage],
+        FromHost::Acp { turn: Some(_), .. }
+    ));
+    let ended = frames
+        .iter()
+        .position(|f| !matches!(f, FromHost::Acp { .. }) && format!("{f:?}").contains("ended"))
+        .unwrap_or(frames.len());
+    assert!(usage < ended, "ahead of the turn's end: {frames:?}");
+}
+
+/// A setting the agent confirms in its reply to the set (Qwen Code 0.29.1 sends no `config_option_update` of its own)
+/// reaches the daemon as the agent's update would: the shown model follows the switch.
+#[tokio::test]
+async fn a_setting_the_agent_confirms_is_the_setting_shown() {
+    let mut options = base_options(Trust::Trusted);
+    options.model = Some("m2".into());
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        options,
+        "hello",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("initialize");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}))
+                .await;
+            let open = agent.read_json().await.expect("session/new");
+            let model = |current: &str| {
+                json!([{"id": "model", "category": "model", "currentValue": current,
+                    "options": [{"value": "m1"}, {"value": "m2"}]}])
+            };
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": open["id"],
+                    "result": {"sessionId": "s-1", "configOptions": model("m1")}}))
+                .await;
+            let set = agent.read_json().await.expect("set model");
+            assert_eq!(set["params"]["value"], "m2");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": set["id"], "result": {"configOptions": model("m2")}}))
+                .await;
+            let prompt = agent.read_json().await.expect("prompt");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}))
+                .await;
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Exited { .. })).await;
+        },
+    )
+    .await;
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f, FromHost::Acp { message, .. }
+            if message["params"]["update"]["sessionUpdate"] == "config_option_update"
+                && message["params"]["update"]["configOptions"][0]["currentValue"] == "m2")),
+        "{frames:?}"
+    );
+}
+
+/// A call announced with its command in `content` (Hermes, OMP) is not held: its row shows while it runs.
+#[test]
+fn a_call_carrying_content_is_not_held() {
+    let state = running_state(&FULL_FEATURE_SPEC, Trust::Trusted);
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "h1", "title": "terminal", "kind": "execute",
+        "status": "in_progress", "content": [{"type": "content", "content": {"type": "text", "text": "$ ls -la"}}]});
+    handle_acp_line(&state, &update_line(call.clone()));
+    let out = forwarded_updates(&state);
+    assert_eq!(out.len(), 1, "forwarded at once");
+    assert_eq!(out[0]["params"]["update"], call);
+}
+
 // ---------------------------------------------------------------------------
 // 8. Core security & transport invariants
 // ---------------------------------------------------------------------------

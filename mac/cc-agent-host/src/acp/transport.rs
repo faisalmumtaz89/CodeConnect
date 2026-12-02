@@ -328,7 +328,9 @@ fn is_load_replay_transcript_update(kind: &str) -> bool {
 /// some text and usage lines (Qwen Code 0.29.1: 206–347 ms): held so its row shows that input (`release_held`).
 fn is_call_without_input(val: &Value) -> bool {
     let update = &val["params"]["update"];
-    update["sessionUpdate"] == "tool_call" && !has_input(&update["rawInput"])
+    update["sessionUpdate"] == "tool_call"
+        && !has_input(&update["rawInput"])
+        && update["content"].as_array().is_none_or(Vec::is_empty)
 }
 
 fn has_input(raw: &Value) -> bool {

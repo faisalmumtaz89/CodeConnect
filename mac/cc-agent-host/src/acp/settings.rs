@@ -96,8 +96,15 @@ async fn acp_set_raw(
     }
     if let Some(opts) = reply.pointer("/result/configOptions") {
         let mut st = state_rc.borrow_mut();
-        if let crate::Driver::Acp(drv) = &mut st.driver {
+        let HostState { link, driver, .. } = &mut *st;
+        if let crate::Driver::Acp(drv) = driver {
             drv.config_state.update_from_config_options(opts);
+            // The settings the agent confirms in its reply reach the daemon as its own `config_option_update` would.
+            drv.forward_value(
+                link,
+                json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session_id,
+                    "update": {"sessionUpdate": "config_option_update", "configOptions": opts}}}),
+            );
         }
     }
     Ok(reply)
