@@ -370,9 +370,9 @@ final class AntigravityKitTests: XCTestCase {
               "compact_command": "/compact"
             },
             {
-              "id": "droid",
-              "display_name": "Droid",
-              "product_name": "Factory Droid",
+              "id": "hermes",
+              "display_name": "Hermes",
+              "product_name": "Hermes",
               "protocol": "acp",
               "supports_mcp_bridge": false,
               "asks_folder_trust": true,
@@ -386,13 +386,14 @@ final class AntigravityKitTests: XCTestCase {
         let ocDesc = try XCTUnwrap(caps.descriptor(for: .opencode))
         XCTAssertEqual(ocDesc.agentProtocol, .acp)
         XCTAssertEqual(ocDesc.compactCommand, "/compact")
-        let droidDesc = try XCTUnwrap(caps.descriptor(for: .droid))
-        XCTAssertNil(droidDesc.compactCommand)
-        XCTAssertNil(AgentKind.droid.compactCommand(using: droidDesc))
+        // A descriptor without a compaction command overrides the built-in one.
+        let noCompactDesc = try XCTUnwrap(caps.descriptor(for: .hermes))
+        XCTAssertNil(noCompactDesc.compactCommand)
+        XCTAssertNil(AgentKind.hermes.compactCommand(using: noCompactDesc))
         XCTAssertEqual(AgentKind.opencode.compactCommand(using: ocDesc), "/compact")
 
         for wire in [
-            "opencode", "hermes", "omp", "grok", "copilot", "droid", "qwen-code",
+            "opencode", "hermes", "omp", "grok", "copilot", "qwen-code",
         ] {
             let decoded = try JSONDecoder().decode(AgentKind.self, from: Data("\"\(wire)\"".utf8))
             XCTAssertTrue(decoded.isAcp, "\(wire) must decode as ACP")
@@ -473,7 +474,6 @@ final class AntigravityKitTests: XCTestCase {
             (.omp, "OMP", "Oh My Pi", "/compact"),
             (.grok, "Grok", "Grok", "/compact"),
             (.copilot, "Copilot", "GitHub Copilot", "/compact"),
-            (.droid, "Droid", "Factory Droid", nil),
             (.qwenCode, "Qwen Code", "Qwen Code", "/compress"),
         ]
         for (kind, display, product, compact) in expectedAcp {
@@ -484,7 +484,7 @@ final class AntigravityKitTests: XCTestCase {
 
         // Slash palette honors per-provider compaction availability and `/compress` turns settle compaction.
         XCTAssertEqual(
-            SlashPalette.rows(for: .droid, descriptor: droidDesc).map(\.command),
+            SlashPalette.rows(for: .hermes, descriptor: noCompactDesc).map(\.command),
             ["model", "effort", "diff"])
         XCTAssertEqual(
             SlashPalette.rows(for: .opencode, descriptor: ocDesc).map(\.command),

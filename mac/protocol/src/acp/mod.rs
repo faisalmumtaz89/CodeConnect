@@ -27,7 +27,6 @@ pub enum AcpProvider {
     Omp,
     Grok,
     Copilot,
-    Droid,
     QwenCode,
 }
 
@@ -40,7 +39,6 @@ impl AcpProvider {
         AcpProvider::Omp,
         AcpProvider::Grok,
         AcpProvider::Copilot,
-        AcpProvider::Droid,
         AcpProvider::QwenCode,
     ];
 
@@ -54,7 +52,6 @@ impl AcpProvider {
             AcpProvider::Omp => &providers::omp::SPEC,
             AcpProvider::Grok => &providers::grok::SPEC,
             AcpProvider::Copilot => &providers::copilot::SPEC,
-            AcpProvider::Droid => &providers::droid::SPEC,
             AcpProvider::QwenCode => &providers::qwen_code::SPEC,
         }
     }

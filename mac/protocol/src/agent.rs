@@ -33,7 +33,7 @@ pub enum AgentKind {
     Claude,
     Codex,
     /// Any Agent Client Protocol (ACP) provider compiled into this build (Antigravity,
-    /// OpenCode, Hermes, OMP, Grok, Copilot, Droid, Qwen Code, …).
+    /// OpenCode, Hermes, OMP, Grok, Copilot, Qwen Code, …).
     Acp(AcpProvider),
     /// An agent name this build does not know. Never treated as Claude: a use
     /// site that could actuate the session must refuse it. Carries the exact

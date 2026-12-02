@@ -741,10 +741,6 @@ mod tests {
                     assert_eq!(tr["status"], "completed");
                     assert_eq!(tr["aggregated_output"], "test result: ok. 12 passed");
                 }
-                AcpProvider::Droid => {
-                    assert_eq!(tr["status"], "failed");
-                    assert_eq!(tr["aggregated_output"], "fatal: not a git repository");
-                }
                 AcpProvider::Grok => {
                     assert_eq!(tc["tool_name"], "shell_exec");
                     assert_eq!(tr["status"], "completed");

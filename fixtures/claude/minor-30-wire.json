@@ -209,23 +209,6 @@
       },
       {
         "asks_folder_trust": true,
-        "display_name": "Droid",
-        "id": "droid",
-        "product_name": "Factory Droid",
-        "protocol": "acp",
-        "safe_modes": [
-          "normal",
-          "ask",
-          "plan",
-          "read-only",
-          "default"
-        ],
-        "supports_accounts": false,
-        "supports_agent_sign_in": false,
-        "supports_mcp_bridge": true
-      },
-      {
-        "asks_folder_trust": true,
         "compact_command": "/compress",
         "display_name": "Qwen Code",
         "id": "qwen-code",
