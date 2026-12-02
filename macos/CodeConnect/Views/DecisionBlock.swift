@@ -268,7 +268,7 @@ struct DecisionBlock: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "\(id).record"))
         .accessibilityIdentifier("\(id).record")
     }
 
@@ -380,7 +380,7 @@ struct DecisionBlock: View {
             }
             .foregroundStyle(Theme.text2)
         }
-        .buttonStyle(.hover(bare: true, id: "\(id).input"))
+        .buttonStyle(.hover(bare: true, flush: .leading, id: "\(id).input"))
         .accessibilityIdentifier("\(id).input")
         .accessibilityValue(showInput ? "open" : "closed")
         #if DEBUG
@@ -473,7 +473,7 @@ struct DecisionBlock: View {
                 }
                 if all.count > shown.count {
                     Button(CardWords.showMoreFiles(all.count - shown.count)) { openAllChanges() }
-                        .buttonStyle(.hover(bare: true, id: "\(id).moreChanges"))
+                        .buttonStyle(.hover(bare: true, flush: .leading, id: "\(id).moreChanges"))
                         .font(Theme.ui(12)).foregroundStyle(Theme.text2)
                         .accessibilityIdentifier("\(id).moreChanges")
                 }

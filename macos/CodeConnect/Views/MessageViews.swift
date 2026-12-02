@@ -92,7 +92,7 @@ struct MessageBox: View {
         }
         if let opens {
             Button { openSession(opens) } label: { label.contentShape(Rectangle()) }
-                .buttonStyle(.plain)
+                .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "\(id).opens"))
                 .accessibilityLabel(said)
                 .accessibilityIdentifier("\(id).opens")
         } else {

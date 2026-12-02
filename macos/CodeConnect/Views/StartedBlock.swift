@@ -18,7 +18,7 @@ struct StartedBlock: View {
                 Text(StartAskWords.startedFrom).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
                 ForEach(rows) { row in
                     Button { openSession(row.id) } label: { line(row) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hover(radius: 8, id: "session.started.\(row.id)"))
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("session.started.\(row.id)")
                 }

@@ -160,7 +160,7 @@ struct StopTurnButton: View {
                     .background(Circle().fill(quiet ? Theme.buttonFill : Theme.prominentFill))
                     .overlay(Circle().strokeBorder(quiet ? Theme.buttonBorder : .clear, lineWidth: 1))
             }
-            .buttonStyle(.hover(radius: 12, over: true, id: "session.stop"))
+            .buttonStyle(.hover(radius: 12, over: !quiet, id: "session.stop"))
             .disabled(stopping || greyed)
             .help(stopping ? SessionWords.stopping : greyed ? SessionWords.tryAgainInAMoment : SessionWords.stopHelp)
             .accessibilityLabel("Stop")
