@@ -35,7 +35,7 @@ const acpLines = (ccd: Ccd) => ccd.lines.filter((line) => line.type === 'acp').m
 const updates = (ccd: Ccd) => acpLines(ccd).map((message) => message.params?.update?.sessionUpdate ?? 'reply');
 const stdin = (dir: string) => stubLog(dir).filter((event) => event.stdin).map((event) => event.stdin);
 
-test('a start initializes agy at version 1, opens a session in the folder with the mail server, then prompts', async () => {
+test('a start initializes agy at version 1, opens a session in the folder with the mail server, puts it in agy\'s default mode, then prompts', async () => {
   const { dir, work, ccd, outcome } = await run();
   expect(outcome).toMatchObject({ type: 'outcome', uuid: antigravityStart.uuid, status: 'done' });
   expect(outcome.initialize?.models.length).toBe(5);
@@ -43,7 +43,7 @@ test('a start initializes agy at version 1, opens a session in the folder with t
   const [first] = stubLog(dir);
   // agy's own reading of its folder is the real path, as the system resolves a temporary folder's symlink (/var).
   expect(first).toStrictEqual({ argv: ['acp'], cwd: realpathSync(work) });
-  const [initialize, session, prompt] = stdin(dir);
+  const [initialize, session, mode, prompt] = stdin(dir);
   expect(initialize.method).toBe('initialize');
   expect(initialize.params).toStrictEqual({
     protocolVersion: 1,
@@ -53,12 +53,16 @@ test('a start initializes agy at version 1, opens a session in the folder with t
     cwd: work,
     mcpServers: [{ name: 'codeconnect', ...antigravityStart.options.mail, env: [] }],
   });
+  // A session started with no mode chosen is put in agy's default mode, which asks, before its prompt.
+  expect([mode.method, mode.params]).toStrictEqual(['session/set_mode', { sessionId: 'sess-1', modeId: 'default' }]);
   expect(prompt.params).toStrictEqual({ sessionId: 'sess-1', prompt: [{ type: 'text', text: 'read the note' }] });
   // The commands agy sent while the session opened, and the opening's reply, came after the outcome, never before it.
   const types = ccd.lines.map((line) => line.type);
   expect(types.indexOf('outcome')).toBeLessThan(types.indexOf('acp'));
+  // The mode the session was put in is the one shown: the host names it, then agy's own updates follow its set_mode.
   expect(updates(ccd)).toStrictEqual([
-    'available_commands_update', 'reply', 'agent_message_chunk', 'agent_message_chunk', 'tool_call',
+    'available_commands_update', 'reply', 'current_mode_update', 'config_option_update', 'current_mode_update',
+    'agent_message_chunk', 'agent_message_chunk', 'tool_call',
   ]);
   expect(permission.request).toMatchObject({
     tool_use_id: `${antigravityStart.uuid}/101`,
@@ -243,7 +247,9 @@ test('a start that names a model sets it on the session before its prompt; a mod
   expect(await ccd.line('the start outcome', (line) => line.type === 'outcome')).toMatchObject({ status: 'done' });
   await ccd.line('the permission request', (line) => line.type === 'permission');
   const methods = stdin(dir).map((message) => message.method);
-  expect(methods.slice(0, 4)).toStrictEqual(['initialize', 'session/new', 'session/set_config_option', 'session/prompt']);
+  expect(methods.slice(0, 5)).toStrictEqual([
+    'initialize', 'session/new', 'session/set_config_option', 'session/set_mode', 'session/prompt',
+  ]);
   expect(stdin(dir)[2].params).toStrictEqual({ sessionId: 'sess-1', configId: 'model', value: 'gemini-3.8-flash' });
 
   const refused = runDir();
@@ -300,12 +306,15 @@ test('a model, an effort and a mode reach agy as its own settings; one agy refus
   expect(await outcome('c-none')).toMatchObject({ status: 'refused', detail: 'agy has no model no-such-model' });
   const asked = stdin(dir).filter((message) => /set_config_option|set_mode/.test(message.method ?? ''));
   expect(asked.map((message) => [message.method, message.params])).toStrictEqual([
+    ['session/set_mode', { sessionId: 'sess-1', modeId: 'default' }],
     ['session/set_config_option', { sessionId: 'sess-1', configId: 'model', value: 'gemini-3.8-flash' }],
     ['session/set_config_option', { sessionId: 'sess-1', configId: 'thought_level', value: 'low' }],
     ['session/set_mode', { sessionId: 'sess-1', modeId: 'plan' }],
     ['session/set_config_option', { sessionId: 'sess-1', configId: 'model', value: 'no-such-model' }],
   ]);
-  expect(updates(ccd).filter((kind) => kind === 'config_option_update').length).toBe(3);
+  // The start's mode, then each setting agy took: agy's own update, and for a config option also the options its reply
+  // carries, which the host forwards (an agent may send them only there).
+  expect(updates(ccd).filter((kind) => kind === 'config_option_update').length).toBe(6);
   expect(updates(ccd)).toContain('current_mode_update');
 }, 15_000);
 
