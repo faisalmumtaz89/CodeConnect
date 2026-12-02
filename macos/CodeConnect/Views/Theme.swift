@@ -35,6 +35,8 @@ enum Theme {
     static var selected: Color { palette.selected }
     static var selectedBorder: Color { palette.selectedBorder }
     static var hover: Color { palette.hover }
+    static var cardGround: Color { palette.cardGround }
+    static var faint: Color { palette.faint }
     static var overHoverVeil: Color { palette.overHoverVeil }
     static var disabledOpacity: Double { palette.disabledOpacity }
 
@@ -60,6 +62,11 @@ enum Theme {
     nonisolated static let hoverLift = 0.04
     nonisolated static let segmentLift = 0.15
     nonisolated static let panelGap: CGFloat = 6
+    /// The main area's one card: inset on every side from the window's edge, its corners, over the pane's strip.
+    nonisolated static let mainCardInset: CGFloat = 10
+    nonisolated static let mainCardRadius: CGFloat = 12
+    /// The list's and Settings' title row: the window's buttons and, at its end, the list's toggle.
+    nonisolated static let titleRowHeight: CGFloat = 52
     nonisolated static let conversationColumn: CGFloat = 640 + 2 * 28
 
     /// The words' face: Inter Variable, bundled in Resources/Fonts.

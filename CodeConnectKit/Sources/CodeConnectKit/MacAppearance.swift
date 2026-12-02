@@ -1187,6 +1187,10 @@ public struct ResolvedPalette: Equatable, Sendable {
     public let selected: Color
     public let selectedBorder: Color
     public let hover: Color
+    /// A grouped card's ground: the chrome's ink at 2.5%, a shade off the window it sits on.
+    public let cardGround: Color
+    /// The quietest marks (chevrons): text3 two-thirds of the way to the sidebar.
+    public let faint: Color
     public let overHoverVeil: Color
     public let disabledOpacity: Double
 
@@ -1367,6 +1371,8 @@ public struct ResolvedPalette: Equatable, Sendable {
         self.selected = baseChromeInk.color(opacity: increasedContrast ? 0.14 : (dark ? 0.075 : 0.085))
         self.selectedBorder = increasedContrast ? baseChromeInk.color(opacity: dark ? 0.34 : 0.46) : .clear
         self.hover = baseChromeInk.color(opacity: increasedContrast ? 0.08 : (dark ? 0.04 : 0.045))
+        self.cardGround = baseChromeInk.color(opacity: increasedContrast ? 0.05 : 0.025)
+        self.faint = increasedContrast ? baseText3.color : baseText3.mixed(with: baseSidebar, amount: 0.31).color
         self.overHoverVeil = dark ? Color.white.opacity(0.06) : ThemeColor(0x808080).color(opacity: 0.16)
         self.disabledOpacity = increasedContrast ? 0.58 : 0.45
 
