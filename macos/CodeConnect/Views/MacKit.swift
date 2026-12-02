@@ -39,16 +39,18 @@ struct AgeText: View {
     }
 }
 
-/// Every button that draws its own look: its label as given, with a faint fill while the pointer is on it, so anything
-/// clickable reads as clickable before it is clicked. The rule: a label with padding of its own is its fill's shape; a
-/// bare label standing alone (a link, a disclosure, a tool's row: `bare`) has its fill stand `bareBleed` off it, 8 pt
-/// sideways and 4 pt above and below, past its layout, so no neighbour moves; and a bare label in a tab bar or right
-/// beside another button, or one with an opaque face of its own (`over`), lightens instead and takes no fill, so neither
-/// a fill nor a click can reach its neighbour. What lights is what a click takes. The fill goes behind the label, so a
-/// label that marks itself selected keeps its own fill on top. `id` is the button's accessibility identifier, which a
-/// test launch names to draw it hovered.
+/// Every button that draws its own look: its label as given, with a faint fill and pointing hand while the pointer is
+/// on it, so anything clickable reads as clickable before it is clicked. The rule: a label with padding of its own is
+/// its fill's shape; a bare label standing alone (a link, a disclosure, a tool's row: `bare`) has its fill stand
+/// `bareBleed` off it, 8 pt sideways and 4 pt above and below, past its layout, so no neighbour moves; and a bare label
+/// in a tab bar or right beside another button, or one with an opaque face of its own (`over`), lightens instead and
+/// takes no fill, so neither a fill nor a click can reach its neighbour. What lights and takes the pointing hand is
+/// what a click takes. The fill goes behind the label, so a label that marks itself selected keeps its own fill on top.
+/// `id` is the button's accessibility identifier, which a test launch names to draw it hovered.
 struct HoverButtonStyle: ButtonStyle {
     var radius: CGFloat = 6
+    /// Asymmetric corner radii (a split button's rounded outer corners, a diff card's top header): overrides `radius`.
+    var corners: RectangleCornerRadii? = nil
     /// Lightens instead of taking a fill: a label with an opaque face of its own (a raised chip, a filled button), a tab,
     /// which its underline marks, a word right beside another button in a row (a sheet's Cancel, a folder's Forget), or
     /// a segment of a track whose chosen segment carries the plate, so a track never shows two plates at once. A row of
@@ -63,6 +65,9 @@ struct HoverButtonStyle: ButtonStyle {
     var flush: Edge.Set = []
     /// Fades while disabled; a label that draws its own off face (the input box's send) keeps it as drawn.
     var fades = true
+    /// Whether clicking this button acts right now: false for an already-chosen segment, radio option, or active row
+    /// whose click is a no-op, so it shows neither hover light nor pointing hand without dimming as disabled.
+    var choosable = true
     var id: String?
 
     /// A test launch's `-CC_HOVER` names `id`: what has it draws as if the pointer were on it, a row's "…" included.
@@ -74,29 +79,42 @@ struct HoverButtonStyle: ButtonStyle {
         #endif
     }
 
+    /// A test launch's `-CC_FORCE` names `id` in `state` ("pressed" or "disabled").
+    static func forcedState(_ id: String, _ state: String) -> Bool {
+        #if DEBUG
+            RenderWindow.forced[id] == state
+        #else
+            false
+        #endif
+    }
+
     /// How far a bare label's fill stands off it: sideways, and above and below.
     static let bareBleed = CGSize(width: 8, height: 4)
 
     func makeBody(configuration: Configuration) -> some View {
-        Hovered(configuration: configuration, radius: radius, over: over, lift: lift,
-                bleed: bare ? Self.bareBleed : .zero, flush: flush, fades: fades, id: id)
+        Hovered(
+            configuration: configuration, radius: radius, corners: corners, over: over, lift: lift,
+            bleed: bare ? Self.bareBleed : .zero, flush: flush, fades: fades, choosable: choosable, id: id)
     }
 
     private struct Hovered: View {
         let configuration: Configuration
         let radius: CGFloat
+        let corners: RectangleCornerRadii?
         let over: Bool
         let lift: Double
         let bleed: CGSize
         let flush: Edge.Set
         let fades: Bool
+        let choosable: Bool
         let id: String?
         @State private var hovering = false
         @Environment(\.isEnabled) private var enabled
 
         var body: some View {
             let off = !enabled || forcedState("disabled")
-            let lit = (hovering || forced) && !off
+            let active = !off && choosable
+            let lit = (hovering || forced) && active
             let isDark = Theme.palette.isDark
             configuration.label
                 .disabled(forcedState("disabled"))
@@ -107,7 +125,11 @@ struct HoverButtonStyle: ButtonStyle {
                     }
                 }
                 .brightness(lit && over && isDark ? lift : 0)
-                .opacity(off && fades ? Theme.disabledOpacity : configuration.isPressed || forcedState("pressed") ? 0.7 : 1)
+                .opacity(
+                    off
+                        ? (fades ? Theme.disabledOpacity : 1)
+                        : (active && (configuration.isPressed || forcedState("pressed")) ? 0.7 : 1)
+                )
                 // What lights is what a click takes: the button's whole frame, its rounded-off corners included, so a
                 // corner that lit never leaves a click to whatever lies under it. A bare label's fill reaches past its
                 // frame, which takes no click, so it does not light there either.
@@ -116,46 +138,50 @@ struct HoverButtonStyle: ButtonStyle {
                 // edge, never a rounded pill against the list's straight sides.
                 .contentShape(.focusEffect, plate)
                 .onHover { hovering = $0 }
+                .pointerStyle(active ? .link : .default)
         }
 
-        private var plate: Plate { Plate(radius: radius, bleed: bleed, flush: flush) }
+        private var plate: Plate { Plate(radius: radius, corners: corners, bleed: bleed, flush: flush) }
 
         private var forced: Bool { id.map(HoverButtonStyle.forced) ?? false }
 
         /// A test launch's `-CC_FORCE` names this button in `state`.
         private func forcedState(_ state: String) -> Bool {
-            #if DEBUG
-                id.flatMap { RenderWindow.forced[$0] } == state
-            #else
-                false
-            #endif
+            id.map { HoverButtonStyle.forcedState($0, state) } ?? false
         }
     }
 }
 
-/// A hover fill: the label's frame grown by `bleed`, but not past a `flush` side, its corners rounded by `radius`.
+/// A hover fill: the label's frame grown by `bleed`, but not past a `flush` side, its corners rounded by `corners` or
+/// `radius`.
 private struct Plate: Shape {
     let radius: CGFloat
+    let corners: RectangleCornerRadii?
     let bleed: CGSize
     let flush: Edge.Set
 
     func path(in rect: CGRect) -> Path {
         let leading = flush.contains(.leading) ? 0 : bleed.width
         let trailing = flush.contains(.trailing) ? 0 : bleed.width
-        return RoundedRectangle(cornerRadius: radius).path(
-            in: CGRect(
-                x: rect.minX - leading, y: rect.minY - bleed.height,
-                width: rect.width + leading + trailing, height: rect.height + 2 * bleed.height))
+        let box = CGRect(
+            x: rect.minX - leading, y: rect.minY - bleed.height,
+            width: rect.width + leading + trailing, height: rect.height + 2 * bleed.height)
+        if let corners {
+            return UnevenRoundedRectangle(cornerRadii: corners).path(in: box)
+        }
+        return RoundedRectangle(cornerRadius: radius).path(in: box)
     }
 }
 
 extension ButtonStyle where Self == HoverButtonStyle {
     /// `HoverButtonStyle`.
     static func hover(
-        radius: CGFloat = 6, over: Bool = false, lift: Double = Theme.hoverLift, bare: Bool = false,
-        flush: Edge.Set = [], fades: Bool = true, id: String? = nil
+        radius: CGFloat = 6, corners: RectangleCornerRadii? = nil, over: Bool = false, lift: Double = Theme.hoverLift,
+        bare: Bool = false, flush: Edge.Set = [], fades: Bool = true, choosable: Bool = true, id: String? = nil
     ) -> HoverButtonStyle {
-        HoverButtonStyle(radius: radius, over: over, lift: lift, bare: bare, flush: flush, fades: fades, id: id)
+        HoverButtonStyle(
+            radius: radius, corners: corners, over: over, lift: lift, bare: bare, flush: flush, fades: fades,
+            choosable: choosable, id: id)
     }
 }
 
