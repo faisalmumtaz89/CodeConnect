@@ -79,14 +79,6 @@ pub const SPEC: AcpSpec = AcpSpec {
         default_effort_id: "reasoning_effort",
         use_set_mode_rpc: false,
     },
-    safe_modes: &[
-        "default",
-        "ask",
-        "plan",
-        "read-only",
-        "accept-edits",
-        "normal",
-    ],
     // `/always-approve` toggles skip-all-permissions inside Grok's shell; withhold from menus.
     withheld_commands: &["always-approve"],
     compact_command: Some("/compact"),
