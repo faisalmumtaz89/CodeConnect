@@ -54,13 +54,13 @@ final class StartDraftTests: XCTestCase {
 
     /// The default place (nothing chosen) is asked as nothing chosen, not as the name the Mac makes when it sends: a
     /// withdrawn start asked again is the same ask, and goes again under its own id, whatever the repository lists by
-    /// then (a new worktree named "run" made by the first send would make the name "run-2").
+    /// then (a new worktree named "session" made by the first send would make the name "session-2").
     func testAWithdrawnDefaultStartGoesAgainUnderItsOwnId() {
         let draft = StartDraft()
         draft.didSend("r1", asking: ask(place: nil))
         draft.withdraw()
         XCTAssertEqual(draft.send(for: ask(place: nil), outcome: nil, computerKnown: true), .resume(requestID: "r1"))
-        XCTAssertEqual(draft.send(for: ask(place: .new("run-2")), outcome: nil, computerKnown: true), .new)
+        XCTAssertEqual(draft.send(for: ask(place: .new("session-2")), outcome: nil, computerKnown: true), .new)
     }
 
     /// Withdrawn, and answered with a start that never ran: the form, quietly.

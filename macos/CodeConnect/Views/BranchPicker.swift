@@ -1,16 +1,16 @@
 import CodeConnectKit
 import SwiftUI
 
-/// Where in its repository a start runs, in the box's bar: by default a new worktree named "run", else the next free
-/// "run-2", … (nothing chosen), else the folder as it is, a worktree the repository has, a new worktree for a branch no
-/// checkout has, or a new one by name. The row is there only while the computer can say what
+/// Where in its repository a start runs, in the box's bar: by default a new worktree named "session", else the next
+/// free "session-2", … (nothing chosen), else the folder as it is, a worktree the repository has, a new worktree for a
+/// branch no checkout has, or a new one by name. The row is there only while the computer can say what
 /// the folder's repository holds and has not said it is outside one (`StartContext.branchAhead`), as the iPhone's
 /// Branch step is; until it has said, the row says it is reading. What it offers and every word are Kit's.
 struct BranchRow: View {
     let context: StartContext
     let folder: StartProject
     let agent: StartAgent?
-    /// The place chosen; nil is the default, a new worktree named "run".
+    /// The place chosen; nil is the default, a new worktree named "session".
     @Binding var place: StartPlace?
     /// A new worktree's name while one is being named, else nil.
     @Binding var newName: String?
@@ -197,8 +197,8 @@ private func fact(_ label: String, @ViewBuilder value: () -> some View) -> some 
 
 
 /// The places a start can run in a repository (screen 34): the folder's own checkout; a new worktree, by default named
-/// "run" or from a branch no checkout has; the repository's other worktrees (one whose folder is gone is shown, never
-/// chosen); then a new one by name. "From a branch…" lists the branches in the menu's place, as the folder
+/// "session" or from a branch no checkout has; the repository's other worktrees (one whose folder is gone is shown,
+/// never chosen); then a new one by name. "From a branch…" lists the branches in the menu's place, as the folder
 /// browser lists folders: a line naming the list, ".." back, and ← or ⌫ back too.
 ///
 /// Every line, a section's heading included, is one `rowHeight` tall, so a menu cut to `shownRows` ends on a whole
@@ -206,7 +206,7 @@ private func fact(_ label: String, @ViewBuilder value: () -> some View) -> some 
 /// sight under the lines that scroll: naming a new worktree is never scrolled away.
 struct BranchMenu: View {
     enum Choice {
-        /// A new worktree named "run": nothing chosen.
+        /// A new worktree named "session": nothing chosen.
         case task
         case place(StartPlace)
         /// A new worktree by name, named under "New Branch…".
@@ -215,7 +215,7 @@ struct BranchMenu: View {
 
     let git: StartGit
     let folder: StartProject
-    /// The chosen place, checked; nil is the new worktree named "run", checked unless one is being named.
+    /// The chosen place, checked; nil is the new worktree named "session", checked unless one is being named.
     let place: StartPlace?
     @Binding var listing: Bool
     /// How many lines show before it scrolls.
@@ -308,7 +308,7 @@ struct BranchMenu: View {
             checked: place == nil && naming == nil, choose: { choose(.task) }
         ) {
             Text(StartWords.newWorktree).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fixedSize()
-            ModelDetail(text: StartWords.namedRun)
+            ModelDetail(text: StartWords.namedSession)
         }
         if fromBranch == 1 {
             item(

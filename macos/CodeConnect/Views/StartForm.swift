@@ -132,13 +132,13 @@ struct StartForm: View {
         newName.map { .new($0.trimmingCharacters(in: .whitespaces)) } ?? place
     }
 
-    /// The place Start sends: the one chosen, else in a repository a new worktree, "run" or the next free "run-2", …
-    /// (screen 34's default), else the folder as it is. Resolved only here, as the start is sent: the ask holds the
+    /// The place Start sends: the one chosen, else in a repository a new worktree, "session" or the next free
+    /// "session-2", … (screen 34's default), else the folder as it is. Resolved only here, as the start is sent: the ask holds the
     /// choice, so a withdrawn start asked again is the same ask whatever the repository lists by then.
     private var startPlace: StartPlace {
         if let chosenPlace { return chosenPlace }
         guard let context, let folder, let pick, let git = context.git(folder.path) ?? nil else { return .folder }
-        return .new(StartPlace.free("run", for: pick.agent, in: git))
+        return .new(StartPlace.free("session", for: pick.agent, in: git))
     }
 
     var body: some View {

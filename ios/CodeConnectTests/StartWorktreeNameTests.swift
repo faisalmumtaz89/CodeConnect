@@ -2,8 +2,8 @@ import XCTest
 
 @testable import CodeConnectKit
 
-/// **A new worktree's name** (screen 34): the default, "run", and a name typed under "New Branch…", each made the next
-/// free one the repository doesn't already have.
+/// **A new worktree's name** (screen 34): the default, "session", and a name typed under "New Branch…", each made the
+/// next free one the repository doesn't already have.
 final class StartWorktreeNameTests: XCTestCase {
     /// A name typed under "New Branch…" that the repository has is shown as the computer will make it: the next free
     /// one, by the same rule (its folder writes each "/" as "+", as Claude Code's branch does).
@@ -35,26 +35,27 @@ final class StartWorktreeNameTests: XCTestCase {
         XCTAssertEqual(StartPlace.free("fix", for: .claude, in: git), "fix")
     }
 
-    /// The default name, "run", that the repository has (a branch the new one would be, or a worktree's folder) gets
-    /// "-2", then "-3".
+    /// The default name, "session", that the repository has (a branch the new one would be, or a worktree's folder)
+    /// gets "-2", then "-3".
     func testTheDefaultNameTakenGetsTheNextNumber() {
         let claude = StartGit(
             worktrees: [
                 StartWorktree(path: "/w/app", branch: "main", dirty: false, missing: false),
-                StartWorktree(path: "/w/app/.claude/worktrees/run-2", branch: "elsewhere", dirty: false, missing: false),
+                StartWorktree(
+                    path: "/w/app/.claude/worktrees/session-2", branch: "elsewhere", dirty: false, missing: false),
             ],
-            branches: ["worktree-run"], branchesTruncated: false)
+            branches: ["worktree-session"], branchesTruncated: false)
         // Claude Code's branch is worktree-<name>: the first is taken as a branch, the second as a folder.
-        XCTAssertEqual(StartPlace.free("run", for: .claude, in: claude), "run-3")
+        XCTAssertEqual(StartPlace.free("session", for: .claude, in: claude), "session-3")
         // Codex's branch is the name itself, which no branch is here; the -2 folder doesn't stand in the way of -1.
-        XCTAssertEqual(StartPlace.free("run", for: .codex, in: claude), "run")
+        XCTAssertEqual(StartPlace.free("session", for: .codex, in: claude), "session")
         let codex = StartGit(
-            worktrees: [StartWorktree(path: "/w/app", branch: "run", dirty: false, missing: false)],
-            branches: ["run-2"], branchesTruncated: false)
-        XCTAssertEqual(StartPlace.free("run", for: .codex, in: codex), "run-3")
-        XCTAssertEqual(StartPlace.free("run", for: .antigravity, in: codex), "run-3")
-        XCTAssertEqual(StartPlace.free("run", for: .claude, in: codex), "run")
+            worktrees: [StartWorktree(path: "/w/app", branch: "session", dirty: false, missing: false)],
+            branches: ["session-2"], branchesTruncated: false)
+        XCTAssertEqual(StartPlace.free("session", for: .codex, in: codex), "session-3")
+        XCTAssertEqual(StartPlace.free("session", for: .antigravity, in: codex), "session-3")
+        XCTAssertEqual(StartPlace.free("session", for: .claude, in: codex), "session")
         let empty = StartGit(worktrees: [], branches: [], branchesTruncated: false)
-        XCTAssertEqual(StartPlace.free("run", for: .codex, in: empty), "run")
+        XCTAssertEqual(StartPlace.free("session", for: .codex, in: empty), "session")
     }
 }

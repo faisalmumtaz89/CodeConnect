@@ -959,7 +959,7 @@ public enum StartWords {
     /// The Mac's branch menu (screen 34): the folder's checkout, the default new worktree, and the branches to start one
     /// from, named by the first two and how many more.
     public static let ownCheckout = "The folder’s own checkout"
-    public static let namedRun = "Branch named run, run-2, …"
+    public static let namedSession = "Branch named session, session-2, …"
     public static let fromABranch = "From a branch…"
     public static func branchList(_ branches: [String]) -> String {
         branches.count <= 2
