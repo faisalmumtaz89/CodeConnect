@@ -316,7 +316,17 @@ async fn omp_model_arg_thinking_effort_strict_session_busy_retry_and_non_busy_no
     opts.effort = Some("high".into());
 
     let plan = build_spawn_plan(spec, &opts, |_| None).unwrap();
-    assert_eq!(plan.args, vec!["acp", "--model", "anthropic/claude-4"]);
+    // OMP's default lets file writes through unasked; `always-ask` asks before each write and shell command.
+    assert_eq!(
+        plan.args,
+        vec![
+            "acp",
+            "--approval-mode",
+            "always-ask",
+            "--model",
+            "anthropic/claude-4"
+        ]
+    );
     assert!(plan.env_set.contains(&("PI_NO_PTY".into(), "1".into())));
 
     // Unsafe flag-like model must not be injected onto CLI argv.
@@ -324,7 +334,7 @@ async fn omp_model_arg_thinking_effort_strict_session_busy_retry_and_non_busy_no
     unsafe_opts.model = Some("--always-approve".into());
     assert_eq!(
         build_spawn_plan(spec, &unsafe_opts, |_| None).unwrap().args,
-        vec!["acp"]
+        vec!["acp", "--approval-mode", "always-ask"]
     );
 
     let frames = run_scripted(

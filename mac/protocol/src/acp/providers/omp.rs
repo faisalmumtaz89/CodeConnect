@@ -19,10 +19,13 @@ pub const SPEC: AcpSpec = AcpSpec {
     product_name: "Oh My Pi",
     binary_name: "omp",
     binary_aliases: &["omp"],
-    acp_args: &["acp"],
+    // OMP's default approval mode lets file writes through unasked (19.4.1); `always-ask` asks before each write (as an
+    // elicitation form) and each shell command (as a permission request).
+    acp_args: &["acp", "--approval-mode", "always-ask"],
     version_args: &["--version"],
-    // First release verified to serve ACP.
-    min_versions: &[(17, 0, 5)],
+    // The release verified to ask before writes under `--approval-mode always-ask`; an older one that ignores the flag
+    // would write unasked, so it is refused.
+    min_versions: &[(19, 4, 1)],
     home_install_dirs: &[".local/bin"],
     // Answering forms marks the session as having a UI, so `pty: true` bash would try to open a
     // TUI overlay ACP cannot render and fail; headless OMP sets `PI_NO_PTY=1` too.

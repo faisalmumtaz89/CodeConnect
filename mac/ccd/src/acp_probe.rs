@@ -654,6 +654,26 @@ mod tests {
         assert_eq!(minimum_floor_for((1, 0, 0), &[]), None);
     }
 
+    /// An OMP older than its floor ignores `--approval-mode` and would write files unasked: it is refused, by name.
+    #[tokio::test]
+    async fn omp_below_the_release_that_asks_is_refused() {
+        let tmp = TestDir::new("omp-floor");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let env = test_env(&home);
+        let spec = AcpProvider::Omp.spec();
+        let old = make_executable(tmp.path(), "omp-old", "echo omp/19.4.0\n");
+        let err = version_check_cached(spec, None, &env, &old)
+            .await
+            .unwrap_err();
+        assert!(err.1.contains("older than 19.4.1"), "{}", err.1);
+        let current = make_executable(tmp.path(), "omp-current", "echo omp/19.4.1\n");
+        let ok = version_check_cached(spec, None, &env, &current)
+            .await
+            .unwrap();
+        assert_eq!(ok.as_deref(), Some("19.4.1"));
+    }
+
     #[tokio::test]
     async fn version_check_enforces_floors_caching_shell_banner_isolation_and_immediate_flood_abort(
     ) {
