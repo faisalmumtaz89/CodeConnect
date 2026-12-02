@@ -705,11 +705,11 @@ pub fn bring_daemon_onto_installed() -> Result<Onto> {
         return Ok(Onto::NoManagedDaemon);
     }
     if let Some(info) = daemon_info() {
-        if info.restarts_when_idle {
-            return Ok(Onto::WhenIdle);
-        }
         if info.exe_sha.is_some() && stale_binary_line(&info).is_none() {
             return Ok(Onto::AlreadyOn);
+        }
+        if info.restarts_when_idle {
+            return Ok(Onto::WhenIdle);
         }
     }
     restart()?;

@@ -9,8 +9,9 @@ import os
 /// host outlives the daemon). Their notices go beside them, as every release archive carries them
 /// (`Contents/Resources`).
 struct Installer {
-    /// `ccd` last: a daemon that restarts itself onto new binaries finds the others already in place.
-    static let binaries = ["codeconnect", "cc-agent-host", "ccd"]
+    /// `codeconnect` last: what is installed counts as current by its `--version`, so a copy cut short is done again
+    /// next launch; a daemon that restarts itself onto the new `ccd` finds the agent host already in place.
+    static let binaries = ["cc-agent-host", "ccd", "codeconnect"]
     static let notices = ["LICENSE", "AGENT_HOST_NOTICES"]
     /// A copy or a `daemon install` that failed, as the checklist says it. The system's own words go to the log.
     static let failed = "CodeConnect couldn’t set up its background service. Choose Try Again."
@@ -65,6 +66,8 @@ struct Installer {
     func install() -> String? {
         guard bundled else { return "This build of CodeConnect doesn’t carry its background service." }
         let wasCurrent = current
+        // Asked before anything is replaced: a daemon already restarting onto the new files would not answer.
+        let restartsItself = !wasCurrent && LocalDaemon.restartsWhenIdle(root: root)
         do {
             if !wasCurrent {
                 try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
@@ -88,7 +91,7 @@ struct Installer {
             return Self.failed
         }
         if wasCurrent, LocalDaemon.answers(root: root) { return nil }
-        if !wasCurrent, LocalDaemon.restartsWhenIdle(root: root) { return nil }
+        if restartsItself { return nil }
         let (status, output) = Self.run(bin.appendingPathComponent("codeconnect"), ["daemon", "install"])
         guard status == 0 else {
             Self.log.error("codeconnect daemon install exited \(status): \(output, privacy: .public)")

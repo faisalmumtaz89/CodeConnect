@@ -1378,10 +1378,9 @@ async fn watch_for_tailnet(watch: TailnetWatch, config: Config) {
 const BINARY_WATCH_EVERY: Duration = Duration::from_secs(30);
 
 /// Return once the file this daemon was started from has been replaced (an update swapped `bin`)
-/// and a restart would end nothing: no run's shell is open, no session is starting, and no file
-/// waits in a start box for its start. Returning ends the process and its job starts the new
-/// binary; every running session's host outlives that and is attached again. A daemon nothing would
-/// start again never returns: an update restarts it itself.
+/// and a restart would end nothing ([`idle`]). Returning ends the process and its job starts the
+/// new binary; every running session's host outlives that and is attached again. A daemon nothing
+/// would start again never returns: an update restarts it itself.
 async fn watch_own_binary(daemon: Arc<state::Daemon>, managed: bool) {
     let Some((path, started_sha)) = daemon.exe_identity.get().cloned().filter(|_| managed) else {
         return std::future::pending().await;
@@ -1395,9 +1394,8 @@ async fn watch_own_binary(daemon: Arc<state::Daemon>, managed: bool) {
 }
 
 /// [`watch_own_binary`]'s loop, with its file, pace and idleness handed in: returns once `path` no
-/// longer holds the bytes hashed `started_sha` and `idle` says so. The file is hashed again only
-/// once its identity (inode, size, modification time) changes from what it was when the watch
-/// began.
+/// longer holds the bytes hashed `started_sha` and `idle` says so. The first look hashes the file;
+/// after that it is hashed again only once its identity (inode, size, modification time) changes.
 async fn watch_binary_with<Idle, Fut>(path: &Path, started_sha: &str, every: Duration, idle: Idle)
 where
     Idle: Fn() -> Fut,
@@ -1409,27 +1407,36 @@ where
             .ok()
             .map(|meta| (meta.ino(), meta.size(), meta.mtime(), meta.mtime_nsec()))
     };
-    let at_start = identity(path);
+    // The identity of the file last found holding the bytes this daemon started from. Nothing yet,
+    // so the first look hashes: a file replaced while the daemon was starting is an update too. A
+    // replaced file is hashed on every look until the daemon is idle.
+    let mut unchanged = None;
     loop {
         tokio::time::sleep(every).await;
-        if identity(path) == at_start {
+        let now = identity(path);
+        if now.is_some() && now == unchanged {
             continue;
         }
-        let replaced = protocol::hash::sha256_file_hex(path).is_ok_and(|sha| sha != started_sha);
-        if replaced && idle().await {
+        if !protocol::hash::sha256_file_hex(path).is_ok_and(|sha| sha != started_sha) {
+            unchanged = now;
+            continue;
+        }
+        if idle().await {
             return;
         }
     }
 }
 
-/// Nothing a restart would end is under way: no run's shell is open, no session is starting, and no
-/// upload waits in a start box for its start (the next daemon removes those).
+/// Nothing a restart would end is under way: no run's shell is open, no session is starting, no
+/// session asks to start others (`sessions_start`, whose call waits on the person), and no upload
+/// waits in a start box for its start (the next daemon removes those).
 async fn idle(daemon: &state::Daemon) -> bool {
     let no_uploads = std::fs::read_dir(uploads::root().join(uploads::PENDING))
         .map(|mut entries| entries.next().is_none())
         .unwrap_or(true);
     daemon.terminals.none_open()
         && no_uploads
+        && daemon.start_asks.lock().await.is_empty()
         && matches!(daemon.db.any_starting().await, Ok(false))
 }
 
@@ -2926,6 +2933,24 @@ mod tests {
             timeout(Duration::from_secs(2), &mut watch).await.is_ok(),
             "new bytes and an idle daemon end it"
         );
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// A file replaced while the daemon was still starting, before its watch began, is an update
+    /// too: the first look hashes it.
+    #[tokio::test]
+    async fn the_binary_watch_sees_a_file_replaced_before_it_began() {
+        let dir = scratch_root("binary-watch-early");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let ccd = dir.0.join("ccd");
+        std::fs::write(&ccd, b"release one").unwrap();
+        let started = protocol::hash::sha256_file_hex(&ccd).unwrap();
+        std::fs::remove_file(&ccd).unwrap();
+        std::fs::write(&ccd, b"release two").unwrap();
+        let watch = watch_binary_with(&ccd, &started, Duration::from_millis(20), || async { true });
+        assert!(tokio::time::timeout(Duration::from_secs(2), watch)
+            .await
+            .is_ok());
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 

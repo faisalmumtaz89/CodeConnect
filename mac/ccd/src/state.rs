@@ -1041,7 +1041,9 @@ impl Daemon {
                     .is_some()
                     .then(protocol::build_identity::build_tag)
             },
-            restarts_when_idle: self.launchd_label.as_deref() == Some(protocol::launchd_label()),
+            // Only a daemon that knows its own file can tell when it was replaced.
+            restarts_when_idle: self.launchd_label.as_deref() == Some(protocol::launchd_label())
+                && self.exe_identity.get().is_some(),
         }
     }
 
