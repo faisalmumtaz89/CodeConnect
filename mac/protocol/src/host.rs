@@ -126,10 +126,10 @@ pub struct StartOptions {
     /// The Claude session to continue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
-    /// Optional Claude JSONL entry UUID to rewind/resume at (`--resume-session-at=<uuid>`, minor 76).
+    /// Optional Claude JSONL entry UUID to rewind/resume at (`--resume-session-at=<uuid>`, minor 77).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_session_at: Option<String>,
-    /// Fork the resumed Claude session into a new session ID (`--fork-session`, minor 76).
+    /// Fork the resumed Claude session into a new session ID (`--fork-session`, minor 77).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fork_session: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,4 +1,4 @@
-//! Conversation rewind and its two-stage startup crash recovery (protocol minor 76).
+//! Conversation rewind and its two-stage startup crash recovery (protocol minor 77).
 //!
 //! A rewind moves only the agent's conversation and the timeline back to a prompt, then sends the
 //! request's edited prompt as the next turn; no file on disk changes. It is refused while a
@@ -1750,7 +1750,7 @@ impl Daemon {
                     .turn_running(row.session_uid.clone())
                     .await
                     .unwrap_or(true),
-                AgentKind::Antigravity | AgentKind::Unsupported(_) => true,
+                AgentKind::Acp(_) | AgentKind::Unsupported(_) => true,
             },
             Lifecycle::Exited | Lifecycle::Failed => false,
         }
@@ -1776,7 +1776,7 @@ impl Daemon {
                     row.lifecycle == Lifecycle::Live
                         && self.codex_link_commands(&row.session_uid).await.is_some()
                 }
-                AgentKind::Antigravity | AgentKind::Unsupported(_) => false,
+                AgentKind::Acp(_) | AgentKind::Unsupported(_) => false,
             };
         offered && !self.is_busy_for_rewind(row).await
     }
@@ -2539,7 +2539,7 @@ mod tests {
         let row = make_session_row(
             uid,
             tmp.path(),
-            AgentKind::Antigravity,
+            AgentKind::ANTIGRAVITY,
             Lifecycle::Exited,
             Some("acp-1"),
             None,
@@ -2549,7 +2549,7 @@ mod tests {
             .begin_run(
                 &row,
                 uid,
-                Some(&dummy_start_json(AgentKind::Antigravity, tmp.path())),
+                Some(&dummy_start_json(AgentKind::ANTIGRAVITY, tmp.path())),
                 None,
             )
             .unwrap();

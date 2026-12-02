@@ -298,6 +298,8 @@ mod tests {
             claude_path: "omp".into(),
             trust: Trust::Trusted,
             resume: resume.map(str::to_string),
+            resume_session_at: None,
+            fork_session: false,
             model: model.map(str::to_string),
             effort: None,
             worktree: None,

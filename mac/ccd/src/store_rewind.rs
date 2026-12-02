@@ -1,5 +1,5 @@
 //! SQLite persistence for prompt checkpoints, append-only rewind cuts, and rewind operations
-//! (schema version 8, protocol minor 76).
+//! (schema version 8, protocol minor 77).
 //!
 //! Kept in its own focused module (`impl Store`) so `store.rs` stays readable while sharing the
 //! exact same single-writer + reader-pool discipline and `SESSION_SCOPED_TABLES` sweep contract.

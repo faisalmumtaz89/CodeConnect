@@ -99,9 +99,9 @@ public final class SessionState {
     var hasHydratedState: Bool {
         hasLiveData || loadedFromCacheAt != nil || windowStart != nil || !events.isEmpty
     }
-    /// Canonical sorted, disjoint inclusive sequence intervals logically excised by committed rewinds (minor 76).
+    /// Canonical sorted, disjoint inclusive sequence intervals logically excised by committed rewinds (minor 77).
     private(set) var activeCuts: [RewindCut] = [] { didSet { unpublished = true } }
-    /// Monotonic counter incremented on every committed rewind of this run (minor 76).
+    /// Monotonic counter incremented on every committed rewind of this run (minor 77).
     private(set) var rewindEpoch: UInt64 = 0 { didSet { unpublished = true } }
     /// True when at least one non-cut sequence exists below `windowStart`.
     var hasEarlierVisibleHistory: Bool {
@@ -581,7 +581,7 @@ public final class SessionState {
         publish()
     }
 
-    // MARK: - Rewind cuts (minor 76)
+    // MARK: - Rewind cuts (minor 77)
 
     /// Synchronize canonical rewind cuts and epoch from `SessionSummary` (or a rewind response).
     /// Returns `true` when cuts or epoch changed so callers can update persisted cache state.

@@ -4918,7 +4918,7 @@ public final class AppModel {
         loadDiff(key: key, force: true)
     }
 
-    // MARK: - Rewind (minor 76)
+    // MARK: - Rewind (minor 77)
 
     /// The rewind epoch `key` was last seen at: the summary's, or the session's own, which an applied answer or a live
     /// `rewound` notice moves before the next session list.
@@ -4926,7 +4926,7 @@ public final class AppModel {
         max(summary(for: key)?.rewindEpoch ?? 0, states[key]?.rewindEpoch ?? 0)
     }
 
-    /// Whether `key`'s sent messages offer Edit Message: the computer rewinds (minor 76) and says the session can be
+    /// Whether `key`'s sent messages offer Edit Message: the computer rewinds (minor 77) and says the session can be
     /// rewound now (Claude or Codex, no turn running, no card open).
     public func canRewind(sessionKey key: String) -> Bool {
         !sampleFleetActive && connection.phase.isConnected && daemonProfile.supportsRewind

@@ -2,7 +2,7 @@ import XCTest
 
 @testable import CodeConnectKit
 
-/// What a rewind does to a session's timeline on the phone and the Mac (minor 76): the rows a cut hides, the ones it
+/// What a rewind does to a session's timeline on the phone and the Mac (minor 77): the rows a cut hides, the ones it
 /// never hides, and how an edit learns whether its words went.
 @MainActor
 final class RewindTimelineTests: XCTestCase {
@@ -53,7 +53,7 @@ final class RewindTimelineTests: XCTestCase {
                 codexSpentLedger: CodexSpentLedger(defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
             model.connection.simulateConnectedForTesting()
             model.connection.simulateCapabilitiesForTesting(
-                Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]), minor: 76)
+                Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]), minor: 77)
             model.connection.injectForTesting(.event(try event(1, "user_message", #"{"text":"turn 1"}"#)))
             model.connection.injectForTesting(.event(try event(2, "user_message", #"{"text":"turn 2"}"#)))
             model.connection.injectForTesting(.event(try rewound(3, from: 2, through: 2)))
@@ -83,7 +83,7 @@ final class RewindTimelineTests: XCTestCase {
             codexSpentLedger: CodexSpentLedger(defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
         model.connection.simulateConnectedForTesting()
         model.connection.simulateCapabilitiesForTesting(
-            Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]), minor: 76)
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]), minor: 77)
         model.connection.injectForTesting(.event(try event(1, "user_message", #"{"text":"turn 1"}"#)))
         model.connection.injectForTesting(.event(try event(2, "user_message", #"{"text":"turn 2"}"#)))
         var sends = 0
@@ -128,7 +128,7 @@ final class RewindTimelineTests: XCTestCase {
                 codexSpentLedger: CodexSpentLedger(defaults: UserDefaults(suiteName: "cc.tests.\(UUID().uuidString)")!))
             model.connection.simulateConnectedForTesting()
             model.connection.simulateCapabilitiesForTesting(
-                Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]), minor: 76)
+                Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]), minor: 77)
             model.connection.injectForTesting(.event(try event(1, "user_message", #"{"text":"turn 1"}"#)))
             let payload = String(data: try JSONSerialization.data(withJSONObject: ["text": sent]), encoding: .utf8)!
             model.connection.injectForTesting(.event(try event(2, "user_message", payload)))

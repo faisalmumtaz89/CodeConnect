@@ -105,7 +105,7 @@ final class Minor35WireTests: XCTestCase {
     }
 }
 
-/// **Conversation rewind (minor 76).**
+/// **Conversation rewind (minor 77).**
 ///
 /// Parity with `mac/protocol/src/{rewind,ws,event}.rs`: the cut algebra (including `UInt64.max` boundaries), the
 /// wire's encoding and decoding with forward-compatible `.unknown` arms, the capability gate, cut-aware `SessionState`
@@ -227,7 +227,7 @@ final class RewindTests: XCTestCase {
         XCTAssertNil(histRaw["skip_cut"])
         XCTAssertEqual(histRaw.count, 5)
 
-        // The request is exactly ccd's (`ws.rs`, minor 76): the message, the epoch it saw, the edited words.
+        // The request is exactly ccd's (`ws.rs`, minor 77): the message, the epoch it saw, the edited words.
         let rewind = try encodedJSON(
             .rewind(session: uid, requestID: "r-1", promptSeq: 7, editedPrompt: "Try again", expectedEpoch: 2))
         XCTAssertEqual(
@@ -279,7 +279,7 @@ final class RewindTests: XCTestCase {
         }
         XCTAssertEqual(status, "future_status")
 
-        // SessionSummary with minor-76 fields round-trips cleanly through Codable (EventCache fleet.json).
+        // SessionSummary with minor-77 fields round-trips cleanly through Codable (EventCache fleet.json).
         let summaryJSON = """
         {
           "session_uid": "\(uid)",
@@ -317,7 +317,7 @@ final class RewindTests: XCTestCase {
                 Capabilities(
                     canApproveReliably: true, sendText: true,
                     extra: ["rewind": .bool(advertised)]),
-                minor: advertised ? 76 : 75)
+                minor: advertised ? 77 : 76)
             var rewinds = 0
             model.connection.sendStub = { [weak connection = model.connection] message in
                 if case .rewind(let session, let requestID, let promptSeq, _, _) = message {
@@ -492,7 +492,7 @@ final class RewindTests: XCTestCase {
         model.connection.simulateConnectedForTesting()
         model.connection.simulateCapabilitiesForTesting(
             Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]),
-            minor: 76)
+            minor: 77)
         return model
     }
 

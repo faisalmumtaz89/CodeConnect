@@ -126,7 +126,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 ///     acknowledged them unfiled, so on the way up each Claude run whose host may still be running is filed one task
 ///     open whose id names none, once ([`file_unknown_tasks`]): it moves to another account only once that host has
 ///     ended. A version gate, as `6` is. No schema changes.
-///   * `8` — conversation rewind (minor 76): adds three additive session-scoped tables (`prompt_checkpoints`,
+///   * `8` — conversation rewind (minor 77): adds three additive session-scoped tables (`prompt_checkpoints`,
 ///     `session_rewind_cuts`, `rewind_ops`). Existing tables are untouched and `events` remains strictly append-only.
 const SCHEMA_VERSION: i64 = 8;
 
@@ -7585,7 +7585,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             session_uid TEXT PRIMARY KEY
         );
 
-        -- Per-prompt rewind checkpoints filed with each user prompt (schema v8, minor 76).
+        -- Per-prompt rewind checkpoints filed with each user prompt (schema v8, minor 77).
         -- Links a visible user prompt `prompt_seq` to its provider-specific rollback anchor
         -- (`claude_user_uuid`, `codex_turn_id`).
         CREATE TABLE IF NOT EXISTS prompt_checkpoints(
@@ -7604,7 +7604,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             ON prompt_checkpoints(session_uid, codex_turn_id)
             WHERE codex_turn_id IS NOT NULL;
 
-        -- Logical append-only cuts excised by committed rewinds (schema v8, minor 76).
+        -- Logical append-only cuts excised by committed rewinds (schema v8, minor 77).
         -- Rows in `events` are NEVER deleted; cut-aware readers skip seqs inside these intervals.
         CREATE TABLE IF NOT EXISTS session_rewind_cuts(
             session_uid  TEXT    NOT NULL,
@@ -7618,7 +7618,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         CREATE INDEX IF NOT EXISTS session_rewind_cuts_seq_idx
             ON session_rewind_cuts(session_uid, from_seq, through_seq);
 
-        -- Durable state machine for every rewind operation (schema v8, minor 76).
+        -- Durable state machine for every rewind operation (schema v8, minor 77).
         -- Enables idempotent retries per `(session_uid, request_id)` and startup crash recovery
         -- before host reconnect.
         CREATE TABLE IF NOT EXISTS rewind_ops(

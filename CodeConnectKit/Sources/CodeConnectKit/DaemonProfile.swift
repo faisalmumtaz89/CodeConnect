@@ -148,7 +148,7 @@ public struct DaemonProfile: Sendable, Hashable {
     /// ones; without it the app backfills and loads the whole log.
     public var pagesHistory: Bool { capabilities?.historyPages == true }
 
-    /// **The daemon rewinds a session's conversation** (`rewind`, minor 76, paired devices only): `rewind` and
+    /// **The daemon rewinds a session's conversation** (`rewind`, minor 77, paired devices only): `rewind` and
     /// cut-aware `history` pagination.
     public var supportsRewind: Bool { capabilities?.supportsRewind == true }
 

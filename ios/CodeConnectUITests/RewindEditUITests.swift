@@ -1,6 +1,6 @@
 import XCTest
 
-/// A sent message's Edit Message on the iPhone (minor 76), against the `timeline` fixture's `fx-7`.
+/// A sent message's Edit Message on the iPhone (minor 77), against the `timeline` fixture's `fx-7`.
 final class RewindEditUITests: XCTestCase {
 
     override func setUp() { continueAfterFailure = false }

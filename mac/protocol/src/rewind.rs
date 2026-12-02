@@ -1,4 +1,4 @@
-//! Pure rewind interval-folding cut algebra and shared wire types (minor 76).
+//! Pure rewind interval-folding cut algebra and shared wire types (minor 77).
 //!
 //! CodeConnect's SQLite event log is strictly **append-only**: rewinding a session never deletes
 //! rows from `events` and never renumbers `seq`. Instead, each committed rewind appends one
@@ -93,7 +93,7 @@ pub fn trailing_cut_through(normalized_cuts: &[RewindCut], after_seq: u64) -> u6
     }
 }
 
-/// Whether a run can be rewound now ([`crate::event::SessionSummary::rewind`], minor 76).
+/// Whether a run can be rewound now ([`crate::event::SessionSummary::rewind`], minor 77).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRewindState {
     pub available: bool,

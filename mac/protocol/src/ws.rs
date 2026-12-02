@@ -145,7 +145,7 @@ pub enum ClientMessage {
         before_seq: u64,
         limit: u32,
         request_id: String,
-        /// When true (minor 76), skip events hidden by committed rewind cuts so pagination never
+        /// When true (minor 77), skip events hidden by committed rewind cuts so pagination never
         /// stalls on an excised span. Absent/false preserves legacy raw-seq pagination.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         skip_cut: bool,
@@ -687,7 +687,7 @@ pub enum ClientMessage {
     /// **This computer's CPU, memory and disk, as one sample** (minor 31,
     /// `machine_stats`), answered with one [`ServerMessage::MachineStats`].
     GetMachineStats,
-    /// **Rewind `session_id`'s conversation back to `prompt_seq`** (minor 76, `rewind`), answered
+    /// **Rewind `session_id`'s conversation back to `prompt_seq`** (minor 77, `rewind`), answered
     /// with [`ServerMessage::RewindResult`]: the prompt and everything after it leave the agent's
     /// conversation and the timeline; no file on disk changes. Refused while a turn runs or a card
     /// is open. `expected_epoch` is the [`crate::event::SessionSummary::rewind_epoch`] the device
@@ -1066,7 +1066,7 @@ pub enum ServerMessage {
         tagged: bool,
         computers: Vec<PeerComputer>,
     },
-    /// The answer to [`ClientMessage::Rewind`] (minor 76).
+    /// The answer to [`ClientMessage::Rewind`] (minor 77).
     RewindResult {
         session_id: String,
         request_id: String,

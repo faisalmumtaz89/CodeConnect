@@ -171,7 +171,7 @@ pub mod notice {
     /// in the order read.
     pub const MAIL_RECEIVED: &str = "mail_received";
     /// This run's conversation was rewound to an earlier prompt (`{op_id, target_prompt_seq, rewind_epoch, cut}`,
-    /// minor 76). No file on disk changes.
+    /// minor 77). No file on disk changes.
     pub const REWOUND: &str = "rewound";
 }
 
@@ -653,14 +653,14 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<StartedBy>,
     /// Canonical sorted, disjoint inclusive sequence intervals logically excised by committed
-    /// rewinds (minor 76). Empty when this run has never been rewound.
+    /// rewinds (minor 77). Empty when this run has never been rewound.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_cuts: Vec<crate::rewind::RewindCut>,
-    /// Monotonic counter incremented on every committed rewind of this run (minor 76). A rewind
+    /// Monotonic counter incremented on every committed rewind of this run (minor 77). A rewind
     /// names it as `expected_epoch`, so of two devices rewinding at once only one applies. Omitted when 0.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub rewind_epoch: u64,
-    /// Whether this run can be rewound now (minor 76): a hosted Claude run that is live or exited, or a live Codex
+    /// Whether this run can be rewound now (minor 77): a hosted Claude run that is live or exited, or a live Codex
     /// run whose app-server link is attached, with at least one visible prompt, not archived, no turn running and no
     /// card open (the rule a rewind is refused by). Always sent; absent, from an older daemon, decodes `false`.
     #[serde(default)]

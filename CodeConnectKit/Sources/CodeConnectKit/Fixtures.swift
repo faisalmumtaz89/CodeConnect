@@ -377,7 +377,7 @@ enum Fixtures {
             ackJSON = ackJSON.replacingOccurrences(of: #""send_text":true,"#, with: #""send_text":true,"uploads":true,"#)
         }
         #if DEBUG
-            // `-CC_FIXTURE_REWIND YES|rewound|ended`: the computer rewinds (minor 76) and `fx-7` can be rewound; `rewound`
+            // `-CC_FIXTURE_REWIND YES|rewound|ended`: the computer rewinds (minor 77) and `fx-7` can be rewound; `rewound`
             // also files a rewind of its second turn (seq 12 through 15), as ccd notifies one; under `ended` `fx-7` has
             // exited and takes no reply, as a hosted Claude run ccd still rewinds.
             if UserDefaults.standard.string(forKey: "CC_FIXTURE_REWIND") != nil {
@@ -1445,7 +1445,7 @@ enum Fixtures {
             // follow-up, for the website's picture of a conversation.
             if UserDefaults.standard.bool(forKey: "CC_FIXTURE_PLAIN_CONVERSATION") {
                 let finished = Array(events.dropLast(2))
-                // `-CC_FIXTURE_REWIND rewound`: its second turn rewound, as ccd notifies one (minor 76).
+                // `-CC_FIXTURE_REWIND rewound`: its second turn rewound, as ccd notifies one (minor 77).
                 guard UserDefaults.standard.string(forKey: "CC_FIXTURE_REWIND") == "rewound" else { return finished }
                 return finished + [
                     event("fx-7", 16, 20, "notification", "daemon",

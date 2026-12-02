@@ -109,7 +109,7 @@ public enum EngineNotice {
     /// from_label, to_model, to_label, account}`, minor 48).
     public static let modelUnavailable = "model_unavailable"
     /// This run's conversation was rewound to before an earlier message (`{op_id, target_prompt_seq, rewind_epoch, cut}`,
-    /// minor 76).
+    /// minor 77).
     public static let rewound = "rewound"
 }
 
@@ -866,12 +866,12 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// The session that started this one (minor 73), while that session is listed and not archived; its branch is then
     /// this run's base. `nil` for every other run, and from an older daemon.
     public let startedBy: StartedBy?
-    /// Canonical sorted, disjoint inclusive sequence intervals logically excised by committed rewinds (minor 76).
+    /// Canonical sorted, disjoint inclusive sequence intervals logically excised by committed rewinds (minor 77).
     /// Empty when this run has never been rewound, or from an older daemon.
     public let activeCuts: [RewindCut]
-    /// Monotonic counter incremented on every committed rewind of this run (minor 76). Zero when never rewound.
+    /// Monotonic counter incremented on every committed rewind of this run (minor 77). Zero when never rewound.
     public let rewindEpoch: UInt64
-    /// Whether this run can be rewound now (minor 76); nil from an older daemon.
+    /// Whether this run can be rewound now (minor 77); nil from an older daemon.
     public let rewind: SessionRewindState?
 
     enum CodingKeys: String, CodingKey {
@@ -1443,7 +1443,7 @@ public struct Capabilities: Codable, Sendable, Hashable {
     /// false: an older daemon answers `history` with `bad_request`.
     public var historyPages: Bool { advertises(["history_pages"]) }
     /// This daemon rewinds a session's conversation to before an earlier message (`rewind` and `history.skip_cut`,
-    /// minor 76, paired devices only).
+    /// minor 77, paired devices only).
     /// Absent is false: an older daemon answers rewind messages with `bad_request`.
     public var supportsRewind: Bool { advertises(["rewind"]) }
     /// Which agents this daemon hosts. **Omitted entirely while it would only
@@ -2832,7 +2832,7 @@ public enum ClientMessage: Sendable {
     /// One earlier page of a run's log (minor 23, `history_pages`): the newest
     /// `limit` events below `beforeSeq`, as ordinary `event` frames, then one
     /// `history_end` carrying `requestID`. Moves no subscription.
-    /// `skipCut` (minor 76): when true, skip events excised by committed rewind cuts.
+    /// `skipCut` (minor 77): when true, skip events excised by committed rewind cuts.
     case history(
         session: String, beforeSeq: UInt64, limit: UInt32, requestID: String, skipCut: Bool = false)
     /// Remove one **ended** run's record from the Mac. Minor 7.
@@ -2982,7 +2982,7 @@ public enum ClientMessage: Sendable {
     /// One sample of the computer's CPU, memory and disk. Minor 31, sent only
     /// when `Capabilities.reportsMachineStats`.
     case getMachineStats
-    /// Rewind `session` back to before `promptSeq` and send `editedPrompt` as the next turn (minor 76, `rewind`),
+    /// Rewind `session` back to before `promptSeq` and send `editedPrompt` as the next turn (minor 77, `rewind`),
     /// fenced by `expectedEpoch`. Idempotent per `(session, requestID)`.
     case rewind(session: String, requestID: String, promptSeq: UInt64, editedPrompt: String, expectedEpoch: UInt64)
     case ping
@@ -3619,7 +3619,7 @@ public enum ServerMessage: Sendable {
     /// The daemon's list of the owner's other computers, after `hello_ack` and
     /// whenever it changes.
     case peers(PeerDirectory)
-    /// The answer to `rewind` (minor 76).
+    /// The answer to `rewind` (minor 77).
     case rewindResult(sessionID: String, requestID: String, result: RewindResult)
     case error(code: String, message: String)
     case pong

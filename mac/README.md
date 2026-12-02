@@ -1858,7 +1858,7 @@ shared `/tmp` is not yours to change.
   waking the run again. The card's messages outlive a restart of ccd with the card; a card too
   large to show gives them back.
 * **A session's conversation rewinds to an earlier prompt and sends the edited prompt**
-  (`>= 76`, the `rewind` capability, paired devices only): `rewind {session_id, request_id,
+  (`>= 77`, the `rewind` capability, paired devices only): `rewind {session_id, request_id,
   prompt_seq, expected_epoch, edited_prompt}` takes that prompt and everything after it out of
   the agent's conversation and the timeline, then sends `edited_prompt` as the next turn. A
   hosted Claude run is relaunched as a fork at the prompt before it (`--resume-session-at`,

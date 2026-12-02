@@ -1459,9 +1459,9 @@ public final class DaemonConnection {
                 attachments: attachments))
     }
 
-    // MARK: - Rewind (minor 76)
+    // MARK: - Rewind (minor 77)
 
-    /// Rewind `session` back to before `promptSeq` and send `editedPrompt` as the next turn (minor 76), fenced by
+    /// Rewind `session` back to before `promptSeq` and send `editedPrompt` as the next turn (minor 77), fenced by
     /// `expectedEpoch`. Idempotent per `(session, requestID)`. No frame leaves unless the daemon advertised `rewind`.
     public func rewind(
         session: String, requestID: String, promptSeq: UInt64, editedPrompt: String, expectedEpoch: UInt64

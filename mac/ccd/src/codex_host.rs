@@ -697,7 +697,7 @@ pub(crate) enum LinkCommand {
         setting: crate::claude_host::Setting,
         reply: tokio::sync::oneshot::Sender<SettingResult>,
     },
-    /// Live prompt rewind preflight, revert, or post-crash recovery on this Codex thread (minor 76).
+    /// Live prompt rewind preflight, revert, or post-crash recovery on this Codex thread (minor 77).
     Rewind(CodexRewindCmd),
 }
 

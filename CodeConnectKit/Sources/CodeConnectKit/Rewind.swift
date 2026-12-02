@@ -1,6 +1,6 @@
 import Foundation
 
-/// Swift mirror of `mac/protocol/src/rewind.rs` (minor 76): the cut algebra and the wire of a conversation rewind,
+/// Swift mirror of `mac/protocol/src/rewind.rs` (minor 77): the cut algebra and the wire of a conversation rewind,
 /// the owner's edit-and-resend (boards 61–64), which moves only the conversation.
 ///
 /// CodeConnect's daemon event log is strictly append-only: rewinding never deletes rows or
@@ -143,7 +143,7 @@ public struct RewindCut: Codable, Sendable, Hashable {
 }
 
 /// What a rewind operation restores.
-/// A run's rewind as its summary says it (minor 76): whether it can be rewound now. ccd says false for an agent other
+/// A run's rewind as its summary says it (minor 77): whether it can be rewound now. ccd says false for an agent other
 /// than Claude or Codex, a Codex run no longer live, and while a turn runs or a card is open.
 public struct SessionRewindState: Codable, Sendable, Hashable {
     public let available: Bool
@@ -158,7 +158,7 @@ public struct SessionRewindState: Codable, Sendable, Hashable {
     }
 }
 
-/// The answer to a rewind (minor 76). `applied` carries whether the edited words went as the next turn; `duplicate`
+/// The answer to a rewind (minor 77). `applied` carries whether the edited words went as the next turn; `duplicate`
 /// answers a retried request whose first answer was lost, and does not say (the timeline does: `AppModel.rewind`).
 public enum RewindResult: Decodable, Sendable, Hashable {
     case applied(opID: String, sessionUID: String, rewindEpoch: UInt64, cut: RewindCut, editedPromptSent: Bool)
