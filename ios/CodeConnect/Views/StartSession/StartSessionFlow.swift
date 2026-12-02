@@ -451,7 +451,9 @@ struct StartStepsSheet: View {
                         } label: {
                             StartStepRow(
                                 title: candidate.displayName,
-                                detail: missing ?? (project.lastAgent == candidate ? "Last used here" : nil),
+                                detail: missing ?? candidate.runsWithoutAsking
+                                    ?? (project.lastAgent == candidate ? "Last used here" : nil),
+                                warns: missing == nil && candidate.runsWithoutAsking != nil,
                                 disabled: missing != nil)
                         }
                         .buttonStyle(StartRowStyle())
@@ -661,6 +663,7 @@ struct StartStepsSheet: View {
                     summary("Computer", context.machineName, .computer)
                     summary("Folder", project.shownPath, .folder, mono: true, oneLine: true)
                     summary("Agent", agent.displayName, .agent)
+                    if let sentence = agent.runsWithoutAskingSentence { noAsk(sentence) }
                     if let pick = pick(agent) {
                         summary("Model", pick.isDefault ? "Default" : pick.name, .model)
                     }
@@ -837,6 +840,23 @@ struct StartStepsSheet: View {
 
     /// One choice made, named, and a tap back to the screen that made it.
     /// `oneLine` for a path, cut from the front; every other value wraps.
+    /// For an agent that runs commands without asking: one line under its Agent.
+    private func noAsk(_ sentence: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: CC.space.xs) {
+            CCIcon("warning", size: 13, weight: .semibold, relativeTo: .footnote)
+                .foregroundStyle(CC.color.warning)
+            Text(sentence)
+                .ccType(CC.type.footnote)
+                .foregroundStyle(CC.text.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, CC.space.md)
+        .padding(.vertical, CC.space.sm)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("start-no-ask")
+    }
+
     private func summary(
         _ label: String, _ value: String, _ step: Screen, mono: Bool = false, oneLine: Bool = false
     ) -> some View {
@@ -882,6 +902,8 @@ struct StartStepRow: View {
     /// Folder and branch names, as a terminal prints them.
     var mono = false
     var detail: String?
+    /// The detail is a warning, drawn after the warning mark.
+    var warns = false
     var disabled = false
 
     var body: some View {
@@ -894,10 +916,16 @@ struct StartStepRow: View {
                 if let detail {
                     // Disabled, the name and its reason dim together, the
                     // reason still a step under the name.
-                    Text(detail)
-                        .ccType(CC.type.footnote)
-                        .foregroundStyle(disabled ? CC.text.tertiary : CC.text.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: CC.space.xxs) {
+                        if warns {
+                            CCIcon("warning", size: 11, weight: .semibold, relativeTo: .caption2)
+                                .foregroundStyle(CC.color.warning)
+                        }
+                        Text(detail)
+                            .ccType(CC.type.footnote)
+                            .foregroundStyle(disabled ? CC.text.tertiary : CC.text.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -40,6 +40,14 @@ public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
         case .qwenCode: return "Qwen Code"
         }
     }
+
+    /// Said wherever the agent is chosen, for an agent that runs commands without asking first (nil for one that asks).
+    public var runsWithoutAsking: String? { self == .hermes ? "Runs commands without asking" : nil }
+
+    /// The same, as a sentence naming the agent.
+    public var runsWithoutAskingSentence: String? {
+        runsWithoutAsking == nil ? nil : "\(displayName) runs commands without asking you first."
+    }
 }
 
 /// One checkout of a repository, as `project_git` lists it (minor 29): the

@@ -15,6 +15,8 @@ extension RenderCatalog {
     /// shape of the recorded minor-33 frame: Default first, then each by name.
     private static let modelAgents = #"[{"agent":"claude","available":true,"models":[{"value":"default","label":"Default (recommended)"},{"value":"sonnet","label":"Sonnet"},{"value":"opus","label":"Opus"}],"signed_in":true},{"agent":"codex","available":true,"models":[],"signed_in":true}]"#
     private static let signedOutAgents = #"[{"agent":"claude","available":true,"detail":"Claude Code on Jordan’s Mac Studio isn’t signed in.","models":[],"signed_in":false},{"agent":"codex","available":true,"models":[],"signed_in":true}]"#
+    /// ccd's `agents` with Hermes installed beside Claude Code and Codex.
+    private static let hermesAgents = #"[{"agent":"claude","available":true,"models":[],"signed_in":true},{"agent":"codex","available":true,"models":[],"signed_in":true},{"agent":"hermes","available":true,"models":[],"signed_in":true}]"#
     private static let server = "build-server-eu-west-1"
     /// The longest path in the list, for the folder-gone failure.
     private static let longProject = "payments-reconciliation-worker"
@@ -310,6 +312,22 @@ extension RenderCatalog {
             try toAgents(app, driver)
             try driver.requireExists(driver.text(containing: "isn’t signed in", in: app), "the computer's sentence")
             try driver.requireExists(driver.text(containing: "claude auth login", in: app), "the command to sign in")
+        },
+        RenderScenario(
+            name: "start2-c4-hermes", purpose: "steps: the agent, Hermes warned as running commands unasked",
+            arguments: args() + ["-CC_START_AGENTS_WIRE", hermesAgents]
+        ) { app, driver in
+            try toAgents(app, driver)
+            try driver.requireExists(driver.text(containing: "Runs commands without asking", in: app), "the row's warning")
+        },
+        RenderScenario(
+            name: "start2-e7-hermes", purpose: "steps: ready with Hermes, its warning under the Agent",
+            arguments: args() + ["-CC_START_AGENTS_WIRE", hermesAgents]
+        ) { app, driver in
+            try toAgents(app, driver)
+            try tap(app, "start-agent-hermes", driver)
+            try step(app, "start-place-main", driver)
+            try driver.requireExists(app.descendants(matching: .any)["start-no-ask"], "the warning line")
         },
         RenderScenario(name: "start2-d-branch", purpose: "steps: the branch", arguments: args()) {
             app, driver in

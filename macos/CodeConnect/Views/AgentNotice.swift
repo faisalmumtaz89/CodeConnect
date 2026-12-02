@@ -59,3 +59,23 @@ struct AgentNotice: View {
         .accessibilityIdentifier("agent.notice")
     }
 }
+
+/// For an agent that runs commands without asking (`StartAgent.runsWithoutAsking`): one line under the form's box,
+/// lined up with the box's own text, once it is the form's agent.
+struct NoAskNotice: View {
+    let sentence: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(Theme.amber)
+                .accessibilityHidden(true)
+            Text(sentence).font(Theme.ui(12)).foregroundStyle(Theme.text2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("start.no-ask")
+    }
+}

@@ -41,6 +41,17 @@ final class StartAgentNoticeTests: XCTestCase {
     }
 
     /// While the computer hasn't answered, nothing is said yet.
+    /// Hermes runs shell commands without asking first, so the menu, its row and the chosen start say so; every other
+    /// agent asks, and nothing is said.
+    func testOnlyHermesIsSaidToRunCommandsWithoutAsking() {
+        XCTAssertEqual(StartAgent.hermes.runsWithoutAsking, "Runs commands without asking")
+        XCTAssertEqual(StartAgent.hermes.runsWithoutAskingSentence, "Hermes runs commands without asking you first.")
+        for agent in StartAgent.allCases where agent != .hermes {
+            XCTAssertNil(agent.runsWithoutAsking, agent.rawValue)
+            XCTAssertNil(agent.runsWithoutAskingSentence, agent.rawValue)
+        }
+    }
+
     func testNothingIsSaidWhileChecking() {
         XCTAssertEqual(notices([(.claude, .checking), (.codex, .checking)]), [])
         XCTAssertEqual(notices([(.claude, .checking), (.codex, .signedOut("Codex on Studio isn’t signed in."))]), [])

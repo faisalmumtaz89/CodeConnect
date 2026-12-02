@@ -202,6 +202,17 @@ struct StartForm: View {
                 computerMenuOpen = true
             }
             .task {
+                // `-CC_START_AGENT <agent>`: the form's model is that agent's first, once the computer lists it.
+                guard let agent = UserDefaults.standard.string(forKey: "CC_START_AGENT").flatMap(StartAgent.init) else { return }
+                for _ in 0..<40 {
+                    if let context, let first = context.modelChoices.first(where: { $0.agent == agent }) {
+                        draft.edit(on: context.id) { $0.model = first }
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+            }
+            .task {
                 // Opened once the render has sized its window: a resize closes an open panel.
                 guard RenderWindow.opensModelMenu else { return }
                 try? await Task.sleep(for: .seconds(1))
@@ -287,6 +298,7 @@ struct StartForm: View {
                     .disabled(asksTrust)
                     // Its menus open over what is above and below it: the last modifier, so they draw over the rest.
                     .zIndex(folderOpen || computerMenuOpen || branchMenuOpen || menuOpen ? 1 : 0)
+                if let sentence = pick?.agent.runsWithoutAskingSentence { NoAskNotice(sentence: sentence) }
             } else {
                 // Its computer's link is down: why, where the box stands. What was typed and chosen stays in the
                 // form, and the box comes back with the computer.

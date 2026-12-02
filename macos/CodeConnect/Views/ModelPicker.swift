@@ -110,6 +110,7 @@ struct StartModelSections: View {
             ForEach(Array(shownAgents.enumerated()), id: \.element) { index, agent in
                 if index > 0 { MenuDivider().padding(.vertical, 5) }
                 MenuHeader(text: agent.displayName)
+                if let warning = agent.runsWithoutAsking { warn(warning) }
                 if context.models(agent) == .checking {
                     note(StartContext.checkingTitle)
                 } else {
@@ -119,6 +120,18 @@ struct StartModelSections: View {
                 }
             }
         }
+    }
+
+    /// Under the agent's header, for an agent that runs commands without asking.
+    private func warn(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: 10.5)).foregroundStyle(Theme.amber)
+                .accessibilityHidden(true)
+            Text(text).font(Theme.ui(12)).foregroundStyle(Theme.text2)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 3)
+        .accessibilityIdentifier("model.menu.no-ask")
     }
 
     private func note(_ text: String) -> some View {
