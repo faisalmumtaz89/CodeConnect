@@ -37,6 +37,9 @@ pub struct AcpSpec {
     pub home_install_dirs: &'static [&'static str],
     /// Static environment variables always injected into the ACP child process.
     pub static_env: &'static [(&'static str, &'static str)],
+    /// Files the CLI reads at launch, as (path, contents): the host writes them under its own run folder before
+    /// spawning, and `{support_dir}` in `acp_args` names that folder.
+    pub support_files: &'static [(&'static str, &'static str)],
     /// Environment variable names scrubbed from the inherited environment before spawning.
     pub scrub_env: &'static [&'static str],
     /// Environment variable holding a per-account home directory, if the provider supports it.
@@ -86,6 +89,7 @@ impl AcpSpec {
             min_versions: &[],
             home_install_dirs: &[".local/bin"],
             static_env: &[],
+            support_files: &[],
             scrub_env: &[],
             account_env_var: None,
             account_home_flag: None,

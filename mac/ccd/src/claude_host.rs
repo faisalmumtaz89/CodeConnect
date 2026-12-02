@@ -4508,7 +4508,8 @@ mod tests {
                 .map(|(value, label)| MenuMode {
                     value: value.into(),
                     label: label.into(),
-                    confirm: false,
+                    // `auto` runs tools without asking: choosing it is confirmed (the owner's ruling, 12-02).
+                    confirm: value == "auto",
                 })
                 .to_vec(),
                 selected_model: Some("gemini-4-neon".into()),
@@ -5679,6 +5680,23 @@ mod tests {
     /// **Only a Claude run that was not itself started is offered sessions_start** (Release 3): its mail server gets
     /// `--starts`; a run another session started does not, and starts in the mode and effort the person approved;
     /// an Antigravity run never does.
+    /// Antigravity's `auto` mode runs tools without asking, so choosing it asks the person to confirm (decision 214);
+    /// its other modes do not (the owner's ruling, 12-02, matching Orca).
+    #[test]
+    fn choosing_antigravity_auto_is_confirmed() {
+        let menus = acp_menus(
+            protocol::acp::AcpProvider::Antigravity,
+            &[],
+            &[
+                serde_json::json!({"value": "default", "label": "Default"}),
+                serde_json::json!({"value": "auto", "label": "Auto"}),
+            ],
+        );
+        let confirm = |v: &str| menus.modes.iter().find(|m| m.value == v).unwrap().confirm;
+        assert!(confirm("auto"));
+        assert!(!confirm("default"));
+    }
+
     #[test]
     fn only_a_claude_run_not_itself_started_starts_sessions() {
         let rig = rig();

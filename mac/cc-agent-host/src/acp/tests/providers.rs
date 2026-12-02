@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::claude::SettingCommand;
 
-use super::super::handshake::build_spawn_plan;
+use super::super::handshake::{build_spawn_plan, with_support_files};
 use super::super::transport::handle_acp_line;
 use super::scripted_agent::{base_options, run_scripted, running_state, AgentPipe};
 
@@ -100,6 +100,151 @@ async fn the_shown_mode_is_the_mode_the_session_was_put_in() {
             "{wire}"
         );
     }
+}
+
+/// Grok's own safe list runs `ls` and `touch` unasked; a plugin hook answering "ask" for every shell command, loaded for
+/// this process only, puts each one on a card (1.0.98, recorded). Its file is written under the host's run folder.
+#[test]
+fn grok_launches_with_a_hook_that_asks_before_every_shell_command() {
+    let spec = AcpProvider::Grok.spec();
+    let plan = build_spawn_plan(spec, &base_options(Trust::Trusted), |_| None).unwrap();
+    let dir = std::env::temp_dir().join(format!("cc-support-{}", std::process::id()));
+    let args = with_support_files(spec, plan.args, &dir).unwrap();
+    let plugin = dir.join("codeconnect-ask");
+    assert_eq!(
+        args[..5],
+        [
+            "agent",
+            "--no-leader",
+            "--plugin-dir",
+            plugin.to_str().unwrap(),
+            "stdio"
+        ]
+    );
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(plugin.join("plugin.json")).unwrap())
+            .unwrap();
+    let hook = &manifest["hooks"]["PreToolUse"][0];
+    assert_eq!(hook["matcher"], "Bash|monitor");
+    let command = hook["hooks"][0]["command"].as_str().unwrap();
+    let said = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(command)
+        .output()
+        .unwrap();
+    let decision: Value = serde_json::from_slice(&said.stdout).unwrap();
+    assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "ask");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Grok names the hook that asked in the request's title; the card is named by Grok's own tool and shows its input, so
+/// our plugin's name never reaches it (1.0.98, recorded).
+#[test]
+fn a_grok_card_shows_no_plugin_suffix() {
+    let state = running_state(AcpProvider::Grok.spec(), Trust::Trusted);
+    handle_acp_line(
+        &state,
+        &json!({"jsonrpc": "2.0", "id": 0, "method": "session/request_permission", "params": {"sessionId": "s-1",
+            "toolCall": {"toolCallId": "call-1", "kind": "execute",
+                "title": "Execute `touch t.txt` \u{2014} hook 'plugin/codeconnect-ask/plugin:pre_tool_use[0].hooks[0]' asks for confirmation",
+                "rawInput": {"variant": "Bash", "command": "touch t.txt", "description": "Create empty t.txt in the workspace",
+                    "is_background": false},
+                "_meta": {"x.ai/tool": {"version": 1, "name": "run_terminal_command", "kind": "execute",
+                    "namespace": "grok_build", "label": "Run Command", "read_only": false,
+                    "input": {"command": "touch t.txt", "description": "Create empty t.txt in the workspace"}}}},
+            "options": [{"optionId": "allow-once", "name": "Yes, proceed", "kind": "allow_once"},
+                {"optionId": "reject-once", "name": "No, and tell Grok what to do differently", "kind": "reject_once"}]}})
+        .to_string(),
+    );
+    let pending = state.borrow().pending();
+    assert_eq!(pending.len(), 1);
+    let card = format!("{} {}", pending[0].tool_name, pending[0].input);
+    assert!(!card.contains("codeconnect-ask"), "{card}");
+}
+
+/// Antigravity's own default can be `auto`, which runs tools without asking: every start puts it in `default` through
+/// its mode call (the owner's ruling, 12-02, matching Orca).
+#[tokio::test]
+async fn an_antigravity_session_starts_in_default() {
+    let spec = AcpProvider::Antigravity.spec();
+    run_scripted(
+        spec,
+        base_options(Trust::Trusted),
+        "ping",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("init");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}))
+                .await;
+            let open = agent.read_json().await.expect("session/new");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": open["id"], "result": {"sessionId": "a-1",
+                    "modes": {"currentModeId": "auto", "availableModes": [{"id": "default"}, {"id": "auto"}]}}}))
+                .await;
+            let set = agent.read_json().await.expect("the start mode");
+            assert_eq!(set["method"], "session/set_mode", "{set}");
+            assert_eq!(set["params"]["modeId"], "default");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": set["id"], "result": {}}))
+                .await;
+            let prompt = agent.read_json().await.expect("prompt");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}))
+                .await;
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Exited { .. })).await;
+        },
+    )
+    .await;
+}
+
+/// Hermes keeps a session's edit policy across a reopen, so one left on `session` (edits approved alone) would reopen
+/// that way: every Hermes start sets the policy to `ask` through its own configOption, not the mode (0.23.6, recorded).
+#[tokio::test]
+async fn a_hermes_session_starts_asking_before_edits() {
+    let spec = AcpProvider::Hermes.spec();
+    let frames = run_scripted(
+        spec,
+        base_options(Trust::Trusted),
+        "ping",
+        |mut agent| async move {
+            let init = agent.read_json().await.expect("init");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": init["id"], "result": {"protocolVersion": 1}}))
+                .await;
+            let open = agent.read_json().await.expect("session/new");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": open["id"], "result": {"sessionId": "h-1",
+                    "modes": {"currentModeId": "dont_ask", "availableModes": [{"id": "default"}, {"id": "accept_edits"},
+                        {"id": "dont_ask"}]},
+                    "configOptions": [{"id": "edit_approval_policy", "category": "mode", "type": "select",
+                        "currentValue": "session",
+                        "options": [{"value": "ask"}, {"value": "workspace_session"}, {"value": "session"}]}]}}))
+                .await;
+            let set = agent.read_json().await.expect("the start policy");
+            assert_eq!(set["method"], "session/set_config_option", "{set}");
+            assert_eq!(set["params"]["configId"], "edit_approval_policy");
+            assert_eq!(set["params"]["value"], "ask");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": set["id"], "result": {}}))
+                .await;
+            let prompt = agent.read_json().await.expect("prompt");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}))
+                .await;
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Exited { .. })).await;
+        },
+    )
+    .await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"
+    )));
 }
 
 #[tokio::test]
@@ -660,6 +805,7 @@ async fn hermes_decision_cards_spoof_blocks_busy_mode_withheld_commands_and_reop
                     }
                 }))
                 .await;
+            answer_start_mode(&mut agent, Some("ask")).await;
 
             let prompt = agent.read_json().await.unwrap();
             agent
@@ -1020,7 +1166,16 @@ async fn grok_auth_selection_withheld_always_approve_plan_elicit_and_question() 
     let spec = AcpProvider::Grok.spec();
     let opts = base_options(Trust::Trusted);
     let plan = build_spawn_plan(spec, &opts, |_| None).expect("grok spawn plan");
-    assert_eq!(plan.args, vec!["agent", "stdio"]);
+    assert_eq!(
+        plan.args,
+        vec![
+            "agent",
+            "--no-leader",
+            "--plugin-dir",
+            "{support_dir}/codeconnect-ask",
+            "stdio"
+        ]
+    );
     assert!(
         !plan.args.iter().any(|a| a.contains("always-approve")),
         "grok must never spawn with --always-approve"

@@ -86,14 +86,41 @@ pub(super) fn build_spawn_plan(
     })
 }
 
+/// Write `spec.support_files` under `dir` and name it where `args` say `{support_dir}`.
+pub(super) fn with_support_files(
+    spec: &AcpSpec,
+    args: Vec<String>,
+    dir: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    for (path, contents) in spec.support_files {
+        let file = dir.join(path);
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("support folder {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&file, contents)
+            .map_err(|e| format!("support file {}: {e}", file.display()))?;
+    }
+    let dir = dir.to_string_lossy();
+    Ok(args
+        .into_iter()
+        .map(|a| a.replace("{support_dir}", &dir))
+        .collect())
+}
+
 /// Build a configured [`tokio::process::Command`] from [`build_spawn_plan`].
 pub(super) fn build_spawn_command(
     spec: &'static AcpSpec,
     options: &StartOptions,
 ) -> Result<Command, String> {
     let plan = build_spawn_plan(spec, options, |k| std::env::var(k).ok())?;
+    let args = match crate::RUN_DIR.get() {
+        Some(run_dir) => with_support_files(spec, plan.args, &run_dir.join("support"))?,
+        None if spec.support_files.is_empty() => plan.args,
+        None => return Err("the host has no run folder for its support files".into()),
+    };
     let mut cmd = Command::new(&plan.program);
-    cmd.args(&plan.args)
+    cmd.args(&args)
         .current_dir(&options.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

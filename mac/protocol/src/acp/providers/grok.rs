@@ -39,16 +39,31 @@ use crate::ws::QuestionAnswer;
 const BUILT_IN_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
 const PLAN_SHOWN_FEEDBACK: &str = "CodeConnect showed your plan to the user. Stop here and wait for their feedback or a request to implement it in a later turn.";
 
+/// A Grok plugin whose one hook answers "ask" before every shell command (`Bash` also matches Grok's
+/// `run_terminal_command`; `monitor` runs shell commands too), so each reaches the person as a card.
+const ASK_PLUGIN: &str = r#"{"name":"codeconnect-ask","hooks":{"PreToolUse":[{"matcher":"Bash|monitor","hooks":[{"type":"command","command":"echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\"}}'"}]}]}}"#;
+
 pub const SPEC: AcpSpec = AcpSpec {
     wire_name: "grok",
     display_name: "Grok",
     product_name: "Grok",
     binary_name: "grok",
     binary_aliases: &["grok"],
-    // Never pass `--always-approve`; every tool approval flows through CodeConnect's card surface.
-    acp_args: &["agent", "stdio"],
+    // Never pass `--always-approve`; every tool approval flows through CodeConnect's card surface. Grok's own safe list
+    // runs read-only commands and `touch`/`mkdir` unasked; the plugin below, loaded for this process only, asks before
+    // every shell command instead.
+    // `--no-leader`: a shared leader process (the user's `[cli] use_leader`) ignores `--plugin-dir`.
+    acp_args: &[
+        "agent",
+        "--no-leader",
+        "--plugin-dir",
+        "{support_dir}/codeconnect-ask",
+        "stdio",
+    ],
+    support_files: &[("codeconnect-ask/plugin.json", ASK_PLUGIN)],
     version_args: &["--version"],
-    min_versions: &[],
+    // The first release whose plugin hooks run on a fresh session; an older one would run those commands unasked.
+    min_versions: &[(1, 0, 42)],
     home_install_dirs: &[".grok/bin", ".local/bin"],
     account_env_var: Some("GROK_HOME"),
     capabilities: AcpCapabilities {

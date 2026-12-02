@@ -74,6 +74,9 @@ pub fn signal_name(sig: i32) -> String {
     }
 }
 
+/// This host's run folder (its first argument), where an ACP provider's `support_files` are written.
+pub static RUN_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--usage") {
@@ -97,6 +100,7 @@ fn main() {
         std::process::exit(2);
     };
     let run_dir = PathBuf::from(run_dir);
+    let _ = RUN_DIR.set(run_dir.clone());
     let record_path = run_dir.join("host.json");
 
     // Create host.json exclusively (0600) before binding host.sock; a second host exits 3.

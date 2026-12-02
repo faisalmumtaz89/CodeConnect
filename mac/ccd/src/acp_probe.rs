@@ -654,6 +654,35 @@ mod tests {
         assert_eq!(minimum_floor_for((1, 0, 0), &[]), None);
     }
 
+    /// A Grok older than its floor runs its plugin hooks only after a reload, so `ls` and `touch` would run unasked: it
+    /// is refused, by name.
+    #[tokio::test]
+    async fn grok_below_the_release_whose_hook_asks_is_refused() {
+        let tmp = TestDir::new("grok-floor");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let env = test_env(&home);
+        let spec = AcpProvider::Grok.spec();
+        let old = make_executable(
+            tmp.path(),
+            "grok-old",
+            "echo 'grok 1.0.41 (4220f3b224a6)'\n",
+        );
+        let err = version_check_cached(spec, None, &env, &old)
+            .await
+            .unwrap_err();
+        assert!(err.1.contains("older than 1.0.42"), "{}", err.1);
+        let current = make_executable(
+            tmp.path(),
+            "grok-current",
+            "echo 'grok 1.0.98 (11c359439e88)'\n",
+        );
+        let ok = version_check_cached(spec, None, &env, &current)
+            .await
+            .unwrap();
+        assert_eq!(ok.as_deref(), Some("1.0.98"));
+    }
+
     /// An OMP older than its floor ignores `--approval-mode` and would write files unasked: it is refused, by name.
     #[tokio::test]
     async fn omp_below_the_release_that_asks_is_refused() {

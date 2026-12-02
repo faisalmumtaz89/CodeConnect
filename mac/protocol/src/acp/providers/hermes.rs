@@ -36,6 +36,9 @@ pub const SPEC: AcpSpec = AcpSpec {
     model_discovery: ModelDiscoverySpec::LiveSessionOnly,
     // `session` auto-approves edits for the whole session; exclude so Decision 214 fails closed.
     safe_modes: &["ask", "workspace_session"],
+    // Hermes keeps a session's edit policy across a reopen (0.23.6), so one left on `session` would reopen approving
+    // edits alone: every start puts it back on `ask` (its `edit_approval_policy` configOption).
+    start_mode: Some("ask"),
     // `/compact` maps to `/compress`, and `/reset` would clear the session under the transcript.
     withheld_commands: &["compress", "reset"],
     compact_command: Some("/compress"),

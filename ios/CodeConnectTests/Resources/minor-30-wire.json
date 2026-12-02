@@ -114,7 +114,6 @@
         "safe_modes": [
           "default",
           "accept-edits",
-          "auto",
           "plan"
         ],
         "supports_accounts": true,
