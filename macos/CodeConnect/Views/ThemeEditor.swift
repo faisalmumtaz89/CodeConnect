@@ -350,7 +350,7 @@ struct ThemeEditor: View {
                     Button("Remove \(polarity.label)…") {
                         activeModal = .removeVariant
                     }
-                    .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "settings.appearance.editor.removeVariant"))
+                    .buttonStyle(.hover(bare: true, flush: .trailing, id: "settings.appearance.editor.removeVariant"))
                     .font(Theme.ui(11.5))
                     .foregroundStyle(Theme.text3)
                     .accessibilityLabel("Remove \(polarity.label) variant")
@@ -600,7 +600,7 @@ struct ThemeEditor: View {
                 .padding(.vertical, 4)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.hover(radius: 6, id: "settings.appearance.editor.advanced"))
+            .buttonStyle(.hover(bare: true, flush: .leading, id: "settings.appearance.editor.advanced"))
             .accessibilityValue(showAdvanced ? "open" : "closed")
             .accessibilityIdentifier("settings.appearance.editor.advanced")
 

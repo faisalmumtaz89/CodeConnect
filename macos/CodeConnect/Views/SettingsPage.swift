@@ -714,7 +714,7 @@ private struct SettingsComputerRow<Control: View>: View {
             }
             if let action {
                 Button(action.title.titleStyle, action: action.run)
-                    .buttonStyle(.hover(bare: true, flush: words == nil ? .leading : Edge.Set(), id: action.id))
+                    .buttonStyle(.hover(bare: true, id: action.id))
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text2)
                     .fixedSize()
