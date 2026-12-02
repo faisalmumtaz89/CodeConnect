@@ -1063,8 +1063,10 @@ struct SessionDetailView: View {
                     // The box writes into the run's drafts, so it is drawn while the screen lists the run, as on
                     // the Mac.
                     if let target = rewindTarget {
+                        // One editor per message: Edit on another message starts from that message's words.
                         MessageEditor(
                             model: model, key: key, seq: target.seq, onClose: { rewindTarget = nil }, text: target.text)
+                            .id(target.seq)
                     } else if let drafts = model.drafts(for: key) {
                         SessionComposeBar(
                             key: key,
