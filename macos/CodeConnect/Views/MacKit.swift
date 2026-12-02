@@ -239,8 +239,9 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
     }
 }
 
-/// A track segment's light: in a panel, the panel's (`panelRow`, at `panelRow`), the chosen segment never lit; else
-/// the pointer's own lightening, as a dim unchosen label needs more lift than a bright one to show it is under it.
+/// A track segment's light: in a panel, the panel's (`panelRow`, at `panelRow`); else the pointer's own lightening, as
+/// a dim unchosen label needs more lift than a bright one to show it is under it. An unoffered chosen segment never
+/// lights or takes the pointing hand.
 private struct SegmentLight: ViewModifier {
     let panelRow: Int?
     let id: String
@@ -254,7 +255,7 @@ private struct SegmentLight: ViewModifier {
         if let panelRow {
             content.buttonStyle(.panelRow).panelRow(panelRow, id: id, choosable: offered, lifts: true, choose: choose)
         } else {
-            content.buttonStyle(.hover(radius: radius, over: true, lift: Theme.segmentLift, id: id))
+            content.buttonStyle(.hover(radius: radius, over: true, lift: Theme.segmentLift, choosable: offered, id: id))
         }
     }
 }
