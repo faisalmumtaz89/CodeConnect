@@ -714,7 +714,7 @@ private struct SettingsComputerRow<Control: View>: View {
             }
             if let action {
                 Button(action.title.titleStyle, action: action.run)
-                    .buttonStyle(.hover(bare: true, id: action.id))
+                    .buttonStyle(.hover(bare: true, flush: words == nil ? .leading : [], id: action.id))
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text2)
                     .fixedSize()
@@ -894,7 +894,8 @@ private struct AgentAccounts: View {
                         model: model, agent: agent, id: nil, facts: book.defaultFacts(for: agent), label: "Default",
                         signedOut: signIn?.signedOut ?? false, signingIn: signIn?.signingIn ?? false,
                         note: signIn?.line(plan: book.defaultFacts(for: agent)?.plan), columns: columns,
-                        inUse: active == nil, choose: { await model.chooseDefault(agent) },
+                        inUse: active == nil, choosable: signIn.map { $0.choosable || $0.signedOut } ?? true,
+                        choose: { await model.chooseDefault(agent) },
                         acts: model.signsAgentsIn ? signIn?.acts ?? [] : [], remove: {},
                         signOut: { signingOut = true })
                     ForEach(book.accounts(for: agent)) { account in
@@ -916,7 +917,7 @@ private struct AgentAccounts: View {
                         .frame(height: 48)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hover(radius: 6, id: "settings.accounts.\(agent.rawValue).add"))
                     .disabled(!model.canAddAccount(agent: agent))
                     .accessibilityIdentifier("settings.accounts.\(agent.rawValue).add")
                 } else {
@@ -978,9 +979,10 @@ private struct AgentAccounts: View {
 /// One account's row, the whole of it the choice: the email (else its name) and its plan, "Signed out" in amber, or
 /// its quiet note beneath; the Default titled "Default", its email · plan beneath; its figures under the group's columns, right-aligned, an empty cell where it names no such
 /// window. In use: the Settings selection fill and a leading check; a sign-in waiting on the browser: a spinner there.
-/// Under the pointer: the lighter hover fill, the pointing hand, and, for a row with acts, a "…" at the trailing edge
-/// opening the window's row menu (`RowMenu`), as a run's does (`RunMore`); a right-click on the row opens the same menu
-/// at the pointer. The "…" stands over the row's button, never inside it, so a click anywhere on it never chooses the row.
+/// Under the pointer: a choosable row takes the hover fill and pointing hand, and a row with acts shows a "…" at the
+/// trailing edge opening the window's row menu (`RowMenu`), as a run's does (`RunMore`); a right-click on the row opens
+/// the same menu at the pointer. The "…" stands over the row's button, never inside it, so a click anywhere on it never
+/// chooses the row.
 private struct AccountRow: View {
     let model: AppModel
     let agent: StartAgent
@@ -992,6 +994,9 @@ private struct AccountRow: View {
     let note: String?
     let columns: [String]
     let inUse: Bool
+    /// Whether clicking this row when not in use acts (`false` on a Default whose own sign-in is already waiting on the
+    /// browser).
+    var choosable = true
     /// What a click does: use it, or sign a signed-out one in again (`AppModel.choose`).
     let choose: () async -> Void
     /// What its "…" offers (`AccountRowAct.acts`); none, no "…".
@@ -1038,6 +1043,7 @@ private struct AccountRow: View {
     private var lit: Bool { hovered || HoverButtonStyle.forced(rowID) }
 
     var body: some View {
+        let canChoose = !inUse && choosable
         Button {
             guard !inUse else { return }
             Task { await choose() }
@@ -1081,14 +1087,10 @@ private struct AccountRow: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 11)
             .frame(minHeight: 60)
-            .background(
-                // The check alone marks the row in use; only a row a click would choose lights under the pointer.
-                lit && !inUse ? Theme.hover : .clear,
-                in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }
         .accessibilityIdentifier(rowID)
-        .buttonStyle(.plain)
+        .buttonStyle(.hover(radius: 6, choosable: canChoose, id: rowID))
         .disabled(model.accountsBusy)
         // For VoiceOver, which does not hover: the "…"'s acts as the row's own.
         .accessibilityActions {
@@ -1105,10 +1107,7 @@ private struct AccountRow: View {
             guard !acts.isEmpty, !model.accountsBusy else { return }
             show(at: CGRect(origin: point, size: .zero))
         }
-        .onHover { inside in
-            hovered = inside
-            if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
-        }
+        .onHover { hovered = $0 }
     }
 
     /// Its share used of each column's window, right-aligned, on the name's line, and beneath it, on the plan's, how long
