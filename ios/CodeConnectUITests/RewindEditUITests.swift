@@ -36,4 +36,14 @@ final class RewindEditUITests: XCTestCase {
         let field = edit(app, "Run the tests and fix whatever fails.")
         XCTAssertEqual(field.value as? String, "Run the tests and fix whatever fails.")
     }
+
+    /// A hosted Claude run that has ended still rewinds: its edit takes the ended line's place with Cancel and Send.
+    func testAnEndedRunsEditHasItsCancelAndSend() {
+        let app = launch("ended")
+        _ = edit(app, "Now run the linter.")
+        XCTAssertTrue(app.buttons["edit-message-send"].exists, "the edit's Send")
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(
+            app.textViews["edit-message-field"].waitForNonExistence(timeout: 10), "Cancel closes the panel")
+    }
 }

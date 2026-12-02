@@ -1052,9 +1052,15 @@ struct SessionDetailView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                // A session that takes no reply has no reply box, as on the Mac: one quiet line in its place says it
-                // has ended, and on what model, which the Mac names in its pane heading.
-                if summary?.takesNoReply == true {
+                // An edit takes the reply box's place, and the ended line's: ccd rewinds a hosted Claude run that has
+                // ended. One editor per message: Edit on another message starts from that message's words.
+                if let target = rewindTarget {
+                    MessageEditor(
+                        model: model, key: key, seq: target.seq, onClose: { rewindTarget = nil }, text: target.text)
+                        .id(target.seq)
+                } else if summary?.takesNoReply == true {
+                    // A session that takes no reply has no reply box, as on the Mac: one quiet line in its place says
+                    // it has ended, and on what model, which the Mac names in its pane heading.
                     EndedLine(model: model, key: key)
                 } else {
                     if let palette = paletteContent {
@@ -1062,12 +1068,7 @@ struct SessionDetailView: View {
                     }
                     // The box writes into the run's drafts, so it is drawn while the screen lists the run, as on
                     // the Mac.
-                    if let target = rewindTarget {
-                        // One editor per message: Edit on another message starts from that message's words.
-                        MessageEditor(
-                            model: model, key: key, seq: target.seq, onClose: { rewindTarget = nil }, text: target.text)
-                            .id(target.seq)
-                    } else if let drafts = model.drafts(for: key) {
+                    if let drafts = model.drafts(for: key) {
                         SessionComposeBar(
                             key: key,
                             text: Bindable(drafts).reply,

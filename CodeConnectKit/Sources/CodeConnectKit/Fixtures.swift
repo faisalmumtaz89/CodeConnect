@@ -377,8 +377,9 @@ enum Fixtures {
             ackJSON = ackJSON.replacingOccurrences(of: #""send_text":true,"#, with: #""send_text":true,"uploads":true,"#)
         }
         #if DEBUG
-            // `-CC_FIXTURE_REWIND YES|rewound`: the computer rewinds (minor 76) and `fx-7` can be rewound; `rewound` also
-            // files a rewind of its second turn (seq 12 through 15), as ccd notifies one.
+            // `-CC_FIXTURE_REWIND YES|rewound|ended`: the computer rewinds (minor 76) and `fx-7` can be rewound; `rewound`
+            // also files a rewind of its second turn (seq 12 through 15), as ccd notifies one; under `ended` `fx-7` has
+            // exited and takes no reply, as a hosted Claude run ccd still rewinds.
             if UserDefaults.standard.string(forKey: "CC_FIXTURE_REWIND") != nil {
                 ackJSON = ackJSON.replacingOccurrences(of: #""send_text":true,"#, with: #""send_text":true,"rewind":true,"#)
             }
@@ -1030,6 +1031,7 @@ enum Fixtures {
                 (variant == .stacked || variant == .wideTool || variant == .mcpApproval) && index == 4
             let agent = codex ? "\"agent\":\"codex\"," : ""
             var hosted = ""
+            var lifecycle = "live"
             #if DEBUG
                 // `-CC_FIXTURE_TITLES YES`: each run carries a title (minor 63), the first line of its first message,
                 // as ccd sends one, so the list and the run's header draw it.
@@ -1051,12 +1053,13 @@ enum Fixtures {
                 if index == 7, let rewind = UserDefaults.standard.string(forKey: "CC_FIXTURE_REWIND") {
                     hosted += #""rewind":{"available":true},"#
                     if rewind == "rewound" { hosted += #""active_cuts":[{"from_seq":12,"through_seq":15}],"rewind_epoch":1,"# }
+                    if rewind == "ended" { lifecycle = "exited" }
                 }
             #endif
             return """
                 {"session_id":"\(id)",\(agent)\(hosted)\(gitFacts(index))\
                 "cwd":"\(cwd(index))","project_label":"\(projectLabel(index))",\
-                "lifecycle":"live","link":"attached",\
+                "lifecycle":"\(lifecycle)","link":"attached",\
                 "last_seq":10,"created_at":"\(stamp)","updated_at":"\(stamp)",\
                 "blocked_on":[\(blocked.joined(separator: ","))]}
                 """
