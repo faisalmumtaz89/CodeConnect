@@ -1404,17 +1404,7 @@ async fn watch_own_binary(daemon: Arc<state::Daemon>, managed: bool) {
         return std::future::pending().await;
     };
     let path = std::path::PathBuf::from(path);
-    // After a client on a newer protocol major spoke, the new binary is restarted onto at once.
-    let newer_major = || {
-        daemon
-            .self_update
-            .get()
-            .is_some_and(self_update::SelfUpdate::newer_major_heard)
-    };
-    watch_binary_with(&path, &started_sha, BINARY_WATCH_EVERY, || async {
-        newer_major() || idle(&daemon).await
-    })
-    .await;
+    watch_binary_with(&path, &started_sha, BINARY_WATCH_EVERY, || idle(&daemon)).await;
     crate::log_info!(
         "{} was replaced; restarting onto it, with no shell open and no session starting",
         path.display()
