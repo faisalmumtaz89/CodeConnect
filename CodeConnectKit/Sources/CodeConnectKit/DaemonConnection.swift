@@ -238,6 +238,9 @@ public final class DaemonConnection {
         /// The computer has blocked this device — it answered "revoked" at the handshake.
         /// The app keeps its pairing and reconnects the moment it is allowed again.
         case blocked
+        /// The computer speaks a different protocol major. Each computer updates itself (and the Mac app does too),
+        /// so the app keeps asking until the two speak the same one again.
+        case differentVersion
     }
     public private(set) var dialFailure: DialFailure?
 
@@ -493,6 +496,11 @@ public final class DaemonConnection {
                     // (the "allow again" promise). A server answer, not a transport failure:
                     // advance the backoff without switching the scheme it answered on.
                     dialFailure = .blocked
+                    ledger.serverRefused()
+                case .incompatible where !dialIsForPairing:
+                    // **A paired computer on another version** is moving to the same one as this device, by itself:
+                    // keep asking, backing off as for any refusal, until it answers again.
+                    dialFailure = .differentVersion
                     ledger.serverRefused()
                 case .unauthorized, .rejectedPairingCode, .notAdmitted, .incompatible:
                     refusal = ConnectionRefusal(error)
@@ -868,13 +876,10 @@ public final class DaemonConnection {
                     case .token: throw ConnectionError.unauthorized
                     }
                 case "protocol_mismatch":
-                    // Terminal, and it used to be neither: it fell through to the
-                    // generic reconnect, so an app and a Mac helper that could
-                    // never speak to each other retried forever instead of saying
-                    // so once. Said in plain words, the app's own: the frame does
-                    // not say which side is older.
-                    throw ConnectionError.incompatible(
-                        "\(HostDevice.current.pairingComputer("This computer")) runs a different version of CodeConnect. Update CodeConnect on it and on this \(HostDevice.current.name), then try again.")
+                    // A refusal, said once in plain words, the app's own: the frame does not say which side is older.
+                    // A pairing dial ends on it; a paired computer's is asked again while both move to the same
+                    // version (`supervise`).
+                    throw ConnectionError.incompatible(Self.differentVersion(named: nil))
                 case "revoked" where helloAck == nil:
                     // The handshake refused a token whose pairing the computer has blocked.
                     // A SAVED token is not terminal: the dial loop waits and reconnects when
@@ -1684,15 +1689,20 @@ public final class DaemonConnection {
     /// surface offers comes from the ack's capabilities.
     static func incompatibility(of ack: HelloAck) -> String? {
         guard ack.protocolVersion != Wire.protocolVersion else { return nil }
-        return differentVersion(named: ack.machineName, older: ack.protocolVersion < Wire.protocolVersion)
+        return differentVersion(named: ack.machineName)
     }
 
-    /// A different version's sentence: the computer's CodeConnect is older, or newer, than this device's.
-    static func differentVersion(named name: String?, older: Bool) -> String {
-        let computer = HostDevice.current.computer("This computer", named: name)
-        return older
-            ? "\(computer) has an older CodeConnect. Update CodeConnect on it, then try again."
-            : "\(computer) has a newer CodeConnect. Update CodeConnect on this \(HostDevice.current.name), then try again."
+    /// A different version's sentence. Every computer updates itself, and so does the Mac app, so a Mac never calls
+    /// either side older; the iPhone updates from the App Store, so it says what to do if its own is the older one.
+    nonisolated public static func differentVersion(named name: String?) -> String {
+        let computer = HostDevice.current.computer("That computer", named: name)
+        #if os(macOS)
+            return "\(computer) and this Mac are moving to the same version of CodeConnect. "
+                + "They reconnect on their own."
+        #else
+            return "\(computer) runs a different version of CodeConnect. It updates on its own; if this "
+                + "\(HostDevice.current.name)’s is older, update it from the App Store."
+        #endif
     }
 
     // MARK: - Inbound

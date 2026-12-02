@@ -65,7 +65,7 @@ final class LinkNoticeTests: XCTestCase {
     /// A different version is cured by updating, then asking again, so its action is Try again on both apps; every
     /// other refusal is cured by changing the pairing. Must-fail: `.settings` for a different version.
     func testARefusalSaysItsOwnWordAndItsCure() throws {
-        let version = "Your computer has an older CodeConnect. Update CodeConnect on it, then try again."
+        let version = DaemonConnection.differentVersion(named: nil)
         let health = LinkHealth(level: .rejected, age: nil, detail: version, cause: .refused(.differentVersion))
         XCTAssertEqual(health.notice?.action, .retry)
         let different = try XCTUnwrap(banner(health))

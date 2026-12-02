@@ -41,15 +41,12 @@ final class UpdateCompatibilityTests: XCTestCase {
     /// *connected* and merely record the mismatch as an error string, a
     /// broken link presented as a working one.
     func testAMismatchedMajorIsRefusedNotRecorded() {
-        let refusal = DaemonConnection.incompatibility(of: ack(version: Wire.protocolVersion + 1))
-        XCTAssertNotNil(refusal, "a newer major must be refused")
-        XCTAssertTrue(
-            refusal?.contains("has a newer CodeConnect. Update CodeConnect on this iPhone") == true,
-            "the refusal names the fix: \(refusal ?? "nil")")
-        let older = DaemonConnection.incompatibility(of: ack(version: Wire.protocolVersion - 1))
-        XCTAssertTrue(
-            older?.contains("has an older CodeConnect. Update CodeConnect on it") == true,
-            "an older computer is the one to update: \(older ?? "nil")")
+        // Newer or older, one sentence: the computer updates itself, and the iPhone says what to do if its own is
+        // the older one. Never "update it" of a computer.
+        let sentence = "That computer runs a different version of CodeConnect. It updates on its own; if this "
+            + "iPhone’s is older, update it from the App Store."
+        XCTAssertEqual(DaemonConnection.incompatibility(of: ack(version: Wire.protocolVersion + 1)), sentence)
+        XCTAssertEqual(DaemonConnection.incompatibility(of: ack(version: Wire.protocolVersion - 1)), sentence)
 
         XCTAssertNil(
             DaemonConnection.incompatibility(of: ack(version: Wire.protocolVersion)),
@@ -75,13 +72,28 @@ final class UpdateCompatibilityTests: XCTestCase {
         for (error, refusal) in refusals { XCTAssertEqual(ConnectionRefusal(error), refusal) }
         XCTAssertNil(ConnectionRefusal(.timedOut), "a failure that is no refusal has none")
 
-        let sentence = "That computer runs a different version of CodeConnect. Update CodeConnect on it and on this Mac, "
-            + "then try again."
+        let sentence = DaemonConnection.differentVersion(named: nil)
         let version = LinkHealth.evaluate(phase: .failed(reason: sentence), lastContactAt: nil, refusal: .differentVersion)
         XCTAssertEqual(version.level, .rejected)
         XCTAssertEqual(version.word, "Different version")
         XCTAssertFalse(version.pairingCures, "pairing again cannot cure a different version")
         XCTAssertEqual(version.detail, sentence)
+
+        // A paired computer on another version is asked again, not given up on: the link waits and redials, and says
+        // the same, naming the computer. Must-fail: the dial loop returning on `.incompatible` for a saved pairing.
+        let redialing = LinkHealth.evaluate(
+            phase: .waiting(until: Date(), reason: ""), lastContactAt: nil, dialFailure: .differentVersion,
+            isRedial: true, computer: "Studio")
+        XCTAssertEqual(redialing.level, .rejected)
+        XCTAssertEqual(redialing.word, "Different version")
+        XCTAssertEqual(redialing.cause, .refused(.differentVersion))
+        XCTAssertEqual(redialing.notice?.action, .retry)
+        XCTAssertFalse(redialing.actionsEnabled)
+        XCTAssertEqual(
+            redialing.detail,
+            "That computer runs a different version of CodeConnect. It updates on its own; if this iPhone’s is "
+                + "older, update it from the App Store.",
+            "the iPhone keeps \"That computer\"; a Mac names it")
 
         for refusal in [ConnectionRefusal.credential, .pairingCode, .notAdmitted] {
             let health = LinkHealth.evaluate(phase: .failed(reason: "refused"), lastContactAt: nil, refusal: refusal)

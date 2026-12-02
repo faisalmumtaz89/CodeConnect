@@ -577,6 +577,14 @@ public struct LinkHealth: Sendable, Equatable {
     /// A refusal that pairing again cures: its word, and the Mac's action for it.
     public static let pairAgain = "Pair again"
 
+    /// A computer on another version: the Mac's word says both are moving to the same one, which they do by
+    /// themselves; the iPhone, which updates from the App Store, says what it is.
+    #if os(macOS)
+        public static let differentVersion = "Updating"
+    #else
+        public static let differentVersion = "Different version"
+    #endif
+
     /// The level in words, as the link's spoken value, each computer's row in
     /// Settings and its own screen say it.
     public var word: String {
@@ -586,7 +594,7 @@ public struct LinkHealth: Sendable, Equatable {
         case .stale: return "Stale"
         case .connecting: return "Connecting"
         case .offline: return "Offline"
-        case .rejected: return cause == .refused(.differentVersion) ? "Different version" : Self.pairAgain
+        case .rejected: return cause == .refused(.differentVersion) ? Self.differentVersion : Self.pairAgain
         case .blocked: return "Blocked"
         }
     }
@@ -680,7 +688,7 @@ public struct LinkHealth: Sendable, Equatable {
     /// schedules the retry, it just doesn't narrate it. A computer that only
     /// went quiet reads stale, its age still counting, until a dial fails.
     private static func redialing(
-        after failure: DaemonConnection.DialFailure, lastContactAt: Date?, now: Date
+        after failure: DaemonConnection.DialFailure, lastContactAt: Date?, now: Date, computer: String?
     ) -> LinkHealth {
         let age = lastContactAt.map { now.timeIntervalSince($0) }
         switch failure {
@@ -700,6 +708,10 @@ public struct LinkHealth: Sendable, Equatable {
             return LinkHealth(
                 level: .blocked, age: age,
                 detail: "\(HostDevice.current.computer("Your computer")) has blocked this device. It reconnects when the computer allows it again.")
+        case .differentVersion:
+            return LinkHealth(
+                level: .rejected, age: age, detail: DaemonConnection.differentVersion(named: computer),
+                cause: .refused(.differentVersion))
         }
     }
 
@@ -709,7 +721,8 @@ public struct LinkHealth: Sendable, Equatable {
         dialFailure: DaemonConnection.DialFailure? = nil,
         refusal: ConnectionRefusal? = nil,
         isRedial: Bool = false,
-        now: Date = Date()
+        now: Date = Date(),
+        computer: String? = nil
     ) -> LinkHealth {
         switch phase {
         case .idle:
@@ -721,7 +734,7 @@ public struct LinkHealth: Sendable, Equatable {
             // display until the handshake disproves it; only the launch dial —
             // no failure yet — reads as "connecting".
             if isRedial, let dialFailure {
-                return redialing(after: dialFailure, lastContactAt: lastContactAt, now: now)
+                return redialing(after: dialFailure, lastContactAt: lastContactAt, now: now, computer: computer)
             }
             return LinkHealth(level: .connecting, age: nil, detail: "Opening the connection.")
         case .failed(let reason):
@@ -729,7 +742,7 @@ public struct LinkHealth: Sendable, Equatable {
         case .waiting:
             // `supervise` records a failure before every wait.
             return redialing(
-                after: dialFailure ?? .unreachable, lastContactAt: lastContactAt, now: now)
+                after: dialFailure ?? .unreachable, lastContactAt: lastContactAt, now: now, computer: computer)
         case .connected:
             guard let lastContactAt else {
                 return LinkHealth(

@@ -1165,9 +1165,7 @@ public final class AppModel {
                 return
             case "refused-version":
                 connection.setRefusedForTesting(
-                    .differentVersion,
-                    reason: "That computer runs a different version of CodeConnect. Update CodeConnect on it and on "
-                        + "this \(HostDevice.current.name), then try again.")
+                    .differentVersion, reason: DaemonConnection.differentVersion(named: nil))
                 return
             case "refused-pairing":
                 connection.setRefusedForTesting(.credential, reason: "This \(HostDevice.current.name) is not paired with it.")
@@ -2099,7 +2097,8 @@ public final class AppModel {
         #endif
         return LinkHealth.evaluate(
             phase: connection.phase, lastContactAt: connection.lastContactAt,
-            dialFailure: connection.dialFailure, refusal: connection.refusal, isRedial: connection.isRedial, now: now)
+            dialFailure: connection.dialFailure, refusal: connection.refusal, isRedial: connection.isRedial, now: now,
+            computer: machineName)
     }
 
     #if DEBUG
@@ -2115,7 +2114,7 @@ public final class AppModel {
             let waiting = { (failure: DaemonConnection.DialFailure) in
                 LinkHealth.evaluate(
                     phase: .waiting(until: self.now, reason: ""), lastContactAt: self.now.addingTimeInterval(-90),
-                    dialFailure: failure, isRedial: true, now: self.now)
+                    dialFailure: failure, isRedial: true, now: self.now, computer: self.machineName)
             }
             switch state {
             case "unreachable": return waiting(.unreachable)
@@ -2123,7 +2122,7 @@ public final class AppModel {
             case "host": return waiting(.hostUnresolvable(host: "mac-studio.local"))
             case "blocked": return waiting(.blocked)
             case "version":
-                return failed(.incompatible(DaemonConnection.differentVersion(named: machineName, older: true)))
+                return waiting(.differentVersion)
             case "pair": return failed(.unauthorized)
             case "stale":
                 return LinkHealth.evaluate(
