@@ -1812,3 +1812,71 @@ async fn a_start_mode_the_agent_refuses_fails_the_start() {
         FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"
     )));
 }
+
+/// A card the agent asks for after the person's Stop, before its cancelled prompt reply, is not left open: the agent
+/// is answered cancelled and no card stays for the person.
+#[tokio::test]
+async fn a_card_asked_after_a_stop_is_cancelled_not_left_open() {
+    let permission = |id: u64| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": "s-stop",
+            "toolCall": {"toolCallId": format!("c{id}"), "title": "touch x", "kind": "execute"},
+            "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"},
+                        {"optionId": "reject", "kind": "reject_once", "name": "Reject"}]}})
+    };
+    let frames = run_scripted(
+        &FULL_FEATURE_SPEC,
+        base_options(Trust::Trusted),
+        "go",
+        move |mut agent| async move {
+            let init = agent.read_json().await.expect("init");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": init["id"],
+                    "result": {"protocolVersion": 1, "agentCapabilities": {}}}))
+                .await;
+            let open = agent.read_json().await.expect("open");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": open["id"], "result": {"sessionId": "s-stop"}}))
+                .await;
+            let prompt = agent.read_json().await.expect("prompt");
+            agent.write_json(&permission(31)).await;
+            // The Stop: the open card is answered cancelled, then the turn is cancelled.
+            let first = agent.read_json().await.expect("card 31 cancelled");
+            assert_eq!(first["id"], 31);
+            let cancel = agent.read_json().await.expect("session/cancel");
+            assert_eq!(cancel["method"], "session/cancel");
+            // A request already on its way when the cancel arrived.
+            agent.write_json(&permission(32)).await;
+            let late = tokio::time::timeout(std::time::Duration::from_secs(1), agent.read_json())
+                .await
+                .ok()
+                .flatten();
+            assert_eq!(
+                late.as_ref().map(|r| (&r["id"], &r["result"]["outcome"]["outcome"])),
+                Some((&json!(32), &json!("cancelled"))),
+                "the late request must be answered cancelled: {late:?}"
+            );
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "cancelled"}}))
+                .await;
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Permission { request, .. } if request.tool_use_id == "start-1/31"))
+                .await;
+            host.interrupt("int-1", "start-1");
+            host.wait_for(|f| matches!(f, FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "int-1"))
+                .await;
+            host.wait_for(|f| matches!(f, FromHost::Exited { .. })).await;
+        },
+    )
+    .await;
+    let open_32 = frames.iter().any(|f| matches!(f, FromHost::Permission { request, .. } if request.tool_use_id == "start-1/32"));
+    let withdrawn_32 = frames.iter().any(
+        |f| matches!(f, FromHost::Withdrawn { tool_use_id, .. } if tool_use_id == "start-1/32"),
+    );
+    assert!(
+        !open_32 || withdrawn_32,
+        "card 32 was left open after the Stop"
+    );
+}

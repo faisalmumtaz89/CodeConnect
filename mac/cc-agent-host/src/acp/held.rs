@@ -159,6 +159,14 @@ fn hold_interaction(
     mut request: PermissionRequest,
     codec: ReplyCodec,
 ) {
+    // A request that crossed the person's Stop is answered cancelled, as the Stop answered the cards it found open.
+    if drv.stopping_turn.is_some() {
+        let mut obj = Map::new();
+        obj.insert("id".into(), id_val);
+        obj.insert("result".into(), codec.encode_cancel());
+        drv.write_jsonrpc(obj);
+        return;
+    }
     let tool_use_id = drv.allocate_tool_use_id(&id_val, &rpc_key);
     if drv.held.contains_key(&tool_use_id) {
         reply_error(drv, id_val, -32600, "duplicate request id");
