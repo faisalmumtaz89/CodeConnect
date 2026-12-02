@@ -494,6 +494,7 @@ where
                             pairing_code,
                             client_name,
                             device_name,
+                            release,
                             ..
                         } => {
                             // Checked *before* the credential, and refused
@@ -508,6 +509,12 @@ where
                             // token comparison, so it cannot be used to probe
                             // credentials.
                             if *protocol_version != protocol::PROTOCOL_VERSION {
+                                // A newer client: this computer checks for its own update at once.
+                                if *protocol_version > protocol::PROTOCOL_VERSION {
+                                    if let Some(update) = daemon.self_update.get() {
+                                        update.heard_newer_major();
+                                    }
+                                }
                                 crate::log_warn!(
                                     "ws: refusing a client speaking protocol {protocol_version}; \
                                      we speak {}",
@@ -584,6 +591,11 @@ where
                                 }
                             }
                             authed = true;
+                            if let (Some(release), Some(update)) =
+                                (release.as_deref(), daemon.self_update.get())
+                            {
+                                update.heard_release(release);
+                            }
                             viewer_node = vouched.as_ref().ok().cloned().or_else(|| match &ack {
                                 AuthOutcome::Device(device) => device.tailnet_node.clone(),
                                 _ => None,

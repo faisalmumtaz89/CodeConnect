@@ -3020,6 +3020,7 @@ extension ClientMessage: Encodable {
         case clientID = "client_id"
         case clientName = "client_name"
         case deviceName = "device_name"
+        case release
         case sessionID = "session_id"
         case sessionUID = "session_uid"
         case action
@@ -3095,6 +3096,12 @@ extension ClientMessage: Encodable {
             try c.encodeIfPresent(clientID, forKey: .clientID)
             try c.encodeIfPresent(clientName, forKey: .clientName)
             try c.encodeIfPresent(deviceName, forKey: .deviceName)
+            #if os(macOS)
+                // The Mac app's release: a computer on an older one checks for its own update at once. The iPhone's
+                // version runs on another track, so it sends none.
+                let release = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+                try c.encodeIfPresent(release, forKey: .release)
+            #endif
         case .getDiff(let session, let fromBase):
             try c.encode("get_diff", forKey: .type)
             try c.encode(session, forKey: .sessionID)

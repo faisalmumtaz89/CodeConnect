@@ -85,6 +85,12 @@ struct CodeConnectApp: App {
                     started = true
                     machines.bootstrap()
                     if Setup.runsThisLaunch { await setup.run(machines: machines) }
+                    // This Mac's CodeConnect is newer than the app (it updates itself): the app follows.
+                    if let installer = setup.installer, let updates,
+                        await Task.detached(operation: { installer.newerThanApp }).value
+                    {
+                        updates.checkInBackground()
+                    }
                 }
         }
         .defaultSize(width: 1280, height: 820)

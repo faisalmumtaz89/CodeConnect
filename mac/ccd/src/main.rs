@@ -39,6 +39,7 @@ mod question;
 mod relay_sender;
 mod rewind;
 mod secret;
+mod self_update;
 mod spawn;
 mod start_session;
 mod starts;
@@ -304,6 +305,23 @@ async fn run() -> Result<()> {
     // completes at all.
     let tailnet_watch = tokio::spawn(watch_for_tailnet(plan.watch_tailnet, daemon.config.clone()));
     let mail_sweep = tokio::spawn(mail::run_mail_sweeps(Arc::clone(&daemon)));
+    let _ = daemon.self_update.set(self_update::SelfUpdate::new(
+        daemon
+            .exe_identity
+            .get()
+            .map(|(path, _)| Path::new(path.as_str())),
+        managed_by_codeconnect_job(),
+        &root,
+    ));
+    // Never returns: the daily check runs for the life of the daemon.
+    tokio::spawn({
+        let daemon = Arc::clone(&daemon);
+        async move {
+            if let Some(update) = daemon.self_update.get() {
+                update.daily().await;
+            }
+        }
+    });
     // An update swaps the binaries and leaves the restart to this daemon
     // (`DaemonInfo::restarts_when_idle`).
     let binary_watch = tokio::spawn(watch_own_binary(
@@ -1386,7 +1404,17 @@ async fn watch_own_binary(daemon: Arc<state::Daemon>, managed: bool) {
         return std::future::pending().await;
     };
     let path = std::path::PathBuf::from(path);
-    watch_binary_with(&path, &started_sha, BINARY_WATCH_EVERY, || idle(&daemon)).await;
+    // After a client on a newer protocol major spoke, the new binary is restarted onto at once.
+    let newer_major = || {
+        daemon
+            .self_update
+            .get()
+            .is_some_and(self_update::SelfUpdate::newer_major_heard)
+    };
+    watch_binary_with(&path, &started_sha, BINARY_WATCH_EVERY, || async {
+        newer_major() || idle(&daemon).await
+    })
+    .await;
     crate::log_info!(
         "{} was replaced; restarting onto it, with no shell open and no session starting",
         path.display()

@@ -111,6 +111,13 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         updater?.checkForUpdates()
     }
 
+    /// This Mac's CodeConnect updated itself past the app: Sparkle checks now, quietly, and the card shows once the
+    /// app's update is downloaded.
+    func checkInBackground() {
+        guard updater?.canCheckForUpdates == true else { return }
+        updater?.checkForUpdatesInBackground()
+    }
+
     /// Restart: installs the update and opens the new copy.
     func restart() {
         guard case .ready(let version) = card else { return }

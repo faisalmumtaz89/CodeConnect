@@ -134,12 +134,11 @@ codeconnect 0.3.0 (build unknown)        # built outside a git checkout
 `codeconnect update` downloads the newest GitHub Release, proves it is signed
 by CodeConnect's Apple team, and replaces the two binaries and the agent
 host in a single directory exchange — so an interrupted update leaves
-the complete old set or the complete new one, never a mixture. Where
-CodeConnect.app installed the binaries (it leaves
-`~/.codeconnect/bin/.installed-by-app`), the app keeps them current, and
-`codeconnect update` refuses with "CodeConnect.app keeps these up to date;
-update the app.", followed by the way back: delete that file if
-CodeConnect.app was removed.
+the complete old set or the complete new one, never a mixture. The daemon
+runs it itself once a day, and as soon as a newer CodeConnect speaks to it,
+then restarts onto the new binaries once no terminal is open and no session
+is starting; on a Mac with CodeConnect.app, the app follows by updating
+itself.
 
 ## Upgrading
 

@@ -3,11 +3,12 @@ import os
 
 /// The app installs CodeConnect itself: the binaries it carries (`Contents/Helpers`) go into the
 /// CodeConnect folder's `bin`, and the existing `codeconnect daemon install` starts the daemon and keeps it
-/// running at login. One updater, the app's: when the app's binaries differ from those installed, they
-/// are copied again, and a daemon that restarts itself onto new binaries once no shell is open and no
-/// session is starting is left to; an older one is reinstalled. Sessions survive either (each run's agent
-/// host outlives the daemon). Their notices go beside them, as every release archive carries them
-/// (`Contents/Resources`).
+/// running at login. When the app's binaries are newer than those installed, they are copied again, under
+/// the lock `codeconnect update` takes, and a daemon that restarts itself onto new binaries once no shell is
+/// open and no session is starting is left to; an older one is reinstalled. Sessions survive either (each
+/// run's agent host outlives the daemon). Never older: the daemon updates itself too (`codeconnect update`,
+/// daily and when a newer client speaks), and binaries newer than the app's mean the app is the one to
+/// update. Their notices go beside them, as every release archive carries them (`Contents/Resources`).
 struct Installer {
     /// `codeconnect` last: what is installed counts as current by its `--version`, so a copy cut short is done again
     /// next launch; a daemon that restarts itself onto the new `ccd` finds the agent host already in place.
@@ -53,18 +54,35 @@ struct Installer {
         Self.binaries.allSatisfy { FileManager.default.isExecutableFile(atPath: helpers.appendingPathComponent($0).path) }
     }
 
-    /// Whether what is installed is what the app carries, by `codeconnect --version`.
+    /// Whether what is installed is the app's release or newer, by `codeconnect --version`: then nothing is copied.
     var current: Bool {
-        Self.binaries.allSatisfy { FileManager.default.isExecutableFile(atPath: bin.appendingPathComponent($0).path) }
-            && Self.version(of: bin.appendingPathComponent("codeconnect"))
-                == Self.version(of: helpers.appendingPathComponent("codeconnect"))
+        let present = Self.binaries.allSatisfy {
+            FileManager.default.isExecutableFile(atPath: bin.appendingPathComponent($0).path)
+        }
+        guard present, let installed = Self.release(of: bin.appendingPathComponent("codeconnect")),
+            let carried = Self.release(of: helpers.appendingPathComponent("codeconnect"))
+        else { return false }
+        return !installed.lexicographicallyPrecedes(carried)
+    }
+
+    /// Whether what is installed is newer than the app: the app is the one to update.
+    var newerThanApp: Bool {
+        guard let installed = Self.release(of: bin.appendingPathComponent("codeconnect")),
+            let carried = Self.release(of: helpers.appendingPathComponent("codeconnect"))
+        else { return false }
+        return carried.lexicographicallyPrecedes(installed)
     }
 
     /// Copies the binaries and their notices, then starts the daemon; nothing more when what is installed is
-    /// current and answers. Either way the app owns `bin` from now on: its marker stands `codeconnect update`
-    /// down. Returns what went wrong, in a sentence, or nil; the error or the CLI's output behind it is logged.
+    /// current and answers. Returns what went wrong, in a sentence, or nil; the error or the CLI's output behind
+    /// it is logged.
     func install() -> String? {
         guard bundled else { return "This build of CodeConnect doesn’t carry its background service." }
+        // The lock `codeconnect update` takes, held while `bin` is read and replaced: the daemon's own update and
+        // the app's never write it at once.
+        let lock = open(root.appendingPathComponent(".update.lock").path, O_CREAT | O_RDWR, 0o600)
+        if lock >= 0 { flock(lock, LOCK_EX) }
+        defer { if lock >= 0 { close(lock) } }
         let wasCurrent = current
         // Asked before anything is replaced: a daemon already restarting onto the new files would not answer.
         let restartsItself = !wasCurrent && LocalDaemon.restartsWhenIdle(root: root)
@@ -84,8 +102,6 @@ struct Installer {
                     try FileManager.default.copyItem(at: resources.appendingPathComponent(name), to: target)
                 }
             }
-            try Bundle.main.bundlePath.write(
-                to: bin.appendingPathComponent(".installed-by-app"), atomically: true, encoding: .utf8)
         } catch {
             Self.log.error("Installing into bin failed: \(String(describing: error), privacy: .public)")
             return Self.failed
@@ -100,9 +116,15 @@ struct Installer {
         return nil
     }
 
-    static func version(of binary: URL) -> String? {
+    /// The release a binary says it is (`codeconnect 0.19.42 (…)` → [0, 19, 42]); nil when it says none.
+    static func release(of binary: URL) -> [Int]? {
         let (status, output) = run(binary, ["--version"])
-        return status == 0 ? output.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        guard status == 0 else { return nil }
+        let words = output.split(separator: " ")
+        guard words.count >= 2 else { return nil }
+        let parts = words[1].split(separator: ".").map { Int($0) }
+        guard parts.count == 3, !parts.contains(nil) else { return nil }
+        return parts.compactMap { $0 }
     }
 
     /// Runs a program to its end with this app's environment, returning its exit status and output.

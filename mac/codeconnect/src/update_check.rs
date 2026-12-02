@@ -16,60 +16,13 @@ use anyhow::{Context, Result};
 
 use crate::update_release::Archive;
 
-/// Written into `bin` by CodeConnect.app when it installs these binaries. The
-/// app keeps them current, so neither `codeconnect update` nor its advisory
-/// speaks for them; only whether the file exists is read.
-pub const INSTALLED_BY_APP: &str = ".installed-by-app";
-
-fn app_marker(root: &std::path::Path) -> PathBuf {
-    root.join("bin").join(INSTALLED_BY_APP)
-}
-
-fn installed_by_app(root: &std::path::Path) -> bool {
-    app_marker(root).exists()
-}
-
-/// What `codeconnect update` says on a computer where the app installed the
-/// binaries, with the way back for one where the app has since been deleted.
-fn updated_by_the_app(root: &std::path::Path) -> String {
-    format!(
-        "CodeConnect.app keeps these up to date; update the app. If you removed \
-         CodeConnect.app, delete {}.",
-        app_marker(root).display()
-    )
-}
-
 /// A Releases response is a few hundred bytes of interest; a response bigger
 /// than this is not one we read further.
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024;
 
 // ---------------------------------------------------------------- versions
 
-/// Parse a version or a release tag into its numeric triple.
-///
-/// Full-match and ASCII-only on purpose: this is the entire trust boundary
-/// for a string a third party controls. An optional leading `v` is the one
-/// tag convention accepted; anything else — whitespace, suffixes, control
-/// characters, Unicode digits, a fourth component, leading zeroes — is not a
-/// version, and "not a version" must never become "version zero".
-pub fn parse_version(raw: &str) -> Option<(u64, u64, u64)> {
-    let body = raw.strip_prefix('v').unwrap_or(raw);
-    let mut parts = body.split('.');
-    let (a, b, c) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() {
-        return None;
-    }
-    let component = |part: &str| -> Option<u64> {
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        if part.len() > 1 && part.starts_with('0') {
-            return None;
-        }
-        part.parse::<u64>().ok()
-    };
-    Some((component(a)?, component(b)?, component(c)?))
-}
+pub use protocol::build_identity::parse_version;
 
 /// The version compiled into this binary. The `expect` is exercised by a
 /// test, which is what makes it a release-gate rather than a hope: a
@@ -296,9 +249,6 @@ pub fn run_update() -> Result<()> {
 }
 
 fn run_update_at(root: &std::path::Path, deps: &UpdateDeps) -> Result<()> {
-    if installed_by_app(root) {
-        anyhow::bail!("{}", updated_by_the_app(root));
-    }
     let live = root.join("bin");
     let _only_one = claim_throttle_at(&update_lock_path(root)).ok_or_else(|| {
         anyhow::anyhow!(
@@ -1312,34 +1262,6 @@ mod tests {
     fn newer() -> String {
         let (major, minor, patch) = installed_version();
         format!("{major}.{minor}.{patch}", patch = patch + 1,)
-    }
-
-    /// **Where the app installed the binaries, `codeconnect update` stands aside**
-    /// before it asks anything, takes a lock or moves a file.
-    #[test]
-    fn an_app_install_is_left_to_the_app_to_update() {
-        let fixture = rig(&newer(), ["aaaaaaaaaaaa"; 2]);
-        std::fs::write(
-            fixture.live.join(INSTALLED_BY_APP),
-            "/Applications/CodeConnect.app\n",
-        )
-        .unwrap();
-        let before = snapshot(&fixture.live);
-        let ran = run(&fixture, Faults::default());
-        assert_eq!(
-            ran.outcome.map_err(|why| why.to_string()).unwrap_err(),
-            format!(
-                "CodeConnect.app keeps these up to date; update the app. If you removed \
-                 CodeConnect.app, delete {}.",
-                fixture.live.join(INSTALLED_BY_APP).display()
-            )
-        );
-        assert!(ran.events.is_empty(), "nothing was asked: {:?}", ran.events);
-        assert_eq!(snapshot(&fixture.live), before, "the live set is untouched");
-        assert!(
-            !update_lock_path(&fixture.root).exists(),
-            "no lock was taken"
-        );
     }
 
     #[test]

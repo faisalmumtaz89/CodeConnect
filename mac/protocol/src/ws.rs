@@ -117,6 +117,11 @@ pub enum ClientMessage {
         /// device sent it ([`AnsweredOn::from_client_name`]). Minor 44.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device_name: Option<String>,
+        /// The CodeConnect release the client is (`0.20.1`), sent by the Mac app: a daemon told of a newer
+        /// one checks for its own update at once ([`crate::build_identity::parse_version`]). Absent from the
+        /// iPhone, whose own version runs on another track.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        release: Option<String>,
     },
     Sessions,
     /// `session_id` is a **session reference**: either a `session_uid` (exact,
@@ -2861,6 +2866,7 @@ mod tests {
             client_id: None,
             client_name: Some("iPhone".into()),
             device_name: None,
+            release: None,
         };
         let s = serde_json::to_string(&msg).unwrap();
         assert!(

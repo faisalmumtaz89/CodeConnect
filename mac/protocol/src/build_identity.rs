@@ -5,6 +5,32 @@
 //! and two different builds happily share one number. The commit and the dirty
 //! flag baked in by `build.rs` can answer it, and that is what every binary
 //! introduces itself with.
+/// Parse a version or a release tag into its numeric triple.
+///
+/// Full-match and ASCII-only on purpose: this is the entire trust boundary
+/// for a string a third party controls. An optional leading `v` is the one
+/// tag convention accepted; anything else — whitespace, suffixes, control
+/// characters, Unicode digits, a fourth component, leading zeroes — is not a
+/// version, and "not a version" must never become "version zero".
+pub fn parse_version(raw: &str) -> Option<(u64, u64, u64)> {
+    let body = raw.strip_prefix('v').unwrap_or(raw);
+    let mut parts = body.split('.');
+    let (a, b, c) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let component = |part: &str| -> Option<u64> {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if part.len() > 1 && part.starts_with('0') {
+            return None;
+        }
+        part.parse::<u64>().ok()
+    };
+    Some((component(a)?, component(b)?, component(c)?))
+}
+
 /// The identity `build.rs` embedded when this `protocol` crate was compiled.
 /// An empty string means the build ran outside a usable git checkout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -154,6 +154,8 @@ pub struct Daemon {
     /// (path, sha256) of the executable this process is running, captured by
     /// `main` at startup for the staleness line in `daemon status`.
     pub exe_identity: std::sync::OnceLock<(String, String)>,
+    /// This daemon keeping itself on the newest release ([`crate::self_update`]), set as it starts.
+    pub(crate) self_update: std::sync::OnceLock<crate::self_update::SelfUpdate>,
     /// Why no phone can reach this daemon, when its listener refuses every
     /// connection: told by `main` from the advice it logs at startup, so
     /// `codeconnect pair` is refused with that reason instead of being handed a
@@ -658,6 +660,7 @@ impl Daemon {
             tls_until_ms: std::sync::OnceLock::new(),
             machine_id: std::sync::OnceLock::new(),
             exe_identity: std::sync::OnceLock::new(),
+            self_update: std::sync::OnceLock::new(),
             listener_refusal: std::sync::OnceLock::new(),
             relaunch_from: std::sync::OnceLock::new(),
             started_at: protocol::time::now_rfc3339(),
