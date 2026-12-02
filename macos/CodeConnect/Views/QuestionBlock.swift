@@ -137,7 +137,7 @@ struct QuestionBlock: View {
                         chosen: order != nil, multi: question.multiSelect, label: choice.label,
                         detail: choice.description, order: question.multiSelect ? order.map { $0 + 1 } : nil)
                 }
-                .buttonStyle(.hover(id: "\(id).q\(index).option.\(option)"))
+                .buttonStyle(.hover(choosable: question.multiSelect || order == nil, id: "\(id).q\(index).option.\(option)"))
                 .disabled(!editable)
                 .accessibilityIdentifier("\(id).q\(index).option.\(option)")
                 .accessibilityAddTraits(order != nil ? .isSelected : [])
@@ -152,7 +152,7 @@ struct QuestionBlock: View {
                 Button { draft.tapOther(of: index, in: questions) } label: {
                     ChoiceLabel(chosen: entry.otherChosen, multi: question.multiSelect, label: QuestionWords.other, detail: nil, order: nil)
                 }
-                .buttonStyle(.hover(id: "\(id).q\(index).other"))
+                .buttonStyle(.hover(choosable: question.multiSelect || !entry.otherChosen, id: "\(id).q\(index).other"))
                 .disabled(!editable)
                 .accessibilityIdentifier("\(id).q\(index).other")
                 .accessibilityAddTraits(entry.otherChosen ? .isSelected : [])

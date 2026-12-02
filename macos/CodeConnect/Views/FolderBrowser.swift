@@ -26,6 +26,7 @@ struct FolderBrowser: View {
     @State private var creatingIn = ""
     @State private var refusal: String?
     @FocusState private var focused: Bool
+    @Environment(\.isEnabled) private var isEnabled
 
     init(
         context: StartContext, use: @escaping (String) -> Void, recent: @escaping () -> Void, listHeight: CGFloat,
@@ -79,6 +80,7 @@ struct FolderBrowser: View {
                     .font(Theme.ui(11.5))
                     .foregroundStyle(Theme.text2)
                     .fixedSize()
+                    .pointerStyle(isEnabled ? .link : .default)
                     .accessibilityIdentifier("start.browse.hidden")
             }
             // In from the card's side as a menu's header is (`MenuHeader`), with the card's divider under it.

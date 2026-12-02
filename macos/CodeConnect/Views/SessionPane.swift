@@ -205,16 +205,14 @@ private struct Band: View {
                 // runs has the rest. A click opens the session it names. A control of its own, beside the line read as
                 // one.
                 Button { openSession(main) } label: {
-                    HStack(spacing: 5) {
-                        Text(verbatim: StartAskWords.startedByHeader(StartAskWords.shortTitle(starter))).fixedSize()
-                        Text(verbatim: "·").accessibilityHidden(true)
-                    }
+                    Text(verbatim: StartAskWords.startedByHeader(StartAskWords.shortTitle(starter))).fixedSize()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "session.startedBy"))
                 .layoutPriority(-1)
                 .help(StartAskWords.startedByHeader(starter))
                 .accessibilityLabel(StartAskWords.startedByHeader(starter))
                 .accessibilityIdentifier("session.startedBy")
+                Text(verbatim: "·").accessibilityHidden(true)
             }
             placeLine(branch: branch, computer: computer, live: live, word: word, starter: starter)
         }

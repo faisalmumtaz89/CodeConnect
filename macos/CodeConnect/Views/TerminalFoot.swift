@@ -106,7 +106,7 @@ private struct Bar: View {
             .frame(height: TerminalFoot.barHeight)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hover(radius: 0, id: "terminal.bar"))
         .accessibilityIdentifier("terminal.bar")
         .accessibilityLabel(open ? "Hide Terminal" : "Show Terminal")
     }

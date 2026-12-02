@@ -871,7 +871,7 @@ private struct TrustCard: View {
             .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 7, id: "folder.\(trusts ? "trust" : "distrust")"))
+        .buttonStyle(.hover(radius: 7, choosable: !chosen, id: "folder.\(trusts ? "trust" : "distrust")"))
         .accessibilityIdentifier("folder.\(trusts ? "trust" : "distrust")")
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
