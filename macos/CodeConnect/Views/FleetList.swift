@@ -260,7 +260,7 @@ struct FleetList: View {
                     // No Done while a batch runs: the batch holds the choice until it has answered. While the card
                     // asks, Esc is the card's.
                     if !batchRunning {
-                        quietButton("Done", id: "fleet.selectDone") { endSelection() }
+                        quietButton("Done", flush: .trailing, id: "fleet.selectDone") { endSelection() }
                             .keyboardShortcut(removingMany == nil ? .cancelAction : nil)
                     }
                 }
@@ -391,13 +391,19 @@ struct FleetList: View {
         if project.earlier > 0 || fewer {
             HStack(spacing: 12) {
                 if project.earlier > 0 {
-                    quietButton("\(project.earlier) earlier", chevron: true, id: "fleet.project.\(project.name).earlier") {
+                    quietButton(
+                        "\(project.earlier) earlier", chevron: true, flush: .leading,
+                        id: "fleet.project.\(project.name).earlier"
+                    ) {
                         layout.revealed[project.id] = revealed + 1
                     }
                     .accessibilityLabel(RunListWords.earlier(project.earlier))
                 }
                 if fewer {
-                    quietButton(RunListWords.showFewer, id: "fleet.project.\(project.name).fewer") {
+                    quietButton(
+                        RunListWords.showFewer, flush: project.earlier == 0 ? .leading : [],
+                        id: "fleet.project.\(project.name).fewer"
+                    ) {
                         layout.revealed[project.id] = nil
                     }
                 }
@@ -409,9 +415,10 @@ struct FleetList: View {
         }
     }
 
-    /// A word that acts, quiet as the list's notes, with the faint › after it where it reveals more.
+    /// A word that acts, quiet as the list's notes, with the faint › after it where it reveals more; its light reaches
+    /// past the word but not past a `flush` side, the list's edge.
     private func quietButton(
-        _ title: String, chevron: Bool = false, id: String, action: @escaping () -> Void
+        _ title: String, chevron: Bool = false, flush: Edge.Set = [], id: String, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 4) {
@@ -421,7 +428,7 @@ struct FleetList: View {
                 }
             }
         }
-        .buttonStyle(.hover(radius: 5, id: id))
+        .buttonStyle(.hover(bare: true, flush: flush, id: id))
         .focusable(false)
         .accessibilityIdentifier(id)
     }
@@ -500,6 +507,7 @@ struct FleetList: View {
         let offline = model?.linkHealth.level == .offline
         let more = hovered == row.id || menu.shown?.owner == "fleet.row.\(row.id).more"
             || HoverButtonStyle.forced("fleet.row.\(row.id)")
+            || HoverButtonStyle.forced("fleet.row.\(row.id).more")
         let activate = {
             if selecting || (choosable && NSEvent.modifierFlags.contains(.command)) {
                 // Choosing: a click chooses or lets go; ⌘-click starts choosing with it.
@@ -520,9 +528,8 @@ struct FleetList: View {
                 highlight: highlight, guide: FleetLine.Guide(row, in: drawn),
                 greyed: project.greyed.contains(row.id))
         }
-        .buttonStyle(.hover(radius: 7, id: "fleet.row.\(row.id)"))
+        .buttonStyle(.hover(radius: 7, choosable: !selecting || (choosable && !batchRunning), id: "fleet.row.\(row.id)"))
         .focusable(false)
-        .padding(.horizontal, 8)
         .accessibilityElement(children: .contain)
         .accessibilityAction { activate() }
         .accessibilityIdentifier("fleet.row.\(row.id)")
@@ -553,7 +560,7 @@ struct FleetList: View {
                     id: "fleet.row.\(row.id).more", action: endable ? .endRun : removable ? .remove : nil,
                     copies: row.summary.cwd, branch: row.summary.gitBranch
                 ) { if endable { ending = row } else { removing = row } }
-                .padding(.trailing, 18)
+                .padding(.trailing, 10)
                 .padding(.top, FleetLine.firstLineMiddle - 11)
             }
         }
@@ -567,6 +574,7 @@ struct FleetList: View {
             ) { if endable { ending = row } else { removing = row } }
         }
         .onHover { hovered = $0 ? row.id : (hovered == row.id ? nil : hovered) }
+        .padding(.horizontal, 8)
     }
 
     /// What search found, in the list's place: each project with its matches, the matched words lit. A header's + and
@@ -645,19 +653,21 @@ struct FleetList: View {
                 Text(RunListWords.found(count)).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize()
                     .accessibilityIdentifier("fleet.search.found")
             }
-            Button("Esc", action: closeSearch)
-                .buttonStyle(.plain)
-                .font(Theme.ui(10.5, .medium))
-                .foregroundStyle(Theme.text2)
-                .padding(.horizontal, 4)
-                .frame(minWidth: 16, minHeight: 16)
-                .background(Theme.raised, in: RoundedRectangle(cornerRadius: 3.5))
-                .overlay(RoundedRectangle(cornerRadius: 3.5).strokeBorder(Theme.hairline))
-                .keyboardShortcut(escapes ? .cancelAction : nil)
-                .focusable(false)
-                .help("Clear Search")
-                .accessibilityLabel("Clear Search")
-                .accessibilityIdentifier("fleet.search.clear")
+            Button(action: closeSearch) {
+                Text("Esc")
+                    .font(Theme.ui(10.5, .medium))
+                    .foregroundStyle(Theme.text2)
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 16, minHeight: 16)
+                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: 3.5))
+                    .overlay(RoundedRectangle(cornerRadius: 3.5).strokeBorder(Theme.hairline))
+            }
+            .buttonStyle(.hover(radius: 3.5, id: "fleet.search.clear"))
+            .keyboardShortcut(escapes ? .cancelAction : nil)
+            .focusable(false)
+            .help("Clear Search")
+            .accessibilityLabel("Clear Search")
+            .accessibilityIdentifier("fleet.search.clear")
         }
         .padding(.leading, 9)
         .padding(.trailing, 6)
@@ -1090,6 +1100,10 @@ private struct ComputerFilter: View {
         .frame(minWidth: 280)
         .fixedSize()
         .menuCard()
+        // Every click inside the card is its own: one on a header or a gap does nothing below it.
+        .contentShape(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius))
+        .onTapGesture {}
+        .pointerStyle(.default)
     }
 
     private func chooseAdd() {
