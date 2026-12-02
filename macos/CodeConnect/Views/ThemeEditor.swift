@@ -278,6 +278,7 @@ struct ThemeEditor: View {
                         .font(Theme.ui(13, .medium))
                 }
                 .foregroundStyle(Theme.text2)
+                .frame(height: 26)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.hover(bare: true, flush: .leading, id: "settings.appearance.editor.back"))

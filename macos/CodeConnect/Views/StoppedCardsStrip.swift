@@ -159,7 +159,7 @@ struct StoppedCardsStrip: View {
         Button(action: action) {
             Image(systemName: name).font(.system(size: 11)).foregroundStyle(Theme.text3).frame(width: 22, height: 22)
         }
-        .buttonStyle(.hover(radius: 5, id: id))
+        .buttonStyle(.hover(id: id))
         .help(help)
         .accessibilityLabel(help)
         .accessibilityIdentifier(id)

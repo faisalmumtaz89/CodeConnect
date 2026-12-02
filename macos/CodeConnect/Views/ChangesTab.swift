@@ -297,7 +297,6 @@ private struct BranchLine: View {
     /// The branch's pull request on its host, once it has one.
     let pullRequest: URL?
     let host: String
-    @Environment(\.openURL) private var openURL
 
     var body: some View {
         HStack(spacing: 8) {
@@ -317,11 +316,9 @@ private struct BranchLine: View {
             .accessibilityIdentifier("changes.branch")
             Spacer(minLength: 0)
             if let pullRequest {
-                Button { openURL(pullRequest) } label: { Text(verbatim: "\(host) ↗") }
-                    .buttonStyle(.hover(bare: true, flush: .trailing, id: "changes.pullRequest.link"))
+                Link(destination: pullRequest) { Text(verbatim: "\(host) ↗") }
                     .font(Theme.ui(12))
                     .foregroundStyle(Theme.text3)
-                    .accessibilityAddTraits(.isLink)
                     .accessibilityIdentifier("changes.pullRequest.link")
             }
         }
@@ -946,7 +943,6 @@ private struct CheckRow: View {
     let check: RunGit.PullRequest.Check
     let model: AppModel
     let key: String
-    @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -982,11 +978,9 @@ private struct CheckRow: View {
                             id: "changes.check.send.\(check.name)"
                         ) { ChangesWords.sendCheck(nil, check: check) }
                         if let url = check.url.flatMap(URL.init(string:)) {
-                            Button { openURL(url) } label: { Text(verbatim: "Log ↗") }
-                                .buttonStyle(.hover(bare: true, flush: .leading, id: "changes.check.log"))
+                            Link(destination: url) { Text(verbatim: "Log ↗") }
                                 .font(Theme.ui(11.5))
                                 .foregroundStyle(Theme.text3)
-                                .accessibilityAddTraits(.isLink)
                                 .accessibilityIdentifier("changes.check.log")
                         }
                     }
