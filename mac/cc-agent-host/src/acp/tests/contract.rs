@@ -24,7 +24,7 @@ use super::super::held::{build_permission_input, cancel_held};
 use super::super::transport::{
     handle_acp_line, json_id_key, mcp_server_env, run_acp_stdin_writer, StdinWrite,
 };
-use super::scripted_agent::{base_options, pre_open_state, run_scripted, running_state};
+use super::scripted_agent::{base_options, pre_open_state, run_scripted, running_state, AgentPipe};
 
 fn perm_req_line(id: Value, tool_name: &str) -> String {
     json!({
@@ -1720,4 +1720,95 @@ async fn run_acp_stdin_writer_flushes_before_done_and_refuses_on_broken_pipe() {
             )));
         })
         .await;
+}
+
+// ---------------------------------------------------------------------------
+// The mode a new session starts in: the user's choice, else the provider's asking mode
+// ---------------------------------------------------------------------------
+
+/// A provider whose own default mode runs tools without asking (devin's accept-edits, qwen's auto).
+const START_MODE_SPEC: AcpSpec = AcpSpec {
+    start_mode: Some("ask"),
+    ..FULL_FEATURE_SPEC
+};
+
+/// Answers `initialize` and `session/new` (whose mode is the agent's own `auto`), then hands over.
+async fn open_in_auto(agent: &mut AgentPipe) {
+    let init = agent.read_json().await.expect("initialize");
+    agent
+        .write_json(&json!({"jsonrpc": "2.0", "id": init["id"],
+            "result": {"protocolVersion": 1, "agentCapabilities": {}}}))
+        .await;
+    let open = agent.read_json().await.expect("session/new");
+    assert_eq!(open["method"], "session/new");
+    agent
+        .write_json(
+            &json!({"jsonrpc": "2.0", "id": open["id"], "result": {"sessionId": "s-mode",
+            "configOptions": [{"id": "mode", "category": "mode", "currentValue": "auto",
+                "options": [{"value": "auto"}, {"value": "ask"}]}]}}),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_new_session_starts_in_the_providers_asking_mode() {
+    let frames = run_scripted(
+        &START_MODE_SPEC,
+        base_options(Trust::Trusted),
+        "hello",
+        |mut agent| async move {
+            open_in_auto(&mut agent).await;
+            let mode = agent.read_json().await.expect("start mode");
+            assert_eq!(mode["method"], "session/set_config_option");
+            assert_eq!(mode["params"]["configId"], "mode");
+            assert_eq!(mode["params"]["value"], "ask");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": mode["id"], "result": {}}))
+                .await;
+            let prompt = agent.read_json().await.expect("prompt");
+            assert_eq!(prompt["method"], "session/prompt");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": prompt["id"],
+                    "result": {"stopReason": "end_turn"}}))
+                .await;
+            agent.exit(Some(0), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Exited { .. }))
+                .await;
+        },
+    )
+    .await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"
+    )));
+}
+
+#[tokio::test]
+async fn a_start_mode_the_agent_refuses_fails_the_start() {
+    let frames = run_scripted(
+        &START_MODE_SPEC,
+        base_options(Trust::Trusted),
+        "hello",
+        |mut agent| async move {
+            open_in_auto(&mut agent).await;
+            let mode = agent.read_json().await.expect("start mode");
+            assert_eq!(mode["params"]["value"], "ask");
+            agent
+                .write_json(&json!({"jsonrpc": "2.0", "id": mode["id"],
+                    "error": {"code": -32602, "message": "no mode ask"}}))
+                .await;
+            agent.exit(Some(1), None).await;
+        },
+        |host| async move {
+            host.wait_for(|f| matches!(f, FromHost::Exited { .. }))
+                .await;
+        },
+    )
+    .await;
+    assert!(!frames.iter().any(|f| matches!(
+        f,
+        FromHost::Outcome { uuid, status: OutcomeStatus::Done, .. } if uuid == "start-1"
+    )));
 }

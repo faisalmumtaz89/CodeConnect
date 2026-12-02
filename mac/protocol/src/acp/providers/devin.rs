@@ -35,7 +35,9 @@ pub const SPEC: AcpSpec = AcpSpec {
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
     model_discovery: ModelDiscoverySpec::LiveSessionOnly,
     // `smart` and `bypass` self-approve actions; exclude them so Decision 214 fails closed.
-    safe_modes: &["ask", "accept-edits"],
+    // Its default `accept-edits` runs shell commands without asking (3000.15.14, a real run); `ask` asks.
+    safe_modes: &["ask"],
+    start_mode: Some("ask"),
     // Devin never receives CodeConnect's MCP server; keep prefixes empty so nothing can spoof it.
     mcp_tool_prefixes: &[],
     // Mode commands bypass the host permission picker; login/logout belong to terminal setup.

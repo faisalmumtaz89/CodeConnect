@@ -49,7 +49,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         default_effort_id: "effort",
         use_set_mode_rpc: false,
     },
-    safe_modes: &["build", "plan", "default", "ask"],
+    safe_modes: &["build", "plan"],
     withheld_commands: &[],
     compact_command: Some("/compact"),
     hooks: AcpHooks {

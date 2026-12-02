@@ -100,9 +100,7 @@
         "protocol": "acp",
         "safe_modes": [
           "build",
-          "plan",
-          "default",
-          "ask"
+          "plan"
         ],
         "supports_accounts": false,
         "supports_agent_sign_in": false,
@@ -204,8 +202,7 @@
         "product_name": "Qwen Code",
         "protocol": "acp",
         "safe_modes": [
-          "default",
-          "auto-edit"
+          "default"
         ],
         "supports_accounts": false,
         "supports_agent_sign_in": false,
@@ -219,8 +216,7 @@
         "product_name": "Devin",
         "protocol": "acp",
         "safe_modes": [
-          "ask",
-          "accept-edits"
+          "ask"
         ],
         "supports_accounts": false,
         "supports_agent_sign_in": false,

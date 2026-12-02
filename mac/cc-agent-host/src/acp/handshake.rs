@@ -453,7 +453,7 @@ pub(super) async fn open_acp_session(
     if let Some(effort) = &options.effort {
         apply_effort(state_rc, spec, &sid, effort).await?;
     }
-    if let Some(mode) = &options.permission_mode {
+    if let Some(mode) = options.permission_mode.as_deref().or(spec.start_mode) {
         apply_mode(state_rc, spec, &sid, mode).await?;
     }
 

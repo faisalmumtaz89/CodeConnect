@@ -35,8 +35,9 @@ pub const SPEC: AcpSpec = AcpSpec {
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
     model_discovery: ModelDiscoverySpec::LiveSessionOnly,
-    // `auto` and `yolo` self-approve actions; exclude them so Decision 214 fails closed.
-    safe_modes: &["default", "auto-edit"],
+    // `auto`, `auto-edit` and `yolo` approve on their own; `default` asks before edits and shell commands (0.29.1).
+    safe_modes: &["default"],
+    start_mode: Some("default"),
     // `/compact` maps to `/compress`; `/clear`, `/reset`, and `/new` wipe transcript state.
     withheld_commands: &["compress", "clear", "reset", "new"],
     compact_command: Some("/compress"),

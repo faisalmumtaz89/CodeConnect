@@ -56,6 +56,9 @@ pub struct AcpSpec {
     /// Allowlist of permission modes that still ask before destructive/arbitrary actions.
     /// Any mode NOT in this list fails closed to `confirm: true` (Decision 214) and is dropped on crash relaunch.
     pub safe_modes: &'static [&'static str],
+    /// The mode a new or reopened session is put in when the user chose none: the provider's own mode that asks before
+    /// edits and shell commands, where its CLI's default does not (`None` keeps the CLI's default).
+    pub start_mode: Option<&'static str>,
     /// Exact server-tool prefixes recognized as CodeConnect's own `codeconnect mcp` bridge
     /// (prevents untrusted third-party MCP servers from spoofing `msg_sessions`).
     pub mcp_tool_prefixes: &'static [&'static str],
@@ -99,6 +102,7 @@ impl AcpSpec {
                 "accept-edits",
                 "normal",
             ],
+            start_mode: None,
             mcp_tool_prefixes: &[
                 "mcp_codeconnect_",
                 "mcp__codeconnect__",

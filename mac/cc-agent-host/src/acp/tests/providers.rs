@@ -15,7 +15,18 @@ use crate::claude::SettingCommand;
 
 use super::super::handshake::build_spawn_plan;
 use super::super::transport::handle_acp_line;
-use super::scripted_agent::{base_options, run_scripted, running_state};
+use super::scripted_agent::{base_options, run_scripted, running_state, AgentPipe};
+
+/// Answers the request that puts a new session in the provider's start mode, when the spec names one.
+async fn answer_start_mode(agent: &mut AgentPipe, start_mode: Option<&str>) {
+    let Some(mode) = start_mode else { return };
+    let set = agent.read_json().await.expect("start mode");
+    let value = set["params"].get("modeId").or(set["params"].get("value"));
+    assert_eq!(value, Some(&json!(mode)), "start mode request: {set}");
+    agent
+        .write_json(&json!({ "jsonrpc": "2.0", "id": set["id"], "result": {} }))
+        .await;
+}
 
 #[tokio::test]
 async fn every_compiled_provider_passes_spawn_trust_and_live_turn_contract() {
@@ -51,6 +62,7 @@ async fn every_compiled_provider_passes_spawn_trust_and_live_turn_contract() {
         let wire = spec.wire_name;
         let expects_mcp = spec.capabilities.supports_mcp_bridge;
         let expects_elicit = spec.capabilities.advertise_elicitation_form;
+        let start_mode = spec.start_mode;
         let frames = run_scripted(
             spec,
             base_options(Trust::Trusted),
@@ -91,6 +103,7 @@ async fn every_compiled_provider_passes_spawn_trust_and_live_turn_contract() {
                         "result": { "sessionId": format!("{wire}-s1") }
                     }))
                     .await;
+                answer_start_mode(&mut agent, start_mode).await;
 
                 let prompt = agent.read_json().await.expect("prompt");
                 assert_eq!(prompt["method"], "session/prompt");
@@ -377,6 +390,7 @@ async fn devin_blocks_cloud_setup_and_mcp_spoof_filters_commands_and_supports_an
             agent
                 .write_json(&json!({ "jsonrpc": "2.0", "id": open["id"], "result": { "sessionId": "dv1" } }))
                 .await;
+            answer_start_mode(&mut agent, Some("ask")).await;
             let prompt = agent.read_json().await.unwrap();
 
             // Verify withheld mode/auth commands are stripped from available_commands_update.
@@ -1006,6 +1020,7 @@ async fn qwen_code_settles_rpcs_filters_commands_and_round_trips_multi_question_
             agent
                 .write_json(&json!({ "jsonrpc": "2.0", "id": open["id"], "result": { "sessionId": "q1" } }))
                 .await;
+            answer_start_mode(&mut agent, Some("default")).await;
             let prompt = agent.read_json().await.unwrap();
 
             agent
