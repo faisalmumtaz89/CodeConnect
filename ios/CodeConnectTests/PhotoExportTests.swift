@@ -44,16 +44,14 @@ final class PhotoExportTests: XCTestCase {
 
     /// A photo the library won't hand over is a tile all the same: refused, saying why.
     func testAPhotoThatCantBeReadIsARefusedTile() throws {
-        let draft = StartDraft()
-        draft.attach(name: "photo", size: 1) { throw PhotoExport.Unreadable() }
-        let file = try XCTUnwrap(draft.files.first)
+        let file = Attachment.taking(name: "photo", size: 1, count: 0) { throw PhotoExport.Unreadable() }
         guard case .refused(let reason) = file.state else { return XCTFail("refused, not \(file.state)") }
         XCTAssertTrue(reason.contains("didn’t hand it over"), reason)
     }
 }
 
 /// **What holds what, on the iPhone, while files travel**: a file on its way holds the message, not the run's
-/// settings; files for a computer that takes none hold Start, as the Mac says it.
+/// settings.
 @MainActor
 final class UploadHoldsTests: XCTestCase {
 
