@@ -5,6 +5,20 @@ User-facing changes, newest first. Mac releases are cut per
 
 ## CodeConnect 0.19.43, with the iPhone app 1.1.43
 
+- You can start OpenCode, OMP, Grok, Qwen Code, Copilot and Hermes from either app, as you start Antigravity:
+  approvals, Stop and saying something work the same way. Each needs its own CLI installed and signed in on that
+  computer.
+- OpenCode asks before every shell command and file edit in CodeConnect, even if your OpenCode settings let it run
+  them; your other OpenCode settings still apply.
+- OMP needs version 19.4.1 or later and asks before every command and every file write; an older OMP is not started,
+  and the app says why.
+- Grok needs version 1.0.42 or later and asks before every shell command and file edit.
+- Qwen Code and Copilot ask before editing a file or running a command that writes; commands that only read, such as
+  listing a folder, run without asking. Qwen Code starts in its default mode, even if your own Qwen is set to auto.
+- Hermes asks before editing a file but runs shell commands without asking, and both apps say so where you choose it.
+- Antigravity starts in its Default mode. Choosing a mode that works without asking first asks you to confirm, with
+  Switch Mode.
+- Stop shows as soon as an agent starts working on your message, even while it is only thinking.
 - Starting a session no longer asks for a first message, on the Mac or the iPhone: choose the computer, folder, agent
   and model, press Start, and write your first message in the session's reply box, which has the keyboard when it
   opens. On the Mac, a new worktree is named "session" (then "session-2", …) unless you name it.
