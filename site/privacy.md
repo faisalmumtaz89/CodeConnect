@@ -1,6 +1,6 @@
 # CodeConnect Privacy Policy
 
-**Effective date: November 30, 2026**
+**Effective date: December 2, 2026**
 
 CodeConnect is an iPhone app and a Mac app that connect to the CodeConnect daemon (`ccd`) running on **your own computer**. This policy covers all of it, the apps and the software on your computer (a Mac or a Linux computer), because they are one system.
 
