@@ -557,11 +557,18 @@ private struct PanelRow: ViewModifier {
     @Environment(\.isEnabled) private var isEnabled
 
     func body(content: Content) -> some View {
-        let lit = light?.light.lit == index
+        let forcedDisabled = HoverButtonStyle.forcedState(id, "disabled")
+        let forcedPressed = HoverButtonStyle.forcedState(id, "pressed")
+        let active = choosable && isEnabled && !forcedDisabled
+        let lit = light?.light.lit == index && active
         let isDark = Theme.palette.isDark
         content
             // A menu's row draws its own light inside its gap (`MenuRow`); a track's segment lifts polarity-safely.
             .environment(\.menuRowLit, lit && !lifts)
+            .environment(\.menuRowExternalGap, !lifts)
+            .environment(\.panelRowChoosable, choosable)
+            .environment(\.panelRowForcedDisabled, forcedDisabled)
+            .environment(\.panelRowForcedPressed, forcedPressed)
             .overlay {
                 if lit && lifts && !isDark {
                     RoundedRectangle(cornerRadius: trackRadius - trackInset)
@@ -570,17 +577,21 @@ private struct PanelRow: ViewModifier {
                 }
             }
             .brightness(lit && lifts && isDark ? Theme.segmentLift : 0)
-            .onHover { if $0 { light?.enter(index) } }
+            .onHover { if $0 && active { light?.enter(index) } }
+            .padding(.top, lifts ? 0 : MenuMetrics.rowGap)
             .onAppear {
                 register()
-                if HoverButtonStyle.forced(id) { light?.enter(index) }
+                if active && HoverButtonStyle.forced(id) { light?.enter(index) }
             }
-            .onChange(of: choosable && isEnabled) { register() }
+            .onChange(of: active) { register() }
             .onDisappear { light?.remove(index, id: id) }
             .id(index)
     }
 
-    private func register() { light?.register(index, id: id, enabled: choosable && isEnabled, choose: choose) }
+    private func register() {
+        let active = choosable && isEnabled && !HoverButtonStyle.forcedState(id, "disabled")
+        light?.register(index, id: id, enabled: active, choose: choose)
+    }
 }
 
 /// A computer's mark, wherever the app names a computer (a run's header, the run list's filter, Settings): a Mac's
@@ -671,6 +682,7 @@ struct MenuRow<Content: View, Second: View, Trailing: View>: View {
     let trailing: Trailing
     private let twoLines: Bool
     @Environment(\.menuRowLit) private var lit
+    @Environment(\.menuRowExternalGap) private var externalGap
 
     init(
         chosen: Bool? = nil, @ViewBuilder content: () -> Content, @ViewBuilder second: () -> Second,
@@ -706,7 +718,7 @@ struct MenuRow<Content: View, Second: View, Trailing: View>: View {
         .frame(minHeight: twoLines ? MenuMetrics.twoLineHeight : MenuMetrics.rowHeight)
         .background(lit ? PanelLight.fill : .clear, in: RoundedRectangle(cornerRadius: MenuMetrics.rowRadius))
         .contentShape(Rectangle())
-        .padding(.top, MenuMetrics.rowGap)
+        .padding(.top, externalGap ? 0 : MenuMetrics.rowGap)
     }
 }
 
@@ -731,20 +743,36 @@ extension MenuRow where Second == EmptyView, Trailing == EmptyView {
 extension EnvironmentValues {
     /// The `MenuRow` under it is its panel's lit row (`panelRow`).
     @Entry var menuRowLit = false
+    /// The `MenuRow`'s top gap is applied outside its button so the 2 pt gap takes neither hover nor click.
+    @Entry var menuRowExternalGap = false
+    /// Whether the enclosing `panelRow` accepts a click right now (false for an already-chosen row or segment).
+    @Entry var panelRowChoosable = true
+    /// A test launch's `-CC_FORCE <id>=disabled` on the enclosing `panelRow`.
+    @Entry var panelRowForcedDisabled = false
+    /// A test launch's `-CC_FORCE <id>=pressed` on the enclosing `panelRow`.
+    @Entry var panelRowForcedPressed = false
 }
 
-/// A panel row's button: the panel's light is its only plate (`panelRow`); disabled it dims, pressed it fades.
+/// A panel row's button: the panel's light is its only plate (`panelRow`); disabled it dims, pressed it fades, and an
+/// active row takes the pointing hand.
 struct PanelRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { Label(configuration: configuration) }
 
     private struct Label: View {
         let configuration: Configuration
         @Environment(\.isEnabled) private var enabled
+        @Environment(\.panelRowChoosable) private var choosable
+        @Environment(\.panelRowForcedDisabled) private var forcedDisabled
+        @Environment(\.panelRowForcedPressed) private var forcedPressed
 
         var body: some View {
+            let off = !enabled || forcedDisabled
+            let active = !off && choosable
             configuration.label
-                .opacity(!enabled ? Theme.disabledOpacity : configuration.isPressed ? 0.7 : 1)
+                .disabled(forcedDisabled)
+                .opacity(off ? Theme.disabledOpacity : (active && (configuration.isPressed || forcedPressed) ? 0.7 : 1))
                 .contentShape(Rectangle())
+                .pointerStyle(active ? .link : .default)
         }
     }
 }
@@ -755,8 +783,8 @@ extension ButtonStyle where Self == PanelRowStyle {
 }
 
 /// A menu row's button in a list whose keys move its choice, not a light (Start's folders, the Folder box): the
-/// pointer lights its `MenuRow` as a panel's light does, and a test launch's `-CC_HOVER id` does too; disabled it dims,
-/// pressed it fades.
+/// pointer lights its `MenuRow` as a panel's light does and takes the pointing hand, and a test launch's `-CC_HOVER id`
+/// does too; disabled it dims, pressed it fades.
 struct MenuRowButtonStyle: ButtonStyle {
     let id: String
 
@@ -769,11 +797,22 @@ struct MenuRowButtonStyle: ButtonStyle {
         @Environment(\.isEnabled) private var enabled
 
         var body: some View {
+            let off = !enabled || HoverButtonStyle.forcedState(id, "disabled")
+            let lit = (hovering || HoverButtonStyle.forced(id)) && !off
             configuration.label
-                .environment(\.menuRowLit, (hovering || HoverButtonStyle.forced(id)) && enabled)
-                .opacity(!enabled ? Theme.disabledOpacity : configuration.isPressed ? 0.7 : 1)
+                .disabled(HoverButtonStyle.forcedState(id, "disabled"))
+                .environment(\.menuRowLit, lit)
+                .environment(\.menuRowExternalGap, true)
+                .opacity(
+                    off
+                        ? Theme.disabledOpacity
+                        : (configuration.isPressed || HoverButtonStyle.forcedState(id, "pressed") ? 0.7 : 1)
+                )
                 .contentShape(Rectangle())
+                .contentShape(.focusEffect, RoundedRectangle(cornerRadius: MenuMetrics.rowRadius))
                 .onHover { hovering = $0 }
+                .pointerStyle(off ? .default : .link)
+                .padding(.top, MenuMetrics.rowGap)
         }
     }
 }

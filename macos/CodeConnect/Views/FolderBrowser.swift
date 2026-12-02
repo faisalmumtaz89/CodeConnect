@@ -174,7 +174,8 @@ struct FolderBrowser: View {
     /// puts them there, and the list has that one fill (screen 33). It chooses nothing: Use This Folder takes the folder
     /// shown.
     private func row(name: String, opens target: String) -> some View {
-        Button {
+        let rowID = "start.browse.folder.\(name)"
+        return Button {
             selected = target
             focused = true
         } label: {
@@ -186,14 +187,16 @@ struct FolderBrowser: View {
                 Text(verbatim: name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
                     .truncationMode(.middle)
             }
-            .environment(\.menuRowLit, selected == target)
+            .environment(\.menuRowLit, selected == target || HoverButtonStyle.forced(rowID))
+            .environment(\.menuRowExternalGap, true)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.panelRow)
         .onHover { if $0 { selected = target } }
         .simultaneousGesture(TapGesture(count: 2).onEnded { go(target) })
         .focusable(false)
-        .accessibilityIdentifier("start.browse.folder.\(name)")
+        .accessibilityIdentifier(rowID)
         .accessibilityAddTraits(selected == target ? .isSelected : [])
+        .padding(.top, MenuMetrics.rowGap)
         .id(target)
     }
 
