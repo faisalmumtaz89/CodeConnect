@@ -2852,13 +2852,20 @@ impl Store {
     /// an idle run between turns (including after a stopped wake turn whose `mail_wake.outstanding`
     /// remains set until the next uncancelled turn) reports `false`.
     pub fn acp_turn_running(&self, session_uid: &str) -> Result<bool> {
+        self.acp_turn_running_except(session_uid, None)
+    }
+
+    /// [`Self::acp_turn_running`], leaving out the message `except` (its `say:` row and the in-flight send that is
+    /// filing it): whether another turn is running or waiting as that message is filed.
+    pub fn acp_turn_running_except(&self, session_uid: &str, except: Option<&str>) -> Result<bool> {
         let conn = self.read();
-        let in_flight: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM text_mutations
+        let in_flight: bool = except.is_none()
+            && conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM text_mutations
                             WHERE session_uid = ?1 AND status = 'applying')",
-            params![session_uid],
-            |row| row.get(0),
-        )?;
+                params![session_uid],
+                |row| row.get(0),
+            )?;
         if in_flight {
             return Ok(true);
         }
@@ -2913,7 +2920,7 @@ impl Store {
             std::collections::HashSet::new();
         for (kind, id, turn, tool_use_id) in &events {
             if let Some(asked) = id.strip_prefix("say:").or_else(|| id.strip_prefix("wake:")) {
-                if !ended.contains(asked) && !dropped.contains(asked) {
+                if Some(asked) != except && !ended.contains(asked) && !dropped.contains(asked) {
                     return Ok(true);
                 }
             }

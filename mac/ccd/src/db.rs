@@ -464,6 +464,16 @@ impl Db {
             .await
     }
 
+    /// [`Store::acp_turn_running_except`].
+    pub async fn acp_turn_running_except(
+        &self,
+        session_uid: String,
+        except: String,
+    ) -> Result<bool> {
+        self.run(move |store| store.acp_turn_running_except(&session_uid, Some(&except)))
+            .await
+    }
+
     pub async fn wake_uuids_since_end(&self, session_uid: String) -> Result<Vec<String>> {
         self.run(move |store| store.wake_uuids_since_end(&session_uid))
             .await

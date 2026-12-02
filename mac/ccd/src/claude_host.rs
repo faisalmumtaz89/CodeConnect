@@ -1314,13 +1314,18 @@ async fn link(
                     words.push(effort_notice(&uid, effort, &format!("start:{start_uuid}")));
                 }
                 if !start_prompt.is_empty() {
-                    words.push(person_row(
+                    let row = person_row(
                         &uid,
                         &start_uuid,
                         &start_prompt,
                         relaunched.as_deref(),
                         command.as_deref(),
-                    ));
+                    );
+                    // An ACP run's first turn is the start's own (`start_uuid`), as a later message's is its own.
+                    words.push(match acp_provider {
+                        Some(_) => row.with_turn_id(Some(start_uuid.clone())),
+                        None => row,
+                    });
                 }
                 match daemon
                     .commit_start_outcome(&uid, host, seq, lifecycle, initialize, words, relaunched)
@@ -3424,7 +3429,26 @@ async fn apply_send_outcome(
                     .and_then(|kept| kept.commands)
                     .unwrap_or_default();
                 let command = sent_command(&text, &commands);
-                Some(person_row(uid, uuid, &text, Some(&request_id), command))
+                // An ACP run's turn is the message that starts it (the host runs it as `uuid`): with no other turn
+                // running, the message starts its turn now, and its row names that turn from the moment it is filed,
+                // so Stop has a turn before the agent's first line of it. A message that waits behind a running turn
+                // names none: a Stop may drop it, and a turn it named would never end.
+                let row = person_row(uid, uuid, &text, Some(&request_id), command);
+                let acp = matches!(
+                    daemon.db.get_session(uid.to_string()).await,
+                    Ok(Some(ref session)) if session.agent.as_acp().is_some()
+                );
+                let starts_now = acp
+                    && !daemon
+                        .db
+                        .acp_turn_running_except(uid.to_string(), uuid.to_string())
+                        .await
+                        .unwrap_or(true);
+                Some(if starts_now {
+                    row.with_turn_id(Some(uuid.to_string()))
+                } else {
+                    row
+                })
             } else {
                 None
             };
@@ -10964,6 +10988,53 @@ mod tests {
     /// prompt's command); it reaches the host as `interrupt`, and the prompt's reply ending
     /// `cancelled` (ACP's word for a stopped prompt) makes it `aborted`, as Claude's
     /// `aborted_*` does.
+    /// An ACP run's turn is the message that starts it: the person's row names that turn from the moment it is filed,
+    /// so Stop is offered while the agent only thinks, before any line of the turn arrives (Grok, 12-02: 396 thought
+    /// lines and no Stop).
+    #[tokio::test]
+    async fn an_acp_runs_message_names_the_turn_it_starts() {
+        let rig = rig();
+        let (uid, mut played) = antigravity_run(&rig).await;
+        let row_of = |text: &str| {
+            stored(&rig, &uid)
+                .into_iter()
+                .find(|event| event["kind"] == "user_message" && event["payload"]["text"] == text)
+                .expect("the person's row")
+        };
+        // A message sent while the start's turn runs waits behind it: a Stop may drop it, so it names no turn.
+        let (queued, (waiting, _)) =
+            tokio::join!(send_as_app(&rig.daemon, &uid, "r-0", "and then"), async {
+                host_takes(&mut played, 3, "done").await
+            });
+        assert!(matches!(queued, SendTextResult::Sent { .. }), "{queued:?}");
+        assert!(row_of("and then")["turn_id"].is_null());
+        // The start's turn ends, then the waiting message's turn, as the host runs them.
+        for (seq, turn, id) in [(4, played.start_uuid(), 3), (5, waiting, 4)] {
+            say(
+                &mut played.write,
+                serde_json::json!({"type": "acp", "seq": seq, "turn": turn, "message": {
+                    "jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}}}),
+            )
+            .await;
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq }));
+        }
+        // With no turn running, a message starts its turn at once, and its row names that turn.
+        let (sent, taken) =
+            tokio::join!(send_as_app(&rig.daemon, &uid, "r-1", "think hard"), async {
+                host_takes(&mut played, 6, "done").await
+            });
+        assert!(matches!(sent, SendTextResult::Sent { .. }), "{sent:?}");
+        let (uuid, _) = taken;
+        let row = stored(&rig, &uid)
+            .into_iter()
+            .find(|event| {
+                event["kind"] == "user_message" && event["payload"]["text"] == "think hard"
+            })
+            .expect("the person's row");
+        assert_eq!(row["turn_id"], uuid.as_str(), "{row}");
+        stop(&played.dir);
+    }
+
     #[tokio::test]
     async fn an_antigravity_stop_is_aborted_by_its_prompts_cancelled_reply() {
         let rig = rig();
