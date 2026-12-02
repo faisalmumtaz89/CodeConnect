@@ -269,12 +269,22 @@ pub(crate) fn agy_print_home(folder: &Path) -> std::io::Result<PathBuf> {
 
 /// Moves agy's session `id` from the home `from` into the home `to`: `to`'s files of that session are removed, then
 /// `from`'s copied in, so the session resumed in `to` is the one it left in `from`. Nothing else in either home is
-/// touched, and `from` keeps its copy. A link is neither followed nor copied. An id that is not one plain name moves
-/// nothing.
+/// touched, and `from` keeps its copy. A link is neither followed nor copied. An id that is not one plain name, or a
+/// session with no conversation file in `from` (`conversations/<id>.db`), moves nothing and is refused before anything
+/// in `to` is removed.
 pub(crate) fn carry_agy_session(from: &Path, to: &Path, id: &str) -> std::io::Result<()> {
     if id.is_empty() || id.starts_with('.') || id.contains('/') {
         return Err(std::io::Error::other(
             "agy named its session with more than a name",
+        ));
+    }
+    if !from
+        .join(AGY_SESSION_FOLDERS[0])
+        .join(format!("{id}.db"))
+        .is_file()
+    {
+        return Err(std::io::Error::other(
+            "agy has no conversation file for it on the account it is on; choose that account again to carry on",
         ));
     }
     let named = |name: &std::ffi::OsStr| {
@@ -3363,5 +3373,48 @@ done
             assert_eq!(said, exchange["reply"], "{name}");
         }
         assert_eq!(fixture["hello_ack_capabilities_accounts"], true);
+    }
+
+    /// Two empty agy homes under a fresh temp folder.
+    fn two_agy_homes(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "ccs-agycarry-{tag}.{}",
+            &protocol::uid::new().unwrap()[20..]
+        ));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        (a, b)
+    }
+
+    #[test]
+    fn a_session_with_no_conversation_file_is_not_carried() {
+        let (from, to) = two_agy_homes("noconv");
+        let annotation = from.join("antigravity-cli/annotations/sess-1.pbtxt");
+        std::fs::create_dir_all(annotation.parent().unwrap()).unwrap();
+        std::fs::write(&annotation, "its annotation").unwrap();
+        let said = super::carry_agy_session(&from, &to, "sess-1").unwrap_err();
+        assert!(
+            said.to_string().contains("choose that account again"),
+            "{said}"
+        );
+        assert!(!to.join("antigravity-cli").exists(), "nothing is copied");
+        assert!(annotation.is_file(), "the source keeps its files");
+    }
+
+    #[test]
+    fn carrying_back_from_a_home_without_the_conversation_keeps_the_one_left_behind() {
+        let (on_a, on_b) = two_agy_homes("back");
+        let conversation = on_a.join("antigravity-cli/conversations/sess-1.db");
+        std::fs::create_dir_all(conversation.parent().unwrap()).unwrap();
+        std::fs::write(&conversation, "the run's conversation").unwrap();
+        super::carry_agy_session(&on_a, &on_b, "sess-1").unwrap();
+        std::fs::remove_file(on_b.join("antigravity-cli/conversations/sess-1.db")).unwrap();
+        let said = super::carry_agy_session(&on_b, &on_a, "sess-1");
+        assert_eq!(
+            std::fs::read_to_string(&conversation).ok().as_deref(),
+            Some("the run's conversation")
+        );
+        assert!(said.is_err());
     }
 }
