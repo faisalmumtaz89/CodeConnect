@@ -297,6 +297,7 @@ private struct BranchLine: View {
     /// The branch's pull request on its host, once it has one.
     let pullRequest: URL?
     let host: String
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         HStack(spacing: 8) {
@@ -316,9 +317,11 @@ private struct BranchLine: View {
             .accessibilityIdentifier("changes.branch")
             Spacer(minLength: 0)
             if let pullRequest {
-                Link(destination: pullRequest) { Text(verbatim: "\(host) ↗") }
+                Button { openURL(pullRequest) } label: { Text(verbatim: "\(host) ↗") }
+                    .buttonStyle(.hover(bare: true, flush: .trailing, id: "changes.pullRequest.link"))
                     .font(Theme.ui(12))
                     .foregroundStyle(Theme.text3)
+                    .accessibilityAddTraits(.isLink)
                     .accessibilityIdentifier("changes.pullRequest.link")
             }
         }
@@ -778,7 +781,7 @@ private struct MergeRow: View {
                         .background(Theme.prominentFill, in: UnevenRoundedRectangle(topLeadingRadius: 6, bottomLeadingRadius: 6))
                     }
                     // Only the pair's own 0.5 dims it, so both halves read as one button.
-                    .buttonStyle(.hover(over: true, fades: false, id: "changes.merge"))
+                    .buttonStyle(.hover(corners: .init(topLeading: 6, bottomLeading: 6), over: true, fades: false, id: "changes.merge"))
                     .keyboardShortcut("m", modifiers: [.command, .shift])
                     .disabled(!ready)
                     .accessibilityIdentifier("changes.merge")
@@ -790,7 +793,7 @@ private struct MergeRow: View {
                             .background(
                                 Theme.prominentFill, in: UnevenRoundedRectangle(bottomTrailingRadius: 6, topTrailingRadius: 6))
                     }
-                    .buttonStyle(.hover(over: true, id: "changes.merge.methods"))
+                    .buttonStyle(.hover(corners: .init(bottomTrailing: 6, topTrailing: 6), over: true, fades: false, id: "changes.merge.methods"))
                     .disabled(allowed.isEmpty || state == .working)
                     .accessibilityLabel(ChangesWords.mergeMethods)
                     .accessibilityIdentifier("changes.merge.methods")
@@ -943,6 +946,7 @@ private struct CheckRow: View {
     let check: RunGit.PullRequest.Check
     let model: AppModel
     let key: String
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -978,9 +982,11 @@ private struct CheckRow: View {
                             id: "changes.check.send.\(check.name)"
                         ) { ChangesWords.sendCheck(nil, check: check) }
                         if let url = check.url.flatMap(URL.init(string:)) {
-                            Link(destination: url) { Text(verbatim: "Log ↗") }
+                            Button { openURL(url) } label: { Text(verbatim: "Log ↗") }
+                                .buttonStyle(.hover(bare: true, flush: .leading, id: "changes.check.log"))
                                 .font(Theme.ui(11.5))
                                 .foregroundStyle(Theme.text3)
+                                .accessibilityAddTraits(.isLink)
                                 .accessibilityIdentifier("changes.check.log")
                         }
                     }
