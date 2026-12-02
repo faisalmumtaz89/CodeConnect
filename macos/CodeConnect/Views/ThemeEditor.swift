@@ -289,7 +289,6 @@ struct ThemeEditor: View {
                         .font(Theme.ui(13, .medium))
                 }
                 .foregroundStyle(Theme.text2)
-                .frame(height: 26)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.hover(bare: true, flush: .leading, id: "settings.appearance.editor.back"))
@@ -361,7 +360,7 @@ struct ThemeEditor: View {
                     Button("Remove \(polarity.label)…") {
                         activeModal = .removeVariant
                     }
-                    .buttonStyle(.hover(bare: true, flush: .trailing, id: "settings.appearance.editor.removeVariant"))
+                    .buttonStyle(.hover(bare: true, flush: [.leading, .trailing], id: "settings.appearance.editor.removeVariant"))
                     .font(Theme.ui(11.5))
                     .foregroundStyle(Theme.text3)
                     .accessibilityLabel("Remove \(polarity.label) variant")
@@ -642,7 +641,7 @@ struct ThemeEditor: View {
                                 )
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.hover(radius: 6, id: id))
+                        .buttonStyle(.hover(radius: 6, choosable: !(chosen && previewMode == .startScreen), id: id))
                         .accessibilityLabel("\(style.label) start screen animation")
                         .accessibilityAddTraits(chosen ? .isSelected : [])
                         .accessibilityIdentifier(id)
@@ -767,7 +766,7 @@ struct ThemeEditor: View {
                 .padding(.vertical, 4)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.hover(bare: true, flush: .leading, id: "settings.appearance.editor.advanced"))
+            .buttonStyle(.hover(radius: 6, id: "settings.appearance.editor.advanced"))
             .accessibilityValue(showAdvanced ? "open" : "closed")
             .accessibilityIdentifier("settings.appearance.editor.advanced")
 
@@ -1322,15 +1321,18 @@ private struct ColorTokenRow: View {
                         .accessibilityHidden(true)
                     Text(String(format: "%.1f:1", ratio))
                         .font(Theme.mono(10.5).monospacedDigit())
-                    Button("Fix") {
+                    Button {
                         hexFocused = false
                         onFixContrast()
+                    } label: {
+                        Text("Fix")
+                            .font(Theme.ui(10.5, .semibold))
+                            .padding(.horizontal, 5)
+                            .frame(height: 18)
+                            .background(tone.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.hover(radius: 4, id: "\(controlID).fix"))
-                    .font(Theme.ui(10.5, .semibold))
-                    .padding(.horizontal, 5)
-                    .frame(height: 18)
-                    .background(tone.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
                     .accessibilityLabel("Fix contrast for \(title)")
                     .accessibilityIdentifier("\(controlID).fix")
                 }
@@ -1501,6 +1503,7 @@ private struct ColorPopover: View {
             // Quick swatches
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 6), spacing: 5) {
                 ForEach(Self.quickSwatches, id: \.hex) { swatch in
+                    let swatchID = "settings.appearance.popover.swatch.\(swatch.hexString)"
                     Button {
                         applyColor(swatch)
                     } label: {
@@ -1512,10 +1515,10 @@ private struct ColorPopover: View {
                                     .strokeBorder(swatch == color ? Theme.accent : Theme.hairline, lineWidth: swatch == color ? 1.5 : 1)
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hover(radius: 4, over: true, choosable: swatch != color, id: swatchID))
                     .accessibilityLabel("Color \(swatch.hexString)")
                     .accessibilityAddTraits(swatch == color ? .isSelected : [])
-                    .accessibilityIdentifier("settings.appearance.popover.swatch.\(swatch.hexString)")
+                    .accessibilityIdentifier(swatchID)
                 }
             }
         }

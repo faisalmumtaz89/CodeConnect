@@ -495,7 +495,7 @@ struct AppearanceSettings: View {
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 10, id: "settings.appearance.newThemeTile"))
+        .buttonStyle(.hover(radius: 10, over: true, id: "settings.appearance.newThemeTile"))
         .accessibilityLabel("New Custom Theme")
         .accessibilityIdentifier("settings.appearance.newThemeTile")
     }
@@ -1265,7 +1265,11 @@ struct ThemePreviewCard: View {
     private var cardID: String { "settings.appearance.theme.\(spec.id)" }
     private var moreID: String { "\(cardID).more" }
     private var menuOpen: Bool { rowMenu.shown?.owner == moreID }
-    private var showsMore: Bool { !spec.isBuiltIn || hovered || menuOpen || HoverButtonStyle.forced(moreID) }
+    private var hasActions: Bool { !spec.isBuiltIn || spec.canCreateCopy || onRename != nil || onDelete != nil }
+    private var showsMore: Bool {
+        hasActions
+            && (!spec.isBuiltIn || hovered || menuOpen || HoverButtonStyle.forced(moreID) || HoverButtonStyle.forced(cardID))
+    }
 
     private var polarityDescription: String {
         if spec.supportsBoth { return "\(spec.palette.polarity.label) theme" }
@@ -1275,9 +1279,7 @@ struct ThemePreviewCard: View {
     var body: some View {
         let p = spec.palette
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        let borderColor = spec.selected
-            ? Theme.accent
-            : hovered && spec.compatible ? Theme.text3.opacity(0.6) : Theme.hairline
+        let borderColor = spec.selected ? Theme.accent : Theme.hairline
 
         Button(action: onSelect) {
             VStack(spacing: 0) {
@@ -1290,12 +1292,10 @@ struct ThemePreviewCard: View {
             .background(Theme.boxFill)
             .clipShape(shape)
             .overlay(shape.strokeBorder(borderColor, lineWidth: spec.selected ? 1.5 : 1))
-            .opacity(spec.compatible ? 1 : Theme.disabledOpacity)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hover(radius: 10, over: true, choosable: !spec.selected, id: cardID))
         .disabled(!spec.compatible)
-        .contentShape(.focusEffect, shape)
         .help(spec.compatible ? "" : "\(spec.primaryPolarity.label)-only theme — switch to the \(spec.primaryPolarity.label) slot to use it.")
         .accessibilityLabel("\(spec.name), \(polarityDescription)")
         .accessibilityValue(spec.isBuiltIn ? "" : "Custom")
@@ -1322,7 +1322,10 @@ struct ThemePreviewCard: View {
         .overlay(alignment: .bottomTrailing) {
             if showsMore {
                 moreButton
-                    .opacity(!spec.isBuiltIn && !hovered && !menuOpen ? 0.55 : 1)
+                    .opacity(
+                        !spec.isBuiltIn && !hovered && !menuOpen
+                            && !HoverButtonStyle.forced(moreID) && !HoverButtonStyle.forced(cardID) ? 0.55 : 1
+                    )
                     .padding(.trailing, 5)
                     .padding(.bottom, 4.5)
             }
