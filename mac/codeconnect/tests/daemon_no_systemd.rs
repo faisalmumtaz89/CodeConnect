@@ -38,6 +38,70 @@ fn scratch() -> std::path::PathBuf {
 }
 
 #[test]
+fn the_printed_hand_start_line_starts_the_daemon_wherever_home_is() {
+    for name in ["plain", "QA Home", "O'Brien Home", "$HOME `id` ₂"] {
+        let root = scratch();
+        let home = root.join(name);
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let ccd = bin.join("ccd");
+        for (file, script) in [
+            (bin.join("systemctl"), "#!/bin/sh\nexit 1\n"),
+            (
+                ccd.clone(),
+                "#!/bin/sh\necho started\necho diagnostic >&2\n",
+            ),
+        ] {
+            std::fs::write(&file, script).unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let state = home.join("cc");
+        let install = Command::new(env!("CARGO_BIN_EXE_codeconnect"))
+            .args(["daemon", "install"])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("HOME", &home)
+            .env("CODECONNECT_HOME", &state)
+            .env("CODECONNECT_CCD_BIN", &ccd)
+            .output()
+            .expect("running codeconnect");
+        let said = String::from_utf8_lossy(&install.stderr);
+        assert_eq!(install.status.code(), Some(1), "{said}");
+        let line = said
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("mkdir -p "))
+            .unwrap_or_else(|| panic!("no hand-start line: {said}"));
+        for _ in 0..2 {
+            let shell = Command::new("/bin/sh")
+                .args(["-c", &format!("{line}\nwait $!")])
+                .current_dir(&root)
+                .output()
+                .expect("running /bin/sh");
+            assert!(shell.status.success(), "{name}: {shell:?}");
+        }
+        let out = std::fs::read_to_string(state.join("logs/ccd.out.log"));
+        let err = std::fs::read_to_string(state.join("logs/ccd.err.log"));
+        let made: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            out.ok().as_deref(),
+            Some("started\nstarted\n"),
+            "{name}: {line}"
+        );
+        assert_eq!(
+            err.ok().as_deref(),
+            Some("diagnostic\ndiagnostic\n"),
+            "{name}: {line}"
+        );
+        assert_eq!(made, [std::ffi::OsString::from(name)], "{name}: {line}");
+    }
+}
+
+#[test]
 fn uninstall_without_systemd_says_there_is_no_service_to_remove() {
     let home = scratch();
     let run = uninstall(&home);

@@ -886,12 +886,13 @@ fn systemd_ready(instead: &str) -> Result<()> {
 #[cfg(target_os = "linux")]
 pub(crate) fn hand_run_line() -> String {
     let ccd = resolve_ccd().unwrap_or_else(|_| protocol::root_dir().join("bin/ccd"));
+    let word = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"));
     format!(
         "mkdir -p {} && nohup {} >>{} 2>>{} </dev/null &",
-        protocol::logs_dir().display(),
-        ccd.display(),
-        protocol::daemon_stdout_log().display(),
-        protocol::daemon_stderr_log().display()
+        word(&protocol::logs_dir()),
+        word(&ccd),
+        word(&protocol::daemon_stdout_log()),
+        word(&protocol::daemon_stderr_log())
     )
 }
 
