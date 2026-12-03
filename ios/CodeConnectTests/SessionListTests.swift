@@ -118,6 +118,19 @@ final class SessionListTests: XCTestCase {
         XCTAssertEqual(SessionList(spread), SessionList(spread.reversed()), "the rows' order names nothing")
     }
 
+    func testNumberingSkipsAnExistingProjectName() {
+        let literal = "web · Studio · 1"
+        let rows = [
+            row("a", .done, cwd: "/src/web", on: "m1", name: "Studio"),
+            row("b", .done, cwd: "/src/web", on: "m2", name: "Studio"),
+            row("c", .done, cwd: "/src/\(literal)", on: "m1", name: "Studio"),
+        ]
+        for order in [rows, Array(rows.reversed())] {
+            let names = SessionList(order).groups.map { ($0.entries[0].id, $0.name) }
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: names), ["a": "web · Studio · 2", "b": "web · Studio · 3", "c": literal])
+        }
+    }
+
     // MARK: Everyday names
 
     func testAComputersEverydayNameDropsItsOwner() {

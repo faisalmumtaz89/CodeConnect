@@ -387,8 +387,17 @@ public struct SessionList: Sendable, Equatable {
                 }
             }
         }
-        for keys in Dictionary(grouping: out.keys, by: { out[$0]! }).values where keys.count > 1 {
-            for (number, key) in keys.sorted().enumerated() { out[key] = "\(out[key]!) · \(number + 1)" }
+        let groups = Dictionary(grouping: out.keys, by: { out[$0]! })
+        for (name, keys) in groups where keys.count > 1 {
+            var number = 0
+            for key in keys.sorted() {
+                var candidate: String
+                repeat {
+                    number += 1
+                    candidate = "\(name) · \(number)"
+                } while groups[candidate]?.count == 1
+                out[key] = candidate
+            }
         }
         return out
     }
