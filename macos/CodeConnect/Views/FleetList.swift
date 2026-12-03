@@ -523,13 +523,14 @@ struct FleetList: View {
         }
         return Button(action: activate) {
             FleetLine(
-                row: row, selected: selected, roomForMore: more && !selecting, os: model?.machineOS, offline: offline,
+                row: row, project: ProjectList.projectName(row), selected: selected, roomForMore: more && !selecting,
+                os: model?.machineOS, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
                 refusal: batchRefused[row.id], resets: model?.limitFoot(for: row.id, now: .now)?.resetsAt,
                 highlight: highlight, guide: FleetLine.Guide(row, in: drawn),
                 greyed: project.greyed.contains(row.id))
         }
-        .buttonStyle(.hover(radius: Theme.size(7), choosable: !selecting || (choosable && !batchRunning), id: "fleet.row.\(row.id)"))
+        .buttonStyle(.hover(radius: Theme.size(8), choosable: !selecting || (choosable && !batchRunning), id: "fleet.row.\(row.id)"))
         .focusable(false)
         .accessibilityElement(children: .contain)
         .accessibilityAction { activate() }
@@ -576,6 +577,8 @@ struct FleetList: View {
         }
         .onHover { hovered = $0 ? row.id : (hovered == row.id ? nil : hovered) }
         .padding(.horizontal, Theme.size(8))
+        // 2 pt from the row above, so a lit row never touches the open one.
+        .padding(.top, row.id == drawn.first?.id ? 0 : Theme.size(2))
     }
 
     /// What search found, in the list's place: each project with its matches, the matched words lit. A header's + and
@@ -1304,12 +1307,15 @@ extension TailscaleNote.Status {
     }
 }
 
-/// One session on two lines, 46 pt: its agent's icon, its title and how long since it last did anything; under the
-/// title, small, its computer's mark and name, and at the line's end its state's mark (`RowMark`). A running session
-/// has no mark: its title shimmers (`Shimmer`).
+/// One session on two lines, 46 pt: its title and how long since it last did anything; under it, small, its project
+/// and its computer's mark and name, and flush at the line's end its agent's icon and its state's mark (`RowMark`),
+/// when it has one. A running session has no mark: its title shimmers (`Shimmer`). Text too long for its line fades out
+/// (`Fading`).
 private struct FleetLine: View {
     let row: FleetRow
-    /// Open beside the list: the selected fill, its icon and title in the brightest ink.
+    /// Its project's name, on its second line.
+    let project: String
+    /// Open beside the list: the selected fill, its title in the brightest ink, as when it needs the person.
     let selected: Bool
     /// The session's "…" stands in its age's place, which hides while it shows: nothing else in the row moves.
     let roomForMore: Bool
@@ -1335,7 +1341,7 @@ private struct FleetLine: View {
     /// How far in a session another one started sits.
     static var nestIndent: CGFloat { Theme.size(22) }
     /// The first line's middle, down from the row's top: where the guide's tick and the "…" stand.
-    static var firstLineMiddle: CGFloat { Theme.size(15) }
+    static var firstLineMiddle: CGFloat { Theme.size(13) }
 
     /// Where a started session sits on its main's guide line: whether the line goes on below it.
     struct Guide {
@@ -1367,23 +1373,14 @@ private struct FleetLine: View {
     private var moving: Bool { row.status == .running && !offline }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.size(3)) {
+        VStack(alignment: .leading, spacing: Theme.size(4)) {
             HStack(spacing: Theme.size(8)) {
-                Group {
-                    if let chosen {
-                        ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
-                    } else {
-                        AgentIcon(row.summary.agent, size: Theme.size(13))
-                            .foregroundStyle(offline ? Theme.text3 : selected ? Theme.text : Theme.text2)
-                            .help(row.summary.agent.productName)
-                    }
-                }
-                .frame(width: Theme.size(14))
                 // The name fills the row up to its age: no spacer of its own, which would cost the row's gap twice.
-                Shimmer(on: moving) {
-                    Text(lit).font(Theme.ui(13)).lineLimit(1).truncationMode(.tail)
-                } base: { offline ? Theme.text3 : selected && !moving ? Theme.text : Theme.text2 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Fading(fills: true) {
+                    Shimmer(on: moving) {
+                        Text(lit).font(Theme.ui(13))
+                    } base: { offline ? Theme.text3 : (selected || ProjectList.needsYou(row)) && !moving ? Theme.text : Theme.text2 }
+                }
                 Text(time(now: AgeTick.renderTime(lastTick: lastTick)))
                     .font(Theme.ui(12))
                     .foregroundStyle(Theme.text3)
@@ -1392,29 +1389,53 @@ private struct FleetLine: View {
                     .frame(minWidth: RunMore.width, alignment: .trailing)
                     .opacity(roomForMore ? 0 : 1)
             }
-            HStack(spacing: Theme.size(5)) {
+            // Its project, then its computer: the project gives way first, and the computer only once the project
+            // has none left to give. A started session is always in its main's project, so it names its computer alone.
+            HStack(spacing: Theme.size(6)) {
                 if let refusal {
-                    Text(refusal).foregroundStyle(Theme.amber)
+                    Fading { Text(refusal).foregroundStyle(Theme.amber) }.layoutPriority(1)
                 } else {
-                    ComputerMark(os: os, size: 9)
-                    Text(row.machineName ?? "")
-                    if offline { Text(RunListWords.rowOffline).fixedSize() }
+                    if guide == nil { Fading { Text(project) }.layoutPriority(1) }
+                    // The word "offline" never fades with a long name.
+                    HStack(spacing: Theme.size(4)) {
+                        Fading {
+                            HStack(spacing: Theme.size(4)) {
+                                if guide == nil { Text("·").foregroundStyle(Theme.faint).accessibilityHidden(true) }
+                                ComputerMark(os: os, size: 10)
+                                Text(row.machineName ?? "")
+                            }
+                        }
+                        if offline { Text(RunListWords.offline).fixedSize() }
+                    }
+                    .layoutPriority(2)
                 }
-                Spacer(minLength: Theme.size(4))
-                RowMark(status: row.status, limited: row.summary.atLimit)
-                    .accessibilityIdentifier("fleet.row.\(row.id).status")
+                Spacer(minLength: Theme.size(6))
+                // A row with no mark keeps it, with no width, for VoiceOver, which reads it as the session's state.
+                let marked = RowMark.shows(status: row.status, limited: row.summary.atLimit)
+                HStack(spacing: marked ? Theme.size(6) : 0) {
+                    Group {
+                        if let chosen {
+                            ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
+                        } else {
+                            AgentIcon(row.summary.agent, size: Theme.size(12)).help(row.summary.agent.productName)
+                        }
+                    }
+                    .frame(height: Theme.size(16))
+                    RowMark(status: row.status, limited: row.summary.atLimit)
+                        .frame(width: marked ? nil : 0)
+                        .accessibilityIdentifier("fleet.row.\(row.id).status")
+                }
             }
-            .font(Theme.ui(11))
+            .font(Theme.ui(12))
             .foregroundStyle(Theme.text3)
-            .lineLimit(1)
-            .padding(.leading, Theme.size(22))
+            .frame(height: Theme.size(16))
         }
         .opacity(greyed ? 0.45 : 1)
         .padding(.leading, Theme.size(12))
         .padding(.trailing, Theme.size(12.5))
         .frame(height: Self.height)
-        .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
-        .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(selected ? Theme.selectedBorder : .clear))
+        .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(8)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(selected ? Theme.selectedBorder : .clear))
         // Started by the session above: 22 pt in, on the guide line 8 pt before it, which runs on to the next started
         // session or ends at the tick that goes to this row's middle.
         .padding(.leading, guide == nil ? 0 : Self.nestIndent)
@@ -1442,21 +1463,53 @@ private struct FleetLine: View {
     }
 }
 
-/// A session's state in the list, in an 11 pt slot at its second line's end: an amber dot when it needs the person,
-/// an amber ring when it is their turn, a red × when it failed, a red ring at its usage limit; nothing while it runs
-/// (its title shimmers) or once it is done. Read as the word it stands for.
+/// Text on one line that, when the line is too short for it, fades out over its last 24 pt instead of ending in an
+/// ellipsis. It takes no more room than it needs; `fills` takes all the line offers it.
+private struct Fading<Label: View>: View {
+    var fills = false
+    @ViewBuilder let label: Label
+    @State private var whole: CGFloat = 0
+    @State private var room: CGFloat = 0
+
+    var body: some View {
+        let cut = whole > room + 0.5
+        label
+            .lineLimit(1)
+            .fixedSize()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { whole = $0 }
+            .frame(minWidth: 0, maxWidth: fills ? .infinity : whole, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
+            .clipped()
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: cut ? max(0, 1 - Theme.size(24) / max(room, 1)) : 1),
+                        .init(color: cut ? .clear : .black, location: 1),
+                    ], startPoint: .leading, endPoint: .trailing)
+            }
+    }
+}
+
+/// A session's state in the list, in a 10 pt slot at its second line's end: an amber dot when it needs the person,
+/// an amber ring when it is their turn, a red × when it failed, a red ring at its usage limit. A session that runs
+/// (its title shimmers) or is done draws none, and its row gives it no room (`shows`). Read as the word it stands for.
 struct RowMark: View {
     let status: FleetStatus
     var limited = false
 
+    static func shows(status: FleetStatus, limited: Bool) -> Bool {
+        limited || [.blocked, .idle, .failed].contains(status)
+    }
+
     var body: some View {
         ZStack {
             if limited {
-                Circle().strokeBorder(Theme.red, lineWidth: 1.25).frame(width: Theme.size(6), height: Theme.size(6))
+                Circle().strokeBorder(Theme.red, lineWidth: 1.25).frame(width: Theme.size(7), height: Theme.size(7))
             } else {
                 switch status {
-                case .blocked: Circle().fill(Theme.amber).frame(width: Theme.size(6), height: Theme.size(6))
-                case .idle: Circle().strokeBorder(Theme.amber, lineWidth: 1.25).frame(width: Theme.size(6), height: Theme.size(6))
+                case .blocked: Circle().fill(Theme.amber).frame(width: Theme.size(7), height: Theme.size(7))
+                case .idle: Circle().strokeBorder(Theme.amber, lineWidth: 1.25).frame(width: Theme.size(7), height: Theme.size(7))
                 case .failed:
                     Path { path in
                         let (a, b) = (Theme.size(1), Theme.size(6))
@@ -1471,7 +1524,7 @@ struct RowMark: View {
                 }
             }
         }
-        .frame(width: Theme.size(11), height: Theme.size(11))
+        .frame(width: Theme.size(10), height: Theme.size(10))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(limited ? "Usage limit reached" : status == .idle ? "Your turn" : status.label)
     }
@@ -1665,7 +1718,7 @@ struct RunMore: View {
 
 }
 
-/// A run's box while choosing runs to remove, in the status mark's 13-point place.
+/// A run's box while choosing runs to remove, in its agent icon's place.
 private struct ChooseBox: View {
     let on: Bool
 
