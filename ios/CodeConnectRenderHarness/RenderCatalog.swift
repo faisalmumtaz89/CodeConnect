@@ -486,6 +486,18 @@ enum RenderCatalog {
 
     static let product: [RenderScenario] = [
         RenderScenario(
+            name: "handoff-model-removed", purpose: "a withdrawn model leaves the edited draft available for a fresh review",
+            arguments: [
+                "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
+                "-CC_OPEN", "01CL000000000000000000DEF1", "-CC_HANDOFF_REVIEW", "YES", "-CC_HANDOFF_MODEL_REMOVED", "YES",
+            ],
+            reach: { app, driver in
+                try driver.require(app.buttons["Review with selected model"], "a fresh preview on the replacement")
+                let brief = try driver.requireExists(app.textViews["handoff-brief"], "the kept draft")
+                XCTAssertTrue((brief.value as? String)?.hasSuffix("Check cancellation first.") == true)
+                XCTAssertFalse(app.buttons["handoff-confirm"].exists)
+            }),
+        RenderScenario(
             name: "handoff-pending", purpose: "a reserved destination is not yet a confirmed continuation",
             arguments: ["-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/cx-1", "-CC_HANDOFF_STATE", "pending"],
             reach: { app, driver in
