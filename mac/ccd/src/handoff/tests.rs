@@ -466,7 +466,7 @@ async fn paused_handoff_recovery_waits_for_the_whole_recorded_group_and_repairs_
     assert!(d.store.begin_claude_relaunch(uid, "{}", None).unwrap());
     d.store.set_lifecycle(uid, Lifecycle::Failed).unwrap();
     let dir = crate::claude_host::run_dir(&root, uid);
-    std::fs::create_dir_all(&dir).unwrap();
+    protocol::fsperm::private_dir(&dir).unwrap();
     let claim = dir.join("host.json");
     assert!(std::process::Command::new("mkfifo")
         .arg(&claim)
@@ -476,12 +476,12 @@ async fn paused_handoff_recovery_waits_for_the_whole_recorded_group_and_repairs_
     d.recover_hosted_runs(&root).await;
     assert!(!d.store.relaunchable(uid).unwrap());
     std::fs::remove_file(&claim).unwrap();
-    std::fs::write(&claim, vec![b'0'; 8192]).unwrap();
+    protocol::fsperm::write_private(&claim, &[b'0'; 8192]).unwrap();
     d.recover_hosted_runs(&root).await;
     assert!(!d.store.relaunchable(uid).unwrap());
-    std::fs::write(
+    protocol::fsperm::write_private(
         &claim,
-        serde_json::to_vec(&protocol::host::HostFile {
+        &serde_json::to_vec(&protocol::host::HostFile {
             protocol_version: 1,
             host_pid: pid,
         })
