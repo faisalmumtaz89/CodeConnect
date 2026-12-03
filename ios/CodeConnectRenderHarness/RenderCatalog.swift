@@ -496,7 +496,10 @@ enum RenderCatalog {
             arguments: ["-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/cx-1", "-CC_HANDOFF_STATE", "pending"],
             reach: { app, driver in
                 try driver.require(app.buttons["session.endSwitchAttempt"], "end this pending destination").tap()
-                try driver.requireExists(driver.element(containing: "does not undo delivery", in: app), "the delivery warning")
+                let warning = try driver.requireExists(driver.text(containing: "End this destination run?", in: app), "the delivery warning")
+                XCTAssertEqual(warning.label.replacingOccurrences(of: "\u{00A0}", with: " "),
+                               "End this destination run? If the brief has already arrived, this ends the new run; it does not undo delivery.")
+                try driver.requireExists(app.buttons["endSwitchAttempt.confirm"], "the distinct destructive confirmation")
             }),
         RenderScenario(
             name: "handoff-history", purpose: "the original run is read-only and links to the confirmed continuation",

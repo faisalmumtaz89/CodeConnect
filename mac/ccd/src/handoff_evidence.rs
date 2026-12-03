@@ -57,6 +57,16 @@ struct Cut {
 fn scope(db: &Connection, uid: &str, through: Option<u64>) -> Result<(Vec<Cut>, bool)> {
     let mut cuts: Vec<Cut> = Vec::new();
     let mut next = uid.to_owned();
+    if protocol::uid::is_well_formed(uid)
+        && uid.bytes().any(|b| b.is_ascii_lowercase())
+        && !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM all_sessions WHERE session_uid=?1)",
+            [uid],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        next.make_ascii_uppercase();
+    }
     let mut bound = None;
     let mut omitted = false;
     loop {
@@ -100,11 +110,12 @@ fn scope(db: &Connection, uid: &str, through: Option<u64>) -> Result<(Vec<Cut>, 
             }
         };
         // A clear is a disclosure boundary even if a later rewind hides its notification.
-        // An unreadable or oversized possible reset fails closed too.
+        // Unreadable reset metadata fails closed too. The indexed check runs at ingest,
+        // so a large ordinary prompt need never be loaded into a projection.
         let floor = db
             .prepare_cached(&format!(
                 "SELECT IFNULL(MAX(seq),0) FROM events
-            INDEXED BY handoff_boundaries WHERE session_uid=?1 AND {BOUNDARY}"
+            INDEXED BY handoff_boundaries_v2 WHERE session_uid=?1 AND {BOUNDARY}"
             ))?
             .query_row([&next], |r| r.get::<_, u64>(0))?;
         if floor > through {
@@ -154,16 +165,19 @@ fn scope(db: &Connection, uid: &str, through: Option<u64>) -> Result<(Vec<Cut>, 
 }
 
 const BOUNDARY: &str = "kind IN ('notification','session_start','user_message') AND CASE
-    WHEN octet_length(payload)>65536 THEN 1
     WHEN NOT json_valid(payload) THEN 1
-    WHEN kind='notification' THEN json_extract(payload,'$.notification_type')='conversation_cleared'
-    WHEN kind='session_start' THEN json_extract(payload,'$.source')='clear'
-    ELSE json_extract(payload,'$.command')='clear' END";
+    WHEN json_type(payload)!='object' OR json_type(payload,'$._preview') IS NOT NULL THEN 1
+    WHEN kind='notification' THEN json_type(payload,'$.notification_type') NOT IN ('null','text')
+                                  OR json_extract(payload,'$.notification_type')='conversation_cleared'
+    WHEN kind='session_start' THEN json_type(payload,'$.source') NOT IN ('null','text')
+                                   OR json_extract(payload,'$.source')='clear'
+    ELSE json_type(payload,'$.command') NOT IN ('null','text') OR json_extract(payload,'$.command')='clear' END";
 
 pub(crate) fn index_boundaries(db: &Connection) -> Result<()> {
     db.execute_batch(&format!(
-        "CREATE INDEX IF NOT EXISTS handoff_boundaries
-        ON events(session_uid,seq) WHERE {BOUNDARY}"
+        "CREATE INDEX IF NOT EXISTS handoff_boundaries_v2
+        ON events(session_uid,seq) WHERE {BOUNDARY};
+        DROP INDEX IF EXISTS handoff_boundaries"
     ))?;
     Ok(())
 }
@@ -202,15 +216,8 @@ fn sensitive(text: &str) -> bool {
         "xoxp-",
         "bearer ",
         "authorization:",
-        "password",
-        "passwd",
-        "api_key",
-        "api-key",
-        "apikey",
-        "api key",
-        "token=",
-        "token:",
-        "secret",
+        "sk_live_",
+        "rk_live_",
         "data:image",
         ";base64,",
         "set-cookie:",
@@ -221,27 +228,88 @@ fn sensitive(text: &str) -> bool {
         || ["AKIA", "ASIA", "AIza"]
             .iter()
             .any(|key| text.contains(key))
-        || s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|w| w == "token" || w.ends_with("_token") || w.ends_with("_key"))
+        || ["=", ":", " is "].iter().any(|sep| {
+            s.match_indices(sep).any(|(i, _)| {
+                let label = s[..i]
+                    .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '\'' | '"'))
+                    .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+                    .next()
+                    .unwrap_or_default();
+                let key = label.rsplit(['_', '-']).next().unwrap_or_default();
+                matches!(
+                    key,
+                    "token"
+                        | "key"
+                        | "apikey"
+                        | "password"
+                        | "passwd"
+                        | "pwd"
+                        | "secret"
+                        | "passphrase"
+                        | "credential"
+                )
+            })
+        })
+        || s.split_whitespace()
+            .any(|w| matches!(w, "--token" | "--password" | "--api-key" | "--secret"))
         || s.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
             .any(|w| w.starts_with("sk-"))
         || text
             .split_whitespace()
             .any(|word| word.contains("://") && word.contains('@'))
-        || text
-            .split(|c: char| {
-                !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '_' | '-' | '=' | '.'))
-            })
-            .any(|w| {
-                w.len() >= 96
-                    || w.len() >= 32
-                        && w.bytes().any(|b| b.is_ascii_alphabetic())
-                        && w.bytes().any(|b| b.is_ascii_digit())
-            })
+        || contains_opaque_value(&s)
         || text.chars().any(|c| {
             (c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
                 || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
+}
+
+fn contains_opaque_value(text: &str) -> bool {
+    let mut start = None;
+    for (i, b) in text.bytes().chain(std::iter::once(b' ')).enumerate() {
+        if b.is_ascii_alphanumeric() {
+            start.get_or_insert(i);
+            continue;
+        }
+        let Some(at) = start.take() else {
+            continue;
+        };
+        let word = &text[at..i];
+        if word.len() < 32 {
+            continue;
+        }
+        if matches!(word.len(), 40 | 64) && word.bytes().all(|c| c.is_ascii_hexdigit()) {
+            let label = text[..at]
+                .trim_end_matches(|c: char| !c.is_ascii_alphanumeric())
+                .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .next();
+            if matches!(
+                label,
+                Some(
+                    "commit"
+                        | "revision"
+                        | "oid"
+                        | "sha"
+                        | "sha1"
+                        | "sha-1"
+                        | "sha256"
+                        | "sha-256"
+                        | "checksum"
+                        | "digest"
+                )
+            ) {
+                continue;
+            }
+            return true;
+        }
+        if word.len() >= 96
+            || word.bytes().any(|b| b.is_ascii_alphabetic())
+                && word.bytes().any(|b| b.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn blocks(p: &Value) -> Option<(String, bool)> {
@@ -510,11 +578,16 @@ pub(crate) fn read(store: &Store, uid: &str, query: Option<&str>) -> Result<Snap
     let (cuts, mut omitted) = scope(&tx, uid, None)?;
     let visibility = scope_hash(&cuts, omitted)?;
     let current = cuts.first().context("Run history unavailable.")?;
-    let exact = if let Some((u, s)) = query.map(str::trim).and_then(|q| q.rsplit_once('#')) {
-        ensure!(
-            u.is_empty() || protocol::uid::is_well_formed(u),
-            "Expected run#sequence or #sequence."
-        );
+    let uid = current.uid.as_str();
+    let exact = if let Some((u, s)) =
+        query
+            .map(str::trim)
+            .and_then(|q| q.split_once('#'))
+            .filter(|(u, n)| {
+                (u.is_empty() || protocol::uid::is_well_formed(u))
+                    && !n.is_empty()
+                    && n.bytes().all(|b| b.is_ascii_digit())
+            }) {
         Some((
             if u.is_empty() { uid } else { u },
             s.parse::<u64>()
@@ -555,9 +628,10 @@ pub(crate) fn read(store: &Store, uid: &str, query: Option<&str>) -> Result<Snap
         if query.is_none() && cut.uid != uid {
             break;
         }
-        if exact.is_some_and(|(u, _)| u != cut.uid) {
+        if exact.is_some_and(|(u, _)| !u.eq_ignore_ascii_case(&cut.uid)) {
             continue;
         }
+        omitted |= cut.seed != 0 || cut.floor != 0 || cut.epoch != 0;
         let (low, high) = if let Some((_, seq)) = exact {
             if seq <= cut.floor || seq > cut.through {
                 continue;
@@ -579,7 +653,6 @@ pub(crate) fn read(store: &Store, uid: &str, query: Option<&str>) -> Result<Snap
               ORDER BY e.seq DESC",
         )?;
         let mut rows = stmt.query(params![cut.uid, low, high, ROW_BYTES, cut.seed])?;
-        omitted |= cut.seed != 0 || cut.floor != 0 || cut.epoch != 0;
         while let Some(row) = rows.next()? {
             let seq: u64 = row.get(0)?;
             scanned += 1;

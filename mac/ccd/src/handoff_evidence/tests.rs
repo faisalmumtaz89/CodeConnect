@@ -7,7 +7,10 @@ use protocol::{
 use serde_json::json;
 
 fn run(store: &Store, agent: AgentKind) -> SessionKey {
-    let uid = protocol::uid::new().unwrap();
+    run_with_uid(store, agent, protocol::uid::new().unwrap())
+}
+
+fn run_with_uid(store: &Store, agent: AgentKind, uid: String) -> SessionKey {
     let key = SessionKey::new(&uid, &uid);
     let now = protocol::time::now_rfc3339();
     store
@@ -98,6 +101,126 @@ fn sdk_recording_keeps_only_confirmed_dialogue_and_local_shell_output() {
         .find(|e| e.kind == K::ToolResult && e.payload.to_string().contains("User has approved"))
         .unwrap();
     assert!(!evidence(&s, &k, &format!("#{}", plan.seq)).contains("User has approved"));
+
+    let approval_capture: Vec<Event> = serde_json::from_str(include_str!(
+        "../../../../fixtures/claude/denied-call-wire.json"
+    ))
+    .unwrap();
+    for kind in [K::ApprovalRequest, K::ApprovalResolved] {
+        let recorded = approval_capture.iter().find(|e| e.kind == kind).unwrap();
+        let seq = event(&s, &k, kind, recorded.source, recorded.payload.clone());
+        let hit = read(&s, &k.uid, Some(&format!("{}#{seq}", k.uid))).unwrap();
+        assert!(hit.brief.is_empty() && hit.omitted);
+    }
+}
+
+#[test]
+fn reopening_indexes_a_clear_written_before_the_boundary_index_existed() {
+    let s = Store::open_temp("handoff-old-clears");
+    let path = s.temp_db();
+    let k = run(&s, AgentKind::Claude);
+    s.write().execute_batch("DROP INDEX handoff_boundaries_v2;
+        CREATE INDEX handoff_boundaries ON events(session_uid,seq) WHERE kind IN ('notification','session_start','user_message')
+        AND CASE WHEN octet_length(payload)>65536 THEN 1 WHEN NOT json_valid(payload) THEN 1
+            WHEN kind='notification' THEN json_extract(payload,'$.notification_type')='conversation_cleared'
+            WHEN kind='session_start' THEN json_extract(payload,'$.source')='clear' ELSE json_extract(payload,'$.command')='clear' END").unwrap();
+    let capture: Vec<Event> = serde_json::from_str(include_str!(
+        "../../../../fixtures/claude/sdk-session-events.json"
+    ))
+    .unwrap();
+    for seq in [7, 106, 117] {
+        let e = &capture[seq - 1];
+        event(&s, &k, e.kind.clone(), e.source, e.payload.clone());
+    }
+    event(
+        &s,
+        &k,
+        K::UserMessage,
+        S::Daemon,
+        json!({"text":"large ordinary paste ".repeat(4096)}),
+    );
+    drop(s);
+    let reopened = Store::open(path.path()).unwrap();
+    assert!(evidence(&reopened, &k, "#1").is_empty());
+    assert!(evidence(&reopened, &k, "#3").contains("noted"));
+    let after = read(&reopened, &k.uid, None).unwrap();
+    assert!(after.omitted && after.brief.contains(OMISSIONS) && after.brief.contains("noted"));
+    let clear = event(
+        &reopened,
+        &k,
+        K::UserMessage,
+        S::Daemon,
+        json!({"command":"clear","text":"x".repeat(ROW_BYTES)}),
+    );
+    assert!(evidence(&reopened, &k, "#3").is_empty());
+    reopened
+        .write()
+        .execute(
+            "UPDATE events SET payload='{' WHERE session_uid=?1 AND seq=?2",
+            params![k.uid, clear],
+        )
+        .unwrap();
+    let result = read(&reopened, &k.uid, Some("#3")).unwrap();
+    assert!(result.brief.is_empty() && result.omitted);
+}
+
+#[test]
+fn public_identifiers_and_hash_searches_survive_but_assignments_are_omitted() {
+    let s = Store::open_temp("handoff-public-ids");
+    let k = run(&s, AgentKind::Codex);
+    let say = |t: &str| {
+        event(
+            &s,
+            &k,
+            K::UserMessage,
+            S::Codex,
+            json!({"interrupted":false,"text":t}),
+        )
+    };
+    let public = [
+        "Review the C# change in PR #42 before increasing the token limit.",
+        "Use commit e321ec1d5e025a65b5f54231fe033d023b0fba01 and UUID 6ba7b810-9dad-11d1-80b4-00c04fd430c8.",
+        "Inputs live under /work/codeconnect/long-project-name/2026/fixture-12/native/command-outputs/test-data.json",
+    ];
+    for line in public {
+        say(line);
+    }
+    let clean = read(&s, &k.uid, None).unwrap();
+    assert!(!clean.omitted && public.iter().all(|line| clean.brief.contains(line)));
+    for q in ["C#", "PR #42", &format!("{}#1", k.uid.to_ascii_lowercase())] {
+        assert!(read(&s, &k.uid.to_ascii_lowercase(), Some(q))
+            .unwrap()
+            .brief
+            .contains(public[0]));
+    }
+    for t in [
+        "DB_PWD=canary",
+        "sk_live_x9",
+        "token = canary",
+        "{\"password\": \"canary\"}",
+        "The previous commit is unrelated. The value is e321ec1d5e025a65b5f54231fe033d023b0fba01",
+    ] {
+        let seq = say(t);
+        let hidden = read(&s, &k.uid, Some(&format!("#{seq}"))).unwrap();
+        assert!(hidden.brief.is_empty() && hidden.omitted, "{t}");
+    }
+    let stored_lower = run_with_uid(
+        &s,
+        AgentKind::Codex,
+        protocol::uid::new().unwrap().to_ascii_lowercase(),
+    );
+    assert!(read(&s, &stored_lower.uid, None)
+        .unwrap()
+        .brief
+        .contains(&stored_lower.uid));
+    assert!(read(&s, "not-a-run-id", None).is_err());
+    let brief = read(&s, &k.uid, None).unwrap();
+    assert!(
+        brief.omitted
+            && brief.brief.contains(OMISSIONS)
+            && !brief.brief.contains("canary")
+            && !brief.brief.contains("sk_live_")
+    );
 }
 
 #[test]
@@ -292,6 +415,9 @@ fn original_references_are_cut_scoped_and_never_reinsert_an_edited_brief() {
     assert!(evidence(&s, &b, &format!("{}#1", a.uid)).contains("old calibration"));
     assert!(evidence(&s, &b, &format!("{}#2", a.uid)).is_empty());
     assert!(evidence(&s, &b, "#1").is_empty());
+    user(&b, &"long pasted conversation ".repeat(4000));
+    assert!(evidence(&s, &b, &format!("{}#1", a.uid)).contains("old calibration"));
+    assert!(evidence(&s, &b, "#2").contains("new direction"));
     let stranger = run(&s, AgentKind::Codex);
     user(&stranger, "unrelated");
     assert!(evidence(&s, &b, &format!("{}#1", stranger.uid)).is_empty());
@@ -307,13 +433,13 @@ fn original_references_are_cut_scoped_and_never_reinsert_an_edited_brief() {
     assert!(evidence(&s, &b, "#2").is_empty());
     s.write()
         .execute(
-            "INSERT INTO session_rewind_cuts VALUES(?1,'rewind',3,4,1,'now')",
+            "INSERT INTO session_rewind_cuts VALUES(?1,'rewind',4,5,1,'now')",
             [&b.uid],
         )
         .unwrap();
     let after = read(&s, &b.uid, None).unwrap();
-    assert!(after.epoch == 1 && after.through_seq == 4 && after.fingerprint != preview.fingerprint);
-    for q in ["#2", "#4", "calibration"] {
+    assert!(after.epoch == 1 && after.through_seq == 5 && after.fingerprint != preview.fingerprint);
+    for q in ["#2", "#5", "calibration"] {
         assert!(evidence(&s, &b, q).is_empty());
     }
     s.write()

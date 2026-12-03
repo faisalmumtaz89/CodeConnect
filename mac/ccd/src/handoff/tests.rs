@@ -200,6 +200,39 @@ fn child(store: &Store, transfer: &Transfer, uid: &str) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn multiple_reviews_are_independent_and_one_connection_cannot_displace_another() {
+    let reviews = Reviews::default();
+    let scope = |model: &str| Scope {
+        uid: "source".into(),
+        agent: AgentKind::Codex,
+        model: model.into(),
+        source_account: None,
+        account: None,
+        workspace: Workspace {
+            cwd: "/tmp".into(),
+            dev: 1,
+            ino: 2,
+            checkout: None,
+        },
+        through: 3,
+        epoch: 0,
+        fingerprint: "x".into(),
+    };
+    let first = reviews.keep(scope("first"), 10).unwrap();
+    let second = reviews.keep(scope("second"), 10).unwrap();
+    let peer = reviews.keep(scope("peer"), 11).unwrap();
+    for _ in 2..32 {
+        reviews.keep(scope("other"), 10).unwrap();
+    }
+    assert!(reviews.keep(scope("one-too-many"), 10).is_err());
+    assert!(reviews.take(&second, 11).is_err());
+    assert_eq!(reviews.take(&second, 10).unwrap(), scope("second"));
+    assert_eq!(reviews.take(&first, 10).unwrap(), scope("first"));
+    assert_eq!(reviews.take(&peer, 11).unwrap(), scope("peer"));
+    assert!(reviews.take(&first, 10).is_err());
+}
+
 fn daemon(store: Store) -> Arc<Daemon> {
     Daemon::new(
         Default::default(),
@@ -305,9 +338,176 @@ async fn a_pause_recovers_after_restart_and_failed_target_cannot_resurrect() {
     drop(store);
     let d = daemon(Store::open(path.path()).unwrap());
     d.watch_hosted_runs().await;
+    assert_eq!(
+        outcome(&d, &t.source, "failed-target")
+            .await
+            .unwrap_err()
+            .to_string(),
+        ABORTED
+    );
     assert!(d.handoff_fenced("failed-target").await);
     assert!(!d.handoff_fenced(&t.source).await);
     assert!(d.store.relaunchable(&t.source).unwrap());
+    assert!(
+        d.handoff_limits_start(&t.source).await,
+        "no source process is running yet"
+    );
+    assert!(d
+        .store
+        .begin_claude_relaunch(&t.source, "{}", None)
+        .unwrap());
+    assert!(d
+        .store
+        .advance_lifecycle(&t.source, Lifecycle::Starting, Lifecycle::Live)
+        .unwrap());
+    assert!(!d.handoff_limits_start(&t.source).await);
+    assert!(!d.handoff_fenced(&t.source).await);
+    assert!(d.handoff_fenced("failed-target").await);
+}
+
+#[tokio::test]
+async fn preinit_end_requires_a_pending_destination_and_its_live_group_warrant() {
+    use protocol::proc_identity::{read_birth_identity, ProcessIdentity};
+    use protocol::ws::StopRunResult;
+    let path = TempDb::unique("handoff-preinit-stop");
+    let store = Store::open(path.path()).unwrap();
+    let t = seed(&store, AgentKind::Claude, Lifecycle::Live);
+    t.pause(&store).unwrap();
+    store.set_lifecycle(&t.source, Lifecycle::Exited).unwrap();
+    child(&store, &t, "destination").unwrap();
+    store
+        .begin_run(
+            &row("ordinary", AgentKind::Codex, Lifecycle::Starting),
+            "ordinary",
+            None,
+            None,
+        )
+        .unwrap();
+    let d = daemon(store);
+    assert!(matches!(
+        d.stop_run(&t.source).await,
+        StopRunResult::Refused { .. }
+    ));
+    assert!(matches!(
+        d.stop_run("ordinary").await,
+        StopRunResult::Refused { .. }
+    ));
+    assert!(matches!(
+        d.stop_run("destination").await,
+        StopRunResult::Refused { .. }
+    ));
+    let mut process = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = process.id().unwrap() as i32;
+    let identity = ProcessIdentity {
+        pid,
+        birth: read_birth_identity(pid).unwrap(),
+    };
+    d.store.record_host("destination", &identity, None).unwrap();
+    assert!(matches!(
+        d.stop_run("destination").await,
+        StopRunResult::Refused { .. }
+    ));
+    let mut stale = identity;
+    stale.birth.start_usec += 1;
+    d.store
+        .record_host("destination", &stale, boot_identity())
+        .unwrap();
+    assert!(matches!(
+        d.stop_run("destination").await,
+        StopRunResult::Refused { .. }
+    ));
+    assert!(process.try_wait().unwrap().is_none());
+    d.store
+        .record_host("destination", &identity, boot_identity())
+        .unwrap();
+    assert_eq!(d.stop_run("destination").await, StopRunResult::Stopping);
+    assert!(
+        start_write(&d, "destination").await.is_err(),
+        "a delayed initialization cannot disclose a prompt after End"
+    );
+    tokio::time::timeout(Duration::from_secs(5), process.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while d.handoff_fenced(&t.source).await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(d.handoff_fenced("destination").await);
+    assert!(d.store.relaunchable(&t.source).unwrap());
+    assert_eq!(
+        d.store.get_session("ordinary").unwrap().unwrap().lifecycle,
+        Lifecycle::Starting
+    );
+}
+
+#[tokio::test]
+async fn checkpoint_upgrade_distrusts_live_transitions_and_unwinds_only_dead_leaves() {
+    let path = TempDb::unique("legacy-handoff-chain");
+    let store = Store::open(path.path()).unwrap();
+    for (id, agent, state) in [
+        ("first", AgentKind::Claude, Lifecycle::Exited),
+        ("second", AgentKind::Codex, Lifecycle::Exited),
+        ("third", AgentKind::Claude, Lifecycle::Starting),
+    ] {
+        store
+            .begin_run(&row(id, agent, state), id, Some("{}"), None)
+            .unwrap();
+    }
+    store.write().execute_batch(
+        "ALTER TABLE provider_handoffs DROP COLUMN receipt_uuid;
+         ALTER TABLE provider_handoffs DROP COLUMN brief_hash;
+         DROP VIEW handoff_closed_mailboxes;
+         CREATE VIEW handoff_closed_mailboxes AS SELECT session_uid FROM handoff_pauses
+           UNION ALL SELECT session_uid FROM provider_handoffs UNION ALL SELECT session_uid FROM handoff_aborted;
+         DROP TRIGGER clear_claude_handoff_pause; DROP TRIGGER clear_codex_handoff_pause;
+         CREATE TRIGGER clear_claude_handoff_pause AFTER UPDATE OF lifecycle ON sessions
+           WHEN NEW.lifecycle='live' AND OLD.lifecycle='starting' BEGIN
+           DELETE FROM handoff_pauses WHERE session_uid=NEW.session_uid;
+           UPDATE provider_handoffs SET accepted=1 WHERE target_uid=NEW.session_uid; END;
+         CREATE TRIGGER clear_codex_handoff_pause AFTER UPDATE OF lifecycle ON codex_sessions
+           WHEN NEW.lifecycle='live' AND OLD.lifecycle='starting' BEGIN
+           DELETE FROM handoff_pauses WHERE session_uid=NEW.session_uid;
+           UPDATE provider_handoffs SET accepted=1 WHERE target_uid=NEW.session_uid; END;
+         INSERT INTO provider_handoffs VALUES('first','second',0,0,'old',1),('second','third',0,0,'old',0);
+         INSERT INTO handoff_pauses VALUES('first'),('second');"
+    ).unwrap();
+    drop(store);
+    let d = daemon(Store::open(path.path()).unwrap());
+    d.store.set_lifecycle("third", Lifecycle::Live).unwrap();
+    assert!(CodexReceipt::pending(&d, "second").await.unwrap().is_none());
+    assert_eq!(d.store.read().query_row(
+        "SELECT COUNT(*) FROM provider_handoffs WHERE accepted=0 AND receipt_uuid IS NULL AND brief_hash IS NULL", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    assert!(d
+        .store
+        .read()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM handoff_closed_mailboxes WHERE session_uid='third')",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap());
+    reconcile(&d).await;
+    for id in ["first", "second", "third"] {
+        assert!(d.handoff_fenced(id).await);
+    }
+    drop(d);
+    let d = daemon(Store::open(path.path()).unwrap());
+    assert!(!release_failed(&d, "first", "second").await.unwrap());
+    d.store.set_lifecycle("third", Lifecycle::Exited).unwrap();
+    assert!(release_failed(&d, "second", "third").await.unwrap());
+    assert!(release_failed(&d, "first", "second").await.unwrap());
+    assert!(!d.handoff_fenced("first").await);
+    assert!(d.handoff_fenced("second").await && d.handoff_fenced("third").await);
+    assert_eq!(d.store.list_sessions().unwrap().len(), 3);
 }
 
 #[tokio::test]
