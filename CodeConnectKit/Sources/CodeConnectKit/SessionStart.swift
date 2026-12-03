@@ -111,15 +111,40 @@ public enum StartPlace: Hashable, Sendable {
         agent == .claude ? "worktree-" + name.replacingOccurrences(of: "/", with: "+") : name
     }
 
+    private static let maxNameBytes = 64
+
     /// Claude Code's rule for a worktree's name, which both agents' follow:
     /// `/`-separated parts of letters, digits, `.`, `_` and `-`, none of them
     /// empty, `.` or `..`, at most 64 bytes in all.
     public static func isValidName(_ name: String) -> Bool {
-        guard !name.isEmpty, name.utf8.count <= 64 else { return false }
+        guard !name.isEmpty, name.utf8.count <= maxNameBytes else { return false }
         let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
         return name.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { part in
             !part.isEmpty && part != "." && part != ".." && part.allSatisfy(allowed.contains)
         }
+    }
+
+    public static func newBranchProposal(_ name: String, for agent: StartAgent?, in git: StartGit?)
+        -> (branch: String?, problem: String?)
+    {
+        guard isValidName(name) else {
+            return (nil, name.isEmpty ? StartWords.nameTheWorktree : StartWords.worktreeNameBroken)
+        }
+        guard let agent else { return (nil, nil) }
+        let freeName = git.map { free(name, for: agent, in: $0) } ?? name
+        guard freeName.utf8.count <= maxNameBytes else {
+            return (nil, "The next free worktree name is longer than \(maxNameBytes) characters.")
+        }
+        let branch = newBranch(freeName, for: agent)
+        if branch == "HEAD" { return (nil, "Git reserves the branch name HEAD.") }
+        if branch.hasPrefix("-") { return (nil, "A branch name can’t start with a dash.") }
+        if branch.contains("..") { return (nil, "A branch name can’t contain two consecutive dots.") }
+        if branch.hasSuffix(".") { return (nil, "A branch name can’t end with a dot.") }
+        for part in branch.split(separator: "/") {
+            if part.hasPrefix(".") { return (nil, "A branch name part can’t start with a dot.") }
+            if part.hasSuffix(".lock") { return (nil, "A branch name part can’t end with .lock.") }
+        }
+        return (branch, nil)
     }
 
     /// A new worktree's name the repository doesn't have, as the computer makes it: `name`, else "-2", "-3", … while

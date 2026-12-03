@@ -1196,7 +1196,9 @@ a later `claude --worktree <name>` that reopens a branch so named deletes it on 
 clean exit, commits and all. `git worktree add` runs in the user's login shell, as
 the agent does. `started` carries the folder the session started in, `cwd`, except for
 a new Claude worktree, whose folder the fleet shows once Claude is in it.
-CodeConnect never removes a worktree it made.
+The Mac and iPhone forms check the proposed branch name, including Claude’s prefix and any
+collision suffix they can predict, before allowing a named worktree. The computer resolves
+the name again against the repository when starting. CodeConnect never removes a worktree it made.
 `>= 30` lets the phone browse the computer's folders, as a terminal can `cd`
 anywhere (`browse_folders`, offered where `start_session` is). `list_folder
 {request_id, path?, show_hidden?}` answers `folder_listing` with the folder's

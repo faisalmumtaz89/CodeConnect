@@ -142,7 +142,8 @@ struct BranchNaming: View {
 
     var body: some View {
         let trimmed = (newName ?? "").trimmingCharacters(in: .whitespaces)
-        let valid = StartPlace.isValidName(trimmed)
+        let proposal = StartPlace.newBranchProposal(trimmed, for: agent, in: git)
+        let problem = trimmed.isEmpty ? nil : proposal.problem
         let here = git.checkout(at: folder.path)
         return VStack(alignment: .leading, spacing: Theme.size(5)) {
             TextField(
@@ -154,27 +155,24 @@ struct BranchNaming: View {
             .textFieldStyle(.plain)
             .font(Theme.mono(12))
             .menuField()
-            .overlay { if !(trimmed.isEmpty || valid) { RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.red) } }
+            .overlay { if problem != nil { RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.red) } }
             .onSubmit(done)
             .onExitCommand { newName = nil }
             // It appears because "New branch" was just chosen: what is typed next is its name.
             .takesKeyboardWhenShown($focused)
             // Return, Esc and the arrows are the name's, not the menu's.
             .panelField($focused)
-            Text(trimmed.isEmpty || valid ? StartWords.worktreeNameRule : StartWords.worktreeNameBroken)
+            Text(problem ?? StartWords.worktreeNameRule)
                 .font(Theme.ui(11))
-                .foregroundStyle(trimmed.isEmpty || valid ? Theme.text3 : Theme.red)
+                .foregroundStyle(problem == nil ? Theme.text3 : Theme.red)
                 .accessibilityIdentifier("start.branch.rule")
             if let agent {
                 // Each on a line of its own, as Changes is: the menu is narrower than the box.
                 VStack(alignment: .leading, spacing: Theme.size(5)) {
                     fact(StartWords.branch) {
                         // As the computer will make it: the next free name where the one typed is taken.
-                        Text(
-                            verbatim: valid
-                                ? StartPlace.newBranch(StartPlace.free(trimmed, for: agent, in: git), for: agent)
-                                : StartWords.notNamedYet)
-                            .font(valid ? Theme.mono(11) : Theme.ui(11))
+                        Text(verbatim: proposal.branch ?? StartWords.notNamedYet)
+                            .font(proposal.branch != nil ? Theme.mono(11) : Theme.ui(11))
                     }
                     fact(StartWords.from) { Text(StartPlace.newWorktreeBase(for: agent, from: here)) }
                 }

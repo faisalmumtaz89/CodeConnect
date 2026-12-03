@@ -337,6 +337,15 @@ extension RenderCatalog {
             try driver.requireExists(app.textFields.firstMatch, "the name").tap()
             app.textFields.firstMatch.typeText("fix login!")
         },
+        RenderScenario(name: "start2-invalid-branch", purpose: "steps: a branch Git rejects", arguments: args()) {
+            app, driver in
+            try toAgents(app, driver)
+            try tap(app, "start-agent-codex", driver)
+            try step(app, "start-new-worktree", driver)
+            try driver.requireExists(app.textFields.firstMatch, "the name").tap()
+            app.textFields.firstMatch.typeText("release.lock")
+            try driver.requireExists(driver.text(containing: "can’t end with .lock", in: app), "the branch name rule")
+        },
         RenderScenario(name: "start2-e-ready", purpose: "steps: ready, on the folder's branch", arguments: args()) {
             app, driver in
             try toReady(app, driver)

@@ -583,19 +583,20 @@ struct StartStepsSheet: View {
     private var newWorktreeStep: some View {
         if let project, let agent, let git {
             let name = worktreeName.trimmingCharacters(in: .whitespaces)
-            let valid = StartPlace.isValidName(name)
+            let proposal = StartPlace.newBranchProposal(name, for: agent, in: git)
+            let valid = proposal.branch != nil
             let here = git.checkout(at: project.path)
             ScrollView {
                 VStack(alignment: .leading, spacing: CC.space.md) {
                     CCField(
                         label: StartWords.worktreeName, text: $worktreeName, placeholder: StartWords.worktreeNameExample,
                         hint: StartWords.worktreeNameRule,
-                        error: name.isEmpty || valid ? nil : StartWords.worktreeNameBroken,
+                        error: name.isEmpty ? nil : proposal.problem,
                         submitLabel: .continue, autocapitalization: .never, disableAutocorrection: true,
                         isMono: true, labelOnContentColumn: false,
                         onSubmit: { if valid { useNewWorktree(name) } })
                     VStack(alignment: .leading, spacing: CC.space.xs) {
-                        fact(StartWords.branch, valid ? StartPlace.newBranch(name, for: agent) : StartWords.notNamedYet, mono: valid)
+                        fact(StartWords.branch, proposal.branch ?? StartWords.notNamedYet, mono: valid)
                         fact(StartWords.from, StartPlace.newWorktreeBase(for: agent, from: here))
                         if here?.dirty == true {
                             fact(StartWords.changes, StartWords.changesStay)
