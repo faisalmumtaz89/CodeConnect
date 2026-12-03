@@ -87,6 +87,15 @@ async fn run() -> Result<()> {
         );
         return Ok(());
     }
+    // Its own bytes, hashed first: the file at this path can change under a
+    // running process (that is the whole point of recording it), so the hash
+    // must be of what was actually loaded, as close to exec as we get, before
+    // the transport's probes wait on anything.
+    let own_identity = std::env::current_exe().ok().and_then(|exe| {
+        protocol::hash::sha256_file_hex(&exe)
+            .ok()
+            .map(|sha| (exe.to_string_lossy().to_string(), sha))
+    });
     // Before anything is opened, and so before any child: every socket a
     // session holds draws on this limit, and every agent host and Codex
     // app-server ccd starts inherits it.
@@ -136,15 +145,8 @@ async fn run() -> Result<()> {
     let _ = daemon
         .machine_id
         .set(load_or_create_machine_id(&protocol::machine_id_path())?);
-    // Its own bytes, hashed now: the file at this path can change under a
-    // running process (that is the whole point of recording it), so the hash
-    // must be of what was actually loaded, as close to exec as we get.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Ok(sha) = protocol::hash::sha256_file_hex(&exe) {
-            let _ = daemon
-                .exe_identity
-                .set((exe.to_string_lossy().to_string(), sha));
-        }
+    if let Some(identity) = own_identity {
+        let _ = daemon.exe_identity.set(identity);
     }
 
     crate::log_info!(
