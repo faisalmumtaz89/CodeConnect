@@ -46,7 +46,7 @@ struct ReplyUsage: View {
                 Text("\(Text(context.used).foregroundStyle(Theme.text2))\(window)").font(Theme.mono(11))
             }
             if bar.context != nil && bar.ring != nil {
-                Rectangle().fill(Theme.menuBorder).frame(width: Theme.size(1), height: Theme.size(14))
+                Rectangle().fill(Theme.menuBorder).frame(width: 1, height: Theme.size(14))
             }
             if let ring = bar.ring {
                 UsageRing(percent: ring.usedPercent, red: ring.usedPercent >= 100)

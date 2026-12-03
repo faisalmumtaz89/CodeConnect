@@ -291,7 +291,7 @@ private struct TableBlock: View {
     }
 
     private func rule(strong: Bool) -> some View {
-        Rectangle().fill(strong ? Theme.strongRule : Theme.hairline).frame(height: Theme.size(1)).gridCellUnsizedAxes(.horizontal)
+        Rectangle().fill(strong ? Theme.strongRule : Theme.hairline).frame(height: 1).gridCellUnsizedAxes(.horizontal)
     }
 
     @ViewBuilder private func cell(

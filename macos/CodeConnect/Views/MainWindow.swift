@@ -81,7 +81,7 @@ struct MainWindow: View {
                     runList(besideAPane: showsRun || showsStart).zIndex(1)
                 }
                 if let open, let model, showsRun {
-                    if showsList { Rectangle().fill(Theme.hairline).frame(width: Theme.size(1)) }
+                    if showsList { Rectangle().fill(Theme.hairline).frame(width: 1) }
                     SessionPane(row: open, model: model, changesOpen: changesOpen(of: open.id))
                         .id(open.id)
                         .environment(\.replyFocusRequest, replyFocus)
@@ -89,7 +89,7 @@ struct MainWindow: View {
                         .environment(\.headerClearance, clearance(first: !showsList, inset: Theme.mainCardInset))
                         .mainCard()
                 } else if showsStart {
-                    if showsList { Rectangle().fill(Theme.hairline).frame(width: Theme.size(1)) }
+                    if showsList { Rectangle().fill(Theme.hairline).frame(width: 1) }
                     StartPane(draft: startDraft, addComputer: { adding = .computer }, started: started)
                 }
             } else {
@@ -125,7 +125,7 @@ struct MainWindow: View {
                         }
                     }
                     .frame(width: Theme.size(256))
-                    Rectangle().fill(Theme.hairline).frame(width: Theme.size(1))
+                    Rectangle().fill(Theme.hairline).frame(width: 1)
                     SettingsPage(
                         section: section,
                         add: { adding = .computer },
@@ -420,7 +420,7 @@ private struct EmptyFleet: View {
         VStack(spacing: 0) {
             // The header band, empty: the window's buttons and the list's toggle stand in it.
             Color.clear.frame(height: Theme.size(52))
-            Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
+            Rectangle().fill(Theme.hairline).frame(height: 1)
 
             VStack(spacing: Theme.size(12)) {
                 Image(systemName: "desktopcomputer")

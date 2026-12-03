@@ -31,7 +31,7 @@ struct SetupView: View {
             .padding(.horizontal, Theme.size(24))
             .padding(.bottom, Theme.size(24))
             VStack(spacing: 0) {
-                Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
+                Rectangle().fill(Theme.hairline).frame(height: 1)
                 HStack(spacing: Theme.size(8)) {
                     Spacer()
                     if setup.settled, setup.needsAttention(machines) {
@@ -80,7 +80,7 @@ struct SetupView: View {
         }
         .padding(.horizontal, Theme.rowInset)
         .padding(.vertical, Theme.size(11))
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
     }

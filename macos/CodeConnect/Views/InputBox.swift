@@ -45,7 +45,7 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
             shape.fill(LinearGradient(
                 colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom))
             shape.strokeBorder(p.inputBorder)
-            Rectangle().fill(p.inputSheen).frame(height: Theme.size(1))
+            Rectangle().fill(p.inputSheen).frame(height: 1)
                 .padding(.horizontal, metrics.radius)
                 .padding(.top, Theme.size(1))
         }

@@ -71,7 +71,7 @@ struct FileDiffView: View {
                 heading(mark: "doc.text")
             }
             if expanded?.wrappedValue != false {
-                Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
+                Rectangle().fill(Theme.hairline).frame(height: 1)
                 lines
             }
         }

@@ -54,7 +54,7 @@ struct SessionPane: View {
                 model.canUpload(row.id) && !boxTaken && edit.item == nil && !inPlace, held: model.files(for: row.id).count,
                 plateBottom: replyHeight
             ) { name, size, read in model.attach(name: name, size: size, to: row.id, read: read) }
-            .padding(.trailing, changesOpen && !inPlace ? Theme.size(1) + Self.panelWidth : 0)
+            .padding(.trailing, changesOpen && !inPlace ? 1 + Self.panelWidth : 0)
             .overlay(alignment: .trailing) { if changesOpen { changes } }
         }
         #if DEBUG
@@ -124,7 +124,7 @@ struct SessionPane: View {
     /// The run's changes: beside the conversation, behind a hairline, or in its place.
     private var changes: some View {
         HStack(spacing: 0) {
-            if !inPlace { Rectangle().fill(Theme.hairline).frame(width: Theme.size(1)) }
+            if !inPlace { Rectangle().fill(Theme.hairline).frame(width: 1) }
             // The panel ends with the run's shell at its foot, sized by itself: its bar closed, its screen open. In the
             // conversation's place, its tabs row gives the conversation back.
             ChangesPanel(row: row, model: model, back: inPlace ? { changesOpen = false } : nil)
@@ -187,7 +187,7 @@ private struct Band: View {
         .padding(.leading, max(Theme.size(20), headerClearance.leading))
         .padding(.trailing, max(Theme.size(14), headerClearance.trailing))
         .frame(height: Theme.size(52))
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
     }
 
     /// Where the run is. The computer and its link's word give way last, so a long project or branch is what shortens;

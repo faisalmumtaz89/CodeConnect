@@ -101,7 +101,7 @@ struct ChangesPanel: View {
                         if committable { CommitRow(row: row, model: model, ready: commitWait(git) == nil) }
                     }
                 }
-                .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
                 // Above the tabs and the list under it, so a row's menu opens over them.
                 .zIndex(1)
             } else if reply == nil, let branch = row.summary.gitBranch?.displaySafe {
@@ -277,7 +277,7 @@ struct ChangesPanel: View {
                     text: "\(ChangesWords.files(files.count)) changed",
                     delta: (files.reduce(0) { $0 + ($1.added ?? 0) }, files.reduce(0) { $0 + ($1.removed ?? 0) }),
                     read: raw.capturedDate ?? fetchedAt, unreachable: offline ? computer : nil, note: nil)
-                .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
             }
             if banded { Band(count: files.count, cut: raw.truncated || raw.filesTruncated, back: back) }
             Document(
@@ -904,7 +904,7 @@ private struct PanelTabs: View {
         }
         .padding(.horizontal, Theme.size(12))
         .frame(height: Theme.size(38))
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
     }
 }
 
@@ -1042,7 +1042,7 @@ private struct Band: View {
         .padding(.leading, Theme.size(20))
         .padding(.trailing, back == nil ? Theme.size(20) : Theme.size(12))
         .frame(height: Theme.size(38))
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
     }
 }
 
@@ -1114,7 +1114,7 @@ private struct Document: View {
                     }
                     .padding(.horizontal, Theme.size(8))
                     .padding(.vertical, Theme.size(8))
-                    Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
+                    Rectangle().fill(Theme.hairline).frame(height: 1)
                     LazyVStack(alignment: .leading, spacing: Theme.size(12)) {
                         if let conflicts { conflicts }
                         if let note = raw.note {

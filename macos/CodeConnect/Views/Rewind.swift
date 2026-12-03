@@ -212,7 +212,7 @@ struct MessageEditPanel: View {
             .padding(.horizontal, Theme.size(28))
             .padding(.bottom, Theme.size(20))
         }
-        .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)).padding(.horizontal, Theme.size(4)) }
+        .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(4)) }
         .onConversationColumn()
         .onAppear { DispatchQueue.main.async { giveKeyboard($focused, caret: $caret, endOf: edit.text) } }
         // AppKit selects a field's words when it takes the keyboard, which can come after the caret was placed (a window

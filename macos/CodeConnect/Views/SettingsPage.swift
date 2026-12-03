@@ -248,7 +248,7 @@ struct SettingsCard<Rows: View>: View {
         VStack(spacing: 0) {
             Group(subviews: rows) { subviews in
                 ForEach(Array(subviews.enumerated()), id: \.offset) { index, subview in
-                    if index > 0 { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)).padding(.horizontal, Theme.size(16)) }
+                    if index > 0 { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(16)) }
                     subview
                 }
             }
@@ -817,7 +817,7 @@ private struct AgentSignInGroup: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 AccountRow.headings(columns)
-                Color.clear.frame(width: AccountRow.trailing, height: Theme.size(1))
+                Color.clear.frame(width: AccountRow.trailing, height: 1)
             }
             .padding(.leading, Theme.size(2))
             .padding(.trailing, Theme.size(16))
@@ -880,7 +880,7 @@ private struct AgentAccounts: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 AccountRow.headings(columns)
-                Color.clear.frame(width: AccountRow.trailing, height: Theme.size(1))
+                Color.clear.frame(width: AccountRow.trailing, height: 1)
             }
             .padding(.leading, Theme.size(2))
             .padding(.trailing, Theme.size(16))
@@ -1080,7 +1080,7 @@ private struct AccountRow: View {
                     Spacer(minLength: Theme.size(12))
                     figures
                 }
-                Color.clear.frame(width: Self.slot, height: Theme.size(1))
+                Color.clear.frame(width: Self.slot, height: 1)
             }
             .padding(.horizontal, Theme.size(16)).padding(.vertical, Theme.size(11))
             .frame(minHeight: Theme.size(60))

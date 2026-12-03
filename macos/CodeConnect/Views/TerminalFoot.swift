@@ -35,7 +35,7 @@ struct TerminalFoot: View {
             }
             .frame(height: open ? Self.openHeight : Self.barHeight)
             .background(Theme.window)
-            .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
+            .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("terminal.foot")
             #if DEBUG

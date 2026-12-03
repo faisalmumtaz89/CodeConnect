@@ -370,7 +370,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
                         .padding(Self.insets))
             }
             if let working = entry.working { return AnyView(WorkingFoot(line: working).padding(Self.insets)) }
-            return AnyView(Color.clear.frame(height: Theme.size(1)))
+            return AnyView(Color.clear.frame(height: 1))
         }
         let opened = openings[entry.place] ?? RowOpenings()
         openings[entry.place] = opened

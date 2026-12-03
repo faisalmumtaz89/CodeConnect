@@ -40,7 +40,7 @@ struct LimitBand: View {
                 }
                 .padding(.horizontal, Theme.size(24))
                 .padding(.vertical, Theme.size(14))
-                .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
+                .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
                 .padding(.horizontal, Theme.size(4))
                 .onConversationColumn()
                 .accessibilityElement(children: .combine)

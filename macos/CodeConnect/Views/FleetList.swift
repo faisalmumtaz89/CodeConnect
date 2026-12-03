@@ -927,7 +927,7 @@ private struct ProjectHeader: View {
             // Stuck at the list's top over sessions scrolling under it: a hairline under it, read from where it is
             // drawn, frame by frame.
             .overlay(alignment: .bottom) {
-                Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)).offset(y: Theme.size(1))
+                Rectangle().fill(Theme.hairline).frame(height: 1).offset(y: Theme.size(1))
                     .visualEffect { content, proxy in content.opacity(proxy.frame(in: .scrollView).minY <= 31 ? 1 : 0) }
             }
             .contentShape(Rectangle())

@@ -38,7 +38,7 @@ struct AddSheet: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             ComputerForm(address: address, reports: { tailscale = $0 })
-            Rectangle().fill(Theme.hairline).frame(width: Theme.size(1))
+            Rectangle().fill(Theme.hairline).frame(width: 1)
             IPhoneSide(tailscale: tailscale).frame(width: Theme.size(330))
         }
         // As tall as the taller side's content; never taller than the window has room for, where a side gives way.
@@ -82,7 +82,7 @@ struct SheetBar<Leading: View>: View {
     var body: some View {
         let asking = asks?.isAsking == true
         VStack(spacing: 0) {
-            Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
+            Rectangle().fill(Theme.hairline).frame(height: 1)
             HStack(spacing: Theme.size(8)) {
                 leading
                 Spacer()

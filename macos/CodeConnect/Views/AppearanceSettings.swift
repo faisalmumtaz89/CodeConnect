@@ -710,7 +710,7 @@ struct AppearancePreviewStage: View {
             // Zone 1: Mini Sidebar (140 pt)
             miniSidebar(p: p)
 
-            Rectangle().fill(p.hairline).frame(width: Theme.size(1))
+            Rectangle().fill(p.hairline).frame(width: 1)
 
             if mode == .startScreen {
                 miniStartScreen(p: p)
@@ -902,7 +902,7 @@ struct AppearancePreviewStage: View {
 
                 Spacer(minLength: 0)
 
-                Rectangle().fill(p.hairline).frame(height: Theme.size(1))
+                Rectangle().fill(p.hairline).frame(height: 1)
                 HStack {
                     Text(themeName.displaySafe)
                         .font(Theme.ui(9.5))
@@ -942,7 +942,7 @@ struct AppearancePreviewStage: View {
                 }
                 .padding(.horizontal, Theme.size(12))
                 .frame(height: Theme.size(26))
-                .overlay(alignment: .bottom) { Rectangle().fill(p.hairline).frame(height: Theme.size(1)) }
+                .overlay(alignment: .bottom) { Rectangle().fill(p.hairline).frame(height: 1) }
 
                 VStack(alignment: .leading, spacing: Theme.size(6)) {
                     // User prompt bubble
@@ -1026,7 +1026,7 @@ struct AppearancePreviewStage: View {
             .frame(maxWidth: .infinity)
             .background(p.window)
 
-            Rectangle().fill(p.hairline).frame(width: Theme.size(1))
+            Rectangle().fill(p.hairline).frame(width: 1)
 
             // Zone 3: Mini Diff + Embedded Terminal (198 pt)
             VStack(alignment: .leading, spacing: 0) {
@@ -1043,7 +1043,7 @@ struct AppearancePreviewStage: View {
                     }
                     .padding(.horizontal, Theme.size(8))
                     .frame(height: Theme.size(22))
-                    .overlay(alignment: .bottom) { Rectangle().fill(p.hairline).frame(height: Theme.size(1)) }
+                    .overlay(alignment: .bottom) { Rectangle().fill(p.hairline).frame(height: 1) }
 
                     VStack(alignment: .leading, spacing: Theme.size(1)) {
                         previewDiffRow("14", " ", "func send() async {", color: p.text2, bg: .clear, size: codeSize)
@@ -1056,7 +1056,7 @@ struct AppearancePreviewStage: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(p.code)
 
-                Rectangle().fill(p.hairline).frame(height: Theme.size(1))
+                Rectangle().fill(p.hairline).frame(height: 1)
 
                 // Terminal bar + output
                 HStack(spacing: Theme.size(4)) {

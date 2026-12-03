@@ -297,7 +297,7 @@ struct DecisionBlock: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
                 // The command block's bottom edge: on screen once, and the command has been.
-                Color.clear.frame(height: Theme.size(1))
+                Color.clear.frame(height: 1)
                     .onScrollVisibilityChange(threshold: 1) { if $0 { gate.hasSeenCommand = true } }
             }
             .accessibilityElement(children: .combine)

@@ -656,7 +656,7 @@ struct MenuHeader: View {
 
 /// A menu card's divider: a fine white line, 4 pt in from the card's sides.
 struct MenuDivider: View {
-    var body: some View { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)).padding(.horizontal, Theme.size(4)) }
+    var body: some View { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(4)) }
 }
 
 extension View {

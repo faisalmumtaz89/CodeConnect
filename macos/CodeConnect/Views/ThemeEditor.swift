@@ -130,7 +130,7 @@ struct ThemeEditor: View {
             .padding(.bottom, Theme.size(16))
             .frame(maxWidth: .infinity)
 
-            Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
+            Rectangle().fill(Theme.hairline).frame(height: 1)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.size(20)) {

@@ -32,7 +32,7 @@ struct StoppedCardsStrip: View {
     private func rows(_ cards: [StoppedCards.Card]) -> some View {
         VStack(spacing: 0) {
             ForEach(cards, id: \.requestID) { card in
-                Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
+                Rectangle().fill(Theme.hairline).frame(height: 1)
                 row(card)
             }
         }
@@ -46,7 +46,7 @@ struct StoppedCardsStrip: View {
                 if cards.count <= shownRows {
                     rows(cards)
                 } else {
-                    ScrollView { rows(cards) }.frame(height: CGFloat(shownRows) * (Self.rowHeight + Theme.size(1)))
+                    ScrollView { rows(cards) }.frame(height: CGFloat(shownRows) * (Self.rowHeight + 1))
                 }
             }
             // While catching up, a card may be one another device already settled: nothing on it acts until then.

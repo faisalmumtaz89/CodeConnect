@@ -32,7 +32,7 @@ struct ComposerBar: View {
 private struct EndedLine: View {
     var body: some View {
         VStack(spacing: 0) {
-            Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
+            Rectangle().fill(Theme.hairline).frame(height: 1)
             HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
                 Image(systemName: "checkmark.circle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
                     .frame(width: Theme.size(14))
@@ -170,7 +170,7 @@ private struct Composer: View {
             if compacting {
                 // A card in the reply box's place, as a request is: the conversation column's hairline over it, its
                 // words 16 pt under that.
-                Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)).padding(.horizontal, Theme.size(-28))
+                Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(-28))
                 CompactCard(instructions: $instructions, agent: summary?.agent ?? .claude) {
                     compacting = false
                     run(.compact(instructions: instructions))
