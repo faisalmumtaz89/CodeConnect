@@ -69,6 +69,26 @@ struct PaneToggle: View {
     }
 }
 
+/// The list's toggle, at the end of the list's title row: a 15 pt glyph in a 28 pt square, in the quiet ink.
+struct ListToggle: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "sidebar.left").font(.system(size: 13.5)).foregroundStyle(Theme.text3)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.hover(radius: 7, id: "pane.toggle.list"))
+        // The window's controls, as a toolbar's: reached by the pointer, the View menu and VoiceOver, not by Tab.
+        .focusable(false)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("pane.toggle.list")
+    }
+}
+
 /// View > Hide List (⌃⌘S) and Hide Session, each Show while its pane is hidden.
 struct PaneCommands: Commands {
     @AppStorage(Panes.listHidden) private var listHidden = false

@@ -146,19 +146,18 @@ struct MainWindow: View {
                 .background(Theme.window)
             }
         }
-        // The list's toggle at the window's top edge, beside the window's buttons; the list hides only while a run is open.
-        // The run hides from the View menu alone: its top right is the changes panel's toggle.
+        // The list's toggle at the end of the list's title row, or, with the list hidden, beside the window's buttons;
+        // the list hides only while a run is open, never from Settings. The run hides from the View menu alone: its top
+        // right is the changes panel's toggle.
         .overlay(alignment: .topLeading) {
-            if settings == nil {
-                PaneToggle(symbol: "sidebar.left", shown: !listHidden || !runIsOpen,
-                    title: listHidden ? "Show List" : "Hide List", id: "pane.toggle.list") {
-                    listHidden.toggle()
-                    if listHidden { runHidden = false }
-                }
-                .disabled(!runIsOpen)
-                .padding(.leading, 84)
-                .padding(.top, 14)
+            let hidden = settings == nil && listHidden && runIsOpen
+            ListToggle(title: listHidden ? "Show List" : "Hide List") {
+                listHidden.toggle()
+                if listHidden { runHidden = false }
             }
+            .disabled(!runIsOpen || settings != nil)
+            .padding(.leading, hidden ? 84 : 256 - 13.5 - 28)
+            .padding(.top, (Theme.titleRowHeight - 28) / 2)
         }
         // The update button is the window's, over Settings too.
         .overlay(alignment: .topTrailing) {
@@ -299,10 +298,6 @@ struct MainWindow: View {
                 }
             }
         #endif
-        // Only these turns itself off once nothing needs the person, the list shown or not.
-        .onChange(of: !machines.fleet.contains { !$0.summary.archived && ProjectList.needsYou($0) }) { _, none in
-            if none { layout.onlyNeedsYou = false }
-        }
         .sheet(item: $adding, onDismiss: { repairing = nil }) { _ in
             ThemeRoot(content: AddSheet(address: $repairing))
                 .environment(AppearanceStore.shared)
@@ -319,7 +314,6 @@ struct MainWindow: View {
     /// The session just started is open, in the list of every session, unfiltered.
     private func started(_ run: String) {
         startDraft.didOpen()
-        layout.onlyNeedsYou = false
         layout.search = nil
         filter = nil
         opened = run

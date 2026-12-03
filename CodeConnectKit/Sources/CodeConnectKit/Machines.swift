@@ -143,7 +143,13 @@ public final class Machines {
     /// Every machine's sessions, in the fleet's one order. Each row names its
     /// machine (`FleetRow.machineID`, `machineName`); that machine's link is
     /// `model(for: row.machineID)?.linkHealth`.
-    public var fleet: [FleetRow] { FleetOrdering.sort(models.flatMap(\.fleet)) }
+    public var fleet: [FleetRow] {
+        #if DEBUG
+            return FleetOrdering.sort(Fixtures.restated(models.flatMap(\.fleet)))
+        #else
+            return FleetOrdering.sort(models.flatMap(\.fleet))
+        #endif
+    }
 
     /// Every machine's open cards in one queue, each ranked by what its own
     /// daemon says about it.

@@ -560,7 +560,7 @@ struct ComputerMark: View {
     var size: CGFloat = 11
 
     var body: some View {
-        Image(systemName: os == "linux" ? "server.rack" : "desktopcomputer")
+        Image(systemName: os == "linux" ? "server.rack" : "display")
             .font(.system(size: size))
             .accessibilityHidden(true)
     }

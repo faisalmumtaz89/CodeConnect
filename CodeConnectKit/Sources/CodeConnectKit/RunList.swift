@@ -40,6 +40,8 @@ public enum RunListWords {
     /// Search's field and its count.
     public static let search = "Search"
     public static func found(_ count: Int) -> String { "\(count) found" }
+    /// Under search's results: what it looks through.
+    public static let searchCovers = "Titles, in every project, archived sessions included."
 
     /// The list with nothing in it while it is narrowed to one computer.
     public static func noneOn(_ computer: String) -> String { "None on \(computer)" }

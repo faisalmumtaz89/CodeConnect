@@ -1530,6 +1530,23 @@ enum Fixtures {
 
 #if DEBUG
     extension Fixtures {
+        /// `-CC_FIXTURE_STATES <state,…>` (blocked, idle, failed, running, done, ended): the fleet's sessions, in the
+        /// order their computers list them, take these states one each, and any after the list are done; so
+        /// `running,running` shows exactly two running sessions.
+        static func restated(_ rows: [FleetRow]) -> [FleetRow] {
+            guard let list = UserDefaults.standard.string(forKey: "CC_FIXTURE_STATES") else { return rows }
+            let named: [String: FleetStatus] = [
+                "blocked": .blocked, "idle": .idle, "failed": .failed, "running": .running, "done": .done,
+                "ended": .ended,
+            ]
+            let states = list.split(separator: ",").map { named[String($0)] ?? .done }
+            return rows.enumerated().map { index, row in
+                var row = row
+                row.status = index < states.count ? states[index] : .done
+                return row
+            }
+        }
+
         /// `-CC_FIXTURE_USAGE YES|limits`, on whichever fixture is active: every run names its own agent's Default
         /// account, so the limits `-CC_ACCOUNTS_WIRE`'s `defaults` give that agent are its; with `YES` each run also
         /// reports its context once, after its last event ("390k / 1M"), its listing's `last_seq` raised to match.

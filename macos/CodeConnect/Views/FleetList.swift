@@ -1,13 +1,12 @@
 import CodeConnectKit
 import SwiftUI
 
-/// How the person has laid the list out: only what needs them, the projects folded, how many times each project's
+/// How the person has laid the list out: the projects folded, how many times each project's
 /// ended sessions were revealed, and where the open session stood when it was opened, which it keeps while it is
 /// open, and what it is searching for (nil, no field). The app's, so a hidden list or a closed window comes back to it.
 /// The projects pinned (first first) and hidden
 /// (with the name each had when hidden), by project key, are kept across launches too (`kept`, `keep`).
 struct ListLayout: Equatable {
-    var onlyNeedsYou = false
     var folded: Set<String> = []
     var revealed: [String: Int] = [:]
     var held: ProjectList.Held?
@@ -32,11 +31,11 @@ struct ListLayout: Equatable {
     }
 }
 
-/// The window's session list, 256 pt down its leading side: in its head the computer it is narrowed to ("All ▾") and
-/// New Session (+); under it, while anything needs the person on any computer, "N need you" with Only these; then every
-/// session on every paired computer under its project (`ProjectList`), each project under a header that folds it and
-/// sticks while its sessions scroll under it, its ended sessions revealed in place ("N earlier ›"); in its foot this
-/// Mac's Tailscale and Settings.
+/// The window's session list, 256 pt down its leading side: its title row, which holds the window's buttons and the
+/// list's toggle (`MainWindow`'s); its tools row, the computer it is narrowed to ("All computers ▾") with Search and New
+/// Session; then every session on every paired computer under its project (`ProjectList`), each project under a header
+/// that folds it and sticks while its sessions scroll under it, its ended sessions revealed in place ("N earlier ›");
+/// in its foot this Mac's Tailscale and Settings.
 struct FleetList: View {
     @Environment(Machines.self) private var machines
     @Binding var layout: ListLayout
@@ -53,7 +52,6 @@ struct FleetList: View {
     @State private var hovered: String?
     /// The window's one row menu, which a session's "…" or a right-click on its row opens.
     @Environment(RowMenu.self) private var menu
-    @Environment(\.headerClearance) private var headerClearance
     /// The list has the keyboard: one stop, taken by a click on a row and kept across an arrow's move.
     @FocusState private var listFocused: Bool
     /// Search's field has the keyboard.
@@ -93,7 +91,7 @@ struct FleetList: View {
     /// The list as it stands, the open session held at `held`; searching for `search`, the sessions that match.
     private func projects(held: ProjectList.Held?, search: String = "") -> ProjectList {
         ProjectList(
-            machines.fleet, computer: computer, onlyNeedsYou: layout.onlyNeedsYou, pinned: layout.pinned,
+            machines.fleet, computer: computer, pinned: layout.pinned,
             hidden: Set(layout.hidden.keys), revealed: layout.revealed, deck: machines.deck.map(\.sessionKey), held: held,
             search: search)
     }
@@ -103,47 +101,30 @@ struct FleetList: View {
         // While words are searched for, what matches, in the list's place.
         let found = layout.search.map { projects(held: nil, search: $0) }.flatMap { $0.found == nil ? nil : $0 }
         let shown = found ?? list
-        // The sessions as the list shows them, for the arrows; a folded project's are not shown.
-        let rows = shown.projects.filter { !(found == nil ? layout.folded : searchFolded).contains($0.id) }.flatMap(\.steps)
+        // The sessions as the list shows them, for the arrows; a folded project shows only what needs the person.
+        let rows = shown.projects.flatMap { project in
+            (found == nil ? layout.folded : searchFolded).contains(project.id)
+                ? project.steps.filter(ProjectList.needsYou) : project.steps
+        }
         let selectable = rows.filter(removable).map(\.id)
         let picked = selectable.filter(chosen.contains)
         VStack(spacing: 0) {
-            // The head's controls stand at the end of the list's 256 pt, whatever the list's width, so the computer menu
-            // opens from the same place, over whatever is beside the list.
-            HStack(spacing: 4) {
-                Spacer(minLength: 0)
-                Button(action: openSearch) {
-                    // Lit while search is open, as the board draws a control that is on.
-                    Image(systemName: "magnifyingglass").font(.system(size: 12))
-                        .foregroundStyle(layout.search != nil ? Theme.text : Theme.text2)
-                        .frame(width: 20, height: 24)
-                        .background(
-                            layout.search != nil ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.hover(radius: 6, id: "fleet.search"))
-                .focusable(false)
-                .keyboardShortcut("f", modifiers: .command)
-                .help("\(RunListWords.search) (⌘F)")
-                .accessibilityLabel(RunListWords.search)
-                .accessibilityIdentifier("fleet.search")
-                // The computer's name has the head's room before the spacer does.
+            // The title row: the window's buttons, and the list's toggle at its end (the window's own overlay).
+            Color.clear.frame(height: Theme.titleRowHeight)
+            // The tools row, in the list's 256 pt whatever the list's width, so the computer menu opens from the same
+            // place, over whatever is beside the list.
+            HStack(spacing: 0) {
+                // The computer's name has the row's room before the spacer does.
                 ComputerFilter(filter: $filter, hidden: $layout.hidden, addComputer: addComputer).layoutPriority(1)
-                Button(action: newRun) {
-                    Image(systemName: "plus").font(.system(size: 13)).foregroundStyle(Theme.text2)
-                        .frame(width: 20, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.hover(radius: 6, id: "fleet.newRun"))
-                .focusable(false)
-                .help("New Session")
-                .accessibilityLabel("New Session")
-                .accessibilityIdentifier("fleet.newRun")
+                Spacer(minLength: 4)
+                tool("magnifyingglass", id: "fleet.search", help: "\(RunListWords.search) (⌘F)", label: RunListWords.search,
+                    on: layout.search != nil, action: openSearch)
+                    .keyboardShortcut("f", modifiers: .command)
+                tool("square.and.pencil", id: "fleet.newRun", help: "New Session (⌘N)", label: "New Session", action: newRun)
             }
-            // Clear of the list's toggle beside the window's buttons when the list comes first.
-            .padding(.leading, max(16, headerClearance.leading - 16))
-            .padding(.trailing, 12)
-            .frame(width: 256, height: 52)
+            .padding(.leading, 14)
+            .padding(.trailing, 13.5)
+            .frame(width: 256, height: 40)
             .frame(maxWidth: .infinity, alignment: .leading)
             // Its dropdown opens over the rows below it.
             .zIndex(1)
@@ -167,7 +148,6 @@ struct FleetList: View {
                     .padding(18)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                if list.needsYou > 0, layout.search == nil { needsYouRow(list) }
                 // The list stays beneath what search found, as it was left, scrolled where it was, for Esc to bring back.
                 ZStack {
                 ScrollView {
@@ -175,18 +155,13 @@ struct FleetList: View {
                         ForEach(list.projects) { project in
                             let folded = layout.folded.contains(project.id)
                             Section {
-                                if !folded {
-                                    ForEach(project.rows) { row in
-                                        // Narrowed, a session on another computer (one that needs you, or the open
-                                        // one) names that computer by its mark.
-                                        runRow(
-                                            row, in: project, elsewhere: computer != nil && row.machineID != computer,
-                                            choosable: selectable.contains(row.id))
-                                    }
-                                    earlier(project)
+                                // Folded, only what needs the person stays, and no N earlier.
+                                ForEach(folded ? project.rows.filter(ProjectList.needsYou) : project.rows) { row in
+                                    runRow(row, in: project, choosable: selectable.contains(row.id))
                                 }
-                                // 8 pt above the next header.
-                                Color.clear.frame(height: 8)
+                                if !folded { earlier(project) }
+                                // 20 pt above the next header.
+                                Color.clear.frame(height: 20)
                             } header: {
                                 ProjectHeader(
                                     project: project, folded: folded, keyed: listFocused && keyed == project.id,
@@ -201,22 +176,16 @@ struct FleetList: View {
                                     })
                             }
                         }
-                        if list.onlyNeedsYou, !list.quiet.isEmpty {
-                            Text(RunListWords.quiet(list.quiet)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
-                                .padding(.horizontal, 18)
-                                .padding(.top, 10)
-                                .accessibilityIdentifier("fleet.quiet")
-                        }
                         if list.projects.isEmpty, let narrowedName {
                             Text(RunListWords.noneOn(narrowedName)).font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
-                                .padding(.horizontal, 18)
+                                .padding(.horizontal, 20)
                                 .frame(height: 30)
                                 .accessibilityIdentifier("fleet.none")
                         }
                     }
-                    // 8 pt above the first header; room below the last row.
-                    .padding(.top, 8)
-                    .padding(.bottom, 24)
+                    // 30 pt above the first header, as the 20 above every other one; room below the last row.
+                    .padding(.top, 30)
+                    .padding(.bottom, 4)
                 }
                 #if DEBUG
                     .defaultScrollAnchor(RenderWindow.listAtEnd ? .bottom : nil)
@@ -227,7 +196,7 @@ struct FleetList: View {
                 .accessibilityElement(children: found == nil ? .contain : .ignore)
                 .accessibilityHidden(found != nil)
                 if let found {
-                    // Each project whole, hidden ones and those Only these leaves out too: what a result header acts on.
+                    // Each project whole, hidden ones too: what a result header acts on.
                     let every = ProjectList(
                         machines.fleet, computer: computer, pinned: layout.pinned, revealed: layout.revealed,
                         deck: machines.deck.map(\.sessionKey))
@@ -403,34 +372,6 @@ struct FleetList: View {
         }
     }
 
-    /// "N need you", over the projects while anything needs the person on any computer: a click keeps only those
-    /// (Only these), the row lit amber and saying Show All; narrowed to a computer, it says it counts all of them.
-    private func needsYouRow(_ list: ProjectList) -> some View {
-        Button { layout.onlyNeedsYou.toggle() } label: {
-            HStack(spacing: 9) {
-                StateIcon(status: .blocked)
-                Text(RunListWords.needYou(list.needsYou)).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(
-                    list.onlyNeedsYou
-                        ? RunListWords.showAll : computer != nil ? RunListWords.allComputers : RunListWords.onlyThese
-                )
-                .font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fixedSize()
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(list.onlyNeedsYou ? Theme.palette.needsYouFill : .clear, in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.hover(radius: 6, id: "fleet.needsYou"))
-        .focusable(false)
-        .padding(.horizontal, 8)
-        .padding(.bottom, 2)
-        .accessibilityIdentifier("fleet.needsYou")
-        .accessibilityAddTraits(list.onlyNeedsYou ? .isSelected : [])
-    }
-
     /// Under a project's sessions: its ended ones not yet shown ("N earlier ›", 25 more a click), and once any were
     /// revealed, Show fewer, which folds them back.
     @ViewBuilder private func earlier(_ project: ProjectList.Project) -> some View {
@@ -440,9 +381,10 @@ struct FleetList: View {
         if project.earlier > 0 || fewer {
             HStack(spacing: 12) {
                 if project.earlier > 0 {
-                    quietButton(RunListWords.earlier(project.earlier), id: "fleet.project.\(project.name).earlier") {
+                    quietButton("\(project.earlier) earlier", chevron: true, id: "fleet.project.\(project.name).earlier") {
                         layout.revealed[project.id] = revealed + 1
                     }
+                    .accessibilityLabel(RunListWords.earlier(project.earlier))
                 }
                 if fewer {
                     quietButton(RunListWords.showFewer, id: "fleet.project.\(project.name).fewer") {
@@ -450,19 +392,47 @@ struct FleetList: View {
                     }
                 }
             }
-            .padding(.leading, 33)
+            .padding(.leading, 12)
             .padding(.horizontal, 8)
-            .frame(height: 26)
-            .padding(.bottom, 2)
+            .frame(height: 30)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    /// A word that acts, quiet as the list's notes.
-    private func quietButton(_ title: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(title).font(Theme.ui(11.5)).foregroundStyle(Theme.text3) }
-            .buttonStyle(.hover(radius: 5, id: id))
-            .focusable(false)
-            .accessibilityIdentifier(id)
+    /// A word that acts, quiet as the list's notes, with the faint › after it where it reveals more.
+    private func quietButton(
+        _ title: String, chevron: Bool = false, id: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                if chevron {
+                    Image(systemName: "chevron.right").font(.system(size: 7, weight: .semibold)).foregroundStyle(Theme.faint)
+                }
+            }
+        }
+        .buttonStyle(.hover(radius: 5, id: id))
+        .focusable(false)
+        .accessibilityIdentifier(id)
+    }
+
+    /// One of the tools row's buttons: a 15 pt glyph in a 28 pt square, the selection's fill and the brightest ink
+    /// while it is `on`.
+    private func tool(
+        _ symbol: String, id: String, help: String, label: String, on: Bool = false, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 13.5))
+                .foregroundStyle(on ? Theme.text : Theme.text2)
+                .frame(width: 28, height: 28)
+                .background(on ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.hover(radius: 7, id: id))
+        .focusable(false)
+        .help(help)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
     }
 
     /// The chosen computer's name, while the list is narrowed to one.
@@ -506,7 +476,7 @@ struct FleetList: View {
     /// One run's row: a click opens it (or, while choosing, chooses it), its "…" on hover or a right-click holds what
     /// can be done to it.
     private func runRow(
-        _ row: FleetRow, in project: ProjectList.Project, elsewhere: Bool, choosable: Bool, highlight: String? = nil
+        _ row: FleetRow, in project: ProjectList.Project, choosable: Bool, highlight: String? = nil
     ) -> some View {
         let selected = opened == row.id
         let model = machines.model(for: row.machineID)
@@ -514,7 +484,7 @@ struct FleetList: View {
         // The iPhone's rule for its Remove: ended (or adopted), on a computer whose ccd removes runs. Never with End
         // run: a run CodeConnect started is removable only once it has ended.
         let removable = row.summary.isRemovable && model?.daemonProfile.removesSessions == true
-        // Its computer not reached: its mark dims to its stopping form, its section and age as they were.
+        // Its computer not reached: nothing of it moves, its section and age as they were.
         let offline = model?.linkHealth.level == .offline
         let more = hovered == row.id || menu.shown?.owner == "fleet.row.\(row.id).more"
             || HoverButtonStyle.forced("fleet.row.\(row.id)")
@@ -532,17 +502,15 @@ struct FleetList: View {
         }
         return Button(action: activate) {
             FleetLine(
-                row: row, selected: selected, roomForMore: more && !selecting,
-                elsewhere: elsewhere ? model?.machineOS ?? "" : nil, offline: offline,
+                row: row, selected: selected, roomForMore: more && !selecting, os: model?.machineOS, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
                 refusal: batchRefused[row.id], resets: model?.limitFoot(for: row.id, now: .now)?.resetsAt,
                 highlight: highlight, guide: FleetLine.Guide(row, in: project.rows),
                 greyed: project.greyed.contains(row.id))
         }
-        .buttonStyle(.hover(radius: 6, id: "fleet.row.\(row.id)"))
+        .buttonStyle(.hover(radius: 7, id: "fleet.row.\(row.id)"))
         .focusable(false)
         .padding(.horizontal, 8)
-        .padding(.bottom, 2)
         .accessibilityElement(children: .contain)
         .accessibilityAction { activate() }
         .accessibilityIdentifier("fleet.row.\(row.id)")
@@ -566,13 +534,15 @@ struct FleetList: View {
                     .accessibilityIdentifier("fleet.row.\(row.id).removeAction")
             }
         }
-        .overlay(alignment: .trailing) {
+        // In its age's place on the first line.
+        .overlay(alignment: .topTrailing) {
             if more && !selecting {
                 RunMore(
                     id: "fleet.row.\(row.id).more", action: endable ? .endRun : removable ? .remove : nil,
                     copies: row.summary.cwd, branch: row.summary.gitBranch
                 ) { if endable { ending = row } else { removing = row } }
-                .padding(.trailing, 14)
+                .padding(.trailing, 18)
+                .padding(.top, FleetLine.firstLineMiddle - 11)
             }
         }
         // The same menu, at the pointer; none while choosing.
@@ -596,14 +566,10 @@ struct FleetList: View {
                     let folded = searchFolded.contains(project.id)
                     let whole = list.projects.first { $0.id == project.id } ?? project
                     Section {
-                        if !folded {
-                            ForEach(project.rows) { row in
-                                runRow(
-                                    row, in: project, elsewhere: computer != nil && row.machineID != computer,
-                                    choosable: selectable.contains(row.id), highlight: layout.search)
-                            }
+                        ForEach(folded ? project.rows.filter(ProjectList.needsYou) : project.rows) { row in
+                            runRow(row, in: project, choosable: selectable.contains(row.id), highlight: layout.search)
                         }
-                        Color.clear.frame(height: 8)
+                        Color.clear.frame(height: 20)
                     } header: {
                         ProjectHeader(
                             project: project, folded: folded, keyed: listFocused && keyed == project.id, counts: true,
@@ -618,9 +584,14 @@ struct FleetList: View {
                             })
                     }
                 }
+                Text(RunListWords.searchCovers).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineSpacing(2.5)
+                    .padding(.leading, 20)
+                    .padding(.trailing, 20.5)
+                    .padding(.top, -6)
+                    .accessibilityIdentifier("fleet.search.covers")
             }
-            .padding(.top, 8)
-            .padding(.bottom, 24)
+            .padding(.top, 22)
+            .padding(.bottom, 4)
         }
     }
 
@@ -631,14 +602,14 @@ struct FleetList: View {
         // Esc is search's while its field has the keyboard, or while nothing else in the window would take it.
         let escapes = covered != true && (searchFocused || opened == nil && !selecting)
         return HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Theme.text3)
+            Image(systemName: "magnifyingglass").font(.system(size: 12.5)).foregroundStyle(Theme.text3)
             TextField(
                 // Its last words, written as it leaves the keyboard, never open search again once it is closed.
                 "", text: Binding(get: { layout.search ?? "" }, set: { if layout.search != nil { layout.search = $0 } }),
                 prompt: Text(RunListWords.search).foregroundStyle(Theme.text3)
             )
             .textFieldStyle(.plain)
-            .font(Theme.ui(12.5))
+            .font(Theme.ui(13.5))
             .foregroundStyle(Theme.text)
             .focused($searchFocused)
             // While it has the keyboard, Esc is its own: the window's Esc (close the session) waits.
@@ -654,27 +625,31 @@ struct FleetList: View {
                 return .handled
             }
             if let count = found?.found {
-                Text(RunListWords.found(count)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fixedSize()
+                Text(RunListWords.found(count)).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize()
                     .accessibilityIdentifier("fleet.search.found")
             }
             Button("Esc", action: closeSearch)
                 .buttonStyle(.plain)
                 .font(Theme.ui(10.5, .medium))
-                .foregroundStyle(Theme.text3)
-                .padding(.horizontal, 5)
-                .frame(height: 16)
-                .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: 4))
+                .foregroundStyle(Theme.text2)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 16, minHeight: 16)
+                .background(Theme.raised, in: RoundedRectangle(cornerRadius: 3.5))
+                .overlay(RoundedRectangle(cornerRadius: 3.5).strokeBorder(Theme.hairline))
                 .keyboardShortcut(escapes ? .cancelAction : nil)
                 .focusable(false)
                 .help("Clear Search")
                 .accessibilityLabel("Clear Search")
                 .accessibilityIdentifier("fleet.search.clear")
         }
-        .padding(.horizontal, 10)
-        .frame(height: 30)
-        .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: 6))
-        .padding(.horizontal, 8)
-        .padding(.bottom, 4)
+        .padding(.leading, 9)
+        .padding(.trailing, 6)
+        .frame(height: 32)
+        .background(Theme.hover, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+        .padding(.leading, 14)
+        .padding(.trailing, 14.5)
+        .padding(.top, 14)
     }
 
     private func openSearch() {
@@ -870,10 +845,10 @@ private struct ArchiveAsk {
     let plan: ArchiveEnded
 }
 
-/// A project's header, 30 pt: its disclosure, which folds and opens the project, its name,
-/// and at its end how many of its sessions need the person, in amber, or else how many sessions it has; under the
-/// pointer, its "…" (the project's menu, as a right-click on it opens it) and + (New Session Here) in the count's place.
-/// It sticks to the list's top while its sessions scroll under it, opaque, with a hairline under it.
+/// A project's header, 30 pt: its name, bright, which folds and opens the project (folded, a faint › after it), and
+/// at its end + (New Session Here) and "…" (the project's menu, as a right-click on it opens it); among search's
+/// results, how many of its sessions match in their place. It sticks to the list's top while its sessions scroll under
+/// it, opaque.
 private struct ProjectHeader: View {
     let project: ProjectList.Project
     let folded: Bool
@@ -886,14 +861,11 @@ private struct ProjectHeader: View {
     /// Opens the project's menu by a rect, in the window's coordinates.
     let more: (CGRect) -> Void
     @Environment(RowMenu.self) private var menu
-    @State private var hovered = false
     @State private var moreFrame: CGRect = .zero
 
     private var moreID: String { "fleet.project.\(project.name).more" }
-    /// Its "…" and + show: under the pointer, or while its menu is open.
-    private var showsActs: Bool { hovered || menu.shown?.owner == moreID }
 
-    /// What VoiceOver reads after its name: folded or open, then its count as drawn.
+    /// What VoiceOver reads after its name: folded or open, then how many need the person, or its count.
     private var spoken: String {
         let count = project.needsYou > 0 && !counts
             ? RunListWords.needYou(project.needsYou) : RunListWords.runs(project.sessions)
@@ -902,44 +874,37 @@ private struct ProjectHeader: View {
 
     var body: some View {
         Button(action: toggle) {
-            HStack(spacing: 6) {
-                Image(systemName: folded ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.text3)
-                    .frame(width: 9)
-                Text(project.name).font(Theme.ui(12, .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+            HStack(spacing: 0) {
+                Text(project.name).font(Theme.ui(14, .medium)).foregroundStyle(Theme.text).lineLimit(1)
                     .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                let amber = project.needsYou > 0 && !counts
-                Text(amber ? RunListWords.needYou(project.needsYou) : "\(project.sessions)")
-                    .font(Theme.ui(11, amber ? .medium : .regular))
-                    .foregroundStyle(amber ? Theme.amber : Theme.text3)
-                    .monospacedDigit()
-                    .fixedSize()
-                    // Under the pointer, room for its "…" and +, so its name ends before them.
-                    .frame(minWidth: showsActs ? 44 : 0, alignment: .trailing)
-                    .opacity(showsActs ? 0 : 1)
-            }
-            .padding(.leading, 8)
-            .padding(.trailing, 6)
-            .frame(height: 30)
-            .background(keyed ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
-            // Its fill and hairline once it is stuck at the list's top, read from where it is drawn, frame by frame.
-            .background {
-                ZStack(alignment: .bottom) {
-                    RoundedRectangle(cornerRadius: 6).fill(Theme.sheet)
-                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                if folded {
+                    Image(systemName: "chevron.right").font(.system(size: 7, weight: .semibold))
+                        .foregroundStyle(Theme.faint)
+                        .padding(.leading, 6)
                 }
-                .visualEffect { content, proxy in content.opacity(proxy.frame(in: .scrollView).minY <= 0 ? 1 : 0) }
+                Spacer(minLength: 4)
+                if counts {
+                    Text("\(project.sessions)").font(Theme.ui(12.5)).foregroundStyle(Theme.text3).monospacedDigit()
+                        .fixedSize()
+                        .padding(.trailing, 5)
+                } else {
+                    // Room for + and "…", drawn over the header so their clicks are their own.
+                    Color.clear.frame(width: 48, height: 24)
+                }
             }
+            .padding(.leading, 12)
+            .padding(.trailing, 7.5)
+            .frame(height: 30)
+            .background(keyed ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 6, id: "fleet.project.\(project.name)"))
+        .buttonStyle(.hover(radius: 7, id: "fleet.project.\(project.name)"))
         .focusable(false)
         .help(project.folder)
         .accessibilityLabel(project.name)
         .accessibilityValue(spoken)
         .accessibilityIdentifier("fleet.project.\(project.name)")
-        // VoiceOver, which does not hover, has the "…"'s acts as the header's own.
+        // VoiceOver has the acts as the header's own too.
         .accessibilityActions {
             Button(RunListWords.newSessionHere, action: newHere)
                 .accessibilityIdentifier("fleet.project.\(project.name).newSessionAction")
@@ -947,42 +912,41 @@ private struct ProjectHeader: View {
                 .accessibilityIdentifier("\(moreID)Action")
         }
         .overlay(alignment: .trailing) {
-            if showsActs {
+            if !counts {
                 HStack(spacing: 0) {
-                    act("ellipsis", size: 12, id: moreID, help: "More") { more(moreFrame) }
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { moreFrame = $0 }
-                    act("plus", size: 11, id: "fleet.project.\(project.name).newSession", help: RunListWords.newSessionHere,
+                    act("plus", size: 12.5, id: "fleet.project.\(project.name).newSession", help: RunListWords.newSessionHere,
                         action: newHere)
+                    act("ellipsis", size: 13, id: moreID, help: "More") { more(moreFrame) }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { moreFrame = $0 }
                 }
-                .padding(.trailing, 6)
+                .padding(.trailing, 7.5)
             }
         }
-        .onHover { hovered = $0 }
         .onRightClick { point in more(CGRect(origin: point, size: .zero)) }
         #if DEBUG
             .task {
                 guard RenderWindow.projectMenu == project.name else { return }
-                hovered = true
                 // After the render has sized and placed its window, as a click comes on a window at rest.
                 try? await Task.sleep(for: .seconds(1))
                 more(moreFrame)
             }
         #endif
         .padding(.horizontal, 8)
-        .padding(.bottom, 2)
+        .padding(.bottom, 4)
         // Opaque, so the sessions it is stuck over do not show through it.
         .background(Theme.sidebar)
     }
 
-    /// One of its acts under the pointer: a 22 pt square, as a row's "…" is drawn.
+    /// One of its acts: a 24 pt square in the quiet ink, the selection's fill while its menu is open.
     private func act(_ symbol: String, size: CGFloat, id: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: size, weight: .semibold)).foregroundStyle(Theme.text2)
-                .frame(width: 22, height: 22)
-                .background(menu.shown?.owner == id ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+        let open = menu.shown?.owner == id
+        return Button(action: action) {
+            Image(systemName: symbol).font(.system(size: size)).foregroundStyle(open ? Theme.text : Theme.text3)
+                .frame(width: 24, height: 24)
+                .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 5, id: id))
+        .buttonStyle(.hover(radius: 6, id: id))
         .focusable(false)
         .help(help)
         .accessibilityLabel(help)
@@ -990,7 +954,8 @@ private struct ProjectHeader: View {
     }
 }
 
-/// The list head's "All ▾": the computer the list is narrowed to, by its mark and name, or All; it opens the computer
+/// The tools row's "All computers ▾": the computer the list is narrowed to, by its mark and name, or All computers; it
+/// takes the selection's fill while open, and opens the computer
 /// menu below itself, its leading edge on the button's, 6 pt down. The menu's rows: All computers, with every
 /// computer's runs; each computer, its mark, its name over its runs (or, not reached, when it was last seen), and its
 /// CPU, RAM and disk, read afresh while the menu is open; then Add Computer….
@@ -1011,20 +976,18 @@ private struct ComputerFilter: View {
     var body: some View {
         Button { open.toggle() } label: {
             HStack(spacing: 6) {
-                ComputerMark(os: chosen?.machineOS, size: 11)
+                ComputerMark(os: chosen?.machineOS, size: 12).foregroundStyle(Theme.text2)
                 // The name cut at its end.
-                Text(chosen?.machineName ?? "All").font(Theme.ui(11.5, .medium)).lineLimit(1).truncationMode(.tail)
-                Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .semibold))
+                Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
+                    .lineLimit(1).truncationMode(.tail)
+                Image(systemName: "chevron.down").font(.system(size: 7, weight: .semibold)).foregroundStyle(Theme.faint)
             }
-            .foregroundStyle(Theme.text2)
-            // The small button, as the run header's Changes is drawn.
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(open ? Theme.buttonFillActive : Theme.buttonFill, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.buttonBorder))
+            .padding(.horizontal, 6)
+            .frame(height: 28)
+            .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 6, id: "fleet.computers"))
+        .buttonStyle(.hover(radius: 7, id: "fleet.computers"))
         .focusable(false)
         .help(chosen?.machineName ?? RunListWords.allTitle)
         .accessibilityIdentifier("fleet.computers")
@@ -1240,10 +1203,9 @@ struct ListFoot: View {
     var body: some View {
         let status = directory.map { TailscaleNote.Status($0, onLoopback: TailscaleNote.onLoopback(address)) }
         VStack(spacing: 0) {
-            Rectangle().fill(Theme.hairline).frame(height: 1)
             HStack(spacing: 7) {
                 if let status {
-                    Text(status.footWords).font(Theme.ui(11.5)).foregroundStyle(status.isSignedIn ? Theme.text2 : Theme.text3)
+                    Text(status.footWords).font(Theme.ui(12)).foregroundStyle(Theme.text3)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(status.footWords)
@@ -1252,18 +1214,18 @@ struct ListFoot: View {
                 }
                 Spacer(minLength: 4)
                 Button { openSettings() } label: {
-                    Image(systemName: "gearshape.fill").font(.system(size: 13)).foregroundStyle(Theme.text2)
-                        .frame(width: 26, height: 26)
+                    Image(systemName: "gearshape").font(.system(size: 14)).foregroundStyle(Theme.text3)
+                        .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.hover(radius: 6, id: "fleet.settings"))
+                .buttonStyle(.hover(radius: 7, id: "fleet.settings"))
                 .help("Settings")
                 .accessibilityLabel("Settings")
                 .accessibilityIdentifier("fleet.settings")
             }
-            .padding(.leading, 18)
-            .padding(.trailing, 10)
-            .frame(height: 34)
+            .padding(.leading, 20)
+            .padding(.trailing, 13.5)
+            .frame(height: 44)
         }
         .accessibilityElement(children: .contain)
         .task {
@@ -1279,11 +1241,6 @@ struct ListFoot: View {
 }
 
 extension TailscaleNote.Status {
-    fileprivate var isSignedIn: Bool {
-        if case .signedIn = self { return true }
-        return false
-    }
-
     /// What VoiceOver reads for the foot's words.
     fileprivate var spokenFoot: String {
         switch self {
@@ -1303,115 +1260,223 @@ extension TailscaleNote.Status {
     }
 }
 
-/// One run on one 30 pt line: its state, what it is called, and how long since it last did anything; in Needs you,
-/// narrowed to another computer, that run's computer by its mark before its age.
+/// One session on two lines, 46 pt: its agent's icon, its title and how long since it last did anything; under the
+/// title, small, its computer's mark and name, and at the line's end its state's mark (`RowMark`). A running session
+/// has no mark: its title shimmers (`Shimmer`).
 private struct FleetLine: View {
     let row: FleetRow
-    /// Open beside the list: the selected fill.
+    /// Open beside the list: the selected fill, its icon and title in the brightest ink.
     let selected: Bool
-    /// The run's "…" stands in its age's place, which hides while it shows: nothing else in the row moves.
+    /// The session's "…" stands in its age's place, which hides while it shows: nothing else in the row moves.
     let roomForMore: Bool
-    /// The run's computer's system, when the row names its computer.
-    var elsewhere: String? = nil
-    /// Its computer is not reached: the mark dims (artboard 15).
+    /// Its computer's system ("linux" or a Mac's), for its mark.
+    var os: String? = nil
+    /// Its computer is not reached: nothing of it moves.
     var offline = false
-    /// While choosing runs to remove: whether this one is chosen; its box takes the status mark's place.
+    /// While choosing sessions to remove: whether this one is chosen; its box takes the agent icon's place.
     var chosen: Bool? = nil
-    /// Why the last batch did not remove it, in place of its age.
+    /// Why the last batch did not remove it, in its computer's place.
     var refusal: String? = nil
-    /// When the usage limit the run is at resets, in place of its age; nil when that is not known.
+    /// When the usage limit the session is at resets, in place of its age; nil when that is not known.
     var resets: Date? = nil
     /// Search's words, lit where the title has them.
     var highlight: String? = nil
     /// Started by the session above: on its guide line.
     var guide: Guide? = nil
-    /// A main shown only for a session it started that Only these or Search keeps.
+    /// A main shown only for a session it started that Search keeps.
     var greyed = false
     @State private var lastTick = Date()
 
-    /// Where a started session sits on its main's guide line: the line goes on below it, or ends at it.
-    enum Guide {
-        case middle, last
+    static let height: CGFloat = 46
+    /// The first line's middle, down from the row's top: where the guide's tick and the "…" stand.
+    static let firstLineMiddle: CGFloat = 15
+
+    /// Where a started session sits on its main's guide line: the first under its main, one further on, and whether
+    /// the line goes on below it.
+    struct Guide {
+        let first: Bool
+        let more: Bool
 
         /// Nil for a row no session above it started.
         init?(_ row: FleetRow, in rows: [FleetRow]) {
             guard let main = row.summary.startedBy?.sessionUID, let at = rows.firstIndex(where: { $0.id == row.id }),
                 rows[..<at].contains(where: { $0.id == main })
             else { return nil }
-            self = at + 1 < rows.count && rows[at + 1].summary.startedBy?.sessionUID == main ? .middle : .last
+            first = rows[at - 1].id == main
+            more = at + 1 < rows.count && rows[at + 1].summary.startedBy?.sessionUID == main
         }
     }
 
     private var since: Date { row.lastActive }
 
-    /// Its title, search's words lit in amber where they first come in it.
+    /// Its title, search's words in the brightest ink on amber where they first come in it.
     private var lit: AttributedString {
         var title = AttributedString(row.title)
         let words = highlight?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !words.isEmpty, let range = title.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) {
             title[range][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = Theme.palette.searchHighlight
+            title[range][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = Theme.text
         }
         return title
     }
 
+    /// Running, on a computer that is reached: the title shimmers.
+    private var moving: Bool { row.status == .running && !offline }
+
     var body: some View {
-        HStack(spacing: 10) {
-            if let chosen {
-                ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
-            } else {
-                StateIcon(status: row.status, offline: offline, limited: row.summary.atLimit, stopped: row.wasStopped)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Group {
+                    if let chosen {
+                        ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
+                    } else {
+                        AgentIcon(row.summary.agent, size: 13)
+                            .foregroundStyle(selected ? Theme.text : Theme.text2)
+                            .help(row.summary.agent.productName)
+                    }
+                }
+                .frame(width: 14)
+                // The name fills the row up to its age: no spacer of its own, which would cost the row's gap twice.
+                Shimmer(on: moving) {
+                    Text(lit).font(Theme.ui(14)).lineLimit(1).truncationMode(.tail)
+                } base: { selected ? Theme.text : Theme.text2 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(time(now: AgeTick.renderTime(lastTick: lastTick)))
+                    .font(Theme.ui(12))
+                    .foregroundStyle(Theme.text3)
+                    .monospacedDigit()
+                    .opacity(roomForMore ? 0 : 1)
+            }
+            HStack(spacing: 5) {
+                if let refusal {
+                    Text(refusal).foregroundStyle(Theme.amber)
+                } else {
+                    ComputerMark(os: os, size: 9)
+                    Text(row.machineName ?? "")
+                }
+                Spacer(minLength: 4)
+                RowMark(status: row.status, limited: row.summary.atLimit)
                     .accessibilityIdentifier("fleet.row.\(row.id).status")
             }
-            // The name fills the row up to its time: no spacer of its own, which would cost the row's gap twice.
-            Text(lit)
-                .font(Theme.ui(13, row.status == .blocked ? .medium : .regular))
-                .foregroundStyle(row.status == .ended ? Theme.text2 : Theme.text)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let refusal {
-                Text(refusal).font(Theme.ui(11.5)).foregroundStyle(Theme.amber).lineLimit(1)
-            }
-            if let elsewhere {
-                ComputerMark(os: elsewhere, size: 10).foregroundStyle(Theme.text3)
-            }
-            Text(time(now: AgeTick.renderTime(lastTick: lastTick)))
-                .font(Theme.ui(11.5))
-                .foregroundStyle(Theme.text3)
-                .monospacedDigit()
-                .frame(minWidth: RunMore.width, alignment: .trailing)
-                .opacity(roomForMore ? 0 : 1)
+            .font(Theme.ui(11))
+            .foregroundStyle(Theme.text3)
+            .lineLimit(1)
+            .padding(.leading, 22)
         }
         .opacity(greyed ? 0.45 : 1)
-        .padding(.leading, guide == nil ? 10 : 28)
-        .padding(.trailing, 10)
-        .frame(height: 30)
+        .padding(.leading, guide == nil ? 12 : 28)
+        .padding(.trailing, 12.5)
+        .frame(height: Self.height)
         .overlay(alignment: .topLeading) {
             if let guide {
-                // The guide line at 17 pt, in the row's own points: on from the row above and on to the next, or ending
-                // at the tick that goes to this row's mark.
+                // The guide line under its main's icon, in the row's own points: on from the main's icon (or the row
+                // above) and on to the next, or ending at the tick that goes to this row's icon.
                 Path { path in
-                    path.move(to: CGPoint(x: 17.5, y: -2))
-                    path.addLine(to: CGPoint(x: 17.5, y: guide == .middle ? 30 : 15))
-                    path.move(to: CGPoint(x: 17.5, y: 14.5))
-                    path.addLine(to: CGPoint(x: 25, y: 14.5))
+                    path.move(to: CGPoint(x: 19.5, y: guide.first ? Self.firstLineMiddle + 8 - Self.height : 0))
+                    path.addLine(to: CGPoint(x: 19.5, y: guide.more ? Self.height : Self.firstLineMiddle))
+                    path.move(to: CGPoint(x: 19.5, y: Self.firstLineMiddle - 0.5))
+                    path.addLine(to: CGPoint(x: 26, y: Self.firstLineMiddle - 0.5))
                 }
                 .stroke(Theme.palette.guideLine, lineWidth: 1)
             }
         }
-        .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Theme.selectedBorder : .clear))
-        // Its computer on hover, which tells apart two runs named alike on two computers.
-        .help(row.machineName ?? "")
+        .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(selected ? Theme.selectedBorder : .clear))
         .task(id: AgeClock(since: since, scale: .age)) {
             await AgeTick.follow(AgeClock(since: since, scale: .age)) { lastTick = $0 }
         }
     }
 
-    /// At a usage limit, when it resets ("6:00 PM", "Mon"); else how long since the run last did anything.
+    /// At a usage limit, when it resets ("6:00 PM", "Mon"); else how long since the session last did anything.
     private func time(now: Date) -> String {
         guard row.summary.atLimit, let resets else { return Format.age(since: since, now: now) }
         return Format.clock(resets, now: now)
+    }
+}
+
+/// A session's state in the list, in an 11 pt slot at its second line's end: an amber dot when it needs the person,
+/// an amber ring when it is their turn, a red × when it failed, a red ring at its usage limit; nothing while it runs
+/// (its title shimmers) or once it is done. Read as the word it stands for.
+struct RowMark: View {
+    let status: FleetStatus
+    var limited = false
+
+    var body: some View {
+        ZStack {
+            if limited {
+                Circle().strokeBorder(Theme.red, lineWidth: 1.25).frame(width: 6, height: 6)
+            } else {
+                switch status {
+                case .blocked: Circle().fill(Theme.amber).frame(width: 6, height: 6)
+                case .idle: Circle().strokeBorder(Theme.amber, lineWidth: 1.25).frame(width: 6, height: 6)
+                case .failed:
+                    Path { path in
+                        path.move(to: CGPoint(x: 1, y: 1))
+                        path.addLine(to: CGPoint(x: 6, y: 6))
+                        path.move(to: CGPoint(x: 6, y: 1))
+                        path.addLine(to: CGPoint(x: 1, y: 6))
+                    }
+                    .stroke(Theme.red, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                    .frame(width: 7, height: 7)
+                default: EmptyView()
+                }
+            }
+        }
+        .frame(width: 11, height: 11)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(limited ? "Usage limit reached" : status == .idle ? "Your turn" : status.label)
+    }
+}
+
+/// A running session's title: a soft band of the brightest ink, white at its middle in a dark theme, about a third of
+/// the title wide, sweeps across the title from left to right every 2.4 s, easing in and out. With Reduce Motion, or
+/// `on` false, the title stands still: in the brightest ink while running, else in `base`.
+struct Shimmer<Label: View>: View {
+    let on: Bool
+    @ViewBuilder let label: () -> Label
+    let base: () -> Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var swept = false
+
+    var body: some View {
+        if on && !reduceMotion {
+            label().foregroundStyle(base())
+                .overlay {
+                    GeometryReader { proxy in
+                        let band = proxy.size.width * 0.44
+                        LinearGradient(
+                            stops: [
+                                .init(color: base().opacity(0), location: 0),
+                                .init(color: Theme.text, location: 0.36),
+                                .init(color: Theme.palette.isDark ? .white : Theme.text, location: 0.5),
+                                .init(color: Theme.text, location: 0.64),
+                                .init(color: base().opacity(0), location: 1),
+                            ], startPoint: .leading, endPoint: .trailing
+                        )
+                        .frame(width: band)
+                        .offset(x: Self.drawnStill ? proxy.size.width * 0.22 : swept ? proxy.size.width : -band)
+                    }
+                    .mask { label() }
+                    .allowsHitTesting(false)
+                }
+                .onAppear {
+                    guard !Self.drawnStill else { return }
+                    withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: false)) { swept = true }
+                }
+                .onDisappear { swept = false }
+        } else {
+            label().foregroundStyle(on ? Theme.text : base())
+        }
+    }
+
+    /// A render's picture holds the band mid-sweep, as the board draws it: a window that never stops changing is
+    /// never photographed.
+    private static var drawnStill: Bool {
+        #if DEBUG
+            RenderWindow.isRendering
+        #else
+            false
+        #endif
     }
 }
 
