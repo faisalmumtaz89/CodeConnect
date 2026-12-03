@@ -1474,10 +1474,9 @@ struct Shimmer<Label: View>: View {
             label().foregroundStyle(base())
                 .overlay {
                     SweepBand(
-                        colors: [
-                            base().opacity(0), Theme.text, Theme.palette.isDark ? .white : Theme.text, Theme.text,
-                            base().opacity(0),
-                        ], still: Self.drawnStill
+                        // The board's stops: the title's own ink at both ends, so the band fades into it.
+                        colors: [base(), Theme.text, Theme.palette.isDark ? .white : Theme.text, Theme.text, base()],
+                        still: Self.drawnStill
                     )
                     .mask { label() }
                     .allowsHitTesting(false)
