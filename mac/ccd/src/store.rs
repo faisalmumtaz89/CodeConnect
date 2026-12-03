@@ -671,9 +671,18 @@ fn watched_host_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<WatchedHost> {
     })
 }
 
+const PAUSED_NATIVE_SOURCES: &str = "(SELECT p.session_uid, s.agent, s.lifecycle, s.updated_at
+    FROM handoff_pauses p JOIN all_sessions s USING(session_uid) JOIN run_hosts h USING(session_uid)
+    WHERE h.switching IS NULL AND ((s.agent='claude' AND s.claude_session_id IS NOT NULL)
+          OR (s.agent='codex' AND s.codex_thread_id IS NOT NULL))
+      AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid=p.session_uid)
+      AND NOT EXISTS (SELECT 1 FROM handoff_aborted WHERE session_uid=p.session_uid)
+      AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid=p.session_uid
+                      OR (target_uid=p.session_uid AND accepted=0)))";
+
 fn paused_source(conn: &Connection, uid: &str) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM paused_native_sources WHERE session_uid=?1)",
+        &format!("SELECT EXISTS(SELECT 1 FROM {PAUSED_NATIVE_SOURCES} WHERE session_uid=?1)"),
         [uid],
         |row| row.get(0),
     )?)
@@ -3621,16 +3630,16 @@ impl Store {
     ) -> Result<Vec<WatchedHost>> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let runs = tx.prepare(
+        let runs = tx.prepare(&format!(
             "SELECT p.session_uid, p.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
                     h.boot_sec, h.boot_usec, p.agent,
                     CASE WHEN json_valid(h.start) THEN CAST(json_extract(h.start, '$.uuid') AS TEXT) END,
                     COALESCE(unixepoch() - unixepoch(p.updated_at) >= ?3, 0)
-               FROM paused_native_sources p JOIN run_hosts h USING(session_uid)
+               FROM {PAUSED_NATIVE_SOURCES} p JOIN run_hosts h USING(session_uid)
               WHERE (?1 IS NULL OR p.session_uid=?1)
                 AND (h.host_pid IS NULL OR (h.host_pid>1 AND h.host_start_sec IS NOT NULL AND h.host_start_usec IS NOT NULL)) AND
                     (p.lifecycle='failed' OR (p.lifecycle='starting' AND (?2 OR h.host_pid IS NOT NULL)))"
-        )?.query_map(params![uid,startup,crate::start_session::START_TIMEOUT.as_secs()], |row| {
+        ))?.query_map(params![uid,startup,crate::start_session::START_TIMEOUT.as_secs()], |row| {
             let host = row.get::<_,Option<i32>>(2)?.map(|_| watched_host_from(row)).transpose()?;
             Ok((row.get::<_,String>(0)?,host,row.get::<_,String>(7)?,row.get::<_,Option<String>>(8)?,row.get::<_,bool>(9)?))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -3779,7 +3788,7 @@ impl Store {
                         h.boot_sec, h.boot_usec
                    FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
                   WHERE s.lifecycle = ?1 AND h.host_pid IS NOT NULL
-                    AND NOT EXISTS(SELECT 1 FROM paused_native_sources WHERE session_uid=h.session_uid)"
+                    AND NOT EXISTS(SELECT 1 FROM {PAUSED_NATIVE_SOURCES} WHERE session_uid=h.session_uid)"
             ))?
             .query_map(
                 params![lifecycle_str(Lifecycle::Starting)],
@@ -3793,7 +3802,7 @@ impl Store {
                                          (SELECT session_uid FROM run_hosts WHERE switching IS NOT NULL)
                                     THEN ?4 ELSE ?1 END
                   WHERE lifecycle = ?3 AND session_uid IN (SELECT session_uid FROM run_hosts)
-                    AND session_uid NOT IN (SELECT p.session_uid FROM paused_native_sources p
+                    AND session_uid NOT IN (SELECT p.session_uid FROM {PAUSED_NATIVE_SOURCES} p
                                             JOIN run_hosts h USING(session_uid) WHERE h.host_pid IS NOT NULL)"
             ),
             params![
@@ -7826,15 +7835,6 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         );
         CREATE TABLE IF NOT EXISTS handoff_pauses(session_uid TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS handoff_aborted(session_uid TEXT PRIMARY KEY);
-        CREATE VIEW IF NOT EXISTS paused_native_sources AS
-            SELECT p.session_uid, s.agent, s.lifecycle, s.updated_at FROM handoff_pauses p
-            JOIN all_sessions s USING(session_uid) JOIN run_hosts h USING(session_uid)
-            WHERE h.switching IS NULL AND ((s.agent='claude' AND s.claude_session_id IS NOT NULL)
-                  OR (s.agent='codex' AND s.codex_thread_id IS NOT NULL))
-              AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid=p.session_uid)
-              AND NOT EXISTS (SELECT 1 FROM handoff_aborted WHERE session_uid=p.session_uid)
-              AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid=p.session_uid
-                              OR (target_uid=p.session_uid AND accepted=0));
         CREATE TABLE IF NOT EXISTS handoff_abort_receipts(
             target_uid TEXT PRIMARY KEY,
             confirmation_hash TEXT NOT NULL,
@@ -8481,10 +8481,17 @@ fn drop_column(conn: &Connection, table: &str, column: &str) -> Result<()> {
 /// that survived, already logged, so a caller can assert on what an operator was
 /// told.
 fn drop_retired_columns(conn: &mut Connection) -> Result<Vec<String>> {
-    if retired_columns_present(conn)?.is_empty() {
+    if retired_columns_present(conn)?.is_empty()
+        && !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='view' AND name='paused_native_sources')", [], |r| r.get::<_,bool>(0))?
+    {
         return Ok(Vec::new());
     }
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch("DROP VIEW IF EXISTS paused_native_sources")?;
+    if retired_columns_present(&tx)?.is_empty() {
+        tx.commit()?;
+        return Ok(Vec::new());
+    }
     tx.execute_batch("DROP VIEW IF EXISTS all_sessions;")?;
     let mut warnings = Vec::new();
     // Asked again under the write lock, so the daemon that lost a startup race
@@ -14474,6 +14481,33 @@ mod tests {
 
         let store = Store::open(&path).unwrap();
         assert_eq!(store.list_devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_preview_recovery_view_does_not_block_retired_column_migrations() {
+        let path = legacy_path();
+        drop(Store::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE VIEW paused_native_sources AS SELECT session_uid FROM all_sessions;
+            ALTER TABLE pairing_codes ADD COLUMN allow_ssh INTEGER NOT NULL DEFAULT 0;",
+        )
+        .unwrap();
+        drop(conn);
+        drop(Store::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        assert!(!column_exists(&conn, "pairing_codes", "allow_ssh").unwrap());
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name='paused_native_sources'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        conn.prepare("SELECT session_uid FROM all_sessions")
+            .unwrap();
     }
 
     /// The second start finds nothing retired, and does not open a transaction
