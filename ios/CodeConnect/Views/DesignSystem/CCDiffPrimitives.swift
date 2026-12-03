@@ -343,8 +343,7 @@ struct CCDiffRow: View {
         switch line.kind {
         case .addition: return "+"
         case .deletion: return "−"
-        case .context: return " "
-        case .note: return "\\"
+        case .context, .note: return " "
         }
     }
 

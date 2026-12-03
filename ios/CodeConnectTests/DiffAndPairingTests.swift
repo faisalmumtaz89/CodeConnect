@@ -100,6 +100,44 @@ final class DiffAndPairingTests: XCTestCase {
         XCTAssertTrue(diff.trailing.contains(" this line is outside the hunk"))
     }
 
+    /// Git writes `\ No newline at end of file` after the line it describes, so
+    /// the marker for a hunk's last line comes once both counts are spent. It
+    /// still belongs to the hunk, and Copy Hunk copies it, here as `git diff HEAD`
+    /// printed it for a file whose new side ends without a newline and for one
+    /// where neither side does.
+    func testNoNewlineMarkerAfterTheLastLineStaysWithItsHunk() {
+        let diff = UnifiedDiff.parse(
+            """
+            diff --git a/both.txt b/both.txt
+            index ee2363a..5c80f32 100644
+            --- a/both.txt
+            +++ b/both.txt
+            @@ -1 +1 @@
+            -before
+            \\ No newline at end of file
+            +after
+            \\ No newline at end of file
+            diff --git a/tail.txt b/tail.txt
+            index 55f0bd0..823982e 100644
+            --- a/tail.txt
+            +++ b/tail.txt
+            @@ -1,2 +1,2 @@
+             before
+            -second
+            +after
+            \\ No newline at end of file
+
+            """)
+        XCTAssertEqual(diff.files.map(\.id), ["both.txt", "tail.txt"])
+        XCTAssertEqual(
+            diff.files[0].hunks[0].text,
+            "@@ -1 +1 @@\n-before\n\\ No newline at end of file\n+after\n\\ No newline at end of file")
+        XCTAssertEqual(
+            diff.files[1].hunks[0].text,
+            "@@ -1,2 +1,2 @@\n before\n-second\n+after\n\\ No newline at end of file")
+        XCTAssertEqual(diff.trailing, [""])
+    }
+
     func testEmptyDiffIsEmpty() {
         let diff = UnifiedDiff.parse("")
         XCTAssertTrue(diff.files.isEmpty)

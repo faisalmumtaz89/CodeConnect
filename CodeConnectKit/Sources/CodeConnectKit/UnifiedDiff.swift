@@ -236,8 +236,11 @@ public struct UnifiedDiff: Sendable, Hashable {
         for raw in text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
             // Inside a hunk, the declared counts — not a guess about prefixes —
             // decide where the hunk ends. Trailing content that happens to start
-            // with a space or a plus would otherwise be eaten as diff body.
-            if hunk != nil, oldRemaining > 0 || newRemaining > 0 {
+            // with a space or a plus would otherwise be eaten as diff body. Git
+            // writes `\ No newline at end of file` after the line it describes,
+            // so the marker for a hunk's last line arrives once both counts are
+            // spent and still belongs to the hunk.
+            if hunk != nil, oldRemaining > 0 || newRemaining > 0 || raw.hasPrefix("\\") {
                 if let line = hunkLine(
                     raw, id: lineID, oldNumber: &oldNumber, newNumber: &newNumber,
                     oldRemaining: &oldRemaining, newRemaining: &newRemaining)
