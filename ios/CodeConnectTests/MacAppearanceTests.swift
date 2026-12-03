@@ -30,7 +30,7 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertEqual(p.terminalColor.hex, 0x0B0B0D)
         XCTAssertEqual(p.textColor.hex, 0xD8D8DC)
         XCTAssertEqual(p.text2Color.hex, 0x9C9CA3)
-        XCTAssertEqual(p.text3Color.hex, 0x737378)
+        XCTAssertEqual(p.text3Color.hex, 0x808085)
         XCTAssertEqual(p.terminalTextColor.hex, 0xB4B4BA)
         XCTAssertEqual(p.linkColor.hex, 0xEDEDED)
         XCTAssertEqual(p.greenColor.hex, 0x4CB782)
