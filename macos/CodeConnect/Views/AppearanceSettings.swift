@@ -347,6 +347,7 @@ struct AppearanceSettings: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .pointerStyle(chosen ? .default : .link)
                     .accessibilityLabel("\(style.label) start screen background")
                     .accessibilityAddTraits(chosen ? .isSelected : [])
                     .accessibilityIdentifier(id)
@@ -1139,6 +1140,7 @@ struct ThemeTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .pointerStyle(chosen || !compatible ? .default : .link)
         .disabled(!compatible)
         .help(compatible ? "" : "A \(theme.primaryPolarity.label.lowercased())-only theme: switch to the \(theme.primaryPolarity.label) slot to use it.")
         .accessibilityLabel("\(theme.name), \(polarityDescription)")
