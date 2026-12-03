@@ -359,7 +359,7 @@ struct AppearanceSettings: View {
 
             SettingsRow(
                 title: "Motion",
-                line: "Moving drifts slowly. Still keeps one frame. Reduce Motion in macOS always keeps it still."
+                line: "Moving drifts slowly. Reduce Motion in macOS keeps it still."
             ) {
                 SettingsSegmented(
                     options: StartAnimationMotion.allCases,
@@ -400,7 +400,7 @@ struct AppearanceSettings: View {
         return SettingsGroup(title: "Typography") {
             SettingsRow(
                 title: "Reading text",
-                line: "Conversation prose, lists and tables. ⌘+ and ⌘− also scale code; ⌘0 resets."
+                line: "Prose, lists and tables. ⌘+ and ⌘− scale code too; ⌘0 resets."
             ) {
                 SettingsSegmented(
                     options: TypographyPreferences.readingSizeSteps,

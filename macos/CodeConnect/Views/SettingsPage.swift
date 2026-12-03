@@ -459,20 +459,19 @@ private struct GeneralSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 36) {
-            SettingsGroup(title: "Tailscale") {
+            // This Mac's Tailscale, its version and its service: one card.
+            SettingsGroup(title: "This Mac") {
                 if let status {
-                    SettingsRow(title: tailscaleTitle(status), line: tailscaleLine(status)) { tailscaleControl(status) }
+                    SettingsRow(title: "Tailscale", line: tailscaleLine(status)) { tailscaleControl(status) }
                 } else {
                     SettingsRow(title: "Tailscale", line: "CodeConnect hasn’t heard from this Mac’s service yet.") {
                         EmptyView()
                     }
                 }
-            }
-            SettingsGroup(title: "Updates") { UpdatesRow(version: version, updates: updates) }
-            SettingsGroup(title: "This Mac") {
+                UpdatesRow(version: version, updates: updates)
                 SettingsRow(
                     title: "CodeConnect’s service",
-                    line: "Runs your agents on this Mac and lets your iPhone and other computers reach them."
+                    line: "Runs your agents here so your iPhone and other computers can reach them."
                 ) {
                     SettingsButton(title: "Set Up…", id: "settings.setup") {
                         setup.reopen(machines: machines)
@@ -501,15 +500,12 @@ private struct GeneralSettings: View {
         }
     }
 
-    /// Once signed in, what that trusts; otherwise what Tailscale's state is, in the Add sheet's words.
+    /// Once signed in, the account and what that trusts, in one line; otherwise what Tailscale's state is, in the Add
+    /// sheet's words.
     private func tailscaleLine(_ status: TailscaleNote.Status) -> String {
-        if case .signedIn = status { return TailscaleNote.trust }
-        return status.line
-    }
-
-    private func tailscaleTitle(_ status: TailscaleNote.Status) -> String {
-        if case .signedIn(let login?) = status { return login }
-        return "Tailscale"
+        guard case .signedIn(let login) = status else { return status.line }
+        return login.map { "\($0) · every account on this Mac can reach your sessions" }
+            ?? "Every account on this Mac can reach your sessions"
     }
 
     @ViewBuilder private func tailscaleControl(_ status: TailscaleNote.Status) -> some View {
