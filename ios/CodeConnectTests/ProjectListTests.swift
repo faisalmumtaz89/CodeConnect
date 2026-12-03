@@ -436,4 +436,87 @@ final class ProjectListTests: XCTestCase {
         XCTAssertEqual(found.found, 1)
         XCTAssertEqual(ProjectList(rows, search: "settings").projects.map { ids($0.rows) }, [["main"]])
     }
+
+    /// A session started by a started session sits under the one that started it: each shown once, each one the
+    /// arrows take, whatever the order of what needs you.
+    func testNestedStartedSessionsEachShowOnce() {
+        let chain = [
+            row("a", .running, title: "Plan"), row("b", .running, minutes: 1, title: "Match one", startedBy: "a"),
+            row("c", .blocked, minutes: 2, title: "Match two", startedBy: "b"),
+        ]
+        let list = ProjectList(chain)
+        XCTAssertEqual(ids(list.projects[0].rows), ["a", "b", "c"])
+        XCTAssertEqual(list.projects[0].greyed, [])
+        XCTAssertEqual(ids(list.projects[0].steps), ["a", "b", "c"])
+        let deep = ProjectList([
+            row("a", .running), row("b", .running, startedBy: "a"), row("c", .running, startedBy: "b"),
+            row("d", .running, startedBy: "c"),
+        ])
+        XCTAssertEqual(ids(deep.projects[0].rows), ["a", "b", "c", "d"])
+        XCTAssertEqual(ids(deep.projects[0].steps), ["a", "b", "c", "d"])
+        let found = ProjectList(chain, search: "match")
+        XCTAssertEqual(ids(found.projects[0].rows), ["a", "b", "c"])
+        XCTAssertEqual(found.projects[0].greyed, ["a"])
+        XCTAssertEqual(ids(found.projects[0].steps), ["b", "c"])
+        let waiting = [chain[0], row("b", .blocked, minutes: 1, startedBy: "a"), chain[2]]
+        let only = ProjectList(waiting, onlyNeedsYou: true)
+        XCTAssertEqual(ids(only.projects[0].rows), ["a", "b", "c"])
+        XCTAssertEqual(only.projects[0].greyed, ["a"])
+        XCTAssertEqual(ids(only.projects[0].steps), ["b", "c"])
+        let cycle = ProjectList([row("a", .running, startedBy: "b"), row("b", .running, minutes: 1, startedBy: "a")])
+        XCTAssertEqual(ids(cycle.projects[0].rows), ["a", "b"])
+    }
+
+    /// An open started session keeps its row with what it started under it.
+    func testAnOpenNestedSessionKeepsWhatItStartedUnderIt() {
+        let tree = { (d: Double) in
+            [
+                self.row("a", .running), self.row("b", .running, minutes: 1, startedBy: "a"),
+                self.row("c", .running, minutes: 2, startedBy: "b"), self.row("d", .running, minutes: d, startedBy: "a"),
+            ]
+        }
+        XCTAssertEqual(ids(ProjectList(tree(3)).projects[0].rows), ["a", "d", "b", "c"])
+        XCTAssertEqual(ids(ProjectList(tree(-1)).projects[0].rows), ["a", "b", "c", "d"])
+        let held = ProjectList.Held(session: "b", projectIndex: 0, rowIndex: 2, start: 0)
+        XCTAssertEqual(ids(ProjectList(tree(-1), held: held).projects[0].rows), ["a", "d", "b", "c"])
+        // Two levels down, answered: it keeps its row, and what needs you above it stays above it.
+        let deep = { (c: FleetStatus) in
+            [
+                self.row("other", .blocked, minutes: 10), self.row("a", .running),
+                self.row("b", .running, minutes: 1, startedBy: "a"), self.row("c", c, minutes: 5, startedBy: "b"),
+                self.row("d", .running, minutes: 8, startedBy: "a"),
+            ]
+        }
+        XCTAssertEqual(ids(ProjectList(deep(.blocked)).projects[0].rows), ["other", "a", "b", "c", "d"])
+        let answered = ProjectList(deep(.running), held: ProjectList.Held(session: "c", projectIndex: 0, rowIndex: 3, start: 1))
+        XCTAssertEqual(ids(answered.projects[0].rows), ["other", "a", "b", "c", "d"])
+        // Opened where it is drawn, nothing moves.
+        let wide = [
+            row("a", .running), row("b", .running, minutes: 5, startedBy: "a"), row("c", .running, minutes: 6, startedBy: "b"),
+            row("d", .running, minutes: 4, startedBy: "a"), row("e", .running, minutes: 3, startedBy: "d"),
+            row("f", .running, minutes: 9, startedBy: "b"), row("g", .running, minutes: 8, startedBy: "f"),
+            row("h", .running, minutes: 7, startedBy: "f"),
+        ]
+        XCTAssertEqual(ids(ProjectList(wide).projects[0].rows), ["a", "b", "f", "g", "h", "c", "d", "e"])
+        let opened = ProjectList(wide, held: ProjectList.Held(session: "c", projectIndex: 0, rowIndex: 5, start: 0))
+        XCTAssertEqual(ids(opened.projects[0].rows), ["a", "b", "f", "g", "h", "c", "d", "e"])
+        // Only some rows below its first main can be reached; a waiting sibling of its main stays below it.
+        let gaps = { (d: FleetStatus) in
+            [
+                self.row("a", .running), self.row("b", .running, minutes: 5, startedBy: "a"),
+                self.row("f", .running, minutes: 7, startedBy: "b"), self.row("g", .running, minutes: 6, startedBy: "f"),
+                self.row("c", .running, minutes: 4, startedBy: "b"), self.row("d", d, minutes: 3, startedBy: "a"),
+            ]
+        }
+        XCTAssertEqual(ids(ProjectList(gaps(.running)).projects[0].rows), ["a", "b", "f", "g", "c", "d"])
+        let kept = ProjectList(gaps(.blocked), held: ProjectList.Held(session: "c", projectIndex: 0, rowIndex: 4, start: 0))
+        XCTAssertEqual(ids(kept.projects[0].rows), ["a", "b", "f", "g", "c", "d"])
+        // Its siblings narrowed away, its unit stays where it began.
+        let narrowed = ProjectList(
+            [
+                row("a", .blocked, minutes: 2), row("b", .doneUnreviewed, minutes: 1, startedBy: "a"),
+                row("c", .running, minutes: 3, startedBy: "a"), row("x", .blocked),
+            ], onlyNeedsYou: true, held: ProjectList.Held(session: "b", projectIndex: 0, rowIndex: 2, start: 0))
+        XCTAssertEqual(ids(narrowed.projects[0].rows), ["a", "b", "x"])
+    }
 }

@@ -480,9 +480,15 @@ struct FleetList: View {
         layout.folded.remove(project.id)
     }
 
-    /// Where the row at `at` begins its unit: at its main's row, for a session its main started; at itself otherwise.
+    /// Where the row at `at` begins its unit: at its first main's row, for a session a main started; at itself otherwise.
     private func start(of at: Int, in project: ProjectList.Project) -> Int {
-        project.rows[at].summary.startedBy.flatMap { main in project.rows[..<at].firstIndex { $0.id == main.sessionUID } } ?? at
+        var start = at
+        while let main = project.rows[start].summary.startedBy?.sessionUID,
+            let above = project.rows[..<start].firstIndex(where: { $0.id == main })
+        {
+            start = above
+        }
+        return start
     }
 
     /// One run's row, among the `drawn` rows of its project: a click opens it (or, while choosing, chooses it), its "…" on hover or a right-click holds what

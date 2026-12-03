@@ -16,7 +16,7 @@ public struct ProjectList: Sendable, Equatable {
         public let rowIndex: Int
         /// It had ended when it was opened: it keeps its place among the ended sessions shown.
         public let ended: Bool
-        /// The row its unit began at: its main's, for a started session; its own otherwise.
+        /// The row its unit began at: its first main's, for a started session; its own otherwise.
         public let start: Int
 
         public init(session: String, projectIndex: Int, rowIndex: Int, ended: Bool = false, start: Int? = nil) {
@@ -152,32 +152,66 @@ public struct ProjectList: Sendable, Equatable {
             let kept = all.filter {
                 (only || isHidden && need == 0) ? Self.needsYou($0) || $0.id == open : true
             }
-            // A session another started sits under it: the two are one unit, placed by its most urgent member, the
-            // main first and the rest in their own order. Where Only these or Search keeps a started session and not
-            // its main, the main stays above it, greyed.
-            var units: [(main: String, best: FleetRow, rows: [FleetRow])] = []
-            var unitOf: [String: Int] = [:]
-            for row in kept.sorted(by: Self.before) {
-                let main = row.summary.startedBy.flatMap { project[$0.sessionUID] == key ? $0.sessionUID : nil } ?? row.id
-                if let at = unitOf[main] {
-                    units[at].rows.append(row)
-                } else {
-                    unitOf[main] = units.count
-                    units.append((main, row, [row]))
+            // A session another started sits under it, and what it started under it in turn: each tree is one unit,
+            // placed by its most urgent member, every session once, after its main, the sessions one main started in
+            // the order of their most urgent member. Where Only these or Search keeps a started session and not its
+            // main, the main stays above it, greyed.
+            let keptIDs = Set(kept.map(\.id))
+            let greyed = Set(kept.compactMap { $0.summary.startedBy?.sessionUID }.filter { project[$0] == key })
+                .subtracting(keptIDs)
+            let shownIDs = keptIDs.union(greyed)
+            var claimed: [String: Int] = [:]
+            var roots: [(id: String, best: FleetRow)] = []
+            var children: [String: [String]] = [:]
+            var mainOf: [String: String] = [:]
+            for (walk, row) in kept.sorted(by: Self.before).enumerated() {
+                var id = row.id
+                while claimed[id] == nil {
+                    claimed[id] = walk
+                    guard let main = every[id]?.summary.startedBy?.sessionUID, shownIDs.contains(main), claimed[main] != walk
+                    else {
+                        roots.append((id, row))
+                        break
+                    }
+                    children[main, default: []].append(id)
+                    mainOf[id] = main
+                    id = main
                 }
             }
-            var greyed: Set<String> = []
-            for index in units.indices {
-                let unit = units[index]
-                if let at = unit.rows.firstIndex(where: { $0.id == unit.main }) {
-                    units[index].rows.insert(units[index].rows.remove(at: at), at: 0)
-                } else if let main = every[unit.main] {
-                    greyed.insert(unit.main)
-                    units[index].rows.insert(main, at: 0)
+            func tree(_ root: String) -> [FleetRow] {
+                var rows: [FleetRow] = []
+                var pending = [root]
+                while let id = pending.popLast() {
+                    rows.append(every[id]!)
+                    pending.append(contentsOf: (children[id] ?? []).reversed())
+                }
+                return rows
+            }
+            // The open session as far from its first main as it was, or as near as it can be, with what it started:
+            // each session on the way to it, from the first main down, placed among what its main started where the
+            // open session can still reach the nearest row it can reach to that one, the nearest such place to its own.
+            if let held, held.rowIndex > held.start, mainOf[held.session] != nil {
+                var path = [held.session]
+                while let main = mainOf[path[0]] { path.insert(main, at: 0) }
+                let target = held.rowIndex - held.start
+                let others = (1..<path.count).map { depth in children[path[depth - 1]]!.filter { $0 != path[depth] } }
+                // Where each session on the path can begin below its main, and where the open session can then be.
+                let starts = others.map { $0.reduce(into: [1]) { $0.append($0.last! + tree($1).count) } }
+                var reach: [Set<Int>] = [[0]]
+                for depth in stride(from: path.count - 1, to: 0, by: -1) {
+                    reach.insert(Set(starts[depth - 1].flatMap { start in reach[0].map { start + $0 } }), at: 0)
+                }
+                var row = 0
+                for depth in 1..<path.count {
+                    let own = children[path[depth - 1]]!.firstIndex(of: path[depth])!
+                    let miss = { (at: Int) in reach[depth].map { abs(row + starts[depth - 1][at] + $0 - target) }.min()! }
+                    let index = starts[depth - 1].indices.min { (miss($0), abs($0 - own)) < (miss($1), abs($1 - own)) }!
+                    children[path[depth - 1]] = others[depth - 1][..<index] + [path[depth]] + others[depth - 1][index...]
+                    row += starts[depth - 1][index]
                 }
             }
-            let live = units.filter { Self.rank($0.best) < Self.endedRank }.map(\.rows)
-            let ended = units.filter { Self.rank($0.best) == Self.endedRank }.map(\.rows)
+            let live = roots.filter { Self.rank($0.best) < Self.endedRank }.map { tree($0.id) }
+            let ended = roots.filter { Self.rank($0.best) == Self.endedRank }.map { tree($0.id) }
             let holdsOpen = { (unit: [FleetRow]) in unit.contains { $0.id == open } }
             let reveals = revealed[key] ?? 0
             let reveal = searching ? ended.count : min(ended.count, (live.isEmpty ? 1 + reveals : reveals) * Self.page)
@@ -191,18 +225,13 @@ public struct ProjectList: Sendable, Equatable {
                 shownUnits = live + others.prefix(page) + [opened]
                 earlier = others.dropFirst(page).joined().count
             }
-            // The open session keeps its place: its unit, whole, where it began, and inside it the open session as far
-            // from its main as it was.
+            // The open session keeps its place: its unit, whole, where it began.
             if let held, let at = shownUnits.firstIndex(where: holdsOpen) {
-                var unit = shownUnits.remove(at: at)
+                let unit = shownUnits.remove(at: at)
                 var index = 0, start = 0
                 while index < shownUnits.count, start < held.start {
                     start += shownUnits[index].count
                     index += 1
-                }
-                if let from = unit.firstIndex(where: { $0.id == held.session }), from > 0, held.rowIndex > held.start {
-                    let row = unit.remove(at: from)
-                    unit.insert(row, at: min(held.rowIndex - held.start, unit.count))
                 }
                 shownUnits.insert(unit, at: index)
             }
