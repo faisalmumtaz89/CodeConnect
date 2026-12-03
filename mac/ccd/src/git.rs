@@ -2100,6 +2100,8 @@ async fn collect_inner(
                 &[
                     "-c",
                     "core.fsmonitor=false",
+                    "-c",
+                    "core.quotePath=false",
                     "ls-files",
                     "--others",
                     "--exclude-standard",
@@ -2202,14 +2204,24 @@ async fn collect_inner(
 /// `-c core.fsmonitor=false` for the same reason: fsmonitor is a configured
 /// hook program too. `--no-color` because a phone renders the text itself, and
 /// colour would arrive as escape sequences inside the payload.
+///
+/// The phone names a file by the path in its `---`/`+++` header, after `a/` or
+/// `b/`, and joins it to the changed-files list, which holds the names as they
+/// are. `core.quotePath=false` keeps a name outside ASCII as it is instead of
+/// quoted and escaped; `--src-prefix=a/ --dst-prefix=b/` keep those prefixes
+/// whatever `diff.noprefix` or `diff.mnemonicPrefix` say.
 fn diff_args(against: Option<&str>) -> Vec<&str> {
     let mut args = vec![
         "-c",
         "core.fsmonitor=false",
+        "-c",
+        "core.quotePath=false",
         "diff",
         "--no-ext-diff",
         "--no-textconv",
         "--no-color",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
     ];
     args.extend(against);
     args
@@ -2632,7 +2644,7 @@ mod tests {
             } else {
                 assert!(
                     note.starts_with(
-                        "could not read the diff: git -c core.fsmonitor=false ls-files --others"
+                        "could not read the diff: git -c core.fsmonitor=false -c core.quotePath=false ls-files --others"
                     ) && note.ends_with("timed out"),
                     "{case}: {note}"
                 );
@@ -3067,6 +3079,42 @@ mod tests {
             .collect();
         assert_eq!(paths, ["sub/x.txt", "top.txt"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A file is named in the diff as the changed-files list names it**: a name
+    /// outside ASCII is not quoted, and the prefixes are `a/` and `b/` whatever the
+    /// repository configures.
+    #[tokio::test]
+    async fn the_diff_names_files_as_the_list_does() {
+        for (key, tag) in [
+            ("diff.noprefix", "names-noprefix"),
+            ("diff.mnemonicPrefix", "names-mnemonic"),
+        ] {
+            let dir = temp_dir(tag);
+            git_sync(&dir, &["init", "-q", "-b", "main"]);
+            std::fs::write(dir.join("café.txt"), "1\n").unwrap();
+            git_sync(&dir, &["add", "."]);
+            git_sync(&dir, &["commit", "-qm", "base"]);
+            git_sync(&dir, &["config", key, "true"]);
+            std::fs::write(dir.join("café.txt"), "2\n").unwrap();
+            std::fs::write(dir.join("naïve.txt"), "new\n").unwrap();
+            let diff = diff_of(&dir, 512 * 1024).await;
+            assert!(
+                diff.unified.contains("diff --git a/café.txt b/café.txt\n")
+                    && diff.unified.contains("--- a/café.txt\n+++ b/café.txt\n")
+                    && diff.unified.contains("#   naïve.txt\n"),
+                "{key}: {}",
+                diff.unified
+            );
+            let paths: Vec<_> = diff
+                .files
+                .expect("listed")
+                .into_iter()
+                .map(|file| file.path)
+                .collect();
+            assert_eq!(paths, ["café.txt", "naïve.txt"], "{key}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     async fn run_git_of(dir: &Path) -> Result<protocol::ws::RunGit, String> {
