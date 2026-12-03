@@ -1554,7 +1554,7 @@ struct Files {
 /// [`LISTING_CAP`] holds. Run with the diff's switches, so no configured program runs.
 async fn files(git: &Path, cwd: &str, against: &str, timeout: Duration) -> Option<Files> {
     let mut args = diff_args(None);
-    args.extend(["--no-relative", "-z", "--raw", "--numstat", against]);
+    args.extend(["--no-relative", "-z", "--raw", "--numstat", against, "--"]);
     let tracked = run(git, cwd, &args, timeout, LISTING_CAP).await.ok()?;
     let untracked = run(git, cwd, UNTRACKED_ARGS, timeout, LISTING_CAP)
         .await
@@ -2125,7 +2125,8 @@ async fn collect_inner(
     // Headroom for the untracked-file list and the truncation marker appended
     // below, so the assembled string still lands inside `max_bytes`.
     let diff_cap = max_bytes.saturating_add(1024);
-    let tracked_args = diff_args(Some(&against));
+    let mut tracked_args = diff_args(Some(&against));
+    tracked_args.push("--");
     // The untracked names and the file list are read while the diff is. Each answer is taken in
     // the order of the reads that need it, so a failure is answered once the reads before it
     // have answered, and the reads still running are dropped with their git children.
@@ -2861,7 +2862,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tree_facts_without_commits_count_unstaged_lines() {
+    async fn tree_facts_without_commits_count_staged_and_unstaged_lines() {
         let dir = temp_dir("tree-nohead");
         git_sync(&dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.txt"), "x\n").unwrap();
@@ -2872,7 +2873,7 @@ mod tests {
             TreeFacts {
                 branch: Some("main".into()),
                 diff_stat: Some(protocol::event::DiffStat {
-                    added: 2,
+                    added: 3,
                     removed: 0
                 }),
                 repo: Some(local_repo(&dir)),
@@ -3355,6 +3356,37 @@ mod tests {
         let diff = diff_of(&dir, 64 * 1024).await;
         assert_eq!(diff.note.as_deref(), Some("git could not read HEAD"));
         assert_eq!((diff.unified.as_str(), diff.files), ("", None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A file named like the revision compared against is a path**: the empty tree's id before
+    /// the first commit, and `HEAD` after it, are read as revisions, not as the files they name.
+    #[tokio::test]
+    async fn a_file_named_like_the_compared_revision_is_counted() {
+        let dir = temp_dir("revision-named-file");
+        git_sync(&dir, &["init", "-q", "-b", "main"]);
+        let empty = std::process::Command::new("git")
+            .args(["hash-object", "-t", "tree", "/dev/null"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let empty = String::from_utf8(empty.stdout).unwrap();
+        for name in [empty.trim(), "HEAD"] {
+            std::fs::write(dir.join(name), "1\n").unwrap();
+        }
+        git_sync(&dir, &["add", "."]);
+        let changed = run_git_of(&dir).await.unwrap().changed;
+        assert_eq!((changed.files, changed.added), (2, 2));
+        assert_eq!(diff_of(&dir, 64 * 1024).await.files.unwrap().len(), 2);
+
+        git_sync(&dir, &["commit", "-qm", "first"]);
+        std::fs::write(dir.join("HEAD"), "1\n2\n").unwrap();
+        let changed = run_git_of(&dir).await.unwrap().changed;
+        assert_eq!((changed.files, changed.added), (1, 1));
+        assert!(diff_of(&dir, 64 * 1024)
+            .await
+            .unified
+            .contains("+++ b/HEAD"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
