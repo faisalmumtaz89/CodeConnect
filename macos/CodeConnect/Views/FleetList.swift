@@ -1,41 +1,53 @@
 import CodeConnectKit
 import SwiftUI
 
-/// How the person has laid the list out: the projects folded, how many times each project's
-/// ended sessions were revealed, and where the open session stood when it was opened, which it keeps while it is
-/// open, and what it is searching for (nil, no field). The app's, so a hidden list or a closed window comes back to it.
-/// The projects pinned (first first) and hidden
-/// (with the name each had when hidden), by project key, are kept across launches too (`kept`, `keep`).
+/// How the person has laid the list out. Kept across launches (`kept`, `keep`): the sessions pinned (first first), the
+/// projects hidden (by key, with the name each had when hidden), the sub-sessions unfolded (by their parent), and how
+/// the list is grouped and sorted. For this launch only: how many times each group's finished sessions were revealed,
+/// where the open session stood when it was opened, which it keeps while it is open, and what it is searching for (nil,
+/// no field). The app's, so a hidden list or a closed window comes back to it.
 struct ListLayout: Equatable {
-    var folded: Set<String> = []
     var revealed: [String: Int] = [:]
-    var held: ProjectList.Held?
+    var held: SessionList.Held?
     var search: String?
     var pinned: [String] = []
     var hidden: [String: String] = [:]
+    var opened: Set<String> = []
+    var grouping: SessionList.Grouping = .project
+    var sort: SessionList.Sort = .latestActivity
 
-    private static let pinnedKey = "projects.pinned"
+    private static let pinnedKey = "sessions.pinned"
     private static let hiddenKey = "projects.hidden"
+    private static let openedKey = "sessions.opened"
+    private static let groupingKey = "sessions.grouping"
+    private static let sortKey = "sessions.sort"
 
-    /// A launch's list: Pin to Top and Hide Project as they were last kept.
+    /// A launch's list as it was last kept.
     static var kept: ListLayout {
         let defaults = UserDefaults.standard
         return ListLayout(
             pinned: defaults.stringArray(forKey: pinnedKey) ?? [],
-            hidden: defaults.dictionary(forKey: hiddenKey) as? [String: String] ?? [:])
+            hidden: defaults.dictionary(forKey: hiddenKey) as? [String: String] ?? [:],
+            opened: Set(defaults.stringArray(forKey: openedKey) ?? []),
+            grouping: defaults.string(forKey: groupingKey).flatMap(SessionList.Grouping.init(rawValue:)) ?? .project,
+            sort: defaults.string(forKey: sortKey).flatMap(SessionList.Sort.init(rawValue:)) ?? .latestActivity)
     }
 
     func keep() {
-        UserDefaults.standard.set(pinned, forKey: Self.pinnedKey)
-        UserDefaults.standard.set(hidden, forKey: Self.hiddenKey)
+        let defaults = UserDefaults.standard
+        defaults.set(pinned, forKey: Self.pinnedKey)
+        defaults.set(hidden, forKey: Self.hiddenKey)
+        defaults.set(opened.sorted(), forKey: Self.openedKey)
+        defaults.set(grouping.rawValue, forKey: Self.groupingKey)
+        defaults.set(sort.rawValue, forKey: Self.sortKey)
     }
 }
 
 /// The window's session list, 256 pt down its leading side: its title row, which holds the window's buttons and the
 /// list's toggle (`MainWindow`'s); its tools row, the computer it is narrowed to ("All computers ▾") with Search and New
-/// Session; then every session on every paired computer under its project (`ProjectList`), each project under a header
-/// that folds it and sticks while its sessions scroll under it, its ended sessions revealed in place ("N earlier ›");
-/// in its foot this Mac's Tailscale and Settings.
+/// Session; then Pinned, when anything is, and Sessions, every session on every paired computer kept together by what
+/// the list is grouped by (`SessionList`), with no headings but Group by Status's labels, each group's finished sessions
+/// revealed in place ("N more in <group> ›"); in its foot this Mac's Tailscale and Settings.
 struct FleetList: View {
     @Environment(Machines.self) private var machines
     @Binding var layout: ListLayout
@@ -44,7 +56,7 @@ struct FleetList: View {
     /// The session open beside the list, if any.
     @Binding var opened: String?
     let newRun: () -> Void
-    /// New Session Here: the start form, on the computer and in the folder given.
+    /// New Session in <project>: the start form, on the computer and in the folder given.
     let newSessionIn: (_ machineID: String?, _ folder: String) -> Void
     let addComputer: () -> Void
     let openSettings: () -> Void
@@ -56,10 +68,8 @@ struct FleetList: View {
     @FocusState private var listFocused: Bool
     /// Search's field has the keyboard.
     @FocusState private var searchFocused: Bool
-    /// The project ⌘↑ and ⌘↓ moved the keys to, which ← and → fold and open; nil, the open session's.
-    @State private var keyed: String?
-    /// The projects folded among search's results, which leave the list's own folds as they were.
-    @State private var searchFolded: Set<String> = []
+    /// The list is scrolled from its top: a hairline under the tools row.
+    @State private var scrolled = false
     /// A confirmation or a sheet covers the window: its own Esc stands.
     @FocusedValue(\.windowCovered) private var covered
     /// The agents are on screen (not under Settings).
@@ -79,8 +89,8 @@ struct FleetList: View {
     @State private var batchRefused: [String: String] = [:]
     /// What the last batch did to the sessions it did: "removed" or "archived", for what it did not.
     @State private var batchDid = "removed"
-    /// Archive N Ended Sessions… asking about a project's, once each one's repository has been read; and, when none
-    /// of them can go, why each stays.
+    /// Archive N Ended Sessions… asking about a project's, or the whole list's, once each one's repository has been
+    /// read; and, when none of them can go, why each stays.
     @State private var archiving: ArchiveAsk?
     @State private var archiveNone: String?
 
@@ -91,25 +101,25 @@ struct FleetList: View {
     }
 
     /// The list as it stands, the open session held at `held`; searching for `search`, the sessions that match.
-    private func projects(held: ProjectList.Held?, search: String = "") -> ProjectList {
-        ProjectList(
-            machines.fleet, computer: computer, pinned: layout.pinned,
-            hidden: Set(layout.hidden.keys), revealed: layout.revealed, deck: machines.deck.map(\.sessionKey), held: held,
-            search: search)
+    private func sessions(held: SessionList.Held?, search: String = "") -> SessionList {
+        SessionList(
+            machines.fleet, grouping: layout.grouping, sort: layout.sort, computer: computer, pinned: layout.pinned,
+            hidden: Set(layout.hidden.keys), revealed: layout.revealed, opened: layout.opened, held: held, search: search)
     }
 
     var body: some View {
-        let list = projects(held: layout.held)
+        let list = sessions(held: layout.held)
         // While words are searched for, what matches, in the list's place.
-        let found = layout.search.map { projects(held: nil, search: $0) }.flatMap { $0.found == nil ? nil : $0 }
+        let found = layout.search.map { sessions(held: nil, search: $0) }.flatMap { $0.found == nil ? nil : $0 }
         let shown = found ?? list
-        // The sessions as the list shows them, for the arrows; a folded project shows only what needs the person.
-        let rows = shown.projects.flatMap { project in
-            (found == nil ? layout.folded : searchFolded).contains(project.id)
-                ? project.steps.filter(ProjectList.needsYou) : project.steps
+        // The sessions as the list shows them, for the arrows: Pinned, then each group, an unfolded parent's
+        // sub-sessions after it; not a parent shown greyed.
+        let rows = (shown.pinned + shown.groups.flatMap(\.entries)).flatMap { entry in
+            (entry.greyed ? [] : [entry.row]) + (entry.open ? entry.children : [])
         }
         let selectable = rows.filter(removable).map(\.id)
         let picked = selectable.filter(chosen.contains)
+        let context = MenuContext(list: list, keys: SessionList.keys(machines.fleet))
         VStack(spacing: 0) {
             // The title row: the window's buttons, and the list's toggle at its end (the window's own overlay).
             Color.clear.frame(height: Theme.titleRowHeight)
@@ -117,7 +127,7 @@ struct FleetList: View {
             // place, over whatever is beside the list.
             HStack(spacing: 0) {
                 // The computer's name has the row's room before the spacer does.
-                ComputerFilter(filter: $filter, hidden: $layout.hidden, addComputer: addComputer).layoutPriority(1)
+                ComputerFilter(filter: $filter, addComputer: addComputer).layoutPriority(1)
                 Spacer(minLength: Theme.size(4))
                 tool("magnifyingglass", id: "fleet.search", help: "\(RunListWords.search) (⌘F)", label: RunListWords.search,
                     on: layout.search != nil, action: openSearch)
@@ -128,6 +138,10 @@ struct FleetList: View {
             .padding(.trailing, Theme.size(13.5))
             .frame(width: Theme.size(256), height: Theme.size(40))
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Once the list has scrolled from its top, a hairline under the tools: the headings went up with the list.
+            .overlay(alignment: .bottom) {
+                if scrolled && found == nil { Rectangle().fill(Theme.hairline).frame(height: 1) }
+            }
             // Its dropdown opens over the rows below it.
             .zIndex(1)
             // What the last batch did not remove, and why, under the head.
@@ -146,108 +160,17 @@ struct FleetList: View {
             if layout.search != nil { searchRow(found) }
 
             if machines.fleet.allSatisfy(\.summary.archived) {
-                // The list's text edge, 20 in, and 24 below the tools row, as the empty list's board draws it.
-                NoAgentsYet(newAgent: newRun)
-                    .padding(.leading, Theme.size(20))
-                    .padding(.trailing, Theme.size(20.5))
-                    .padding(.top, Theme.size(24))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                // Before any session: the Sessions heading and one quiet line (S14e).
+                VStack(alignment: .leading, spacing: 0) {
+                    sessionsHeading(top: 4, archivable: [])
+                    NoAgentsYet()
+                        .padding(.horizontal, Theme.size(20))
+                        .padding(.top, Theme.size(6))
+                }
+                .padding(.top, Theme.size(2))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                // The list stays beneath what search found, as it was left, scrolled where it was, for Esc to bring back.
-                ZStack {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                        ForEach(list.projects) { project in
-                            let folded = layout.folded.contains(project.id)
-                            // Folded, only what needs the person stays, and no N earlier.
-                            let drawn = folded ? project.rows.filter(ProjectList.needsYou) : project.rows
-                            Section {
-                                ForEach(drawn) { row in
-                                    runRow(row, in: project, drawn: drawn, choosable: selectable.contains(row.id))
-                                }
-                                if !folded { earlier(project) }
-                                // 20 pt above the next header.
-                                Color.clear.frame(height: Theme.size(20))
-                            } header: {
-                                ProjectHeader(
-                                    project: project, folded: folded, keyed: listFocused && keyed == project.id,
-                                    toggle: {
-                                        if folded { layout.folded.remove(project.id) } else { layout.folded.insert(project.id) }
-                                    },
-                                    newHere: { newSessionIn(project.machineID, project.folder) },
-                                    more: { rect in
-                                        projectMenu(
-                                            project, named: project.name, others: list.projects.map(\.id),
-                                            inResults: false, at: rect)
-                                    })
-                            }
-                        }
-                        if list.projects.isEmpty, let narrowedName {
-                            Text(RunListWords.noneOn(narrowedName)).font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
-                                .padding(.horizontal, Theme.size(20))
-                                .frame(height: Theme.size(30))
-                                .accessibilityIdentifier("fleet.none")
-                        }
-                    }
-                    // 20 above the first header, as above every other one; room below the last row.
-                    .padding(.top, Theme.size(20))
-                    .padding(.bottom, Theme.size(4))
-                }
-                // The list's own 10 pt under the tools, where a stuck header stops too.
-                .contentMargins(.top, Theme.size(10), for: .scrollContent)
-                #if DEBUG
-                    .defaultScrollAnchor(RenderWindow.listAtEnd ? .bottom : nil)
-                #endif
-                .opacity(found == nil ? 1 : 0)
-                .allowsHitTesting(found == nil)
-                // Out of VoiceOver's reach, children and all, while search stands in its place.
-                .accessibilityElement(children: found == nil ? .contain : .ignore)
-                .accessibilityHidden(found != nil)
-                // Out of sight under search: nothing in it moves.
-                .environment(\.agentsShown, agentsShown && found == nil)
-                if let found {
-                    // Each project whole, hidden ones too: what a result header acts on.
-                    let every = ProjectList(
-                        machines.fleet, computer: computer, pinned: layout.pinned, revealed: layout.revealed,
-                        deck: machines.deck.map(\.sessionKey))
-                    results(found, list: every, selectable: selectable)
-                }
-                }
-                // Sessions scrolling past a stuck header stay under it, never over the list's head.
-                .clipped()
-                // One stop for the keyboard: ↑ and ↓ move the open session through the sessions as the list shows
-                // them, and the list keeps the keyboard as the session opens beside it; ⌘↑ and ⌘↓ move the keys to the
-                // project before or after, whose header shows it, and ← and → fold and open that project, or the open
-                // session's.
-                .focusable()
-                .focused($listFocused)
-                .focusEffectDisabled()
-                .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                    guard press.modifiers == .command else { return .ignored }
-                    let ids = shown.projects.map(\.id)
-                    let at = (keyed ?? project(of: opened, in: shown)).flatMap { ids.firstIndex(of: $0) }
-                    let down = press.key == .downArrow
-                    let next = at.map { $0 + (down ? 1 : -1) } ?? (down ? 0 : ids.count - 1)
-                    if ids.indices.contains(next) { keyed = ids[next] }
-                    return .handled
-                }
-                .onMoveCommand { direction in
-                    switch direction {
-                    case .up, .down:
-                        keyed = nil
-                        opened = ListStep.step(from: opened, in: rows.map(\.id), down: direction == .down)
-                    case .left, .right:
-                        guard let id = keyed ?? project(of: opened, in: shown) else { return }
-                        if found != nil {
-                            if direction == .left { searchFolded.insert(id) } else { searchFolded.remove(id) }
-                        } else {
-                            if direction == .left { layout.folded.insert(id) } else { layout.folded.remove(id) }
-                        }
-                    @unknown default:
-                        return
-                    }
-                    keepListFocus()
-                }
+                listView(list, found: found, shown: shown, rows: rows, context: context, selectable: selectable)
             }
 
             // While choosing: how many are chosen and Done; every removable session at once, and what is chosen
@@ -287,10 +210,16 @@ struct FleetList: View {
             ListFoot(openSettings: openSettings)
         }
         .background(Theme.sidebar)
-        // The open session holds its place while it is open, its project unfolded, from when the list has it: a
+        // The open session holds its place while it is open, its parent unfolded, from when the list has it: a
         // session just started is open before its row arrives.
         .onChange(of: opened.flatMap { key in machines.fleet.contains { $0.id == key } ? key : nil }, initial: true) {
             _, key in hold(key)
+        }
+        // A new Group by places the open session afresh: it holds that place while it stays open.
+        .onChange(of: layout.grouping) { hold(opened) }
+        // Archiving a session unpins it; ending it does not.
+        .onChange(of: machines.fleet.filter { $0.summary.archived && layout.pinned.contains($0.id) }.map(\.id)) {
+            _, archived in layout.pinned.removeAll { archived.contains($0) }
         }
         // No removable session shown, no choosing.
         .onChange(of: selectable.isEmpty) { _, none in if none { endSelection() } }
@@ -314,12 +243,13 @@ struct FleetList: View {
                     }
                 }
             }
-            // `-CC_FOLD` and `-CC_REVEAL`, once the projects they name are listed.
-            .task(id: list.projects.map(\.name)) {
-                for project in list.projects {
-                    if RenderWindow.folds.contains(project.name) { layout.folded.insert(project.id) }
-                    if let reveals = RenderWindow.reveals[project.name] { layout.revealed[project.id] = reveals }
-                    if RenderWindow.hides.contains(project.name) { layout.hidden[project.id] = project.name }
+            // `-CC_REVEAL` and `-CC_HIDE`, once the groups they name are listed.
+            .task(id: list.groups.map(\.name)) {
+                for group in list.groups {
+                    if let reveals = RenderWindow.reveals[group.name] { layout.revealed[group.id] = reveals }
+                    if layout.grouping == .project, RenderWindow.hides.contains(group.name) {
+                        layout.hidden[group.id] = group.name
+                    }
                 }
             }
         #endif
@@ -382,47 +312,196 @@ struct FleetList: View {
         }
     }
 
-    /// Under a project's sessions: its ended ones not yet shown ("N earlier ›", 25 more a click), and once any were
-    /// revealed, Show fewer, which folds them back.
-    @ViewBuilder private func earlier(_ project: ProjectList.Project) -> some View {
-        let revealed = layout.revealed[project.id] ?? 0
-        // Show fewer while it has something to fold: an ended session revealed in the list.
-        let fewer = revealed > 0 && project.rows.contains { $0.status == .ended && !$0.summary.atLimit }
-        if project.earlier > 0 || fewer {
-            HStack(spacing: Theme.size(12)) {
-                if project.earlier > 0 {
-                    quietButton(
-                        "\(project.earlier) earlier", chevron: true, flush: .leading,
-                        id: "fleet.project.\(project.name).earlier"
-                    ) {
-                        layout.revealed[project.id] = revealed + 1
-                    }
-                    .accessibilityLabel(RunListWords.earlier(project.earlier))
+    /// The list, scrolled on its own, and over it, while words are searched for, what they found; one stop for the
+    /// keyboard.
+    private func listView(
+        _ list: SessionList, found: SessionList?, shown: SessionList, rows: [FleetRow], context: MenuContext,
+        selectable: [String]
+    ) -> some View {
+        // The list stays beneath what search found, as it was left, scrolled where it was, for Esc to bring back.
+        ZStack {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                sessionRows(list, context: context, selectable: selectable)
+                if list.groups.isEmpty, let narrowedName {
+                    Text(RunListWords.noneOn(narrowedName)).font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
+                        .padding(.horizontal, Theme.size(20))
+                        .frame(height: Theme.size(30))
+                        .accessibilityIdentifier("fleet.none")
                 }
-                if fewer {
-                    quietButton(
-                        RunListWords.showFewer, flush: project.earlier == 0 ? .leading : [],
-                        id: "fleet.project.\(project.name).fewer"
-                    ) {
-                        layout.revealed[project.id] = nil
+            }
+            .padding(.top, Theme.size(2))
+            .padding(.bottom, Theme.size(4))
+        }
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 0.5 } action: {
+            scrolled = $1
+        }
+        #if DEBUG
+            .defaultScrollAnchor(RenderWindow.listAtEnd ? .bottom : nil)
+        #endif
+        .opacity(found == nil ? 1 : 0)
+        .allowsHitTesting(found == nil)
+        // Out of VoiceOver's reach, children and all, while search stands in its place.
+        .accessibilityElement(children: found == nil ? .contain : .ignore)
+        .accessibilityHidden(found != nil)
+        // Out of sight under search: nothing in it moves.
+        .environment(\.agentsShown, agentsShown && found == nil)
+        if let found { results(found, context: context, selectable: selectable) }
+        }
+        .clipped()
+        // One stop for the keyboard: ↑ and ↓ move the open session through the sessions as the list shows
+        // them, and the list keeps the keyboard as the session opens beside it; → and ← open and fold the open
+        // session's sub-sessions.
+        .focusable()
+        .focused($listFocused)
+        .focusEffectDisabled()
+        .onMoveCommand { direction in
+            switch direction {
+            case .up, .down:
+                opened = ListStep.step(from: opened, in: rows.map(\.id), down: direction == .down)
+            case .left, .right:
+                let parents = (shown.pinned + shown.groups.flatMap(\.entries)).filter { !$0.children.isEmpty }
+                guard let key = opened, parents.contains(where: { $0.id == key }) else { return }
+                if direction == .left { layout.opened.remove(key) } else { layout.opened.insert(key) }
+            @unknown default:
+                return
+            }
+            keepListFocus()
+        }
+    }
+
+    /// What a row's menu reads about its project: the list as it stands (each project's ended sessions to archive) and
+    /// every session's project key. Read once a pass, not once a row.
+    struct MenuContext {
+        let list: SessionList
+        let keys: [String: String]
+    }
+
+    /// Pinned, when anything is, then Sessions with its menu, then each group: Group by Status's label over it, its
+    /// rows, and its "N more" line; 8 pt between groups. Search's results are the groups alone, their matches lit.
+    @ViewBuilder private func sessionRows(
+        _ list: SessionList, context: MenuContext, selectable: [String], highlight: String? = nil
+    ) -> some View {
+        if highlight == nil {
+            if !list.pinned.isEmpty {
+                heading(RunListWords.pinned, top: 4)
+                ForEach(list.pinned) { entry in entryRows(entry, context: context, selectable: selectable) }
+            }
+            sessionsHeading(top: list.pinned.isEmpty ? 4 : 16, archivable: list.archivable)
+        }
+        ForEach(Array(list.groups.enumerated()), id: \.element.id) { index, group in
+            if index > 0 { Color.clear.frame(height: Theme.size(8)) }
+            if let bucket = group.bucket { statusLabel(bucket, count: group.count) }
+            ForEach(group.entries) { entry in
+                entryRows(entry, context: context, selectable: selectable, highlight: highlight)
+            }
+            more(group)
+        }
+    }
+
+    /// A session's row, and under it, unfolded, the sessions it started, on its guide line.
+    @ViewBuilder private func entryRows(
+        _ entry: SessionList.Entry, context: MenuContext, selectable: [String], highlight: String? = nil
+    ) -> some View {
+        runRow(entry.row, entry: entry, context: context, choosable: selectable.contains(entry.row.id), highlight: highlight)
+        if entry.open {
+            ForEach(Array(entry.children.enumerated()), id: \.element.id) { index, child in
+                runRow(
+                    child, guide: .init(first: index == 0, more: index + 1 < entry.children.count), context: context,
+                    choosable: selectable.contains(child.id), highlight: highlight)
+            }
+        }
+    }
+
+    /// Pinned or Sessions, 28 tall, `top` above and 2 below, 13 medium in the brightest ink.
+    private func heading(_ title: String, top: CGFloat) -> some View {
+        Text(title).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, Theme.size(12))
+            .frame(height: Theme.size(28))
+            .padding(.top, Theme.size(top))
+            .padding(.bottom, Theme.size(2))
+            .padding(.horizontal, Theme.size(8))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Sessions, with the list's own menu at its end, its "…" over the ages (S14f).
+    private func sessionsHeading(top: CGFloat, archivable: [FleetRow]) -> some View {
+        let archiving = archivable.filter { machines.model(for: $0.machineID)?.archivesRuns == true }
+        return HStack(spacing: Theme.size(7)) {
+            Text(RunListWords.sessions).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+            SessionsMenu(
+                grouping: $layout.grouping, sort: $layout.sort, hidden: $layout.hidden, archive: archiving.count
+            ) { prepareArchive(nil, archiving) }
+            .padding(.trailing, Theme.size(2))
+        }
+        .padding(.leading, Theme.size(12))
+        .padding(.trailing, Theme.size(4))
+        .frame(height: Theme.size(28))
+        .padding(.top, Theme.size(top))
+        .padding(.bottom, Theme.size(2))
+        .padding(.horizontal, Theme.size(8))
+        // Its menu opens over the rows below it.
+        .zIndex(1)
+    }
+
+    /// Group by Status's quiet label over a bucket: its name and how many sessions it holds, 24 tall.
+    private func statusLabel(_ bucket: SessionList.Bucket, count: Int) -> some View {
+        HStack(spacing: Theme.size(7)) {
+            Text(RunListWords.bucket(bucket)).font(Theme.ui(12, .medium)).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("\(count)").font(Theme.ui(12)).monospacedDigit()
+        }
+        .foregroundStyle(Theme.text3)
+        .padding(.leading, Theme.size(12))
+        .padding(.trailing, Theme.size(12))
+        .frame(height: Theme.size(24))
+        .padding(.top, Theme.size(4))
+        .padding(.bottom, Theme.size(2))
+        .padding(.horizontal, Theme.size(8))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Under a group's rows: its finished sessions not yet shown ("N more in <group> ›", 25 more a click), and once any
+    /// were revealed, Show fewer, which folds them back.
+    @ViewBuilder private func more(_ group: SessionList.Group) -> some View {
+        if group.more > 0 || group.showsFewer {
+            let name = group.name.isEmpty ? "all" : group.name
+            HStack(spacing: Theme.size(12)) {
+                if group.more > 0 {
+                    let words = group.name.isEmpty
+                        ? RunListWords.more(group.more)
+                        : layout.grouping == .computer && group.bucket == nil
+                            ? RunListWords.more(group.more, on: group.name) : RunListWords.more(group.more, in: group.name)
+                    quietButton(words, chevron: true, flush: .leading, id: "fleet.group.\(name).more") {
+                        layout.revealed[group.id, default: 0] += 1
                     }
+                }
+                if group.showsFewer {
+                    quietButton(
+                        RunListWords.showFewer, flush: group.more == 0 ? .leading : [], id: "fleet.group.\(name).fewer"
+                    ) { layout.revealed[group.id] = nil }
                 }
             }
             .padding(.leading, Theme.size(12))
             .padding(.horizontal, Theme.size(8))
-            .frame(height: Theme.size(30))
+            .frame(height: Theme.size(26))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    /// A word that acts, quiet as the list's notes, with the faint › after it where it reveals more; its light reaches
-    /// past the word but not past a `flush` side, the list's edge.
+    /// A word that acts, quiet as the list's notes, with the faint › after it where it reveals more (its words' own "›"
+    /// drawn as that); its light reaches past the word but not past a `flush` side, the list's edge.
     private func quietButton(
         _ title: String, chevron: Bool = false, flush: Edge.Set = [], id: String, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: Theme.size(4)) {
-                Text(title).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                Text(chevron && title.hasSuffix(" ›") ? String(title.dropLast(2)) : title).font(Theme.ui(12))
+                    .foregroundStyle(Theme.text3)
                 if chevron {
                     Image(systemName: "chevron.right").font(.system(size: Theme.size(7), weight: .semibold)).foregroundStyle(Theme.faint)
                 }
@@ -430,6 +509,7 @@ struct FleetList: View {
         }
         .buttonStyle(.hover(bare: true, flush: flush, id: id))
         .focusable(false)
+        .accessibilityLabel(title)
         .accessibilityIdentifier(id)
     }
 
@@ -458,45 +538,31 @@ struct FleetList: View {
         computer.flatMap { id in machines.models.first { $0.machineID == id }?.machineName }
     }
 
-    /// Holds the session just opened where the list draws it now, and unfolds its project unless the fold shows it;
-    /// none open, none held. The
-    /// session already held stays where it is held.
+    /// Holds the session just opened where the list draws it now, and unfolds its parent when it is a sub-session;
+    /// none open, none held. The session already held stays where it is held. One the list does not draw (from
+    /// search, or in a hidden project) is first shown where an open session goes, then held there.
     private func hold(_ key: String?) {
-        guard layout.held?.session != key else { return }
-        let drawn = projects(held: layout.held)
+        guard layout.held?.session != key || layout.held?.grouping != layout.grouping else { return }
+        let drawn = sessions(held: layout.held)
         layout.held = nil
         guard let key else { return }
-        for (index, project) in drawn.projects.enumerated() {
-            guard let at = project.rows.firstIndex(where: { $0.id == key }) else { continue }
-            layout.held = .init(
-                session: key, projectIndex: index, rowIndex: at, ended: project.rows[at].status == .ended,
-                start: start(of: at, in: project))
-            // A folded project still shows what needs the person: opening that keeps the fold.
-            if !ProjectList.needsYou(project.rows[at]) { layout.folded.remove(project.id) }
-            return
+        var held = drawn.hold(key, grouping: layout.grouping)
+        if held.group.isEmpty, !drawn.pinned.contains(where: { $0.id == key }) {
+            held = sessions(held: held).hold(key, grouping: layout.grouping)
         }
-        // Opened where the list does not show it (from search: an earlier session, a hidden project):
-        // held where the list puts an open session, after what is revealed, its project in its own place.
-        let shown = projects(held: .init(session: key, projectIndex: .max, rowIndex: .max))
-        guard let project = shown.projects.first(where: { $0.rows.contains { $0.id == key } }),
-            let at = project.rows.firstIndex(where: { $0.id == key })
-        else { return }
-        let index = drawn.projects.firstIndex { $0.id == project.id } ?? drawn.projects.count
-        layout.held = .init(
-            session: key, projectIndex: index, rowIndex: at, ended: project.rows[at].status == .ended,
-            start: start(of: at, in: project))
-        layout.folded.remove(project.id)
+        layout.held = held
+        let list = sessions(held: held)
+        if let parent = (list.pinned + list.groups.flatMap(\.entries)).first(where: { $0.children.contains { $0.id == key } }) {
+            layout.opened.insert(parent.id)
+        }
     }
 
-    /// Where the row at `at` begins its unit: at its main's row, for a session its main started; at itself otherwise.
-    private func start(of at: Int, in project: ProjectList.Project) -> Int {
-        project.rows[at].summary.startedBy.flatMap { main in project.rows[..<at].firstIndex { $0.id == main.sessionUID } } ?? at
-    }
-
-    /// One run's row, among the `drawn` rows of its project: a click opens it (or, while choosing, chooses it), its "…" on hover or a right-click holds what
-    /// can be done to it.
+    /// One session's row: a click opens it (or, while choosing, chooses it); its "…" on hover or a right-click holds
+    /// what can be done to it and to its project. A parent (`entry` with sub-sessions) carries a chevron in the row's
+    /// left gutter that unfolds them; a sub-session sits on its parent's `guide` line.
     private func runRow(
-        _ row: FleetRow, in project: ProjectList.Project, drawn: [FleetRow], choosable: Bool, highlight: String? = nil
+        _ row: FleetRow, entry: SessionList.Entry? = nil, guide: FleetLine.Guide? = nil, context: MenuContext,
+        choosable: Bool, highlight: String? = nil
     ) -> some View {
         let selected = opened == row.id
         let model = machines.model(for: row.machineID)
@@ -504,8 +570,9 @@ struct FleetList: View {
         // The iPhone's rule for its Remove: ended (or adopted), on a computer whose ccd removes runs. Never with End
         // run: a run CodeConnect started is removable only once it has ended.
         let removable = row.summary.isRemovable && model?.daemonProfile.removesSessions == true
-        // Its computer not reached: nothing of it moves, its section and age as they were.
+        // Its computer not reached: nothing of it moves, its age as it was.
         let offline = model?.linkHealth.level == .offline
+        let parent = entry.flatMap { $0.children.isEmpty ? nil : $0 }
         let more = hovered == row.id || menu.shown?.owner == "fleet.row.\(row.id).more"
             || HoverButtonStyle.forced("fleet.row.\(row.id)")
             || HoverButtonStyle.forced("fleet.row.\(row.id).more")
@@ -518,17 +585,19 @@ struct FleetList: View {
                 return
             }
             opened = selected ? nil : row.id
-            keyed = nil
             keepListFocus()
         }
+        let act = { if endable { ending = row } else { removing = row } }
         return Button(action: activate) {
             FleetLine(
-                row: row, project: ProjectList.projectName(row), selected: selected, roomForMore: more && !selecting,
+                row: row, project: SessionList.projectName(row),
+                computerFirst: layout.grouping == .computer && highlight == nil, selected: selected,
+                bright: entry?.needsYou ?? SessionList.needsYou(row), mark: entry?.markOf ?? row,
+                subSessions: parent.flatMap { $0.open ? nil : $0.children.count }, roomForMore: more && !selecting,
                 os: model?.machineOS, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
                 refusal: batchRefused[row.id], resets: model?.limitFoot(for: row.id, now: .now)?.resetsAt,
-                highlight: highlight, guide: FleetLine.Guide(row, in: drawn),
-                greyed: project.greyed.contains(row.id))
+                highlight: highlight, guide: guide, greyed: entry?.greyed ?? false)
         }
         .buttonStyle(.hover(radius: Theme.size(8), choosable: !selecting || (choosable && !batchRunning), id: "fleet.row.\(row.id)"))
         .focusable(false)
@@ -536,97 +605,111 @@ struct FleetList: View {
         .accessibilityAction { activate() }
         .accessibilityIdentifier("fleet.row.\(row.id)")
         .accessibilityAddTraits(selected ? .isSelected : [])
-        // The run's "…" (decisions 185 and 217): on hover, its panel holding Copy Working Directory, Copy Branch Name
-        // while the run is on a branch, then End Session… while the run is live, or Remove… once it has ended (an adopted
-        // run's at any time); for VoiceOver, which does not hover, those are the row's own actions.
+        // The session's "…" (decisions 185 and 217, board 46): on hover, its panel; for VoiceOver, which does not
+        // hover, the same as the row's own actions.
         .accessibilityActions {
-            Button("Copy Working Directory") { copyToPasteboard(row.summary.cwd) }
-                .accessibilityIdentifier("fleet.row.\(row.id).copyWorkingDirectoryAction")
-            if let branch = row.summary.gitBranch {
-                Button("Copy Branch Name") { copyToPasteboard(branch) }
-                    .accessibilityIdentifier("fleet.row.\(row.id).copyBranchNameAction")
-            }
-            if endable {
-                Button("End Session…") { ending = row }
-                    .accessibilityIdentifier("fleet.row.\(row.id).endRunAction")
-            }
-            if removable {
-                Button("Remove…") { removing = row }
-                    .accessibilityIdentifier("fleet.row.\(row.id).removeAction")
+            ForEach(rowMenu(row, context: context, endable: endable, removable: removable, perform: act)) { item in
+                Button(item.title, action: item.perform).accessibilityIdentifier("\(item.id)Action")
             }
         }
         // In its age's place on the first line.
         .overlay(alignment: .topTrailing) {
             if more && !selecting {
-                RunMore(
-                    id: "fleet.row.\(row.id).more", action: endable ? .endRun : removable ? .remove : nil,
-                    copies: row.summary.cwd, branch: row.summary.gitBranch
-                ) { if endable { ending = row } else { removing = row } }
-                .padding(.trailing, Theme.size(10))
-                .padding(.top, FleetLine.firstLineMiddle - Theme.size(11))
+                RunMore(id: "fleet.row.\(row.id).more", items: rowMenu(row, context: context, endable: endable, removable: removable, perform: act))
+                    .padding(.trailing, Theme.size(10))
+                    .padding(.top, FleetLine.firstLineMiddle - Theme.size(11))
+            }
+        }
+        // A parent's chevron, in the row's left gutter, so the text edge never moves.
+        .overlay(alignment: .topLeading) {
+            if let parent {
+                Button {
+                    if parent.open { layout.opened.remove(parent.id) } else { layout.opened.insert(parent.id) }
+                } label: {
+                    Image(systemName: "chevron.right").font(.system(size: Theme.size(7), weight: .semibold))
+                        .foregroundStyle(Theme.text3)
+                        .rotationEffect(.degrees(parent.open ? 90 : 0))
+                        .frame(width: Theme.size(12), height: Theme.size(26))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .accessibilityHidden(true)
             }
         }
         // The same menu, at the pointer; none while choosing.
         .onRightClick { point in
             guard !selecting else { return }
-            RunMore.show(
-                menu, at: CGRect(origin: point, size: .zero), id: "fleet.row.\(row.id).more",
-                action: endable ? .endRun : removable ? .remove : nil, copies: row.summary.cwd,
-                branch: row.summary.gitBranch
-            ) { if endable { ending = row } else { removing = row } }
+            menu.toggle(
+                CGRect(origin: point, size: .zero), owner: "fleet.row.\(row.id).more",
+                items: rowMenu(row, context: context, endable: endable, removable: removable, perform: act))
         }
         .onHover { hovered = $0 ? row.id : (hovered == row.id ? nil : hovered) }
         .padding(.horizontal, Theme.size(8))
-        // 2 pt from the row above, so a lit row never touches the open one.
-        .padding(.top, row.id == drawn.first?.id ? 0 : Theme.size(2))
+        // 2 pt from the row below, so a lit row never touches the open one.
+        .padding(.bottom, Theme.size(2))
     }
 
-    /// What search found, in the list's place: each project with its matches, the matched words lit. A header's + and
-    /// "…" act on the whole project as the list has it, not on its matches.
-    private func results(_ found: ProjectList, list: ProjectList, selectable: [String]) -> some View {
+    /// A session's menu (boards 14 and 46): Copy Working Directory, Copy Branch Name while it is on a branch, End
+    /// Session… while it is live or Remove… once it has ended, Pin to Top or Unpin; then for its project New Session in
+    /// <project>, Archive N Ended Sessions… while it has any, and Hide <project>.
+    private func rowMenu(
+        _ row: FleetRow, context: MenuContext, endable: Bool, removable: Bool, perform: @escaping () -> Void
+    ) -> [RowMenu.Item] {
+        let id = "fleet.row.\(row.id).more"
+        let pinned = layout.pinned.contains(row.id)
+        let name = SessionList.projectName(row)
+        let key = context.keys[row.id] ?? SessionList.key(row)
+        let archivable = context.list.archivable(project: key)
+            .filter { machines.model(for: $0.machineID)?.archivesRuns == true }
+        let action: RunMore.Action? = endable ? .endRun : removable ? .remove : nil
+        return [
+            RowMenu.Item(id: "\(id).copyWorkingDirectory", title: "Copy Working Directory", symbol: PanelSymbol.copy,
+                         destructive: false) { copyToPasteboard(row.summary.cwd) },
+            row.summary.gitBranch.map { branch in
+                RowMenu.Item(id: "\(id).copyBranchName", title: "Copy Branch Name", symbol: PanelSymbol.copy,
+                             destructive: false) { copyToPasteboard(branch) }
+            },
+            action.map { action in
+                RowMenu.Item(id: "\(id).\(action.id)", title: action.title, symbol: action.symbol, destructive: true,
+                             perform: perform)
+            },
+            RowMenu.Item(id: "\(id).pin", title: RunListWords.pin(pinned), symbol: pinned ? "pin.slash" : "pin",
+                         destructive: false) {
+                layout.pinned.removeAll { $0 == row.id }
+                if !pinned { layout.pinned.insert(row.id, at: 0) }
+            },
+            RowMenu.Item(id: "\(id).newSessionIn", title: RunListWords.newSession(in: name), symbol: "plus",
+                         destructive: false, apart: true) { newSessionIn(row.machineID, SessionList.home(row)) },
+            archivable.isEmpty ? nil : RowMenu.Item(
+                id: "\(id).archiveEnded", title: FleetWords.archiveEnded(archivable.count), symbol: "archivebox",
+                destructive: false) { prepareArchive(name, archivable) },
+            RowMenu.Item(id: "\(id).hide", title: RunListWords.hide(project: name), symbol: "eye.slash",
+                         destructive: false) { layout.hidden[key] = name },
+        ].compactMap { $0 }
+    }
+
+    /// What search found, in the list's place: the matching sessions in the list's own rows, kept together by project,
+    /// the matched words lit; then what search covers.
+    private func results(_ found: SessionList, context: MenuContext, selectable: [String]) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                ForEach(found.projects) { project in
-                    let folded = searchFolded.contains(project.id)
-                    let whole = list.projects.first { $0.id == project.id } ?? project
-                    let drawn = folded ? project.rows.filter(ProjectList.needsYou) : project.rows
-                    Section {
-                        ForEach(drawn) { row in
-                            runRow(
-                                row, in: project, drawn: drawn, choosable: selectable.contains(row.id),
-                                highlight: layout.search)
-                        }
-                        Color.clear.frame(height: Theme.size(20))
-                    } header: {
-                        ProjectHeader(
-                            project: project, folded: folded, keyed: listFocused && keyed == project.id, counts: true,
-                            toggle: {
-                                if folded { searchFolded.remove(project.id) } else { searchFolded.insert(project.id) }
-                            },
-                            newHere: { newSessionIn(whole.machineID, whole.folder) },
-                            more: { rect in
-                                projectMenu(
-                                    whole, named: project.name, others: found.projects.map(\.id), inResults: true,
-                                    at: rect)
-                            })
-                    }
-                }
+            LazyVStack(alignment: .leading, spacing: 0) {
+                sessionRows(found, context: context, selectable: selectable, highlight: layout.search)
                 Text(RunListWords.searchCovers).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineSpacing(Theme.size(2.5))
                     .padding(.leading, Theme.size(20))
                     .padding(.trailing, Theme.size(20.5))
-                    .padding(.top, Theme.size(-6))
+                    .padding(.top, Theme.size(8))
                     .accessibilityIdentifier("fleet.search.covers")
             }
-            .padding(.top, Theme.size(22))
             .padding(.bottom, Theme.size(4))
         }
     }
 
-    /// Search's field above the projects: the words, how many sessions match, and Esc, which clears it and brings the
+    /// Search's field above the results: the words, how many sessions match, and Esc, which clears it and brings the
     /// list back as it was. ↑ and ↓ move the open session through what it found; Return opens the first.
-    private func searchRow(_ found: ProjectList?) -> some View {
-        let results = (found?.projects ?? []).flatMap { project in
-            searchFolded.contains(project.id) ? project.steps.filter(ProjectList.needsYou) : project.steps
+    private func searchRow(_ found: SessionList?) -> some View {
+        let results = (found?.groups ?? []).flatMap(\.entries).flatMap { entry in
+            (entry.greyed ? [] : [entry.row]) + (entry.open ? entry.children : [])
         }.map(\.id)
         // Esc is search's while its field has the keyboard, or while nothing else in the window would take it.
         let escapes = covered != true && (searchFocused || opened == nil && !selecting)
@@ -680,7 +763,8 @@ struct FleetList: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
         .padding(.leading, Theme.size(14))
         .padding(.trailing, Theme.size(14.5))
-        .padding(.top, Theme.size(14))
+        .padding(.top, Theme.size(6))
+        .padding(.bottom, Theme.size(2))
     }
 
     private func openSearch() {
@@ -690,62 +774,12 @@ struct FleetList: View {
 
     private func closeSearch() {
         layout.search = nil
-        searchFolded = []
-        keyed = nil
         keepListFocus()
-    }
-
-    /// The project the session `key` is listed in.
-    private func project(of key: String?, in list: ProjectList) -> String? {
-        list.projects.first { $0.rows.contains { $0.id == key } }?.id
-    }
-
-    /// A project's menu by `rect` (its "…", or a right-click's point): New Session Here, Pin to Top or Unpin, Collapse
-    /// Other Projects, then Archive N Ended Sessions… while it has ended sessions in worktrees of their own on computers
-    /// that archive, and Hide Project, or Unhide Project on a hidden one shown because something in it needs you.
-    /// `named`: the header's own name, which its "…" is known by; `others`, the projects shown beside it, which Collapse
-    /// Other Projects folds, among search's results when `inResults`, leaving every other fold as it was.
-    private func projectMenu(
-        _ project: ProjectList.Project, named: String, others: [String], inResults: Bool, at rect: CGRect
-    ) {
-        let id = "fleet.project.\(named).more"
-        let hidden = layout.hidden[project.id] != nil
-        let archivable = project.archivable.filter { machines.model(for: $0.machineID)?.archivesRuns == true }
-        let archive = archivable.isEmpty ? nil : RowMenu.Item(
-            id: "\(id).archiveEnded", title: FleetWords.archiveEnded(archivable.count), symbol: "archivebox",
-            destructive: false, apart: true
-        ) { prepareArchive(project.name, archivable) }
-        menu.toggle(rect, owner: id, items: [
-            RowMenu.Item(id: "\(id).newSessionHere", title: RunListWords.newSessionHere, symbol: "plus", destructive: false) {
-                newSessionIn(project.machineID, project.folder)
-            },
-            RowMenu.Item(
-                id: "\(id).pin", title: RunListWords.pin(project.pinned), symbol: project.pinned ? "pin.slash" : "pin",
-                destructive: false
-            ) {
-                layout.pinned.removeAll { $0 == project.id }
-                if !project.pinned { layout.pinned.insert(project.id, at: 0) }
-            },
-            RowMenu.Item(
-                id: "\(id).collapseOthers", title: RunListWords.collapseOthers, symbol: "chevron.up.chevron.down",
-                destructive: false
-            ) {
-                let fold = Set(others).subtracting([project.id])
-                if inResults { searchFolded.formUnion(fold) } else { layout.folded.formUnion(fold) }
-            },
-            archive,
-            RowMenu.Item(
-                id: "\(id).hide", title: RunListWords.hide(hidden), symbol: hidden ? "eye" : "eye.slash",
-                destructive: false, apart: archive == nil
-            ) {
-                layout.hidden[project.id] = hidden ? nil : project.name
-            },
-        ].compactMap { $0 })
     }
 
     /// Reads each of `rows`' repositories afresh on its computer, then asks about those that can go, naming those that
     /// stay; when none can, says why each stays.
-    private func prepareArchive(_ project: String, _ rows: [FleetRow]) {
+    private func prepareArchive(_ project: String?, _ rows: [FleetRow]) {
         Task {
             var gits: [String: RunGit] = [:]
             for row in rows {
@@ -774,7 +808,7 @@ struct FleetList: View {
                 guard let model = machines.model(for: going.machineID) else { continue }
                 // Read just before its turn: one resumed since the card was read stays, and says so.
                 guard machines.fleet.first(where: { $0.id == going.key })
-                    .map({ $0.status == .ended && !ProjectList.needsYou($0) && !$0.summary.archived }) == true
+                    .map({ $0.status == .ended && !SessionList.needsYou($0) && !$0.summary.archived }) == true
                 else {
                     refused[going.key] = FleetWords.archiveSkippedResumed
                     continue
@@ -869,127 +903,151 @@ struct FleetList: View {
     }
 }
 
-/// Archive N Ended Sessions…'s question: the project, the computers whose worktrees go, and which go and stay.
+/// Archive N Ended Sessions…'s question: the project (none for the whole list's), the computers whose worktrees go,
+/// and which go and stay.
 private struct ArchiveAsk {
-    let project: String
+    let project: String?
     let computers: [String]
     let plan: ArchiveEnded
 }
 
-/// A project's header, 30 pt: its name, bright, which folds and opens the project (folded, a faint › after it), and
-/// at its end + (New Session Here) and "…" (the project's menu, as a right-click on it opens it); among search's
-/// results, how many of its sessions match in their place. It sticks to the list's top while its sessions scroll under
-/// it, opaque, a hairline under it.
-private struct ProjectHeader: View {
-    let project: ProjectList.Project
-    let folded: Bool
-    /// The keys are on it (⌘↑ ⌘↓): the selected fill.
-    var keyed = false
-    /// Search's results: its count is its matches.
-    var counts = false
-    let toggle: () -> Void
-    let newHere: () -> Void
-    /// Opens the project's menu by a rect, in the window's coordinates.
-    let more: (CGRect) -> Void
+/// Sessions' "…" (S14f): the list's own menu, opened over the window by the window's row menu (`RowMenu`), its leading
+/// edge on the button, 6 pt below it, the button pressed while it is open (`SessionsMenuPanel`).
+private struct SessionsMenu: View {
+    @Binding var grouping: SessionList.Grouping
+    @Binding var sort: SessionList.Sort
+    /// The hidden projects, by key, with their names.
+    @Binding var hidden: [String: String]
+    /// How many of the list's ended sessions can be archived.
+    let archive: Int
+    let archiveEnded: () -> Void
     @Environment(RowMenu.self) private var menu
-    @State private var moreFrame: CGRect = .zero
+    @State private var frame: CGRect = .zero
 
-    private var moreID: String { "fleet.project.\(project.name).more" }
-
-    /// What VoiceOver reads after its name: folded or open, then how many need the person, or its count.
-    private var spoken: String {
-        let count = project.needsYou > 0 && !counts
-            ? RunListWords.needYou(project.needsYou) : RunListWords.runs(project.sessions)
-        return "\(folded ? "folded" : "open"), \(count)"
-    }
+    private static let id = "fleet.sessions.more"
+    private var open: Bool { menu.shown?.owner == Self.id }
 
     var body: some View {
         Button(action: toggle) {
-            HStack(spacing: 0) {
-                Text(project.name).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).lineLimit(1)
-                    .truncationMode(.middle)
-                if folded {
-                    Image(systemName: "chevron.right").font(.system(size: Theme.size(7), weight: .semibold))
-                        .foregroundStyle(Theme.faint)
-                        .padding(.leading, Theme.size(6))
-                }
-                Spacer(minLength: Theme.size(4))
-                if counts {
-                    Text("\(project.sessions)").font(Theme.ui(12.5)).foregroundStyle(Theme.text3).monospacedDigit()
-                        .fixedSize()
-                        .padding(.trailing, Theme.size(5))
-                } else {
-                    // Room for + and "…", drawn over the header so their clicks are their own.
-                    Color.clear.frame(width: Theme.size(48), height: Theme.size(24))
-                }
-            }
-            .padding(.leading, Theme.size(12))
-            .padding(.trailing, Theme.size(7.5))
-            .frame(height: Theme.size(30))
-            .background(keyed ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
-            // Stuck at the list's top over sessions scrolling under it: a hairline under it, read from where it is
-            // drawn, frame by frame.
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Theme.hairline).frame(height: 1).offset(y: Theme.size(1))
-                    .visualEffect { content, proxy in content.opacity(proxy.frame(in: .scrollView).minY <= 31 ? 1 : 0) }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.hover(radius: Theme.size(7), id: "fleet.project.\(project.name)"))
-        .focusable(false)
-        .help(project.folder)
-        .accessibilityLabel(project.name)
-        .accessibilityValue(spoken)
-        .accessibilityIdentifier("fleet.project.\(project.name)")
-        // Among search's results it has no "…": its menu opens by the header itself.
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if counts { moreFrame = $0 } }
-        // VoiceOver has the acts as the header's own too.
-        .accessibilityActions {
-            Button(RunListWords.newSessionHere, action: newHere)
-                .accessibilityIdentifier("fleet.project.\(project.name).newSessionAction")
-            Button("More") { more(moreFrame) }
-                .accessibilityIdentifier("\(moreID)Action")
-        }
-        .overlay(alignment: .trailing) {
-            if !counts {
-                HStack(spacing: 0) {
-                    act("plus", size: 12.5, id: "fleet.project.\(project.name).newSession", help: RunListWords.newSessionHere,
-                        action: newHere)
-                    act("ellipsis", size: 13, id: moreID, help: "More") { more(moreFrame) }
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { moreFrame = $0 }
-                }
-                .padding(.trailing, Theme.size(7.5))
-            }
-        }
-        .onRightClick { point in more(CGRect(origin: point, size: .zero)) }
-        #if DEBUG
-            .task {
-                guard RenderWindow.projectMenu == project.name else { return }
-                // After the render has sized and placed its window, as a click comes on a window at rest.
-                try? await Task.sleep(for: .seconds(1))
-                more(moreFrame)
-            }
-        #endif
-        .padding(.horizontal, Theme.size(8))
-        .padding(.bottom, Theme.size(4))
-        // Opaque, so the sessions it is stuck over do not show through it.
-        .background(Theme.sidebar)
-    }
-
-    /// One of its acts: a 24 pt square in the quiet ink, the selection's fill while its menu is open.
-    private func act(_ symbol: String, size: CGFloat, id: String, help: String, action: @escaping () -> Void) -> some View {
-        let open = menu.shown?.owner == id
-        return Button(action: action) {
-            Image(systemName: symbol).font(.system(size: Theme.size(size))).foregroundStyle(open ? Theme.text : Theme.text3)
+            Image(systemName: "ellipsis").font(.system(size: Theme.size(12), weight: .semibold))
+                .foregroundStyle(open ? Theme.text : Theme.text3)
                 .frame(width: Theme.size(24), height: Theme.size(24))
-                .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+                .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: Theme.size(6), id: id))
+        .buttonStyle(.hover(radius: Theme.size(7), id: Self.id))
         .focusable(false)
-        .help(help)
-        .accessibilityLabel(help)
+        .help(RunListWords.sessions)
+        .accessibilityLabel(RunListWords.sessions)
+        .accessibilityIdentifier(Self.id)
+        .accessibilityValue(open ? "open" : "closed")
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+        #if DEBUG
+            .task {
+                guard RenderWindow.opensSessionsMenu else { return }
+                // After the render has sized and placed its window, as a click comes on a window at rest.
+                try? await Task.sleep(for: .seconds(1))
+                toggle()
+            }
+        #endif
+    }
+
+    private func toggle() {
+        let menu = menu
+        menu.toggle(frame, owner: Self.id, below: true) { [grouping = $grouping, sort = $sort, hidden = $hidden, archive, archiveEnded] _ in
+            AnyView(SessionsMenuPanel(
+                grouping: grouping, sort: sort, hidden: hidden, archive: archive, archiveEnded: archiveEnded,
+                close: { menu.close() }))
+        }
+    }
+}
+
+/// Sessions' menu: Group by (Project, Computer, Status, None) and Sort by (Latest activity, Created), the choice ticked;
+/// then Hidden Projects… while any project is hidden, which shows them in the menu's place, a click on one bringing it
+/// back; and Archive N Ended Sessions… while the list has any.
+private struct SessionsMenuPanel: View {
+    @Binding var grouping: SessionList.Grouping
+    @Binding var sort: SessionList.Sort
+    @Binding var hidden: [String: String]
+    let archive: Int
+    let archiveEnded: () -> Void
+    let close: () -> Void
+    @State private var showsHidden = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if showsHidden {
+                MenuHeader(text: RunListWords.showHiddenProjects)
+                ForEach(Array(hidden.sorted { ($0.value, $0.key) < ($1.value, $1.key) }.enumerated()), id: \.element.key) {
+                    index, project in
+                    let unhide = {
+                        hidden[project.key] = nil
+                        close()
+                    }
+                    Button(action: unhide) {
+                        MenuRow(chosen: false) {
+                            Image(systemName: "eye.slash").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
+                            Text(project.value).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    .buttonStyle(.panelRow)
+                    .panelRow(index, id: "fleet.sessions.hidden.\(project.value)", choose: unhide)
+                    .accessibilityIdentifier("fleet.sessions.hidden.\(project.value)")
+                }
+            } else {
+                MenuHeader(text: RunListWords.groupBy)
+                ForEach(Array(SessionList.Grouping.allCases.enumerated()), id: \.element) { index, choice in
+                    item(
+                        index, id: "fleet.sessions.group.\(choice.rawValue)", chosen: grouping == choice,
+                        title: RunListWords.grouping(choice), note: choice == .none ? RunListWords.noneNote : nil
+                    ) { grouping = choice }
+                }
+                MenuDivider().padding(.vertical, Theme.size(4))
+                MenuHeader(text: RunListWords.sortBy)
+                ForEach(Array(SessionList.Sort.allCases.enumerated()), id: \.element) { index, choice in
+                    item(
+                        4 + index, id: "fleet.sessions.sort.\(choice.rawValue)", chosen: sort == choice,
+                        title: RunListWords.sort(choice)
+                    ) { sort = choice }
+                }
+                if !hidden.isEmpty || archive > 0 {
+                    MenuDivider().padding(.vertical, Theme.size(4))
+                }
+                if !hidden.isEmpty {
+                    item(6, id: "fleet.sessions.hiddenProjects", chosen: nil, title: RunListWords.showHiddenProjects, closes: false) {
+                        showsHidden = true
+                    }
+                }
+                if archive > 0 {
+                    item(7, id: "fleet.sessions.archiveEnded", chosen: nil, title: FleetWords.archiveEnded(archive), action: archiveEnded)
+                }
+            }
+        }
+        .frame(minWidth: Theme.size(222))
+    }
+
+    /// The menu's row `index`: ticked when `chosen`, in the ticks' column when not; a click acts and, unless it shows
+    /// more in the menu's place, closes the menu.
+    private func item(
+        _ index: Int, id: String, chosen: Bool?, title: String, note: String? = nil, closes: Bool = true,
+        action: @escaping () -> Void
+    ) -> some View {
+        let choose = {
+            if closes { close() }
+            action()
+        }
+        return Button(action: choose) {
+            MenuRow(chosen: chosen ?? false) {
+                Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
+            } trailing: {
+                if let note { Text(note).font(Theme.ui(12)).foregroundStyle(Theme.text3) }
+            }
+        }
+        .buttonStyle(.panelRow)
+        .panelRow(index, id: id, choose: choose)
         .accessibilityIdentifier(id)
+        .accessibilityAddTraits(chosen == true ? .isSelected : [])
     }
 }
 
@@ -1001,8 +1059,6 @@ private struct ProjectHeader: View {
 private struct ComputerFilter: View {
     @Environment(Machines.self) private var machines
     @Binding var filter: FleetFilter?
-    /// The hidden projects, by key, with their names: the menu's way back to each.
-    @Binding var hidden: [String: String]
     let addComputer: () -> Void
     @State private var open = false
     @State private var height: CGFloat = 0
@@ -1078,28 +1134,6 @@ private struct ComputerFilter: View {
             .buttonStyle(.panelRow)
             .panelRow(computers.count + 1, id: "fleet.computers.addComputer", choose: chooseAdd)
             .accessibilityIdentifier("fleet.computers.addComputer")
-            if !hidden.isEmpty {
-                MenuDivider().padding(.vertical, Theme.size(4))
-                MenuHeader(text: RunListWords.hiddenProjects)
-                ForEach(Array(hidden.sorted { ($0.value, $0.key) < ($1.value, $1.key) }.enumerated()), id: \.element.key) {
-                    index, project in
-                    let unhide = {
-                        hidden[project.key] = nil
-                        open = false
-                    }
-                    Button(action: unhide) {
-                        MenuRow(chosen: false) {
-                            Image(systemName: "eye.slash").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
-                            Text(project.value).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                    }
-                    .buttonStyle(.panelRow)
-                    .panelRow(computers.count + 2 + index, id: "fleet.computers.hidden.\(project.value)", choose: unhide)
-                    .help(RunListWords.hide(true))
-                    .accessibilityIdentifier("fleet.computers.hidden.\(project.value)")
-                }
-            }
         }
         .frame(minWidth: Theme.size(280))
         .fixedSize()
@@ -1315,8 +1349,16 @@ private struct FleetLine: View {
     let row: FleetRow
     /// Its project's name, on its second line.
     let project: String
-    /// Open beside the list: the selected fill, its title in the brightest ink, as when it needs the person.
+    /// Grouped by computer: its second line leads with the computer, then the project (S14g).
+    var computerFirst = false
+    /// Open beside the list: the selected fill, its title in the brightest ink.
     let selected: Bool
+    /// It, or a sub-session folded under it, needs the person: its title in the brightest ink.
+    var bright = false
+    /// The session whose state mark it shows: itself, or folded, its most urgent sub-session.
+    let mark: FleetRow
+    /// Folded, how many sub-sessions it has: its second line says so after its agent.
+    var subSessions: Int? = nil
     /// The session's "…" stands in its age's place, which hides while it shows: nothing else in the row moves.
     let roomForMore: Bool
     /// Its computer's system ("linux" or a Mac's), for its mark.
@@ -1331,9 +1373,9 @@ private struct FleetLine: View {
     var resets: Date? = nil
     /// Search's words, lit where the title has them.
     var highlight: String? = nil
-    /// Started by the session above: on its guide line.
+    /// A sub-session, unfolded under its parent: on its guide line.
     var guide: Guide? = nil
-    /// A main shown only for a session it started that Search keeps.
+    /// A parent shown only for a sub-session of it that search keeps.
     var greyed = false
     @State private var lastTick = Date()
 
@@ -1343,17 +1385,11 @@ private struct FleetLine: View {
     /// The first line's middle, down from the row's top: where the guide's tick and the "…" stand.
     static var firstLineMiddle: CGFloat { Theme.size(13) }
 
-    /// Where a started session sits on its main's guide line: whether the line goes on below it.
+    /// Where a sub-session sits on its parent's guide line: the first, whose line comes down from the parent's
+    /// chevron, and whether the line goes on below it.
     struct Guide {
+        let first: Bool
         let more: Bool
-
-        /// Nil for a row no session above it started.
-        init?(_ row: FleetRow, in rows: [FleetRow]) {
-            guard let main = row.summary.startedBy?.sessionUID, let at = rows.firstIndex(where: { $0.id == row.id }),
-                rows[..<at].contains(where: { $0.id == main })
-            else { return nil }
-            more = at + 1 < rows.count && rows[at + 1].summary.startedBy?.sessionUID == main
-        }
     }
 
     private var since: Date { row.lastActive }
@@ -1379,7 +1415,7 @@ private struct FleetLine: View {
                 Fading(fills: true) {
                     Shimmer(on: moving) {
                         Text(lit).font(Theme.ui(13))
-                    } base: { offline ? Theme.text3 : (selected || ProjectList.needsYou(row)) && !moving ? Theme.text : Theme.text2 }
+                    } base: { offline ? Theme.text3 : (selected || bright) && !moving ? Theme.text : Theme.text2 }
                 }
                 Text(time(now: AgeTick.renderTime(lastTick: lastTick)))
                     .font(Theme.ui(12))
@@ -1389,30 +1425,31 @@ private struct FleetLine: View {
                     .frame(minWidth: RunMore.width, alignment: .trailing)
                     .opacity(roomForMore ? 0 : 1)
             }
-            // Its project, then its computer: the project gives way first, and the computer only once the project
-            // has none left to give. A started session is always in its main's project, so it names its computer alone.
+            // Its project, then its computer by its everyday name (grouped by computer, the other way round): the
+            // project gives way first, and the computer only once the project has none left to give. A sub-session is
+            // always in its parent's project, so it names its computer alone.
             HStack(spacing: Theme.size(6)) {
                 if let refusal {
                     Fading { Text(refusal).foregroundStyle(Theme.amber) }.layoutPriority(1)
-                } else {
-                    if guide == nil { Fading { Text(project) }.layoutPriority(1) }
-                    // The word "offline" never fades with a long name.
-                    HStack(spacing: Theme.size(4)) {
-                        Fading {
-                            HStack(spacing: Theme.size(4)) {
-                                if guide == nil { Text("·").foregroundStyle(Theme.faint).accessibilityHidden(true) }
-                                ComputerMark(os: os, size: 10)
-                                Text(row.machineName ?? "")
-                            }
+                } else if guide != nil {
+                    computer(dot: false)
+                } else if computerFirst {
+                    computer(dot: false)
+                    Fading {
+                        HStack(spacing: Theme.size(4)) {
+                            separator
+                            Text(project)
                         }
-                        if offline { Text(RunListWords.offline).fixedSize() }
                     }
-                    .layoutPriority(2)
+                    .layoutPriority(1)
+                } else {
+                    Fading { Text(project) }.layoutPriority(1)
+                    computer(dot: true)
                 }
                 Spacer(minLength: Theme.size(6))
                 // A row with no mark keeps it, with no width, for VoiceOver, which reads it as the session's state.
-                let marked = RowMark.shows(status: row.status, limited: row.summary.atLimit)
-                HStack(spacing: marked ? Theme.size(6) : 0) {
+                let marked = RowMark.shows(status: mark.status, limited: mark.summary.atLimit)
+                HStack(spacing: Theme.size(6)) {
                     Group {
                         if let chosen {
                             ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
@@ -1421,10 +1458,19 @@ private struct FleetLine: View {
                         }
                     }
                     .frame(height: Theme.size(16))
-                    RowMark(status: row.status, limited: row.summary.atLimit)
-                        .frame(width: marked ? nil : 0)
-                        .accessibilityIdentifier("fleet.row.\(row.id).status")
+                    if let subSessions {
+                        HStack(spacing: Theme.size(3)) {
+                            Image(systemName: "arrow.turn.down.right").font(.system(size: Theme.size(9)))
+                            Text("\(subSessions)").monospacedDigit()
+                        }
+                    }
                 }
+                // The icons at the right never shrink: the text before them gives way.
+                .fixedSize()
+                .padding(.trailing, marked ? Theme.size(6) : 0)
+                RowMark(status: mark.status, limited: mark.summary.atLimit)
+                    .frame(width: marked ? nil : 0)
+                    .accessibilityIdentifier("fleet.row.\(row.id).status")
             }
             .font(Theme.ui(12))
             .foregroundStyle(Theme.text3)
@@ -1436,17 +1482,17 @@ private struct FleetLine: View {
         .frame(height: Self.height)
         .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(8)))
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(selected ? Theme.selectedBorder : .clear))
-        // Started by the session above: 22 pt in, on the guide line 8 pt before it, which runs on to the next started
-        // session or ends at the tick that goes to this row's middle.
+        // A sub-session: 22 pt in, on its parent's guide line, which comes down from the parent's chevron, ticks into
+        // each sub-session at its title, and ends at the last.
         .padding(.leading, guide == nil ? 0 : Self.nestIndent)
         .overlay(alignment: .topLeading) {
             if let guide {
                 Path { path in
-                    let x = Self.nestIndent - Theme.size(7.5)
-                    path.move(to: CGPoint(x: x, y: Theme.size(-2)))
-                    path.addLine(to: CGPoint(x: x, y: guide.more ? Self.height + Theme.size(2) : Self.height - Theme.size(23)))
-                    path.move(to: CGPoint(x: x - 0.5, y: Theme.size(22.5)))
-                    path.addLine(to: CGPoint(x: x + Theme.size(6.5), y: Theme.size(22.5)))
+                    let x = Theme.size(6)
+                    path.move(to: CGPoint(x: x, y: guide.first ? Theme.size(17) - Self.height - Theme.size(2) : 0))
+                    path.addLine(to: CGPoint(x: x, y: guide.more ? Self.height + Theme.size(2) : Self.firstLineMiddle))
+                    path.move(to: CGPoint(x: x, y: Self.firstLineMiddle))
+                    path.addLine(to: CGPoint(x: Self.nestIndent + x, y: Self.firstLineMiddle))
                 }
                 .stroke(Theme.palette.guideLine, lineWidth: 1)
             }
@@ -1455,6 +1501,25 @@ private struct FleetLine: View {
             await AgeTick.follow(AgeClock(since: since, scale: .age)) { lastTick = $0 }
         }
     }
+
+    /// The computer's mark and everyday name, then "· Offline" when it is not reached, which never fades with a long
+    /// name; `dot` leads with the separator from the project before it.
+    private func computer(dot: Bool) -> some View {
+        HStack(spacing: Theme.size(4)) {
+            Fading {
+                HStack(spacing: Theme.size(4)) {
+                    if dot { separator }
+                    ComputerMark(os: os, size: 10)
+                    Text(SessionList.everydayName(row.machineName ?? ""))
+                }
+            }
+            if offline { Text(RunListWords.offline).fixedSize() }
+        }
+        .layoutPriority(2)
+    }
+
+    /// The faint · between the project and the computer, which VoiceOver passes over.
+    private var separator: some View { Text("·").foregroundStyle(Theme.faint).accessibilityHidden(true) }
 
     /// At a usage limit, when it resets ("6:00 PM", "Mon"); else how long since the session last did anything.
     private func time(now: Date) -> String {
@@ -1632,11 +1697,9 @@ private struct SweepBand: NSViewRepresentable {
     }
 }
 
-/// A run's "…": it opens the window's row menu (`RowMenu`) below itself,
-/// holding End Session… or Remove… (`PanelItem`, destructive), each of which asks before anything is sent; a run's menu
-/// first offers Copy Working Directory, its folder as the computer names it, as the iPhone's run offers it, and is
-/// there for every run, so a run that can be neither ended nor removed from here has that item alone. A right-click
-/// on the row opens the same menu at the pointer (`RunMore.show`).
+/// A session's "…", in its age's place on hover: it opens the window's row menu (`RowMenu`) below itself, holding the
+/// session's menu (`FleetList.rowMenu`), whose End Session… and Remove… ask before anything is sent. A right-click on
+/// the row opens the same menu at the pointer. `Action` names the act on the session itself.
 struct RunMore: View {
     enum Action {
         case endRun, remove
@@ -1648,14 +1711,8 @@ struct RunMore: View {
 
     static var width: CGFloat { Theme.size(26) }
     let id: String
-    /// What the menu does to the row's subject after any copy: none for a run that can be neither ended nor removed
-    /// from here (its computer's link is down, or its ccd cannot stop it), whose menu only copies its folder.
-    let action: Action?
-    /// A run's folder, which the menu's first item copies; none for a computer.
-    var copies: String? = nil
-    /// The branch the run is on, which the menu's next item copies; none on a detached head, or before git was read.
-    var branch: String? = nil
-    let perform: () -> Void
+    /// The session's menu (`FleetList.rowMenu`).
+    let items: [RowMenu.Item]
     #if DEBUG
         /// A render's `-CC_RUN_MENU <uid>` names this run's "…": once shown, it opens a moment later, as a click
         /// opens it.
@@ -1667,8 +1724,7 @@ struct RunMore: View {
     private var open: Bool { menu.shown?.owner == id }
 
     var body: some View {
-        Button { Self.show(menu, at: frame, id: id, action: action, copies: copies, branch: branch, perform: perform)
-        } label: {
+        Button { menu.toggle(frame, owner: id, items: items) } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: Theme.size(12), weight: .semibold))
                 .foregroundStyle(Theme.text2)
@@ -1689,31 +1745,9 @@ struct RunMore: View {
                 guard opensAtLaunch else { return }
                 // After the render has sized and placed its window, as a click comes on a window at rest.
                 try? await Task.sleep(for: .seconds(1))
-                Self.show(menu, at: frame, id: id, action: action, copies: copies, branch: branch, perform: perform)
+                menu.toggle(frame, owner: id, items: items)
             }
         #endif
-    }
-
-    /// The row's menu by `rect` (its "…", or a right-click's point as a zero-size rect): Copy Working Directory when
-    /// it `copies` a folder, Copy Branch Name when it knows a `branch`, then the act on the row's own subject through
-    /// `perform`.
-    @MainActor static func show(
-        _ menu: RowMenu, at rect: CGRect, id: String, action: Action?, copies: String? = nil, branch: String? = nil,
-        perform: @escaping () -> Void
-    ) {
-        let copy = copies.map { folder in
-            RowMenu.Item(id: "\(id).copyWorkingDirectory", title: "Copy Working Directory", symbol: PanelSymbol.copy,
-                         destructive: false) { copyToPasteboard(folder) }
-        }
-        let copyBranch = branch.map { branch in
-            RowMenu.Item(id: "\(id).copyBranchName", title: "Copy Branch Name", symbol: PanelSymbol.copy,
-                         destructive: false) { copyToPasteboard(branch) }
-        }
-        let act = action.map { action in
-            RowMenu.Item(id: "\(id).\(action.id)", title: action.title, symbol: action.symbol, destructive: true,
-                         perform: perform)
-        }
-        menu.toggle(rect, owner: id, items: [copy, copyBranch, act].compactMap { $0 })
     }
 
 }

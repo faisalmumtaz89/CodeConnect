@@ -966,6 +966,8 @@ private struct RightClick: NSViewRepresentable {
         /// In place of items, a panel of its own, as wide as it makes itself and at most as tall as the room it is
         /// given: a start ask's row menus, opened from a conversation row that would clip them.
         var panel: ((CGFloat) -> AnyView)? = nil
+        /// A panel that opens below its rect, as a menu does, rather than above it where it fits.
+        var below = false
     }
 
     private(set) var shown: Shown?
@@ -977,10 +979,11 @@ private struct RightClick: NSViewRepresentable {
             ? nil : Shown(owner: owner, rect: rect, items: items, trailing: trailing)
     }
 
-    /// Opens `panel`, made for the room it is given, by `rect`, in the window's coordinates; the same owner asking
-    /// again closes it.
-    func toggle(_ rect: CGRect, owner: String, panel: @escaping (CGFloat) -> AnyView) {
-        shown = shown?.owner == owner ? nil : Shown(owner: owner, rect: rect, items: [], trailing: false, panel: panel)
+    /// Opens `panel`, made for the room it is given, by `rect`, in the window's coordinates, `below` it as a menu
+    /// opens; the same owner asking again closes it.
+    func toggle(_ rect: CGRect, owner: String, below: Bool = false, panel: @escaping (CGFloat) -> AnyView) {
+        shown = shown?.owner == owner
+            ? nil : Shown(owner: owner, rect: rect, items: [], trailing: false, panel: panel, below: below)
     }
 
     func close() { shown = nil }
@@ -1012,7 +1015,7 @@ private struct RowMenuHost: ViewModifier {
                         let corner = place(shown, in: bounds)
                         Group {
                             if let panel = shown.panel {
-                                panel(room(shown.rect, in: bounds))
+                                panel(room(shown, in: bounds))
                                     .onPreferenceChange(PanelContentHeight.self) { natural = $0 }
                             } else {
                                 VStack(alignment: .leading, spacing: 0) {
@@ -1066,7 +1069,7 @@ private struct RowMenuHost: ViewModifier {
         let fitsBelow =
             shown.panel == nil
             ? below + size.height <= bounds.maxY || above < bounds.minY
-            : !panelAbove(rect, in: bounds)
+            : shown.below || !panelAbove(rect, in: bounds)
         let y = fitsBelow ? below : above
         let leading = shown.trailing && !point ? rect.maxX - size.width : rect.minX
         return CGPoint(x: PanelPlace.place(widest: size.width, leading: leading, box: bounds).x, y: y)
@@ -1075,8 +1078,9 @@ private struct RowMenuHost: ViewModifier {
 
 extension RowMenuHost {
     /// The most a panel's own content may take: up to 360 pt, on its side of `rect` (`panelAbove`).
-    func room(_ rect: CGRect, in bounds: CGRect) -> CGFloat {
-        max(0, min(360, panelAbove(rect, in: bounds) ? roomAbove(rect, in: bounds) : roomBelow(rect, in: bounds)))
+    func room(_ shown: RowMenu.Shown, in bounds: CGRect) -> CGFloat {
+        let above = !shown.below && panelAbove(shown.rect, in: bounds)
+        return max(0, min(360, above ? roomAbove(shown.rect, in: bounds) : roomBelow(shown.rect, in: bounds)))
     }
 
     /// A panel opens above its rect (49b) where its own height fits there, else on the side with more room.

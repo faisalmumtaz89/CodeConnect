@@ -226,11 +226,22 @@
             return try? JSONDecoder().decode(MachineStats.self, from: Data(arguments[flag + 1].utf8))
         }
 
-        /// The list as a launch opens it: a render's from its flags, with nothing pinned or hidden but what `-CC_HIDE
-        /// <name,…>` hides (by the names the list gives them); `-CC_SEARCH <words>` searching for them.
+        /// The list as a launch opens it: a render's from its flags, with nothing pinned or hidden but what `-CC_PIN
+        /// <id,…>` pins (session ids, first first) and `-CC_HIDE <name,…>` hides (by the names the list gives them);
+        /// grouped by `-CC_GROUP project|computer|status|none`, sorted by `-CC_SORT latestActivity|created`, the
+        /// sub-sessions of `-CC_UNFOLD <id,…>` unfolded; `-CC_SEARCH <words>` searching for them.
         static var layout: ListLayout {
+            let defaults = UserDefaults.standard
             var layout = throwaway ? ListLayout() : .kept
-            layout.search = UserDefaults.standard.string(forKey: "CC_SEARCH")
+            layout.search = defaults.string(forKey: "CC_SEARCH")
+            if let pinned = defaults.string(forKey: "CC_PIN") { layout.pinned = pinned.split(separator: ",").map(String.init) }
+            if let unfolded = defaults.string(forKey: "CC_UNFOLD") {
+                layout.opened = Set(unfolded.split(separator: ",").map(String.init))
+            }
+            if let grouping = defaults.string(forKey: "CC_GROUP").flatMap(SessionList.Grouping.init(rawValue:)) {
+                layout.grouping = grouping
+            }
+            if let sort = defaults.string(forKey: "CC_SORT").flatMap(SessionList.Sort.init(rawValue:)) { layout.sort = sort }
             return layout
         }
 
@@ -239,16 +250,10 @@
             Set((UserDefaults.standard.string(forKey: "CC_HIDE") ?? "").split(separator: ",").map(String.init))
         }
 
-        /// `-CC_PROJECT_MENU <name>`: that project's header menu opens a moment after launch, as a click on its "…"
-        /// opens it (its "…" drawn as under the pointer).
-        static var projectMenu: String? { UserDefaults.standard.string(forKey: "CC_PROJECT_MENU") }
+        /// `-CC_SESSIONS_MENU YES`: Sessions' "…" opens its menu a moment after launch, as a click opens it.
+        static var opensSessionsMenu: Bool { UserDefaults.standard.bool(forKey: "CC_SESSIONS_MENU") }
 
-        /// `-CC_FOLD <name,…>`: those projects, by the names the list gives them, open folded.
-        static var folds: Set<String> {
-            Set((UserDefaults.standard.string(forKey: "CC_FOLD") ?? "").split(separator: ",").map(String.init))
-        }
-
-        /// `-CC_REVEAL <name>=<n>,…`: those projects open with their ended sessions revealed `n` times.
+        /// `-CC_REVEAL <name>=<n>,…`: those groups open with their finished sessions revealed `n` times.
         static var reveals: [String: Int] {
             var reveals: [String: Int] = [:]
             for pair in (UserDefaults.standard.string(forKey: "CC_REVEAL") ?? "").split(separator: ",") {

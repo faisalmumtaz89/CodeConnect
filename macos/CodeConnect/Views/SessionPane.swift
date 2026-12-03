@@ -221,10 +221,10 @@ private struct Band: View {
         .lineLimit(1)
     }
 
-    /// Where the run is, read as one line, its project named as the list names its group (`ProjectList.projectName`),
+    /// Where the run is, read as one line, its project named as the list names its group (`SessionList.projectName`),
     /// not by the worktree folder it runs in.
     private func placeLine(branch: String?, computer: String, live: Bool, word: String?, starter: String?) -> some View {
-        let project = ProjectList.projectName(row)
+        let project = SessionList.projectName(row)
         return PlaceLine(
             project: project, branch: branch, computer: computer, os: model.machineOS, word: word, live: live,
             branchID: "session.branch"

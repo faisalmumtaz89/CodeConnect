@@ -105,7 +105,7 @@ extension PlaceLine {
     /// Where a listed session is, as its own header writes it.
     init(_ row: FleetRow, machines: Machines) {
         self.init(
-            project: ProjectList.projectName(row), branch: row.summary.gitBranch?.displaySafe,
+            project: SessionList.projectName(row), branch: row.summary.gitBranch?.displaySafe,
             computer: row.machineName ?? "Unknown computer", os: machines.model(for: row.machineID)?.machineOS)
     }
 }

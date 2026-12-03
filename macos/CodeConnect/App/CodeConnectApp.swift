@@ -76,9 +76,13 @@ struct CodeConnectApp: App {
                 .environment(AppearanceStore.shared)
                 .preferredColorScheme(AppearanceStore.shared.preferredColorScheme)
                 .environment(\.updates, updates)
-                // Pin to Top and Hide Project outlast the launch; a render's do not.
+                // Pin to Top, Hide <project>, the sub-sessions unfolded and Group by and Sort by outlast the launch; a
+                // render's do not.
                 .onChange(of: layout.pinned) { keepLayout() }
                 .onChange(of: layout.hidden) { keepLayout() }
+                .onChange(of: layout.opened) { keepLayout() }
+                .onChange(of: layout.grouping) { keepLayout() }
+                .onChange(of: layout.sort) { keepLayout() }
                 // Once a launch, not once a window: the window opened again keeps the computers as they are.
                 .task {
                     guard !started else { return }
