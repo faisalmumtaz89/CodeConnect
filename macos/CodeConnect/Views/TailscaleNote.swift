@@ -41,21 +41,24 @@ struct TailscaleNote: View {
             }
         }
 
+        var isSignedIn: Bool {
+            if case .signedIn = self { true } else { false }
+        }
+
         var line: String {
             switch self {
             case .notInstalled:
                 "Tailscale is one way your iPhone and other computers can reach this Mac, privately, from anywhere."
             case .notConnected: "Tailscale is on this Mac but isn’t connected. Sign in to Tailscale to connect."
             case .moving: "Tailscale is connected. CodeConnect is moving onto it, which can take up to a minute."
-            case .signedIn(let login): login.map { "Signed in to Tailscale as \($0)." } ?? "Signed in to Tailscale."
+            case .signedIn(let login): login.map { "Tailscale is connected as \($0)" } ?? "Tailscale is connected."
             case .tagged: "This Mac is on Tailscale but not as you, so your iPhone and other computers need a code to reach it."
             }
         }
     }
 
-    /// What signing in to Tailscale trusts.
-    static let trust =
-        "A computer signed in to your Tailscale is trusted as a whole: every user account on it can reach your sessions. For a shared computer, use another Tailscale account."
+    /// What signing in to Tailscale trusts, as the note says it under its line.
+    static let trustedAsAWhole = "A computer signed in to your Tailscale is trusted as a whole."
     /// Tailscale's own download page: its steps are Tailscale's to keep current.
     private static let download = URL(string: "https://tailscale.com/download")!
 
@@ -100,12 +103,13 @@ struct TailscaleNote: View {
 
     private func card(_ status: Status) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            mark(status)
-            VStack(alignment: .leading, spacing: 4) {
+            // Signed in, the line says it all: no mark.
+            if !status.isSignedIn { mark(status) }
+            VStack(alignment: .leading, spacing: 2) {
                 Text(status.line).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
                     .accessibilityIdentifier("tailscale.status")
-                if case .signedIn = status {
-                    Text(Self.trust).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineSpacing(2)
+                if status.isSignedIn {
+                    Text(Self.trustedAsAWhole).font(Theme.ui(12)).foregroundStyle(Theme.text3)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -116,9 +120,9 @@ struct TailscaleNote: View {
                 }
             }
         }
-        .padding(12)
-        .background(Theme.window, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+        .padding(.vertical, 10).padding(.horizontal, 12)
+        .background(Theme.cardGround, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.hairline))
     }
 
     /// The one thing to do: get Tailscale, or open its app when this Mac has it (`TailscaleApp`).
