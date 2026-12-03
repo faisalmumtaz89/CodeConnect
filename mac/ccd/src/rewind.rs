@@ -670,8 +670,8 @@ impl Daemon {
         // Exclusive per-session write guard (outermost lock in the DAG).
         let control_guard = self.session_control_gate(&uid).await.write_owned().await;
 
-        if self.handoff_fenced(&uid).await {
-            return refuse(crate::handoff::READ_ONLY.into());
+        if let Some(reason) = self.handoff_write_refusal(&uid, true).await {
+            return refuse(reason.into());
         }
         // 1. Idempotency check BEFORE any side effect (never stop a running host on a replay!).
         match self

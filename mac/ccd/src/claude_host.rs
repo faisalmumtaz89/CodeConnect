@@ -267,7 +267,17 @@ pub(crate) async fn start_linked(
         Err(err) => return failed(format!("could not record the session: {err:#}")),
     }
     let deadline = Instant::now() + timeout;
-    let begun = match bring_up(daemon, &uid, &start_uuid, &start, &run, deadline, false).await {
+    let begun = match bring_up(
+        daemon,
+        &uid,
+        &start_uuid,
+        &start,
+        &run,
+        deadline,
+        LaunchFolder::New,
+    )
+    .await
+    {
         Ok(begun) => begun,
         // Before `start` no claude can exist (the host exits by itself at 30 s), so the
         // run has failed.
@@ -307,6 +317,11 @@ fn failed(detail: String) -> StartSessionResult {
     }
 }
 
+enum LaunchFolder {
+    New,
+    Relaunch { prior: Option<i32> },
+}
+
 /// The run's folder, its host spawned and admitted, attached, and `start` sent, by
 /// `deadline`: then what the link will commit of the start's outcome. A relaunch launches
 /// into the run's existing folder: the dead host's `host.json` removed, since a host makes
@@ -318,17 +333,18 @@ async fn bring_up(
     start: &ToHost,
     run: &Run<'_>,
     deadline: Instant,
-    relaunch: bool,
+    folder: LaunchFolder,
 ) -> Result<oneshot::Receiver<Begun>, String> {
     let dir = run_dir(run.root, uid);
-    let log = if relaunch {
-        match std::fs::remove_file(dir.join("host.json")) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                return Err(format!(
-                    "could not remove the session's old host.json: {err}"
-                ))
-            }
-            _ => {}
+    let log = if let LaunchFolder::Relaunch { prior } = folder {
+        let path = dir.join("host.json");
+        if crate::start_session::stale_host_claim(&path, prior, |bytes| {
+            serde_json::from_slice::<HostFile>(bytes)
+                .ok()
+                .map(|record| record.host_pid)
+        })? {
+            std::fs::remove_file(path)
+                .map_err(|err| format!("could not remove the session's old host.json: {err}"))?;
         }
         std::fs::OpenOptions::new()
             .append(true)
@@ -3076,7 +3092,10 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, &reason).await;
         }
     }
-    let begun = match bring_up(daemon, uid, &uuid, &start, &run, deadline, true).await {
+    let folder = LaunchFolder::Relaunch {
+        prior: old.as_ref().map(|watch| watch.host.pid),
+    };
+    let begun = match bring_up(daemon, uid, &uuid, &start, &run, deadline, folder).await {
         Ok(begun) => begun,
         Err(why) => {
             // Nothing was sent. Any host now recorded is this launch's own.
@@ -3364,7 +3383,20 @@ pub(crate) async fn relaunch_for_rewind(
             "the session state changed before rewind relaunch could begin".into(),
         ));
     }
-    let begun = match bring_up(daemon, uid, &spec.start_uuid, &start, &run, deadline, true).await {
+    let folder = LaunchFolder::Relaunch {
+        prior: old.as_ref().map(|watch| watch.host.pid),
+    };
+    let begun = match bring_up(
+        daemon,
+        uid,
+        &spec.start_uuid,
+        &start,
+        &run,
+        deadline,
+        folder,
+    )
+    .await
+    {
         Ok(begun) => begun,
         Err(why) => {
             let launched_host = daemon
@@ -15567,6 +15599,86 @@ mod tests {
             2,
             "the relaunched run's end is filed beside the first"
         );
+        stop(&played.dir);
+    }
+
+    #[tokio::test]
+    async fn interrupted_paused_handoff_relaunch_needs_an_explicit_send() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut rig = relaunch_rig();
+        let ended = ended_on_its_own(&rig).await;
+        let uid = &ended.uid;
+        let store = &rig.daemon.store;
+        store
+            .write()
+            .execute("INSERT INTO handoff_pauses VALUES (?1)", [uid])
+            .unwrap();
+        let old = pid_in(&ended.dir, "stub.pid");
+        let saved = store.claude_relaunch(uid).unwrap().unwrap().start;
+        let mut start: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let request = "interrupted";
+        let text = "resume explicitly";
+        let uuid = send_uuid(uid, request);
+        start["uuid"] = uuid.clone().into();
+        start["prompt"] = text.into();
+        store
+            .claim_text_mutation(
+                uid,
+                request,
+                &protocol::hash::send_text_hash(uid, text, true),
+                Some(text),
+                &protocol::time::now_rfc3339(),
+            )
+            .unwrap();
+        assert!(store
+            .begin_claude_relaunch(uid, &start.to_string(), None)
+            .unwrap());
+        rig.daemon = relauncher(
+            &rig.root,
+            &rig.root.join("bin/claude"),
+            &rig.root.join("stub-host"),
+        );
+        rig.daemon.recover().await;
+        rig.daemon.recover_hosted_runs(&rig.root).await;
+        assert_eq!(kept(&rig, uid).0, "exited");
+        assert_eq!(words(&rig, uid), ["fix the tests"]);
+        assert_eq!(pid_in(&ended.dir, "stub.pid"), old);
+        let path = ended.dir.join("host.json");
+        let live = HostFile {
+            host_pid: std::process::id() as i32,
+            protocol_version: HOST_PROTOCOL_VERSION,
+        };
+        let claim = serde_json::to_vec(&live).unwrap();
+        std::fs::write(&path, &claim).unwrap();
+        assert!(matches!(
+            send_as_app(&rig.daemon, uid, "unsafe", text).await,
+            SendTextResult::Refused { .. }
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), claim);
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&HostFile {
+                host_pid: old,
+                ..live
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let (result, played) = tokio::join!(send_as_app(&rig.daemon, uid, request, text), async {
+            let mut played = play_relaunched(&ended.dir, old).await;
+            assert!(
+                matches!(&played.start, ToHost::Start {uuid: id, prompt, ..} if id == &uuid && prompt == text)
+            );
+            say(&mut played.write, serde_json::json!({"type":"outcome","seq":2,"uuid":uuid,"status":"done","initialize":initialize_answer()})).await;
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
+            played
+        });
+        assert!(matches!(result, SendTextResult::Sent { .. }));
+        assert!(matches!(
+            send_as_app(&rig.daemon, uid, request, text).await,
+            SendTextResult::Duplicate { .. }
+        ));
+        assert_eq!(words(&rig, uid), ["fix the tests", text]);
         stop(&played.dir);
     }
 
