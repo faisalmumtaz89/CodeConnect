@@ -1531,8 +1531,8 @@ enum Fixtures {
 #if DEBUG
     extension Fixtures {
         /// `-CC_FIXTURE_STATES <state,…>` (blocked, idle, failed, running, done, ended): the fleet's sessions, in the
-        /// order their computers list them, take these states one each, and any after the list are done; so
-        /// `running,running` shows exactly two running sessions.
+        /// order of their ids, take these states one each, and any after the list are done; so `running,running`
+        /// shows exactly two running sessions. The fleet's own order moves as its sessions load, so it gives none.
         static func restated(_ rows: [FleetRow]) -> [FleetRow] {
             guard let list = UserDefaults.standard.string(forKey: "CC_FIXTURE_STATES") else { return rows }
             let named: [String: FleetStatus] = [
@@ -1540,8 +1540,11 @@ enum Fixtures {
                 "ended": .ended,
             ]
             let states = list.split(separator: ",").map { named[String($0)] ?? .done }
-            return rows.enumerated().map { index, row in
+            let place = Dictionary(
+                rows.map(\.id).sorted().enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+            return rows.map { row in
                 var row = row
+                let index = place[row.id]!
                 row.status = index < states.count ? states[index] : .done
                 return row
             }
