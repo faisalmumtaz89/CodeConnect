@@ -104,15 +104,15 @@ struct SettingsList: View {
         return all.firstIndex(of: each).flatMap { $0 > 0 ? all[$0 - 1] : nil }
     }
 
-    /// 29 pt: an 11 pt outline glyph in a 13 pt box in t3 and the name in 13 pt t2; the open page in t1 on the selection
-    /// fill.
+    /// 29 pt: an 11 pt outline glyph in a 13 pt box in t3, 12 before the name in 13 pt t2; the open page in t1 on the
+    /// selection fill.
     private func row(_ each: SettingsSection) -> some View {
         let selected = section == each
         return Button {
             section = each
             focused = true
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Image(systemName: each.symbol).font(.system(size: 11)).foregroundStyle(selected ? Theme.text : Theme.text3)
                     .frame(width: 13, height: 13)
                     .accessibilityHidden(true)
