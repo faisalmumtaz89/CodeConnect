@@ -134,8 +134,8 @@ codeconnect 0.3.0 (build unknown)        # built outside a git checkout
 `codeconnect update` downloads the newest GitHub Release, proves it is signed
 by CodeConnect's Apple team, and replaces the two binaries and the agent
 host in a single directory exchange — so an interrupted update leaves
-the complete old set or the complete new one, never a mixture. The daemon
-runs it itself once a day, and as soon as a newer CodeConnect speaks to it,
+the complete old set or the complete new one, never a mixture. A daemon its
+service runs (launchd or systemd) runs it itself once a day, and as soon as a newer CodeConnect speaks to it,
 then restarts onto the new binaries once no terminal is open and no session
 is starting; on a Mac with CodeConnect.app, the app follows by updating
 itself.
