@@ -410,6 +410,21 @@ final class SessionListTests: XCTestCase {
         }
     }
 
+    /// Opened before the list has its sessions (a relaunch reopening it): held without a place, it stands where its order
+    /// puts it once they arrive; held on a list whose activity has not arrived yet, it keeps that early place.
+    func testASessionOpenedBeforeTheListArrivesTakesItsOrder() {
+        let early = SessionList([]).hold("a", grouping: .project)
+        XCTAssertEqual(early.group, "")
+        let rows = [row("a", .running, minutes: 1), row("b", .running, minutes: 5), row("c", .running, minutes: 9)]
+        let arrived = SessionList(rows, held: early)
+        XCTAssertEqual(ids(arrived), [["c", "b", "a"]])
+        XCTAssertEqual(arrived.hold("a", grouping: .project).index, 2)
+        let quiet = rows.map { row($0.id, .running) }
+        let tooSoon = SessionList(quiet).hold("a", grouping: .project)
+        XCTAssertEqual(tooSoon.index, 0, "with no activity yet, ids decide")
+        XCTAssertEqual(ids(SessionList(rows, held: tooSoon)), [["a", "c", "b"]], "a place taken too soon is kept")
+    }
+
     /// A session opened from an earlier page stays shown after what is revealed, and takes no place in "N more".
     func testAnOpenEarlierSessionStaysShown() {
         let rows = (0..<6).map { done("d\($0)", minutes: Double($0)) }
