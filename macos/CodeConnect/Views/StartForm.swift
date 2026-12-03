@@ -294,6 +294,7 @@ struct StartForm: View {
             if let context {
                 AgentNotice(context: context, elsewhere: !isThisMac(context))
                 composer(context)
+                    .alignmentGuide(.startBox) { $0[VerticalAlignment.center] }
                     // What the question asks about stays as it was asked while it is open.
                     .disabled(asksTrust)
                     // Its menus open over what is above and below it: the last modifier, so they draw over the rest.

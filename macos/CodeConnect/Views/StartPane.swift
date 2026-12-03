@@ -23,9 +23,10 @@ struct StartPane: View {
     @State private var box: CGRect = .zero
 
     var body: some View {
-        VStack(spacing: 0) {
-            // The form, and each page of a sent start, stands at the middle of the area: equal room above and below.
-            Spacer(minLength: 16)
+        // The start box stands at the middle of the card, whatever the form shows above or below it; a page of a sent
+        // start, which has no box, stands at the middle itself (`VerticalAlignment.startBox`).
+        ZStack(alignment: Alignment(horizontal: .center, vertical: .startBox)) {
+            Color.clear
             Group {
                 if formShown || !machines.startContexts.isEmpty || machines.outstandingStart != nil {
                     StartForm(
@@ -38,7 +39,6 @@ struct StartPane: View {
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(StartForm.space)) } action: { standing = $0 }
             .padding(.horizontal, 32)
-            Spacer(minLength: 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // The start screen's ground, under the form; the main card (`mainCard`) clips it to its corners.
@@ -89,4 +89,13 @@ struct StartPane: View {
 
     /// Why no computer can start an agent, in the words the iPhone says it with.
     private var why: String { machines.noStartReason }
+}
+
+extension VerticalAlignment {
+    /// The start box's middle, which the start pane puts at its own middle; a view without the box is centred by its own.
+    private enum StartBoxMiddle: AlignmentID {
+        static func defaultValue(in d: ViewDimensions) -> CGFloat { d[VerticalAlignment.center] }
+    }
+
+    static let startBox = VerticalAlignment(StartBoxMiddle.self)
 }
