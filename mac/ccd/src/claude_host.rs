@@ -205,11 +205,16 @@ pub(crate) async fn start_linked(
 ) -> StartSessionResult {
     // The run and its first message are named together, before the row: the start's
     // uuid is the one claude stamps on that message.
-    let (uid, start_uuid) =
-        match protocol::uid::new().and_then(|uid| Ok((uid, protocol::uid::uuid_v4()?))) {
-            Ok(names) => names,
-            Err(err) => return failed(format!("could not name the session: {err}")),
+    let (uid, start_uuid) = match protocol::uid::new().and_then(|uid| {
+        let first = match &handoff {
+            Some(transfer) => transfer.receipt_uuid.clone(),
+            None => protocol::uid::uuid_v4()?,
         };
+        Ok((uid, first))
+    }) {
+        Ok(names) => names,
+        Err(err) => return failed(format!("could not name the session: {err}")),
+    };
     // The start's uploads become the run's before anything of it is recorded or sent: a start
     // that cannot take them records nothing, and leaves them where they were.
     let prompt = match daemon
@@ -2976,8 +2981,9 @@ async fn relaunch(
         }
     };
     // A run started by another session starts none, relaunched too.
+    let handoff = !matches!(daemon.db.handoff_parent(uid.into()).await, Ok(None));
     let starts = match daemon.db.started_sessions().await {
-        Ok(started) => !started.contains_key(uid),
+        Ok(started) => !handoff && !started.contains_key(uid),
         Err(err) => {
             crate::log_error!("{uid}: could not read whether it was started: {err:#}");
             let reason = "This session could not start again (whether another session started it could not be \
@@ -3016,7 +3022,7 @@ async fn relaunch(
         options.resume_session_at = kept.resume_session_at.clone();
         options.fork_session = kept.fork_session;
     }
-    options.permission_mode = mode;
+    options.permission_mode = mode.or_else(|| handoff.then(|| "plan".into()));
     options.effort = effort;
     let start = ToHost::Start {
         uuid: uuid.clone(),
@@ -3292,8 +3298,9 @@ pub(crate) async fn relaunch_for_rewind(
         .effort
         .or(pre_cut_facts.ended_with)
         .map(|fact| fact.value);
+    let handoff = !matches!(daemon.db.handoff_parent(uid.into()).await, Ok(None));
     let starts = match daemon.db.started_sessions().await {
-        Ok(started) => !started.contains_key(uid),
+        Ok(started) => !handoff && !started.contains_key(uid),
         Err(err) => {
             return Err(RelaunchRewindError::Definitive(format!(
                 "could not check started_sessions for rewind launch: {err:#}"
@@ -3323,7 +3330,7 @@ pub(crate) async fn relaunch_for_rewind(
     options.resume = spec.resume;
     options.resume_session_at = spec.resume_session_at;
     options.fork_session = spec.fork_session;
-    options.permission_mode = mode;
+    options.permission_mode = mode.or_else(|| handoff.then(|| "plan".into()));
     options.effort = effort;
     let start = ToHost::Start {
         uuid: spec.start_uuid.clone(),
@@ -4620,6 +4627,7 @@ mod tests {
 
     #[tokio::test]
     async fn handoff_codex_to_claude_delivers_exact_edited_text_in_a_new_plan_session() {
+        let _env = crate::ProcessEnvRead::take();
         let rig = rig();
         let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
         let (claude, _) = crate::start_session::test_claude(&rig.root);
@@ -4657,6 +4665,15 @@ mod tests {
             assert!(!options.mail.args.iter().any(|arg| arg=="--starts"));
             let uuid=p.start_uuid();
             say(&mut p.write,serde_json::json!({"type":"outcome","seq":2,"uuid":uuid,"status":"done","initialize":initialize_answer()})).await;
+            assert_eq!(next(&mut p.lines).await,Some(ToHost::Ack{seq:2}));
+            assert!(d.handoff_fenced(&p.uid).await, "initialize alone is not delivery");
+            let echo = |seq,id: &str| serde_json::json!({"type":"sdk","seq":seq,
+                "message":{"type":"user","uuid":id,"isReplay":true,"message":{"role":"user","content":"Edited line one.\nLine two: 42."}}});
+            say(&mut p.write,echo(3,"unrelated-message")).await;
+            assert_eq!(next(&mut p.lines).await,Some(ToHost::Ack{seq:3}));
+            assert!(d.handoff_fenced(&p.uid).await);
+            say(&mut p.write,echo(4,&uuid)).await;
+            assert_eq!(next(&mut p.lines).await,Some(ToHost::Ack{seq:4}));
             p
         })}).await.expect("Claude handoff completed");
         stop(&played.dir);

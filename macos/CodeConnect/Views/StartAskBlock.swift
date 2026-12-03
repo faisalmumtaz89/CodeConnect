@@ -39,7 +39,7 @@ struct StartAskBlock: View {
     private var session: SessionSummary? { model.shownSummary(for: key) }
     private var inFlight: Bool { sending || model.isAnswering(approval) }
     private var answerable: Bool {
-        DecisionCard.actionBarAvailable(
+        session?.handoffReadOnly != true && DecisionCard.actionBarAvailable(
             outcome: outcome, codex: nil, attempt: model.lastAttempt(for: approval), isBacked: live != nil)
     }
     private var blocked: String? { model.answerBlockedReason(for: approval, inFlight: inFlight) }

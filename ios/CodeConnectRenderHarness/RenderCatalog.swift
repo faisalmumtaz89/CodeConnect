@@ -486,6 +486,27 @@ enum RenderCatalog {
 
     static let product: [RenderScenario] = [
         RenderScenario(
+            name: "handoff-pending", purpose: "a reserved destination is not yet a confirmed continuation",
+            arguments: ["-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/cx-1", "-CC_HANDOFF_STATE", "pending"],
+            reach: { app, driver in
+                try driver.requireExists(app.descendants(matching: .any)["session.handoffPending"].firstMatch, "the pending notice")
+            }),
+        RenderScenario(
+            name: "handoff-end-attempt", purpose: "ending the destination does not retract a brief it may have received",
+            arguments: ["-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/cx-1", "-CC_HANDOFF_STATE", "pending"],
+            reach: { app, driver in
+                try driver.require(app.buttons["session.endSwitchAttempt"], "end this pending destination").tap()
+                try driver.requireExists(driver.element(containing: "does not undo delivery", in: app), "the delivery warning")
+            }),
+        RenderScenario(
+            name: "handoff-history", purpose: "the original run is read-only and links to the confirmed continuation",
+            arguments: ["-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_HANDOFF_STATE", "confirmed"],
+            reach: { app, driver in
+                try driver.require(app.buttons["session.handoffTo"], "the continuation link").tap()
+                try driver.require(app.buttons["session.handoffFrom"], "the earlier run link").tap()
+                try driver.require(app.buttons["session.handoffTo"], "the original read-only run")
+            }),
+        RenderScenario(
             name: "handoff-review", purpose: "the exact outgoing brief, the destination and the separate confirmation",
             arguments: [
                 "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",

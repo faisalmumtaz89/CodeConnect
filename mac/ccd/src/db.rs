@@ -112,7 +112,7 @@ db_ops! {
     fn commits_told(session_uid: String, request_id: String, through: u64) -> ();
     /// Each run's title ([`Store::run_titles`]).
     fn run_titles() -> std::collections::HashMap<String, String>;
-    fn handoff_edges() -> Vec<(String, String)>;
+    fn handoff_edges() -> Vec<(String, String, bool)>;
     /// The archived runs ([`Store::archived_runs`]).
     fn archived_runs() -> std::collections::HashSet<String>;
     /// Keep a run's repository ([`Store::keep_run_repo`]).
@@ -477,6 +477,7 @@ impl Db {
             .await
     }
 
+    #[cfg(test)]
     pub async fn begin_run(
         &self,
         row: SessionRow,

@@ -1103,10 +1103,21 @@ pub enum ServerMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum HandoffResult {
-    Preview { token: String, brief: String, omitted: bool },
-    Evidence { text: String, omitted: bool },
-    Started { session_uid: String },
-    Refused { detail: String },
+    Preview {
+        token: String,
+        brief: String,
+        omitted: bool,
+    },
+    Evidence {
+        text: String,
+        omitted: bool,
+    },
+    Started {
+        session_uid: String,
+    },
+    Refused {
+        detail: String,
+    },
 }
 
 /// Tailscale on this computer, as [`ServerMessage::Peers`] reports it.
@@ -3359,6 +3370,10 @@ mod tests {
         const _: () = assert!(
             crate::PROTOCOL_MINOR >= 77,
             "prompt rewind (`rewind` capability, `active_cuts`, `rewind_epoch`, `skip_cut`) is minor 77"
+        );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 78,
+            "reviewed provider handoff and run lineage are minor 78"
         );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.

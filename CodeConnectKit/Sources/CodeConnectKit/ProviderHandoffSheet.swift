@@ -90,8 +90,8 @@ public struct ProviderHandoffSheet: View {
     private var available: Bool { render || model.canHandoff(sessionKey: source.sessionKey) }
 
     private var readyTarget: String? {
-        guard let uid = started, model.shownSummary(for: uid)?.handoffFrom == source.sessionKey,
-            model.drafts(for: uid) != nil
+        guard let uid = started, let destination = model.shownSummary(for: uid),
+            destination.handoffFrom == source.sessionKey, !destination.handoffPending, model.drafts(for: uid) != nil
         else { return nil }
         return uid
     }
@@ -109,13 +109,13 @@ public struct ProviderHandoffSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 8) {
-                        LabeledContent("From", value: source.agent.productName)
-                        LabeledContent("To", value: target?.displayName ?? "Unavailable")
+                        fact("From", source.agent.productName)
+                        fact("To", target?.displayName ?? "Unavailable")
                         if let target {
-                            LabeledContent("Starting mode", value: target == .claude ? "Plan" : "Read Only")
+                            fact("Starting mode", target == .claude ? "Plan" : "Read Only")
                         }
                         if reviewing, let chosen {
-                            LabeledContent("Model", value: chosen.displaySafe)
+                            fact("Model", chosen.displaySafe)
                         } else if !options.isEmpty {
                             Picker("Model", selection: Binding(
                                 get: { selected?.model ?? "" },
@@ -144,7 +144,7 @@ public struct ProviderHandoffSheet: View {
                         case .choices: EmptyView()
                         }
                     }
-                    if !available && started == nil && !uncertain {
+                    if !available && started == nil && request?.action != .confirm && !uncertain {
                         Text("Handoff needs a paired private connection and an eligible source session.")
                             .foregroundStyle(.secondary)
                     }
@@ -211,7 +211,7 @@ public struct ProviderHandoffSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Brief to send").font(.headline)
             Text("Edit the text to send. The new run uses the same workspace. You can change its mode later. Your original conversation stays available to read; approvals do not carry over.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout)
             if draft.omitted {
                 Label("Some source history was omitted.", systemImage: "text.badge.minus")
                     .font(.callout)
@@ -219,7 +219,11 @@ public struct ProviderHandoffSheet: View {
             TextEditor(text: $draft.brief)
                 .font(.body)
                 .padding(4)
-                .frame(minHeight: 175)
+                #if os(iOS)
+                    .frame(minHeight: 245)
+                #else
+                    .frame(minHeight: 175)
+                #endif
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.secondary.opacity(0.45)))
                 .accessibilityLabel("Brief to send")
                 .accessibilityIdentifier("handoff-brief")
@@ -252,15 +256,21 @@ public struct ProviderHandoffSheet: View {
         Button(request?.action != .confirm && started == nil && !uncertain ? "Cancel" : "Close") { dismiss() }
     }
 
+    private func fact(_ label: String, _ value: String) -> some View {
+        LabeledContent(label) {
+            Text(verbatim: value).foregroundStyle(.primary)
+        }
+    }
+
     @ViewBuilder private var primary: some View {
         if reviewing && draft.token != nil {
             Button("Confirm switch to \(target?.shortName ?? "provider")") { begin(.confirm) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HandoffPrimaryButton())
                 .accessibilityIdentifier("handoff-confirm")
                 .disabled(!available || !draft.validBrief || selected == nil || request != nil)
         } else if !uncertain && started == nil {
             Button(reviewing ? "Replace with fresh preview" : "Review brief") { begin(.preview) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(HandoffPrimaryButton())
                 .disabled(!available || selected == nil || request != nil)
         }
     }
@@ -329,5 +339,24 @@ public struct ProviderHandoffSheet: View {
         } else {
             notice = "Couldn’t read the response from the computer. Check the connection and try again."
         }
+    }
+}
+
+private struct HandoffPrimaryButton: ButtonStyle {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(enabled ? (scheme == .dark ? Color.black : .white) : .secondary)
+            .padding(.horizontal, 14)
+            #if os(iOS)
+                .frame(minHeight: 44)
+            #else
+                .frame(minHeight: 30)
+            #endif
+            .background(enabled ? (scheme == .dark ? Color.white : .black) : Color.secondary.opacity(0.2), in: Capsule())
+            .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }

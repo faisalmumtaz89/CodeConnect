@@ -87,7 +87,11 @@ struct QuestionCardView: View {
     /// Everything that stops every control on this card — the decision card's
     /// own list.
     private var blockedReason: String? {
-        model.answerBlockedReason(for: approval, inFlight: inFlight)
+        if let session = model.shownSummary(for: approval.sessionKey), session.handoffReadOnly {
+            return session.handoffPending
+                ? "Switch pending — target delivery not confirmed" : "This session continued with another provider."
+        }
+        return model.answerBlockedReason(for: approval, inFlight: inFlight)
     }
 
     /// Whether this step's forward control is Submit.

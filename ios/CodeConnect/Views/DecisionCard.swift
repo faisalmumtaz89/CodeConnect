@@ -1165,7 +1165,7 @@ struct DecisionCardView: View {
     /// moment the card carries an outcome, the local attempt is terminal, or —
     /// the class this closes — no live state backs it at all.
     private var isActionable: Bool {
-        DecisionCard.actionBarAvailable(
+        model.shownSummary(for: approval.sessionKey)?.handoffReadOnly != true && DecisionCard.actionBarAvailable(
             outcome: effectiveOutcome, codex: effectiveCodexResolution, attempt: attempt,
             isBacked: live != nil)
     }

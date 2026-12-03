@@ -691,6 +691,7 @@ impl Run {
             rewind_epoch: 0,
             handoff_from: None,
             handoff_to: None,
+            handoff_pending: false,
             rewind: Default::default(),
         }
     }
