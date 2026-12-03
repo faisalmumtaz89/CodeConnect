@@ -612,6 +612,8 @@ pub struct HostedLink {
     pub lifecycle: Lifecycle,
     /// The highest host message whose effects are committed.
     pub cursor: u64,
+    /// An ACP run's context as committed with that cursor.
+    pub acp_usage: AcpUsage,
     /// The run's `start` line, as ccd sent or would send it.
     pub start: Option<String>,
     /// The uuid of the run's last SDK init, which its turn's later events carry.
@@ -627,11 +629,22 @@ pub struct HostedLink {
 #[derive(Debug, Default)]
 pub struct RunNotes {
     pub session_id: Option<String>,
+    /// An ACP run's context as of this host message, when the message changed it.
+    pub acp_usage: Option<AcpUsage>,
     pub cwd: Option<String>,
     pub screen_only: Option<Vec<String>>,
     pub commands: Option<Vec<serde_json::Value>>,
     /// Claude JSONL user message UUIDs confirmed by `Signal::Delivered` on this host message.
     pub delivered_uuids: Vec<String>,
+}
+
+/// An ACP run's context not yet filed: its turn's newest sample (tokens in use, window), filed once at the turn's end,
+/// and the window its provider last announced. Kept with the host's cursor, so a sample the host was acknowledged for,
+/// and so no longer replays, still reaches its turn's end after a re-attach.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AcpUsage {
+    pub pending: Option<(u64, u64)>,
+    pub window: Option<u64>,
 }
 
 /// What a hosted run's command menu is read from ([`Store::hosted_commands`]).
@@ -2942,7 +2955,7 @@ impl Store {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let moved = tx
             .prepare_cached(
-                "UPDATE run_hosts SET cursor = ?5
+                "UPDATE run_hosts SET cursor = ?5, acp_usage = coalesce(?6, acp_usage)
               WHERE session_uid = ?1 AND host_pid = ?2
                 AND host_start_sec = ?3 AND host_start_usec = ?4 AND cursor < ?5",
             )?
@@ -2951,7 +2964,11 @@ impl Store {
                 host.pid,
                 host.birth.start_sec,
                 host.birth.start_usec,
-                seq
+                seq,
+                notes
+                    .acp_usage
+                    .map(|usage| serde_json::to_string(&usage))
+                    .transpose()?
             ])?;
         if moved != 1 {
             return Ok(None);
@@ -3708,8 +3725,8 @@ impl Store {
         )?;
         tx.execute(
             "UPDATE run_hosts SET host_pid = NULL, host_start_sec = NULL, host_start_usec = NULL,
-                                  boot_sec = NULL, boot_usec = NULL, cursor = 0, start = ?2,
-                                  launch_account = ?3
+                                  boot_sec = NULL, boot_usec = NULL, cursor = 0, acp_usage = NULL,
+                                  start = ?2, launch_account = ?3
               WHERE session_uid = ?1",
             params![session_uid, start, serde_json::json!(account).to_string()],
         )?;
@@ -3865,9 +3882,9 @@ impl Store {
     /// init stamped on its `SessionStart`. `None` when the run has no `run_hosts` row.
     pub fn hosted_link(&self, session_uid: &str) -> Result<Option<HostedLink>> {
         let conn = self.read();
-        let Some((lifecycle, cursor, start, launched)) = conn
+        let Some((lifecycle, cursor, start, launched, acp_usage)) = conn
             .query_row(
-                "SELECT s.lifecycle, h.cursor, h.start, h.launch_account
+                "SELECT s.lifecycle, h.cursor, h.start, h.launch_account, h.acp_usage
                    FROM run_hosts AS h JOIN all_sessions AS s USING(session_uid)
                   WHERE h.session_uid = ?1",
                 params![session_uid],
@@ -3877,6 +3894,7 @@ impl Store {
                         row.get::<_, i64>(1)?,
                         row.get::<_, Option<String>>(2)?,
                         row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
                     ))
                 },
             )
@@ -3901,6 +3919,9 @@ impl Store {
         Ok(Some(HostedLink {
             lifecycle,
             cursor: cursor as u64,
+            acp_usage: acp_usage
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default(),
             start,
             turn,
             launched: launched.and_then(|json| serde_json::from_str(&json).ok()),
@@ -7681,6 +7702,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             account_id      TEXT,
             switching       INTEGER,
             launch_account  TEXT,
+            acp_usage       TEXT,
             limit_which     TEXT,
             limit_at        TEXT
         );
@@ -7909,6 +7931,8 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     ("run_hosts", "account_id", "TEXT"),
     ("run_hosts", "switching", "INTEGER"),
     ("run_hosts", "launch_account", "TEXT"),
+    // An ACP run's context not yet filed, kept with its cursor.
+    ("run_hosts", "acp_usage", "TEXT"),
     // The usage limit a run stopped at (minor 65): its wire word, and when.
     ("run_hosts", "limit_which", "TEXT"),
     ("run_hosts", "limit_at", "TEXT"),
@@ -12346,7 +12370,7 @@ mod tests {
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             "INSERT OR IGNORE INTO run_titles(session_uid, title) VALUES(?1, ?2)",
             "INSERT OR IGNORE INTO archived_runs(session_uid) VALUES(?1)",
-            "UPDATE run_hosts SET cursor = ?5
+            "UPDATE run_hosts SET cursor = ?5, acp_usage = coalesce(?6, acp_usage)
               WHERE session_uid = ?1 AND host_pid = ?2
                 AND host_start_sec = ?3 AND host_start_usec = ?4 AND cursor < ?5",
         ] {
