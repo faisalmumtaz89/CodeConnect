@@ -3,6 +3,21 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.49, with the iPhone app 1.1.49
+
+- The Mac app's session list is new. Sessions are kept together by project, with no project headings, the newest
+  activity first. Each project shows its live sessions and up to three rows in all, then "N more in …" for the rest.
+- Pinned sessions sit on top, each pinned on its own, and you can drag one onto another to reorder them.
+- The Sessions menu groups the list by Project, Computer, Status or None, and sorts it by Latest activity or Created.
+  The list keeps your choice, and which sub-sessions you unfolded, when you quit and open the app again.
+- A session started by another sits folded under it, behind a chevron.
+- Each row names its project and its computer. Text too long for its row fades out at the end instead of ending in "…".
+- A session's right-click menu holds its project's actions: a new session in the project, archiving its ended
+  sessions, and hiding the project.
+- In Settings › Appearance, choosing another Interface size keeps the control under the pointer, wherever it is on the
+  page, as long as the page can scroll that far.
+- The iPhone app has no visible changes; it shares code that changed with the Mac's new list.
+
 ## CodeConnect 0.19.48, with the iPhone app 1.1.48
 
 - Set up in the Mac app now adds its line to the end of `~/.zprofile` and leaves the rest as it was. Before, a profile
