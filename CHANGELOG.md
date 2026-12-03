@@ -3,6 +3,20 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.47, with the iPhone app 1.1.47
+
+- When an agent replied while you were typing on the Mac, your next key could land near the start of your text. The
+  cursor now stays where it was, in the reply box, the first message and an edited message.
+- A file with Windows (CRLF) line endings shows one diff row per line, and its copied hunk keeps its line endings.
+- A file whose name is outside ASCII opens its diff in Changes.
+- Before a repository's first commit, staged files show as changes, count in the session's line count, and can be
+  committed.
+- Copy Hunk keeps Git's "\ No newline at end of file" line, and the diff no longer shows it as a stray line.
+- On Linux, the line `codeconnect` prints for starting the daemon by hand works when your home folder's path has
+  spaces or quotes.
+- When an update can't open its lock, it says which file and why, instead of saying another update is running.
+- Installing from source keeps your installed CodeConnect until every new binary is built and runs.
+
 ## CodeConnect 0.19.46, with the iPhone app 1.1.46
 
 - The Mac app is tighter: text is a step smaller, icons are smaller and the sidebar is darker, at the same window
