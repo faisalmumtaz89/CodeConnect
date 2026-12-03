@@ -1170,13 +1170,20 @@ struct CopyButton: View {
 
 /// The keyboard given by code to a field that holds words: the caret goes at the end of them, a turn later, once AppKit's
 /// select-all for a field made first responder by code is done, so the next key adds to the words and never replaces
-/// them. Not where the caret was: a vertical field's selection binding does not report the caret, so where it was
-/// cannot be known.
+/// them. Not where the caret was, which a vertical field does not report.
 @MainActor
-func giveKeyboard(_ focused: FocusState<Bool>.Binding, caret selection: Binding<TextSelection?>, endOf text: String) {
+func giveKeyboard(_ focused: FocusState<Bool>.Binding) {
     focused.wrappedValue = true
-    let end = text.endIndex
-    DispatchQueue.main.async { selection.wrappedValue = TextSelection(insertionPoint: end) }
+    DispatchQueue.main.async { caretToEnd() }
+}
+
+/// The caret at the end of the words in the field that has the keyboard, set on its text view once. Never held in a
+/// `TextField(selection:)` binding: a vertical field leaves the caret it once wrote there, and puts it back when it is
+/// drawn again, as when a turn arrives, so the next key lands in the middle of the words.
+@MainActor
+func caretToEnd() {
+    guard let field = NSApp.keyWindow?.firstResponder as? NSTextView else { return }
+    field.setSelectedRange(NSRange(location: (field.string as NSString).length, length: 0))
 }
 
 extension NSApplication {

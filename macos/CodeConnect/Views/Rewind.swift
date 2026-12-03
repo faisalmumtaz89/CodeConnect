@@ -161,7 +161,6 @@ struct MessageEditPanel: View {
     let key: String
     let edit: MessageEdit
     @FocusState private var focused: Bool
-    @State private var caret: TextSelection?
     @State private var placed = false
 
     var body: some View {
@@ -181,7 +180,7 @@ struct MessageEditPanel: View {
             .padding(.bottom, Theme.size(14))
             InputBox(barHeight: 46) {
                 TextField(
-                    "", text: Binding(get: { edit.text }, set: { edit.text = $0 }), selection: $caret, axis: .vertical
+                    "", text: Binding(get: { edit.text }, set: { edit.text = $0 }), axis: .vertical
                 )
                 .textFieldStyle(.plain)
                 .font(Theme.ui(15))
@@ -214,14 +213,13 @@ struct MessageEditPanel: View {
         }
         .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(4)) }
         .onConversationColumn()
-        .onAppear { DispatchQueue.main.async { giveKeyboard($focused, caret: $caret, endOf: edit.text) } }
+        .onAppear { DispatchQueue.main.async { giveKeyboard($focused) } }
         // AppKit selects a field's words when it takes the keyboard, which can come after the caret was placed (a window
         // made key late): the first time it holds the keyboard, the caret goes to the end again.
         .onChange(of: focused) { _, holds in
             guard holds, !placed else { return }
             placed = true
-            let end = edit.text.endIndex
-            DispatchQueue.main.async { caret = TextSelection(insertionPoint: end) }
+            DispatchQueue.main.async { caretToEnd() }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session.edit")

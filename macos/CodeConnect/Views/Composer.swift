@@ -98,8 +98,6 @@ private struct Composer: View {
     @State private var askingAgain = false
     /// The field has the keyboard: Esc leaves it before it closes the run.
     @FocusState private var fieldFocused: Bool
-    /// The field's caret, which the box sets when the app gives it the keyboard back (`takeKeyboardBack`).
-    @State private var selection: TextSelection?
     @Environment(\.replyFocusRequest) private var replyFocusRequest
     @Environment(\.agentsShown) private var agentsShown
     @Environment(\.filesDragged) private var filesDragged
@@ -300,7 +298,7 @@ private struct Composer: View {
                         remove: { model.removeFile($0, from: key) }, retry: { model.retryFile($0, in: key) })
                 }
                 TextField(
-                    "", text: $kept.reply, selection: $selection,
+                    "", text: $kept.reply,
                     prompt: Text(prompt(agent)).foregroundStyle(Theme.text3), axis: .vertical
                 )
                     .textFieldStyle(.plain)
@@ -578,9 +576,8 @@ private struct Composer: View {
 
     /// The keyboard back to the box from where the app sent it (an ask, the run list's Return), with the caret at the end
     /// of the words: never the select-all AppKit gives a field handed the keyboard by code, which the next key would
-    /// replace. Not where the caret was: this field's selection binding does not report the caret, so where it was
-    /// cannot be known. The caret goes in a turn after the keyboard, once that select-all is done.
-    private func takeKeyboardBack() { giveKeyboard($fieldFocused, caret: $selection, endOf: kept.reply) }
+    /// replace (`giveKeyboard`).
+    private func takeKeyboardBack() { giveKeyboard($fieldFocused) }
 
     /// A choice in a hosted run's list answers the `/model` or `/effort` that opened it: those words leave the box, as a
     /// landed command's do.

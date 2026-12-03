@@ -44,8 +44,6 @@ struct StartForm: View {
     @State private var listShown: CGFloat = 0
     /// The first message has the keyboard: as the form appears, and when New Agent asks for it.
     @FocusState private var messageFocused: Bool
-    /// The first message's caret, which the form sets when New Agent gives it the keyboard (`giveKeyboard`).
-    @State private var messageSelection: TextSelection?
     /// An ask is up (New Folder's name): Start's keys are its, not Start's.
     @Environment(ConfirmationQueue.self) private var asks
     /// The folder list's rows, measured: the list is as tall as they are, up to its most (`listMost`).
@@ -326,7 +324,7 @@ struct StartForm: View {
         computerMenuOpen = false
         menuOpen = false
         branchMenuOpen = false
-        DispatchQueue.main.async { giveKeyboard($messageFocused, caret: $messageSelection, endOf: draft.message) }
+        DispatchQueue.main.async { giveKeyboard($messageFocused) }
     }
 
     /// The form's own coordinates, top-left origin, in which a menu inside it finds the room it has.
@@ -577,7 +575,7 @@ struct StartForm: View {
                     FileTray(files: draft.files, reason: draft.filesBlockedReason, remove: draft.removeFile, retry: { _ in })
                 }
                 TextField(
-                    "", text: $draft.message, selection: $messageSelection,
+                    "", text: $draft.message,
                     prompt: Text("What do you want to work on?").foregroundStyle(Theme.text3), axis: .vertical
                 )
                     .accessibilityLabel("First message")
@@ -608,7 +606,7 @@ struct StartForm: View {
                 ) {
                     // A turn after the menu closes, as `takeKeyboard`'s, so AppKit's settling doesn't take it back.
                     DispatchQueue.main.async {
-                        giveKeyboard($messageFocused, caret: $messageSelection, endOf: draft.message)
+                        giveKeyboard($messageFocused)
                     }
                 }
                 .yields(1)

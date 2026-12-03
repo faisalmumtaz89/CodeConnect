@@ -15,7 +15,6 @@ struct StoppedCardsStrip: View {
     /// The card whose words are open to edit, by request id; it counts only while that card shows (`openEdit`).
     @State private var editing: String?
     @State private var words = ""
-    @State private var caret: TextSelection?
     @FocusState private var fieldFocused: Bool
     /// Cards whose send or delete is on its way: their controls wait for it.
     @State private var busy: Set<String> = []
@@ -98,7 +97,7 @@ struct StoppedCardsStrip: View {
                         words = card.text
                         editing = id
                         notes[id] = nil
-                        giveKeyboard($fieldFocused, caret: $caret, endOf: card.text)
+                        giveKeyboard($fieldFocused)
                     }
                     .disabled(openEdit != nil)
                     icon("xmark", help: "Delete", id: "session.stopped.delete.\(id)") { delete(card) }
@@ -123,7 +122,7 @@ struct StoppedCardsStrip: View {
     private func editor(_ card: StoppedCards.Card) -> some View {
         let id = card.requestID
         return VStack(alignment: .trailing, spacing: Theme.size(6)) {
-            TextField("", text: $words, selection: $caret, axis: .vertical)
+            TextField("", text: $words, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(Theme.reading(13))
                 .lineLimit(1...6)
