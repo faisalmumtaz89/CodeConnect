@@ -375,7 +375,7 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertEqual(AppearancePreferences.default.startScreen, StartAnimationConfig(style: .digits, motion: .moving, intensity: .medium))
 
         // A theme saved before 0.19.44 carried its own background; it still decodes, and the field is ignored.
-        let oldTheme = #"{"id":"old","name":"Old","dark":{"window":"#111113","startAnimation":{"style":"rain","motion":"lively"},"numericStops":["#000001","#000002","#000003","#000004"]}}"#
+        let oldTheme = ##"{"id":"old","name":"Old","dark":{"window":"#111113","startAnimation":{"style":"rain","motion":"lively"},"numericStops":["#000001","#000002","#000003","#000004"]}}"##
         let decoded = try JSONDecoder().decode(AppTheme.self, from: Data(oldTheme.utf8))
         XCTAssertEqual(decoded.id, "old")
         XCTAssertNotNil(decoded.dark)
@@ -384,6 +384,14 @@ final class MacAppearanceTests: XCTestCase {
         prefs.startScreen = StartAnimationConfig(style: .glow, motion: .still, intensity: .strong)
         let roundTrip = try JSONDecoder().decode(AppearancePreferences.self, from: JSONEncoder().encode(prefs))
         XCTAssertEqual(roundTrip.startScreen, prefs.startScreen)
+
+        // Saved before the start screen was its own choice: the custom theme in use had its background off and still.
+        let upgraded = ##"{"mode":"dark","darkThemeID":"mine","customThemes":[{"id":"mine","name":"Mine","dark":{"window":"#111113","startAnimation":{"style":"none","motion":"still"}}}]}"##
+        let carried = try JSONDecoder().decode(AppearancePreferences.self, from: Data(upgraded.utf8))
+        XCTAssertEqual(carried.startScreen, StartAnimationConfig(style: .off, motion: .still, intensity: .medium))
+        // Any other old background starts as the default.
+        let other = ##"{"mode":"dark","darkThemeID":"mine","customThemes":[{"id":"mine","name":"Mine","dark":{"window":"#111113","startAnimation":{"style":"rain","motion":"lively"}}}]}"##
+        XCTAssertEqual(try JSONDecoder().decode(AppearancePreferences.self, from: Data(other.utf8)).startScreen, .default)
 
         // Values this version doesn't know (today's retired styles among them) fall back to the default.
         let retired = #"{"style":"aurora","motion":"calm","intensity":"vivid"}"#
@@ -394,8 +402,10 @@ final class MacAppearanceTests: XCTestCase {
         for theme in AppTheme.builtIn {
             for polarity in [ThemePolarity.light, .dark] {
                 let p = theme.resolvedPalette(preferring: polarity)
-                XCTAssertEqual(p.numericStops.count, 4)
-                XCTAssertEqual(p.numericStops.last, p.textColor, "\(theme.name) \(polarity.label)")
+                XCTAssertEqual(
+                    p.numericStops,
+                    [0.22, 0.46, 0.72].map { p.windowColor.mixed(with: p.textColor, amount: $0) } + [p.textColor],
+                    "\(theme.name) \(polarity.label)")
             }
         }
     }

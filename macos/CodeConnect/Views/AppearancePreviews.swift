@@ -62,7 +62,8 @@ struct MiniWindow: View {
 }
 
 /// The chosen preview's ring: a 1pt silver edge 2.5pt outside the preview, white at 92% at the top fading to 55% and
-/// then 28% at the bottom, over a soft shadow; the same in every theme. Unchosen previews keep the same spacing.
+/// then 28% at the bottom, over a soft shadow (the board's 18pt blur, 6pt down); the same in every theme. Unchosen
+/// previews keep the same spacing.
 struct PreviewRing<Content: View>: View {
     let chosen: Bool
     /// The preview's own corner radius.
@@ -88,7 +89,7 @@ struct PreviewRing<Content: View>: View {
                                 ],
                                 startPoint: .top, endPoint: .bottom)
                         )
-                        .shadow(color: .black.opacity(0.6), radius: 6, y: 6)
+                        .shadow(color: .black.opacity(0.6), radius: 9, y: 6)
                 }
             }
     }
@@ -158,6 +159,6 @@ struct StartPreview: View {
         .allowsHitTesting(false)
     }
 
-    /// Where the input field would stand, in the preview's virtual (unscaled) points: a quiet patch at its centre.
-    private static let clear = CGRect(x: 70, y: 52, width: 60, height: 22)
+    /// Where the input field would stand, in the preview's own points: a quiet patch at its centre.
+    private static let clear = CGRect(x: 43.4, y: 32.2, width: 37.2, height: 13.6)
 }

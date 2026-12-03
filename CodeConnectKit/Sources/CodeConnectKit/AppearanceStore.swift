@@ -60,7 +60,21 @@ public struct AppearancePreferences: Codable, Hashable, Sendable {
         lightThemeID = (try? c.decodeIfPresent(String.self, forKey: .lightThemeID)) ?? AppTheme.defaultID
         typography = (try? c.decodeIfPresent(TypographyPreferences.self, forKey: .typography)) ?? .default
         increaseContrast = (try? c.decodeIfPresent(Bool.self, forKey: .increaseContrast)) ?? false
-        startScreen = (try? c.decodeIfPresent(StartAnimationConfig.self, forKey: .startScreen)) ?? .default
+        if let saved = try? c.decodeIfPresent(StartAnimationConfig.self, forKey: .startScreen) {
+            startScreen = saved
+        } else {
+            // Saved before the start screen was its own choice: a custom theme in use may have turned its background
+            // off or kept it still. That choice carries over; every other background starts as Digits, Moving.
+            let activeID = mode == .light ? lightThemeID : darkThemeID
+            let legacy = ((try? c.decodeIfPresent([LegacyThemeStart].self, forKey: .customThemes)) ?? [])
+                .first { $0.id == activeID }
+            var carried = StartAnimationConfig.default
+            if let old = mode == .light ? legacy?.light : legacy?.dark {
+                if old.style == "none" { carried.style = .off }
+                if old.motion == "still" { carried.motion = .still }
+            }
+            startScreen = carried
+        }
 
         var decodedCustom: [AppTheme] = []
         let rawEntries = (try? c.decodeIfPresent([LossyAppTheme].self, forKey: .customThemes)) ?? []
@@ -78,6 +92,29 @@ public struct AppearancePreferences: Codable, Hashable, Sendable {
             decodedCustom.append(cleaned)
         }
         customThemes = decodedCustom
+    }
+
+    /// A custom theme's start animation as 0.19.43 saved it, read only to carry an Off or Still choice over.
+    private struct LegacyThemeStart: Decodable {
+        struct Start: Decodable {
+            let style: String?
+            let motion: String?
+        }
+        private struct Side: Decodable {
+            let startAnimation: Start?
+        }
+        let id: String?
+        let dark: Start?
+        let light: Start?
+
+        private enum CodingKeys: String, CodingKey { case id, dark, light }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try? c.decodeIfPresent(String.self, forKey: .id)
+            dark = (try? c.decodeIfPresent(Side.self, forKey: .dark))?.startAnimation
+            light = (try? c.decodeIfPresent(Side.self, forKey: .light))?.startAnimation
+        }
     }
 
     private struct LossyAppTheme: Decodable {
@@ -204,17 +241,6 @@ public final class AppearanceStore {
     /// Currently displayed theme on screen.
     public var activeTheme: AppTheme {
         activeTheme(for: desiredPolarity)
-    }
-
-    /// Whether any preference differs from factory defaults (excluding saved custom themes).
-    public var hasNonDefaultSettings: Bool {
-        preferences.mode != .dark
-            || preferences.separateLightDark
-            || preferences.darkThemeID != AppTheme.defaultID
-            || preferences.lightThemeID != AppTheme.defaultID
-            || !preferences.typography.isDefault
-            || preferences.increaseContrast
-            || preferences.startScreen != .default
     }
 
     // MARK: Mutations
@@ -420,20 +446,6 @@ public final class AppearanceStore {
         if preferences.darkThemeID == AppTheme.defaultID && preferences.lightThemeID == AppTheme.defaultID {
             preferences.separateLightDark = false
         }
-        recomputePalette()
-        persist()
-    }
-
-    /// Restores factory defaults while preserving all saved custom themes.
-    public func restoreDefaultsPreservingCustomThemes() {
-        preferences.mode = .dark
-        preferences.separateLightDark = false
-        preferences.darkThemeID = AppTheme.defaultID
-        preferences.lightThemeID = AppTheme.defaultID
-        preferences.typography = .default
-        preferences.increaseContrast = false
-        preferences.startScreen = .default
-        applyTypography(.default)
         recomputePalette()
         persist()
     }

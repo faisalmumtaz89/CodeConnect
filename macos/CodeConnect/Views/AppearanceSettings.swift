@@ -262,7 +262,8 @@ struct AppearanceSettings: View {
                 }
             }
         } rows: {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 6), spacing: 16) {
+            // Six to a row at the page's full width; fewer when the window is narrower, so no ring overlaps another.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: MiniWindow.size.width + 7), spacing: 0)], spacing: 16) {
                 ForEach(themes) { theme in
                     let compatible = !isBrowsingSeparateSlots || theme.hasPalette(for: previewPolarity)
                     ThemeTile(
@@ -311,7 +312,11 @@ struct AppearanceSettings: View {
             title: "Start screen",
             line: "A background behind the input field, on the home screen only. Optional, and drawn in the theme’s own greys, so any one goes with any theme."
         ) {
-            HStack(alignment: .top, spacing: 8) {
+            // Five to a row at the page's full width; fewer when the window is narrower, so none spills off the card.
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: StartPreview.size.width + 7), spacing: 8, alignment: .leading)],
+                alignment: .leading, spacing: 16
+            ) {
                 ForEach(StartAnimationStyle.allCases) { style in
                     let chosen = start.style == style
                     let id = "settings.appearance.start.\(style.rawValue)"
