@@ -43,9 +43,7 @@ extension AppModel {
             source.pending.isEmpty, source.blockedOn.isEmpty,
             drafts(for: key)?.sending != true, drafts(for: key)?.unanswered == nil
         else { return false }
-        if source.lifecycle == .live { return true }
-        let nativeID = source.agent == .claude ? source.claudeSessionID : source.codexThreadID
-        return source.lifecycle == .exited && source.relaunchesOnMessage && nativeID?.isEmpty == false
+        return source.lifecycle == .live
     }
 
     private func checkHandoff(sessionKey key: String, agent: StartAgent) throws {

@@ -202,12 +202,18 @@ final class ProviderHandoffTests: XCTestCase {
         await fails { try await model.connection.send(.stopRun(session: source, requestID: "old")) }
     }
 
-    func testOnlyResumableExitedRunsWithTheirNativeIdentityCanSwitch() throws {
+    func testRelaunchableExitedRunKeepsItsDraftButCannotStartAHandoff() async throws {
         let model = try model()
         for (agent, key) in [("claude", "claude_session_id"), ("codex", "codex_thread_id")] {
             let exited: [String: Any] = ["lifecycle": "exited", "relaunchable": true, key: "native-id"]
-            model.adoptSummariesForTesting([try row(source, agent: agent, extra: exited)])
-            XCTAssertTrue(model.canHandoff(sessionKey: source))
+            let exitedRun = try row(source, agent: agent, extra: exited)
+            model.connection.injectForTesting(.sessions([exitedRun]))
+            XCTAssertFalse(exitedRun.takesNoReply)
+            let draft = try XCTUnwrap(model.drafts(for: source))
+            draft.reply = "Unsent recovery note"
+            XCTAssertFalse(model.canHandoff(sessionKey: source))
+            await fails { _ = try await model.previewHandoff(sessionKey: source, agent: agent == "claude" ? .codex : .claude, model: "m") }
+            XCTAssertEqual(draft.reply, "Unsent recovery note")
             for ineligible: [String: Any] in [[key: ""], ["relaunchable": false], ["archived": true], ["handoff_to": target]] {
                 model.adoptSummariesForTesting([try row(source, agent: agent, extra: exited.merging(ineligible) { _, new in new })])
                 XCTAssertFalse(model.canHandoff(sessionKey: source))

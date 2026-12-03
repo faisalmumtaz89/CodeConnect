@@ -166,6 +166,17 @@ impl Client {
 
     /// Call `method` and wait for its answer. No deadline of its own: the caller bounds it.
     pub(crate) async fn call(&self, method: &str, params: Value) -> Result<Value, CallError> {
+        self.issue(method, params)
+            .await?
+            .await
+            .unwrap_or(Err(CallError::Closed))
+    }
+
+    pub(crate) async fn issue(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<oneshot::Receiver<Result<Value, CallError>>, CallError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = oneshot::channel();
         match self
@@ -179,7 +190,7 @@ impl Client {
         };
         self.send(json!({"id": id, "method": method, "params": params}))
             .await?;
-        answered.await.unwrap_or(Err(CallError::Closed))
+        Ok(answered)
     }
 
     async fn send(&self, frame: Value) -> Result<(), CallError> {
