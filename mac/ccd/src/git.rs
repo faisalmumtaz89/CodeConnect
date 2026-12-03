@@ -681,6 +681,23 @@ async fn merge_base(
     (out.ok && !oid.is_empty()).then(|| oid.to_string())
 }
 
+/// The empty tree's id in the repository's object format: what a repository with no commits is
+/// compared against, so a file in the index or the working tree is the new file it is to a first
+/// commit.
+async fn empty_tree(git: &Path, cwd: &str, timeout: Duration) -> Option<String> {
+    let out = run(
+        git,
+        cwd,
+        &["hash-object", "-t", "tree", "/dev/null"],
+        timeout,
+        PROBE_CAP,
+    )
+    .await
+    .ok()?;
+    let oid = out.stdout.trim();
+    (out.ok && !oid.is_empty()).then(|| oid.to_string())
+}
+
 /// The remote `branch` pushes to (`%(push:remotename)`: its `pushRemote`,
 /// `remote.pushDefault`, or the upstream's), else `origin`: the URL it pushes to; and the URL
 /// the remote named `upstream` (a fork's parent) fetches from, else `origin`'s, else the push
@@ -1513,14 +1530,21 @@ struct Files {
 }
 
 /// The changed files at `cwd`, from the repository's top: the tracked ones against `against`,
-/// `HEAD` or a merge-base (against the index before the first commit: `None`), compared as the
-/// diff compares them, then the
+/// `HEAD` or a merge-base (against the empty tree before the first commit: `None`), compared as
+/// the diff compares them, then the
 /// untracked ones. `None` when git cannot list them, or lists more tracked files than
 /// [`LISTING_CAP`] holds. Run with the diff's switches, so no configured program runs.
 async fn files(git: &Path, cwd: &str, against: Option<&str>, timeout: Duration) -> Option<Files> {
+    let empty;
+    let against = match against {
+        Some(against) => against,
+        None => {
+            empty = empty_tree(git, cwd, timeout).await?;
+            &empty
+        }
+    };
     let mut args = diff_args(None);
-    args.extend(["--no-relative", "-z", "--raw", "--numstat"]);
-    args.extend(against);
+    args.extend(["--no-relative", "-z", "--raw", "--numstat", against]);
     let tracked = run(git, cwd, &args, timeout, LISTING_CAP).await.ok()?;
     let untracked = run(git, cwd, UNTRACKED_ARGS, timeout, LISTING_CAP)
         .await
@@ -2049,8 +2073,8 @@ async fn collect_inner(
         return Ok(note_only("not a git repository".into()));
     }
 
-    // A repository with no commits has no HEAD to diff against; `git diff`
-    // alone still shows unstaged work, which is what the operator wants to see.
+    // A repository with no commits has no HEAD to diff against: it is compared
+    // against the empty tree, so staged and unstaged files both show as new.
     let has_head = run(
         &git,
         cwd,
@@ -2082,7 +2106,11 @@ async fn collect_inner(
         }
     }
     if !has_head {
-        note = Some("repository has no commits yet; showing unstaged changes".into());
+        let Some(empty) = empty_tree(&git, cwd, timeout).await else {
+            return Ok(note_only("git could not name the empty tree".into()));
+        };
+        against = Some(empty);
+        note = Some("branch has no commits yet; showing every file as new".into());
     }
     // Headroom for the untracked-file list and the truncation marker appended
     // below, so the assembled string still lands inside `max_bytes`.
@@ -2835,7 +2863,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tree_facts_without_commits_count_unstaged_lines() {
+    async fn tree_facts_without_commits_count_every_line_as_new() {
         let dir = temp_dir("tree-nohead");
         git_sync(&dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a.txt"), "x\n").unwrap();
@@ -2846,11 +2874,44 @@ mod tests {
             TreeFacts {
                 branch: Some("main".into()),
                 diff_stat: Some(protocol::event::DiffStat {
-                    added: 2,
+                    added: 3,
                     removed: 0
                 }),
                 repo: Some(local_repo(&dir)),
             }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Before the first commit, a staged file is a change**: the run's counts, the open
+    /// diff's sum and the diff itself compare the working tree against the empty tree, so a file
+    /// added to the index, one added then edited, and one untracked all count.
+    #[tokio::test]
+    async fn staged_files_count_before_the_first_commit() {
+        let dir = temp_dir("unborn-staged");
+        git_sync(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("staged.txt"), "1\n2\n").unwrap();
+        std::fs::write(dir.join("edited.txt"), "1\n").unwrap();
+        git_sync(&dir, &["add", "staged.txt", "edited.txt"]);
+        std::fs::write(dir.join("edited.txt"), "1\n2\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "1\n").unwrap();
+
+        let changed = run_git_of(&dir).await.unwrap().changed;
+        assert_eq!((changed.files, changed.added, changed.removed), (3, 5, 0));
+        let stat = diff_stat(dir.to_str().unwrap(), None, Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert_eq!((stat.added, stat.removed), (5, 0));
+        let diff = diff_of(&dir, 64 * 1024).await;
+        assert!(
+            diff.unified.contains("+++ b/staged.txt") && diff.unified.contains("+++ b/edited.txt"),
+            "{}",
+            diff.unified
+        );
+        assert_eq!(diff.files.map(|files| files.len()), Some(3));
+        assert_eq!(
+            diff.note.as_deref(),
+            Some("branch has no commits yet; showing every file as new")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
