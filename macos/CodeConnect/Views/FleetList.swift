@@ -146,8 +146,11 @@ struct FleetList: View {
             if layout.search != nil { searchRow(found) }
 
             if machines.fleet.allSatisfy(\.summary.archived) {
+                // The list's text edge, 20 in, and 24 below the tools row, as the empty list's board draws it.
                 NoAgentsYet(newAgent: newRun)
-                    .padding(18)
+                    .padding(.leading, 20)
+                    .padding(.trailing, 20.5)
+                    .padding(.top, 24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 // The list stays beneath what search found, as it was left, scrolled where it was, for Esc to bring back.
