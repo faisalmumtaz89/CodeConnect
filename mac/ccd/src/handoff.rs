@@ -2,16 +2,15 @@
 //! snapshot. Under the source control gate, a live→stopping transaction keeps a native-resume
 //! pause first. Until a child row exists, a crash leaves only the original run, resumable once
 //! its process group ends. Admitting the target inserts its host row AND retires the source in
-//! one transaction before spawning. Starting→live acknowledges that exact child durably. An
+//! one transaction before spawning. Only the matching native receipt acknowledges delivery. An
 //! uncertain admission is never retried automatically; only a failed, gone, never-acknowledged
 //! child can be retired to release the source again.
-use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use protocol::agent::AgentKind;
 use protocol::event::Lifecycle;
 use protocol::proc_identity::{boot_identity, group_has_members, liveness, Liveness};
@@ -31,7 +30,8 @@ const BUSY: &str =
     "The source must be a hosted, quiet run with no outstanding work, mail, cards or terminal.";
 const UNCERTAIN: &str =
     "The destination has not confirmed a safe outcome. No other writer was started.";
-const ABORTED: &str = "The destination ended. The brief may have reached it; nothing was resent. The source is available again.";
+const ABORTED: &str = "This attempt ended and released its source. The brief may have reached the destination; nothing was resent. Check the current run before continuing.";
+const MISSING_TARGET: &str = "The destination record is missing. CodeConnect cannot verify that its process stopped. The original remains read-only; do not resend the brief.";
 const TTL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -100,6 +100,7 @@ struct Scope {
 }
 
 struct Review {
+    token: String,
     scope: Scope,
     connection: u64,
     created: Instant,
@@ -107,7 +108,7 @@ struct Review {
 
 #[derive(Default)]
 pub(crate) struct Reviews {
-    previews: Mutex<HashMap<String, Review>>,
+    previews: Mutex<Vec<Review>>,
     confirming: Mutex<std::collections::HashSet<String>>,
 }
 
@@ -140,31 +141,54 @@ impl Reviews {
     fn keep(&self, scope: Scope, connection: u64) -> Result<String> {
         let token = protocol::uid::uuid_v4()?;
         let mut all = self.previews.lock().expect("handoff reviews lock");
-        all.retain(|_, r| r.created.elapsed() < TTL);
-        ensure!(
-            all.values().filter(|r| r.connection == connection).count() < 32,
-            "This connection already has 32 outstanding handoff reviews."
-        );
+        all.retain(|r| r.created.elapsed() < TTL);
+        let mut owned = all
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.connection == connection);
+        if let Some((first, _)) = owned.next() {
+            if owned.count() >= 31 {
+                all.remove(first);
+            }
+        }
         ensure!(all.len() < 128, "Too many outstanding handoff reviews.");
-        all.insert(
-            token.clone(),
-            Review {
-                scope,
-                connection,
-                created: Instant::now(),
-            },
-        );
+        all.push(Review {
+            token: token.clone(),
+            scope,
+            connection,
+            created: Instant::now(),
+        });
         Ok(token)
     }
 
-    fn take(&self, token: &str, connection: u64) -> Result<Scope> {
+    pub(crate) fn close_connection(&self, connection: u64) {
+        self.previews
+            .lock()
+            .expect("handoff reviews lock")
+            .retain(|review| review.connection != connection);
+    }
+
+    fn take(
+        &self,
+        token: &str,
+        connection: u64,
+        uid: &str,
+        agent: &AgentKind,
+        model: &str,
+    ) -> Result<Scope> {
         let mut all = self.previews.lock().expect("handoff reviews lock");
+        let index = all
+            .iter()
+            .position(|r| {
+                r.token == token && r.created.elapsed() < TTL && r.connection == connection
+            })
+            .context("This handoff review has expired. Preview it again.")?;
+        let scope = &all[index].scope;
         ensure!(
-            all.get(token)
-                .is_some_and(|r| r.created.elapsed() < TTL && r.connection == connection),
-            "This handoff review has expired. Preview it again."
+            scope.uid == uid && &scope.agent == agent && scope.model == model,
+            "{STALE}"
         );
-        Ok(all.remove(token).expect("checked review").scope)
+        Ok(all.remove(index).scope)
     }
 }
 
@@ -630,15 +654,20 @@ async fn release_failed(d: &Daemon, uid: &str, target: &str) -> Result<bool> {
     d.db.run(move |store| {
         let mut conn = store.write();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if tx.execute(
+        let hash: Option<String> = tx.query_row(
             "DELETE FROM provider_handoffs WHERE session_uid=?1 AND target_uid=?2 AND accepted=0
             AND NOT EXISTS(SELECT 1 FROM provider_handoffs WHERE session_uid=?2)
-            AND EXISTS(SELECT 1 FROM all_sessions WHERE session_uid=?2 AND lifecycle IN ('failed','exited'))",
-            params![uid, target],
-        )? != 1
-        {
+            AND EXISTS(SELECT 1 FROM run_hosts WHERE session_uid=?2)
+            AND EXISTS(SELECT 1 FROM all_sessions WHERE session_uid=?2 AND lifecycle IN ('failed','exited'))
+            RETURNING confirmation_hash",
+            params![uid, target], |r| r.get(0),
+        ).optional()?;
+        let Some(hash) = hash else {
             return Ok(false);
-        }
+        };
+        tx.execute("DELETE FROM handoff_abort_receipts WHERE expires_at<=unixepoch()", [])?;
+        tx.execute("INSERT INTO handoff_abort_receipts(target_uid,confirmation_hash,expires_at)
+            VALUES(?1,?2,unixepoch()+86400)", params![target,hash])?;
         tx.execute("INSERT INTO handoff_aborted VALUES(?1)", [&target])?;
         tx.execute("INSERT OR IGNORE INTO archived_runs VALUES(?1)", [&target])?;
         tx.commit()?;
@@ -652,13 +681,15 @@ async fn outcome(d: &Daemon, uid: &str, target: &str) -> Result<HandoffResult> {
     loop {
         let target_uid = target.to_owned();
         let state = d.db.run(move |store| Ok(store.read().query_row(
-            "SELECT h.accepted, s.lifecycle FROM provider_handoffs h JOIN all_sessions s ON s.session_uid=h.target_uid
-                WHERE h.target_uid=?1 UNION ALL SELECT 0,'aborted' FROM handoff_aborted WHERE session_uid=?1",
+            "SELECT h.accepted, COALESCE(s.lifecycle,'missing') FROM provider_handoffs h LEFT JOIN all_sessions s ON s.session_uid=h.target_uid
+                WHERE h.target_uid=?1 UNION ALL SELECT 0,'aborted' FROM handoff_aborted WHERE session_uid=?1
+                UNION ALL SELECT 0,'aborted' FROM handoff_abort_receipts WHERE target_uid=?1 AND expires_at>unixepoch()",
                 [target_uid], |r| Ok((r.get::<_, bool>(0)?,r.get::<_,String>(1)?))).optional()?)).await?;
         match state
             .as_ref()
             .map(|(ack, lifecycle)| (*ack, lifecycle.as_str()))
         {
+            Some((_, "missing")) => anyhow::bail!("{MISSING_TARGET}"),
             Some((true, _)) => {
                 return Ok(HandoffResult::Started {
                     session_uid: target.into(),
@@ -684,6 +715,7 @@ async fn outcome(d: &Daemon, uid: &str, target: &str) -> Result<HandoffResult> {
 
 pub(crate) async fn reconcile(d: &Daemon) {
     let ended = d.db.run(|store| {
+        store.write().execute("DELETE FROM handoff_abort_receipts WHERE expires_at<=unixepoch()", [])?;
         let db = store.read();
         let mut stmt = db.prepare("SELECT h.session_uid,h.target_uid FROM provider_handoffs h
             JOIN all_sessions s ON s.session_uid=h.target_uid WHERE h.accepted=0 AND s.lifecycle IN ('failed','exited')")?;
@@ -735,20 +767,27 @@ async fn transact(
         .transpose()?;
     let gate = d.session_control_gate(uid).await;
     let source_uid = uid.to_owned();
+    let replay_hash = confirmation.clone();
     let existing =
         d.db.run(move |store| {
             Ok(store
                 .read()
                 .query_row(
-                    "SELECT target_uid,confirmation_hash FROM provider_handoffs
-        WHERE session_uid=?1",
-                    [source_uid],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    "SELECT target_uid,confirmation_hash,1 AS aborted,0 AS missing FROM handoff_abort_receipts
+                        WHERE confirmation_hash=?2 AND expires_at>unixepoch()
+                     UNION ALL SELECT target_uid,confirmation_hash,0,
+                         NOT EXISTS(SELECT 1 FROM all_sessions s WHERE s.session_uid=h.target_uid)
+                         FROM provider_handoffs h WHERE h.session_uid=?1
+                     ORDER BY aborted DESC LIMIT 1",
+                    params![source_uid,replay_hash],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_,bool>(2)?,r.get::<_,bool>(3)?)),
                 )
                 .optional()?)
         })
         .await?;
-    if let Some((target, hash)) = existing {
+    if let Some((target, hash, aborted, missing)) = existing {
+        ensure!(!aborted, "{ABORTED}");
+        ensure!(!missing, "{MISSING_TARGET}");
         if confirmation.as_deref() == Some(&hash) {
             return outcome(d, uid, &target).await;
         }
@@ -756,12 +795,10 @@ async fn transact(
         ensure!(release_failed(d, uid, &target).await?, "{READ_ONLY}");
     }
     let reviewed = if let Some((token, _)) = confirm {
-        let scope = d.handoff_reviews.take(token, connection)?;
-        ensure!(
-            scope.uid == uid && &scope.agent == agent && scope.model == model,
-            "{STALE}"
-        );
-        Some(scope)
+        Some(
+            d.handoff_reviews
+                .take(token, connection, uid, agent, model)?,
+        )
     } else {
         None
     };
@@ -834,7 +871,7 @@ async fn transact(
             && Workspace::read(&row.cwd, d.config.git_bin.as_deref()).await? == scope.workspace,
         "{STALE}"
     );
-    let launch_id = transfer.launch_id();
+    let launch_hash = transfer.confirmation.clone();
     let launched = target
         .launch(d, &scope.workspace.cwd, brief, transfer)
         .await;
@@ -844,10 +881,10 @@ async fn transact(
             Ok(store
                 .read()
                 .query_row(
-                    "SELECT target_uid FROM provider_handoffs WHERE session_uid=?1
-                       UNION ALL SELECT a.session_uid FROM handoff_aborted a
-                        JOIN run_hosts h ON h.session_uid=a.session_uid WHERE h.request_id=?2",
-                    params![source_uid, launch_id],
+                    "SELECT target_uid FROM provider_handoffs WHERE session_uid=?1 AND confirmation_hash=?2
+                       UNION ALL SELECT target_uid FROM handoff_abort_receipts
+                        WHERE confirmation_hash=?2 AND expires_at>unixepoch()",
+                    params![source_uid, launch_hash],
                     |r| r.get(0),
                 )
                 .optional()?)

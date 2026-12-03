@@ -57,15 +57,18 @@ struct Cut {
 fn scope(db: &Connection, uid: &str, through: Option<u64>) -> Result<(Vec<Cut>, bool)> {
     let mut cuts: Vec<Cut> = Vec::new();
     let mut next = uid.to_owned();
-    if protocol::uid::is_well_formed(uid)
-        && uid.bytes().any(|b| b.is_ascii_lowercase())
-        && !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM all_sessions WHERE session_uid=?1)",
-            [uid],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
-        next.make_ascii_uppercase();
+    ensure!(protocol::uid::is_well_formed(uid), "Invalid run identity.");
+    if !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM all_sessions WHERE session_uid=?1)",
+        [uid],
+        |r| r.get::<_, bool>(0),
+    )? {
+        let mut stmt = db.prepare_cached(
+            "SELECT session_uid FROM all_sessions WHERE session_uid=?1 COLLATE NOCASE LIMIT 2",
+        )?;
+        let mut rows = stmt.query([uid])?;
+        next = rows.next()?.context("Run not found.")?.get(0)?;
+        ensure!(rows.next()?.is_none(), "Ambiguous run identity.");
     }
     let mut bound = None;
     let mut omitted = false;
@@ -115,7 +118,7 @@ fn scope(db: &Connection, uid: &str, through: Option<u64>) -> Result<(Vec<Cut>, 
         let floor = db
             .prepare_cached(&format!(
                 "SELECT IFNULL(MAX(seq),0) FROM events
-            INDEXED BY handoff_boundaries_v2 WHERE session_uid=?1 AND {BOUNDARY}"
+            INDEXED BY handoff_boundaries_v3 WHERE session_uid=?1 AND {BOUNDARY}"
             ))?
             .query_row([&next], |r| r.get::<_, u64>(0))?;
         if floor > through {
@@ -167,17 +170,21 @@ fn scope(db: &Connection, uid: &str, through: Option<u64>) -> Result<(Vec<Cut>, 
 const BOUNDARY: &str = "kind IN ('notification','session_start','user_message') AND CASE
     WHEN NOT json_valid(payload) THEN 1
     WHEN json_type(payload)!='object' OR json_type(payload,'$._preview') IS NOT NULL THEN 1
+    WHEN json_extract(payload,'$._codeconnect_truncated')=1 AND kind='user_message'
+         AND json_type(payload,'$.command') IS NULL AND json_type(payload,'$.text') IS NULL
+         AND json_type(payload,'$.message.content') IS NULL THEN 1
     WHEN kind='notification' THEN json_type(payload,'$.notification_type') NOT IN ('null','text')
                                   OR json_extract(payload,'$.notification_type')='conversation_cleared'
     WHEN kind='session_start' THEN json_type(payload,'$.source') NOT IN ('null','text')
                                    OR json_extract(payload,'$.source')='clear'
-    ELSE json_type(payload,'$.command') NOT IN ('null','text') OR json_extract(payload,'$.command')='clear' END";
+    ELSE json_type(payload,'$.command') NOT IN ('null','text') OR
+         ltrim(lower(json_extract(payload,'$.command')),'/') IN ('clear','reset','new') END";
 
 pub(crate) fn index_boundaries(db: &Connection) -> Result<()> {
     db.execute_batch(&format!(
-        "CREATE INDEX IF NOT EXISTS handoff_boundaries_v2
+        "CREATE INDEX IF NOT EXISTS handoff_boundaries_v3
         ON events(session_uid,seq) WHERE {BOUNDARY};
-        DROP INDEX IF EXISTS handoff_boundaries"
+        DROP INDEX IF EXISTS handoff_boundaries_v2; DROP INDEX IF EXISTS handoff_boundaries"
     ))?;
     Ok(())
 }
@@ -205,16 +212,25 @@ fn scope_hash(cuts: &[Cut], omitted: bool) -> Result<String> {
 /// credentials. This is a conservative safeguard, not a claim that ordinary prose is public.
 fn sensitive(text: &str) -> bool {
     let s = text.to_ascii_lowercase();
-    [
+    if [
         "private key",
         "-----begin",
+        "password",
+        "passwd",
+        "passphrase",
+        "secret",
+        "credential=",
         "ghp_",
         "github_pat_",
         "gho_",
         "ghs_",
+        "ghu_",
+        "ghr_",
+        "glpat-",
+        "hf_",
+        "xapp-",
         "xoxb-",
         "xoxp-",
-        "bearer ",
         "authorization:",
         "sk_live_",
         "rk_live_",
@@ -227,54 +243,141 @@ fn sensitive(text: &str) -> bool {
     .any(|needle| s.contains(needle))
         || ["AKIA", "ASIA", "AIza"]
             .iter()
-            .any(|key| text.contains(key))
-        || ["=", ":", " is "].iter().any(|sep| {
-            s.match_indices(sep).any(|(i, _)| {
-                let label = s[..i]
-                    .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '\'' | '"'))
-                    .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
-                    .next()
-                    .unwrap_or_default();
-                let key = label.rsplit(['_', '-']).next().unwrap_or_default();
-                matches!(
-                    key,
-                    "token"
-                        | "key"
-                        | "apikey"
-                        | "password"
-                        | "passwd"
-                        | "pwd"
-                        | "secret"
-                        | "passphrase"
-                        | "credential"
-                )
+            .any(|prefix| text.contains(prefix))
+    {
+        return true;
+    }
+
+    for sep in ["=", ":", " is "] {
+        for (i, _) in s.match_indices(sep) {
+            let label = s[..i]
+                .trim_end_matches(|c: char| {
+                    c.is_whitespace()
+                        || matches!(c, '\'' | '"' | '`' | '*' | '_' | ']' | '}' | ')' | '>')
+                })
+                .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+                .next()
+                .unwrap_or_default();
+            let label: String = label.chars().filter(char::is_ascii_alphanumeric).collect();
+            if [
+                "token",
+                "pwd",
+                "credential",
+                "apikey",
+                "accesskey",
+                "authkey",
+                "privatekey",
+                "signingkey",
+                "encryptionkey",
+            ]
+            .iter()
+            .any(|k| label.contains(k))
+                || label.ends_with("key") && sep != " is "
+            {
+                return true;
+            }
+        }
+    }
+    let mut cli = "";
+    let mut basic = false;
+    for w in text.split_whitespace() {
+        let w = w.trim_matches(['\'', '"', '`', '(', ')', ',', ';']);
+        if basic {
+            use base64::Engine;
+            if base64::engine::general_purpose::STANDARD
+                .decode(w)
+                .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(w))
+                .is_ok_and(|pair| pair.contains(&b':'))
+            {
+                return true;
+            }
+        }
+        basic = w.eq_ignore_ascii_case("basic");
+        match w.rsplit('/').next().unwrap_or_default() {
+            "curl" | "wget" => cli = "http",
+            "mysql" | "mysqladmin" | "mysqldump" | "mariadb" => cli = "sql",
+            "sshpass" => return true,
+            _ => {}
+        }
+        if w.eq_ignore_ascii_case("bearer")
+            || w.contains("://") && w.contains('@')
+            || w.strip_prefix("--").is_some_and(|option| {
+                let name = option.split('=').next().unwrap_or_default();
+                name.contains("token")
+                    || name.contains("credential")
+                    || name.ends_with("-key")
+                    || matches!(name, "user" | "proxy-user")
             })
-        })
-        || s.split_whitespace()
-            .any(|w| matches!(w, "--token" | "--password" | "--api-key" | "--secret"))
-        || s.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-            .any(|w| w.starts_with("sk-"))
-        || text
-            .split_whitespace()
-            .any(|word| word.contains("://") && word.contains('@'))
-        || contains_opaque_value(&s)
+        {
+            return true;
+        }
+        if let Some(short) = w.strip_prefix('-').filter(|s| !s.starts_with('-')) {
+            if cli == "http" && (short.contains('u') || short.contains('U'))
+                || cli == "sql" && short.contains('p')
+            {
+                return true;
+            }
+        }
+    }
+    s.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .any(|w| w.starts_with("sk-"))
+        || contains_opaque_value(text)
         || text.chars().any(|c| {
             (c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
-                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
         })
+}
+
+fn opaque(word: &str, padded: bool) -> bool {
+    if word.len() < 32 {
+        return false;
+    }
+    if word.len() == 36
+        && word.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+    {
+        return false;
+    }
+    let mut counts = [0u32; 128];
+    for b in word.bytes() {
+        counts[b as usize] += 1;
+    }
+    let entropy = counts
+        .into_iter()
+        .filter(|n| *n != 0)
+        .map(|n| {
+            let freq = f64::from(n) / word.len() as f64;
+            -freq * freq.log2()
+        })
+        .sum::<f64>();
+    padded
+        || entropy >= 4.2
+        || word.len() >= 96
+        || word.bytes().any(|c| c.is_ascii_alphabetic())
+            && (word.bytes().any(|c| c.is_ascii_digit())
+                || word.bytes().any(|c| c.is_ascii_uppercase())
+                    && word.bytes().any(|c| c.is_ascii_lowercase()))
 }
 
 fn contains_opaque_value(text: &str) -> bool {
     let mut start = None;
     for (i, b) in text.bytes().chain(std::iter::once(b' ')).enumerate() {
-        if b.is_ascii_alphanumeric() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'_' | b'-' | b'.') {
             start.get_or_insert(i);
             continue;
         }
         let Some(at) = start.take() else {
             continue;
         };
-        let word = &text[at..i];
+        let word = text[at..i].trim_end_matches('.');
+        if word.starts_with("eyJ") && word.matches('.').count() >= 2 {
+            return true;
+        }
         if word.len() < 32 {
             continue;
         }
@@ -282,36 +385,54 @@ fn contains_opaque_value(text: &str) -> bool {
             let label = text[..at]
                 .trim_end_matches(|c: char| !c.is_ascii_alphanumeric())
                 .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-                .next();
-            if matches!(
-                label,
-                Some(
-                    "commit"
-                        | "revision"
-                        | "oid"
-                        | "sha"
-                        | "sha1"
-                        | "sha-1"
-                        | "sha256"
-                        | "sha-256"
-                        | "checksum"
-                        | "digest"
-                )
-            ) {
+                .next()
+                .unwrap_or_default();
+            if [
+                "commit", "revision", "oid", "sha", "sha1", "sha-1", "sha256", "sha-256",
+                "checksum", "digest",
+            ]
+            .iter()
+            .any(|k| label.eq_ignore_ascii_case(k))
+            {
                 continue;
             }
             return true;
         }
-        if word.len() >= 96
-            || word.bytes().any(|b| b.is_ascii_alphabetic())
-                && word.bytes().any(|b| b.is_ascii_digit())
-        {
+        let (name, ext) = word.rsplit_once('.').unwrap_or_default();
+        let path_context = text[..at]
+            .trim_end_matches(|c: char| !c.is_ascii_alphanumeric())
+            .rsplit(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or_default();
+        let path = word.contains('/')
+            && !word.contains('+')
+            && b != b'='
+            && (!name.is_empty()
+                && !ext.is_empty()
+                && ext.len() <= 8
+                && ext.bytes().all(|c| c.is_ascii_alphanumeric())
+                || [
+                    "path",
+                    "folder",
+                    "under",
+                    "file",
+                    "directory",
+                    "repo",
+                    "repository",
+                    "cd",
+                ]
+                .iter()
+                .any(|k| path_context.eq_ignore_ascii_case(k)));
+        if path {
+            if word.split('/').any(|part| opaque(part, false)) {
+                return true;
+            }
+        } else if opaque(word, b == b'=') {
             return true;
         }
     }
     false
 }
-
 fn blocks(p: &Value) -> Option<(String, bool)> {
     let mut text = Vec::new();
     let mut withheld = false;
@@ -579,25 +700,22 @@ pub(crate) fn read(store: &Store, uid: &str, query: Option<&str>) -> Result<Snap
     let visibility = scope_hash(&cuts, omitted)?;
     let current = cuts.first().context("Run history unavailable.")?;
     let uid = current.uid.as_str();
-    let exact = if let Some((u, s)) =
-        query
-            .map(str::trim)
-            .and_then(|q| q.split_once('#'))
-            .filter(|(u, n)| {
-                (u.is_empty() || protocol::uid::is_well_formed(u))
-                    && !n.is_empty()
-                    && n.bytes().all(|b| b.is_ascii_digit())
-            }) {
-        Some((
-            if u.is_empty() { uid } else { u },
-            s.parse::<u64>()
-                .ok()
-                .filter(|n| *n > 0)
-                .context("Expected a positive sequence number.")?,
-        ))
-    } else {
-        None
-    };
+    let exact = query
+        .map(str::trim)
+        .and_then(|q| q.split_once('#'))
+        .filter(|(u, n)| {
+            (u.is_empty() || protocol::uid::is_well_formed(u))
+                && !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit())
+        })
+        .and_then(|(u, n)| {
+            Some((
+                if u.is_empty() { uid } else { u },
+                n.parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=i64::MAX as u64).contains(n))?,
+            ))
+        });
     let terms: Vec<String> = query
         .unwrap_or_default()
         .split_whitespace()

@@ -3037,12 +3037,24 @@ async fn launch_again(
         }
     }
     let dir = crate::claude_host::run_dir(root, uid);
-    for name in ["as.pid", "as.sock"] {
-        match std::fs::remove_file(dir.join(name)) {
+    let claim = dir.join("as.pid");
+    let socket = dir.join("as.sock");
+    if crate::start_session::stale_host_claim(
+        &claim,
+        run.host.as_ref().map(|old| old.host.pid),
+        |bytes| std::str::from_utf8(bytes).ok()?.trim().parse().ok(),
+    )? {
+        match std::fs::remove_file(&socket) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(format!("could not remove its {name}: {err}")),
+            Err(err) => return Err(format!("could not remove its as.sock: {err}")),
         }
+        std::fs::remove_file(claim).map_err(|err| format!("could not remove its as.pid: {err}"))?;
+    } else if socket
+        .try_exists()
+        .map_err(|err| format!("could not inspect its as.sock: {err}"))?
+    {
+        return Err("the existing app-server socket has no verifiable owner".into());
     }
     let environment = crate::start_session::phone_environment();
     let codex = crate::start_session::codex_probe(&environment, daemon.config.codex_bin.as_deref())
@@ -3749,7 +3761,23 @@ async fn attach(
         .await
         .map_err(|err| format!("could not record the app-server: {err:#}"))?;
 
+    let claim = dir.join("as.pid");
     let client = loop {
+        if std::fs::read_to_string(&claim)
+            .ok()
+            .and_then(|v| v.trim().parse::<i32>().ok())
+            != Some(pid)
+        {
+            crate::start_session::give_up_if_ended(
+                dir,
+                since,
+                child,
+                deadline,
+                "Codex's app-server did not claim this run",
+            )?;
+            tokio::time::sleep(POLL).await;
+            continue;
+        }
         match tokio::time::timeout_at(deadline, crate::codex_client::connect(&socket)).await {
             Ok(Ok(client)) => break client,
             Ok(Err(err)) if not_listening(&err) => {
@@ -9432,6 +9460,77 @@ printf '%s"#);
             summary_of(&daemon, &uid).await.codex_link,
             CodexLink::BoundNotStarted
         );
+    }
+
+    #[tokio::test]
+    async fn interrupted_paused_handoff_relaunch_needs_an_explicit_turn() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let capture: Value = serde_json::from_str(FOLLOW_UP).unwrap();
+        let after = &capture["answerAfter"]["result"];
+        let thread = after["thread"]["id"].as_str().unwrap();
+        let turns = &after["thread"]["turns"];
+        let first = turns[0]["id"].as_str().unwrap();
+        let (uid, ws) = engine_run(&rig, "req-interrupted", thread, first).await;
+        let old = app_server_ended(&rig, &uid, ws).await;
+        let store = &rig.daemon.store;
+        store
+            .write()
+            .execute("INSERT INTO handoff_pauses VALUES (?1)", [&uid])
+            .unwrap();
+        assert!(store.begin_relaunch(&uid).unwrap().is_some());
+        let daemon = relauncher(&rig);
+        daemon.recover().await;
+        daemon.recover_hosted_runs(&rig.root).await;
+        assert!(daemon.store.relaunchable(&uid).unwrap());
+        assert_eq!(launches(&rig), 1);
+        let path = crate::claude_host::run_dir(&rig.root, &uid).join("as.pid");
+        let claim = std::process::id().to_string();
+        std::fs::write(&path, &claim).unwrap();
+        let rejected = said_now(&daemon, &uid, "unsafe").await;
+        assert!(matches!(
+            rejected,
+            protocol::ws::ComposeResult::Rejected { .. }
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), claim);
+        std::fs::write(&path, old.to_string()).unwrap();
+        let text = "are you still there";
+        let request = "interrupted";
+        let sent = saying(&daemon, &uid, request, text);
+        let (mut ws, resumed) = relaunch_served(&rig, 2, after.clone()).await;
+        assert_eq!(resumed["params"]["threadId"], thread);
+        let start = asked(&mut ws, "turn/start").await;
+        let turn = "retried-turn";
+        let uuid = crate::claude_host::send_uuid(&uid, request);
+        assert_eq!(start["params"]["clientUserMessageId"], uuid);
+        answer(&mut ws, &start, json!({"turn":{"id":turn}})).await;
+        assert!(matches!(
+            sent.await.unwrap(),
+            protocol::ws::ComposeResult::Started { .. }
+        ));
+        let item = message_item("retried-item", &uuid, text);
+        tell(&mut ws, &turn_started(thread, turn)).await;
+        for frame in recorded(thread, turn, &item) {
+            tell(&mut ws, &frame).await;
+        }
+        settled_as(
+            &daemon,
+            &uid,
+            request,
+            &crate::store::compose_outcome(crate::store::COMPOSE_ROUTE_START, turn),
+        )
+        .await;
+        assert!(matches!(
+            said_now(&daemon, &uid, request).await,
+            protocol::ws::ComposeResult::Duplicate { .. }
+        ));
+        assert_eq!(words(&daemon, &uid, text).await.len(), 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), next_frame(&mut ws))
+                .await
+                .is_err()
+        );
+        app_server_ended(&rig, &uid, ws).await;
     }
 
     /// **A run relaunched goes on the active account** (306 Slice E). A Codex run starts on account A, B is made

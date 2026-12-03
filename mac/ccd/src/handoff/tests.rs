@@ -225,12 +225,28 @@ fn multiple_reviews_are_independent_and_one_connection_cannot_displace_another()
     for _ in 2..32 {
         reviews.keep(scope("other"), 10).unwrap();
     }
-    assert!(reviews.keep(scope("one-too-many"), 10).is_err());
-    assert!(reviews.take(&second, 11).is_err());
-    assert_eq!(reviews.take(&second, 10).unwrap(), scope("second"));
-    assert_eq!(reviews.take(&first, 10).unwrap(), scope("first"));
-    assert_eq!(reviews.take(&peer, 11).unwrap(), scope("peer"));
-    assert!(reviews.take(&first, 10).is_err());
+    let take = |token: &str, connection, model: &str| {
+        reviews.take(token, connection, "source", &AgentKind::Codex, model)
+    };
+    assert!(take(&second, 11, "second").is_err());
+    assert!(take(&second, 10, "different-model").is_err());
+    assert_eq!(take(&second, 10, "second").unwrap(), scope("second"));
+    assert!(take(&second, 10, "second").is_err());
+    reviews.keep(scope("replacement"), 10).unwrap();
+    let newest = reviews.keep(scope("newest"), 10).unwrap();
+    assert!(take(&first, 10, "first").is_err());
+    for id in 12..15 {
+        for _ in 0..32 {
+            if reviews.keep(scope("parallel"), id).is_err() {
+                break;
+            }
+        }
+    }
+    assert!(reviews.keep(scope("global limit"), 15).is_err());
+    reviews.close_connection(10);
+    assert!(take(&newest, 10, "newest").is_err());
+    assert_eq!(take(&peer, 11, "peer").unwrap(), scope("peer"));
+    assert!(reviews.keep(scope("fresh connection"), 15).is_ok());
 }
 
 fn daemon(store: Store) -> Arc<Daemon> {
@@ -363,6 +379,42 @@ async fn a_pause_recovers_after_restart_and_failed_target_cannot_resurrect() {
     assert!(!d.handoff_limits_start(&t.source).await);
     assert!(!d.handoff_fenced(&t.source).await);
     assert!(d.handoff_fenced("failed-target").await);
+}
+
+#[test]
+fn archiving_a_childless_paused_handoff_retires_only_its_resume_entitlement() {
+    for delete in [true, false] {
+        let path = TempDb::unique("handoff-pause-archive");
+        let store = Store::open(path.path()).unwrap();
+        let transfer = seed(&store, AgentKind::Claude, Lifecycle::Live);
+        transfer.pause(&store).unwrap();
+        let uid = &transfer.source;
+        store.set_lifecycle(uid, Lifecycle::Exited).unwrap();
+        assert!(matches!(
+            store.delete_exited_session(uid).unwrap(),
+            DeleteOutcome::NotExited { .. }
+        ));
+        store
+            .append_event(&PendingEvent::new(
+                &SessionKey::new(uid, uid),
+                EventKind::Notification,
+                serde_json::json!({"notification_type":protocol::event::notice::ARCHIVED}),
+                Source::Daemon,
+            ))
+            .unwrap();
+        drop(store);
+        let store = Store::open(path.path()).unwrap();
+        assert!(!store.relaunchable(uid).unwrap());
+        if delete {
+            assert!(matches!(
+                store.delete_exited_session(uid).unwrap(),
+                DeleteOutcome::Deleted { .. }
+            ));
+        } else {
+            assert_eq!(store.prune_exited_sessions(&[], false).unwrap().len(), 1);
+        }
+        assert!(store.get_session(uid).unwrap().is_none());
+    }
 }
 
 #[tokio::test]
@@ -508,6 +560,121 @@ async fn checkpoint_upgrade_distrusts_live_transitions_and_unwinds_only_dead_lea
     assert!(!d.handoff_fenced("first").await);
     assert!(d.handoff_fenced("second").await && d.handoff_fenced("third").await);
     assert_eq!(d.store.list_sessions().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn aborted_confirm_survives_target_prune_reopen_and_expires_without_resending() {
+    let path = TempDb::unique("pruned-handoff-abort");
+    let store = Store::open(path.path()).unwrap();
+    let mut t = seed(&store, AgentKind::Claude, Lifecycle::Live);
+    let token = protocol::uid::uuid_v4().unwrap();
+    let brief = "private fixture text";
+    t.confirmation = protocol::hash::sha256_hex(
+        &serde_json::to_vec(&("id", &t.source, &t.target_agent, "model", &token, brief)).unwrap(),
+    );
+    t.pause(&store).unwrap();
+    store.set_lifecycle(&t.source, Lifecycle::Exited).unwrap();
+    child(&store, &t, "target").unwrap();
+    store.set_lifecycle("target", Lifecycle::Failed).unwrap();
+    let d = daemon(store);
+    reconcile(&d).await;
+    let removed = d.store.prune_exited_sessions(&[], false).unwrap();
+    assert_eq!(removed.len(), 1);
+    assert!(d.store.get_session("target").unwrap().is_none());
+    assert_eq!(
+        outcome(&d, &t.source, "target")
+            .await
+            .unwrap_err()
+            .to_string(),
+        ABORTED
+    );
+    drop(d);
+    let d = daemon(Store::open(path.path()).unwrap());
+    let replay = |text| {
+        transact(
+            &d,
+            "id",
+            &t.source,
+            &t.target_agent,
+            "model",
+            Some((&token, text)),
+            100,
+        )
+    };
+    assert_eq!(replay(brief).await.unwrap_err().to_string(), ABORTED);
+    assert_ne!(replay("different").await.unwrap_err().to_string(), ABORTED);
+    assert_eq!(d.store.list_sessions().unwrap().len(), 1);
+    d.store
+        .write()
+        .execute(
+            "UPDATE handoff_abort_receipts SET expires_at=unixepoch()-1",
+            [],
+        )
+        .unwrap();
+    assert_ne!(replay(brief).await.unwrap_err().to_string(), ABORTED);
+    reconcile(&d).await;
+    assert_eq!(
+        d.store
+            .read()
+            .query_row("SELECT COUNT(*) FROM handoff_abort_receipts", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert!(d.store.handoff_edges().unwrap().is_empty());
+    assert_eq!(d.store.list_sessions().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_missing_checkpoint_target_is_neither_a_receipt_nor_a_warrant_to_prune_the_source() {
+    let path = TempDb::unique("missing-checkpoint-target");
+    let store = Store::open(path.path()).unwrap();
+    let t = seed(&store, AgentKind::Claude, Lifecycle::Exited);
+    store
+        .write()
+        .execute_batch(
+            "ALTER TABLE provider_handoffs DROP COLUMN receipt_uuid;
+        ALTER TABLE provider_handoffs DROP COLUMN brief_hash;",
+        )
+        .unwrap();
+    store.write().execute("INSERT INTO provider_handoffs(session_uid,target_uid,confirmation_hash,source_epoch,source_through_seq,accepted)
+        VALUES(?1,'lost','legacy',0,0,1)",[&t.source]).unwrap();
+    drop(store);
+    let d = daemon(Store::open(path.path()).unwrap());
+    reconcile(&d).await;
+    assert!(d.handoff_fenced(&t.source).await);
+    assert!(!release_failed(&d, &t.source, "lost").await.unwrap());
+    assert_eq!(
+        outcome(&d, &t.source, "lost")
+            .await
+            .unwrap_err()
+            .to_string(),
+        MISSING_TARGET
+    );
+    assert_eq!(
+        transact(&d, "id", &t.source, &t.target_agent, "model", None, 2)
+            .await
+            .unwrap_err()
+            .to_string(),
+        MISSING_TARGET
+    );
+    assert!(matches!(
+        d.store.delete_exited_session(&t.source).unwrap(),
+        DeleteOutcome::NotExited { .. }
+    ));
+    assert!(d
+        .store
+        .prune_exited_sessions(&[], false)
+        .unwrap()
+        .is_empty());
+    assert!(d
+        .store
+        .set_lifecycle(&t.source, Lifecycle::Starting)
+        .is_err());
+    assert_eq!(
+        d.store.handoff_edges().unwrap(),
+        vec![(t.source, "lost".into(), false)]
+    );
 }
 
 #[tokio::test]

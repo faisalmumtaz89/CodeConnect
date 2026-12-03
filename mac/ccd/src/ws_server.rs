@@ -862,7 +862,9 @@ where
                             }
                             other => crate::handoff::answer(&daemon, other, connection).await,
                         };
-                        let _ = replies.send(answer);
+                        if replies.send(answer).is_err() {
+                            daemon.handoff_reviews.close_connection(connection);
+                        }
                     });
                     continue;
                 }
@@ -1946,6 +1948,7 @@ impl UploadOwner {
 
 impl Drop for UploadOwner {
     fn drop(&mut self) {
+        self.daemon.handoff_reviews.close_connection(self.id);
         self.daemon
             .uploads
             .close_connection(&crate::uploads::root(), self.id);
@@ -8179,6 +8182,90 @@ mod tests {
                     .unwrap_err(),
                 crate::handoff::READ_ONLY,
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn handoff_controls_distinguish_a_pending_destination_from_its_predecessor() {
+        use serde_json::json;
+
+        let (server, _) = live_server(protocol::config::Config::default()).await;
+        let source = "01K1B3XQ8ZC0DE5FGH7JKMNPQR";
+        let target = protocol::uid::new().unwrap();
+        register_stub_session(&server.store, "/tmp".into());
+        codex_run(&server.daemon, &target, &target).await;
+        server.store.write().execute(
+            "INSERT INTO provider_handoffs(session_uid,target_uid,source_through_seq,source_epoch,confirmation_hash)
+             VALUES (?1,?2,0,0,'fixture')", [source, &target]
+        ).unwrap();
+        let (mut phone, _) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        for (uid, reason) in [
+            (source, crate::handoff::READ_ONLY),
+            (target.as_str(), crate::handoff::PENDING_DESTINATION),
+        ] {
+            for (mut request, reply_type, status) in [
+                (
+                    json!({"type":"interrupt","turn_id":"turn","payload_hash":protocol::hash::interrupt_hash(uid,"turn")}),
+                    "interrupt_result",
+                    "rejected",
+                ),
+                (
+                    json!({"type":"answer","decision":{"type":"deny"},"payload_hash":"card-hash"}),
+                    "answer_result",
+                    "rejected",
+                ),
+                (
+                    json!({"type":"set_model","model":"default"}),
+                    "setting_result",
+                    "refused",
+                ),
+                (
+                    json!({"type":"set_mode","mode":"plan"}),
+                    "setting_result",
+                    "refused",
+                ),
+                (
+                    json!({"type":"settle_not_sent","how":"deleted"}),
+                    "error",
+                    "bad_request",
+                ),
+                (
+                    json!({"type":"git_action","action":{"kind":"commit","message":"change"}}),
+                    "git_action_result",
+                    "refused",
+                ),
+                (
+                    json!({"type":"rewind","prompt_seq":1,"expected_epoch":0,"edited_prompt":"revised"}),
+                    "rewind_result",
+                    "refused",
+                ),
+            ] {
+                let git = reply_type == "git_action_result";
+                request[if git { "session_uid" } else { "session_id" }] = json!(uid);
+                request["request_id"] = json!("legacy");
+                phone
+                    .send(Message::Text(request.to_string()))
+                    .await
+                    .unwrap();
+                let reply = next_json(&mut phone).await.unwrap();
+                assert_eq!(reply["type"], reply_type, "{request}: {reply}");
+                if reply_type == "error" {
+                    assert_eq!(reply["code"], status);
+                    assert_eq!(reply["message"], reason);
+                } else {
+                    assert_eq!(reply["result"]["status"], status);
+                    assert_eq!(
+                        reply["result"][if git { "detail" } else { "reason" }],
+                        reason
+                    );
+                    if git {
+                        assert_eq!(reply["result"]["code"], "bad_request");
+                    }
+                }
+            }
+            assert_eq!(server.store.max_seq(uid).unwrap(), 0);
         }
     }
 
