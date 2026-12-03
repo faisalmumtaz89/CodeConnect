@@ -3347,11 +3347,34 @@ pub(crate) fn stale_host_claim(
     prior: Option<i32>,
     read_pid: impl FnOnce(&[u8]) -> Option<i32>,
 ) -> Result<bool, String> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+    {
+        Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(format!("could not read the previous host's claim: {err}")),
+        Err(err) => return Err(format!("could not open the previous host's claim: {err}")),
     };
+    let metadata = file
+        .metadata()
+        .map_err(|err| format!("could not inspect the previous host's claim: {err}"))?;
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o022 != 0
+        || metadata.len() > 4096
+    {
+        return Err("the previous host's claim is not a small file controlled by this user".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(4097)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("could not read the previous host's claim: {err}"))?;
+    if bytes.len() > 4096 {
+        return Err("the previous host's claim is oversized".into());
+    }
     let pid = read_pid(&bytes)
         .filter(|pid| *pid > 1)
         .ok_or("the previous host's claim cannot be verified")?;

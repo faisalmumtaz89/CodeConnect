@@ -1245,7 +1245,7 @@ struct SessionDetailView: View {
 
     private func pendingSwitchNotice(_ pending: SessionSummary) -> some View {
         VStack(alignment: .leading, spacing: CC.space.xs) {
-            Text("Switch pending — target delivery not confirmed")
+            Text("Switch pending — target delivery not confirmed. Do not resend the brief.")
                 .foregroundStyle(CC.text.secondary)
                 .accessibilityIdentifier("session.handoffPending")
             if pending.canEndHandoffAttempt {
