@@ -1,3 +1,4 @@
+import CodeConnectKit
 import Foundation
 import os
 
@@ -10,8 +11,7 @@ import os
 /// daily and when a newer client speaks), and binaries newer than the app's mean the app is the one to
 /// update. Their notices go beside them, as every release archive carries them (`Contents/Resources`).
 struct Installer {
-    /// `codeconnect` last: what is installed counts as current by its `--version`, so a copy cut short is done again
-    /// next launch; a daemon that restarts itself onto the new `ccd` finds the agent host already in place.
+    /// `codeconnect` last: a daemon that restarts itself onto the new `ccd` finds the agent host already in place.
     static let binaries = ["cc-agent-host", "ccd", "codeconnect"]
     static let notices = ["LICENSE", "AGENT_HOST_NOTICES"]
     /// A copy or a `daemon install` that failed, as the checklist says it. The system's own words go to the log.
@@ -54,7 +54,8 @@ struct Installer {
         Self.binaries.allSatisfy { FileManager.default.isExecutableFile(atPath: helpers.appendingPathComponent($0).path) }
     }
 
-    /// Whether what is installed is the app's release or newer, by `codeconnect --version`: then nothing is copied.
+    /// Whether what is installed is newer than the app's release, by `codeconnect --version`, or is that release with
+    /// every binary and notice the app's own, byte for byte: then nothing is copied.
     var current: Bool {
         let present = Self.binaries.allSatisfy {
             FileManager.default.isExecutableFile(atPath: bin.appendingPathComponent($0).path)
@@ -62,7 +63,12 @@ struct Installer {
         guard present, let installed = Self.release(of: bin.appendingPathComponent("codeconnect")),
             let carried = Self.release(of: helpers.appendingPathComponent("codeconnect"))
         else { return false }
-        return !installed.lexicographicallyPrecedes(carried)
+        guard installed == carried else { return carried.lexicographicallyPrecedes(installed) }
+        return Self.binaries.allSatisfy {
+            InstalledCopy.matches(bin.appendingPathComponent($0), bundled: helpers.appendingPathComponent($0))
+        } && Self.notices.allSatisfy {
+            InstalledCopy.matches(bin.appendingPathComponent($0), bundled: resources.appendingPathComponent($0))
+        }
     }
 
     /// Whether what is installed is newer than the app: the app is the one to update.
@@ -74,8 +80,9 @@ struct Installer {
     }
 
     /// Copies the binaries and their notices, then starts the daemon; nothing more when what is installed is
-    /// current and answers. Returns what went wrong, in a sentence, or nil; the error or the CLI's output behind
-    /// it is logged.
+    /// current and answers, and no copy still waits on its `daemon install` (`.daemon-install-pending`, kept until
+    /// one succeeds, so a daemon still running the old binaries is never taken for the new). Returns what went wrong,
+    /// in a sentence, or nil; the error or the CLI's output behind it is logged.
     func install() -> String? {
         guard bundled else { return "This build of CodeConnect doesn’t carry its background service." }
         // The lock `codeconnect update` takes, held while `bin` is read and replaced: the daemon's own update and
@@ -86,9 +93,11 @@ struct Installer {
         let wasCurrent = current
         // Asked before anything is replaced: a daemon already restarting onto the new files would not answer.
         let restartsItself = !wasCurrent && LocalDaemon.restartsWhenIdle(root: root)
+        let pending = bin.appendingPathComponent(".daemon-install-pending")
         do {
             if !wasCurrent {
                 try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+                if !restartsItself { try Data().write(to: pending) }
                 for name in Self.binaries {
                     let target = bin.appendingPathComponent(name)
                     // Replaced, never written over: macOS caches a binary's signature by its inode, and
@@ -106,13 +115,16 @@ struct Installer {
             Self.log.error("Installing into bin failed: \(String(describing: error), privacy: .public)")
             return Self.failed
         }
-        if wasCurrent, LocalDaemon.answers(root: root) { return nil }
+        if wasCurrent, !FileManager.default.fileExists(atPath: pending.path), LocalDaemon.answers(root: root) {
+            return nil
+        }
         if restartsItself { return nil }
         let (status, output) = Self.run(bin.appendingPathComponent("codeconnect"), ["daemon", "install"])
         guard status == 0 else {
             Self.log.error("codeconnect daemon install exited \(status): \(output, privacy: .public)")
             return Self.failed
         }
+        try? FileManager.default.removeItem(at: pending)
         return nil
     }
 
