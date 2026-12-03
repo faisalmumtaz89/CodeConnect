@@ -5,6 +5,48 @@ import XCTest
 /// **A new worktree's name** (screen 34): the default, "session", and a name typed under "New Branch", each made the
 /// next free one the repository doesn't already have.
 final class StartWorktreeNameTests: XCTestCase {
+    func testBranchProposalReportsTheRuleForTheGeneratedBranch() {
+        for agent in StartAgent.allCases {
+            let invalid = StartPlace.newBranchProposal("release.lock", for: agent, in: nil)
+            XCTAssertNil(invalid.branch)
+            XCTAssertEqual(invalid.problem, "A branch name part can’t end with .lock.")
+            let valid = StartPlace.newBranchProposal("release-rc", for: agent, in: nil)
+            XCTAssertEqual(valid.branch, agent == .claude ? "worktree-release-rc" : "release-rc")
+            XCTAssertNil(valid.problem)
+        }
+        for name in ["HEAD", "-rc", ".hidden", "topic/.rc", "topic.lock/rc"] {
+            XCTAssertNotNil(StartPlace.newBranchProposal(name, for: .codex, in: nil).problem, name)
+            XCTAssertEqual(
+                StartPlace.newBranchProposal(name, for: .claude, in: nil).branch,
+                "worktree-" + name.replacingOccurrences(of: "/", with: "+"))
+        }
+        for name in ["v1..2", "release.", "a//b", "a/../b", "", String(repeating: "x", count: 65)] {
+            for agent in [StartAgent.claude, .codex] {
+                XCTAssertNotNil(StartPlace.newBranchProposal(name, for: agent, in: nil).problem, name)
+            }
+        }
+        for name in ["v1.2", "topic./rc", "release.LOCK", "topic/-rc", "head"] {
+            XCTAssertEqual(StartPlace.newBranchProposal(name, for: .codex, in: nil).branch, name)
+        }
+        let unselected = StartPlace.newBranchProposal("release-rc", for: nil, in: nil)
+        XCTAssertNil(unselected.branch)
+        XCTAssertNil(unselected.problem)
+    }
+
+    func testBranchProposalChecksTheNextFreeName() {
+        let longest = String(repeating: "x", count: 64)
+        let git = StartGit(
+            worktrees: [
+                StartWorktree(path: "/w", branch: "main", dirty: false, missing: false),
+                StartWorktree(path: "/w/.claude/worktrees/release.lock", branch: "other", dirty: false, missing: false),
+            ],
+            branches: [longest], branchesTruncated: false)
+        XCTAssertEqual(StartPlace.newBranchProposal("release.lock", for: .codex, in: git).branch, "release.lock-2")
+        XCTAssertEqual(StartPlace.newBranchProposal("release.lock", for: .claude, in: git).branch, "worktree-release.lock-2")
+        XCTAssertNotNil(StartPlace.newBranchProposal(longest, for: .codex, in: git).problem)
+        XCTAssertEqual(StartPlace.newBranchProposal(longest, for: .codex, in: nil).branch, longest)
+    }
+
     /// A name typed under "New Branch" that the repository has is shown as the computer will make it: the next free
     /// one, by the same rule (its folder writes each "/" as "+", as Claude Code's branch does).
     func testATypedNameThatIsTakenIsTheNextFreeOne() {

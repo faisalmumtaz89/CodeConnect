@@ -121,7 +121,7 @@ struct StartForm: View {
     private var blocked: String? {
         guard let context else { return "Choose a computer." }
         if context.startAgents.contains(where: { context.models($0) == .checking }) { return context.checkingModels }
-        guard pick != nil else { return context.noAgent }
+        guard let pick else { return context.noAgent }
         guard let folder else { return "Choose a folder." }
         // Where in the repository it goes is known once the computer has read it (screen 34's default needs it).
         if context.branchAhead(folder), context.git(folder.path) == nil { return StartWords.readingBranches(folder.name) }
@@ -132,9 +132,8 @@ struct StartForm: View {
         if let reason = draft.filesBlockedReason { return reason }
         if !draft.files.isEmpty, !context.takesUploads { return "\(context.machineName) can’t take files." }
         if let name = newName?.trimmingCharacters(in: .whitespaces) {
-            if name.isEmpty { return StartWords.nameTheWorktree }
             // The rule is drawn in the branch menu, where the name is typed; this says it in Start's tooltip.
-            if !StartPlace.isValidName(name) { return StartWords.worktreeNameBroken }
+            return StartPlace.newBranchProposal(name, for: pick.agent, in: context.git(folder.path) ?? nil).problem
         }
         return nil
     }
