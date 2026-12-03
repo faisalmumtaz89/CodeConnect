@@ -1148,6 +1148,7 @@ struct ThemeTile: View {
         .accessibilityActions {
             ForEach(menuItems(), id: \.id) { item in
                 Button(item.title) { item.perform() }
+                    .accessibilityIdentifier("\(item.id)Action")
             }
         }
         .onRightClick { point in
