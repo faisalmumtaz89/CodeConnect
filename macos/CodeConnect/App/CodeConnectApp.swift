@@ -256,7 +256,7 @@ struct RootView: View {
                             && (!RenderWindow.waitsForComputer || machines.pairingError != nil || connected)
                             && (!Setup.runsThisLaunch || setup.settled),
                         showsSheet: (RenderWindow.pairing == nil ? RenderWindow.opensAddComputer : !connected)
-                            || setup.shown))
+                            || RenderWindow.opensHandoffReview || RenderWindow.opensHandoffEvidence || setup.shown))
             #endif
     }
 

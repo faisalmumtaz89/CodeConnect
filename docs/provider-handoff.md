@@ -1,0 +1,19 @@
+# Continue with another provider
+
+Use **Switch provider** in a Claude Code or Codex session to continue in the same working folder with the other agent. Choose a specific model offered by the computer, review the brief, edit or remove anything you do not want the other provider to receive, then confirm. Nothing in the brief is sent to the other provider by previewing it.
+
+This is different from selecting another model of the same agent, changing accounts, starting a child in another worktree, or starting an unrelated session. The new agent gets its own native session. CodeConnect links the two runs in order, so you can return to the original timeline without pretending that a Claude tool invocation or approval also happened in Codex. A switch back creates another segment; it does not resume a stale native conversation and silently lose the intervening work.
+
+## What is shared
+
+The default brief is assembled on the computer without a model call. It is a bounded selection of visible conversation evidence, not an exhaustive summary. Review the actual text: plain conversation can itself contain confidential information. An omission notice means there is context the new agent will not have. You can search visible evidence for a missing fact and choose what to include. The brief must fit in 8 KiB of UTF-8 text, not 8,192 tokens.
+
+Looking up earlier evidence is a local read for the paired client. It is not a general filesystem search or a tool that grants a model unrestricted access to your logs. After the switch, adding an excerpt to the reply draft does not send that reply. Rewound or cleared material is not an alternative source for a handoff. CodeConnect does not intentionally forward raw provider transcripts, hidden reasoning, tool payloads, attachments, authentication or permission grants. It also does not sandbox the folder from the new agent: review the workspace itself before switching providers.
+
+## Availability and recovery
+
+Both the updated app and daemon are needed. The daemon advertises the feature only to paired clients over a private connection. The destination must be installed, authenticated and offer the chosen model; a floating “Default” choice is not enough. The new run starts in Claude Plan or Codex Read Only, not the old agent’s permission mode. Other agents, including ACP agents, still have the ordinary Start flow; choosing another provider in that flow does not transfer conversation history.
+
+Switch only when the source is quiet. Finish open turns, decisions and tracked work first. An outstanding send, unread agent mail, an open run terminal or unverifiable state can block the switch. Started-session families are not transferred. In a Git checkout the daemon verifies the worktree, named branch and HEAD; a detached or unborn HEAD is not eligible. This checks checkout identity, not a byte-by-byte snapshot of uncommitted files. Files are not copied, reset, committed or branched. Other programs using the same folder are not controlled by CodeConnect.
+
+If the preview becomes stale, make a new one and review it again. If a connection drops during confirmation, reconnect and inspect the linked runs before attempting another start. After the switch, the predecessor is for reading; its old send, rewind or relaunch controls must not operate the successor. Open the successor to continue. An existing draft is not authorisation to send it.

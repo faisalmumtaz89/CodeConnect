@@ -485,6 +485,25 @@ enum RenderCatalog {
     }
 
     static let product: [RenderScenario] = [
+        RenderScenario(
+            name: "handoff-review", purpose: "the exact outgoing brief, the destination and the separate confirmation",
+            arguments: [
+                "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
+                "-CC_OPEN", "01CL000000000000000000DEF1", "-CC_HANDOFF_REVIEW", "YES",
+            ],
+            reach: { app, driver in
+                try driver.requireExists(app.textViews["handoff-brief"], "the editable outgoing brief")
+                try driver.requireExists(app.buttons["handoff-confirm"], "the separate switch confirmation")
+            }),
+        RenderScenario(
+            name: "handoff-evidence", purpose: "looking up earlier context without sending a message",
+            arguments: [
+                "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
+                "-CC_OPEN", "01CL000000000000000000DEF1", "-CC_HANDOFF_EVIDENCE", "YES",
+            ],
+            reach: { app, driver in
+                try driver.requireExists(app.textFields["handoff-query"], "the lookup field")
+            }),
         // The first screen, launched unpaired with no arguments, exactly as the
         // App Store build opens. Taller than a phone at any type size, so it is
         // photographed three times: the top, the steps, and the way to pair.

@@ -194,6 +194,15 @@ pub(crate) async fn start(daemon: &Arc<Daemon>, run: Run<'_>) -> StartSessionRes
 /// [`start`], with `timeout` for all of it, from the row to the outcome: the tests'
 /// way to a deadline shorter than START_TIMEOUT.
 async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> StartSessionResult {
+    start_linked(daemon, run, timeout, None).await
+}
+
+pub(crate) async fn start_linked(
+    daemon: &Arc<Daemon>,
+    run: Run<'_>,
+    timeout: Duration,
+    handoff: Option<crate::handoff::Transfer>,
+) -> StartSessionResult {
     // The run and its first message are named together, before the row: the start's
     // uuid is the one claude stamps on that message.
     let (uid, start_uuid) =
@@ -238,9 +247,10 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
     };
     match daemon
         .db
-        .begin_run(
+        .begin_linked_run(
             row,
             run.request_id.to_string(),
+            handoff,
             Some(line),
             run.account.map(|a| a.id().to_string()),
         )
@@ -4606,6 +4616,53 @@ mod tests {
             StartSessionResult::Started { session_uid, .. } => session_uid.clone(),
             other => panic!("not started: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn handoff_codex_to_claude_delivers_exact_edited_text_in_a_new_plan_session() {
+        let rig = rig();
+        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+        let (claude, _) = crate::start_session::test_claude(&rig.root);
+        std::fs::write(
+            claude.with_extension("ask"),
+            include_str!("../../../fixtures/claude/initialize-api-key-2.1.319.jsonl"),
+        )
+        .unwrap();
+        let d = daemon_with(
+            &rig.root,
+            Config {
+                claude_bin: Some(claude.display().to_string()),
+                agent_host_bin: Some(host.display().to_string()),
+                ..Default::default()
+            },
+        );
+        d.relaunch_from
+            .set((rig.root.clone(), Ok("/bin/true".into())))
+            .unwrap();
+        let confirm = crate::handoff::tests::reviewed_confirm(
+            &d,
+            AgentKind::Codex,
+            rig.root.to_str().unwrap(),
+            "sonnet",
+        )
+        .await;
+        let (result, played) = tokio::time::timeout(HOST_WAIT,async {tokio::join!(crate::handoff::answer(&d,confirm,7),async {
+            let mut p=play_to_start(&rig).await;
+            let ToHost::Start{options,prompt,..}=&p.start else {panic!("not a start")};
+            assert_eq!(prompt,"Edited line one.\nLine two: 42.");
+            assert_eq!(options.trust, Trust::NotTrusted);
+            assert_eq!(options.permission_mode.as_deref(),Some("plan"));
+            assert_eq!(options.model.as_deref(),Some("sonnet"));
+            assert_eq!(options.resume,None);
+            assert!(!options.mail.args.iter().any(|arg| arg=="--starts"));
+            let uuid=p.start_uuid();
+            say(&mut p.write,serde_json::json!({"type":"outcome","seq":2,"uuid":uuid,"status":"done","initialize":initialize_answer()})).await;
+            p
+        })}).await.expect("Claude handoff completed");
+        stop(&played.dir);
+        assert!(
+            matches!(result,protocol::ws::ServerMessage::HandoffResult{result:protocol::ws::HandoffResult::Started {session_uid},..} if session_uid==played.uid)
+        );
     }
 
     /// H1: the row is written before the host is spawned, so a ccd that died while its

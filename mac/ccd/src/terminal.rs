@@ -390,6 +390,12 @@ impl Drop for Attachment {
 }
 
 impl Terminals {
+    pub(crate) fn has_shell(&self, uid: &str) -> bool {
+        self.lock()
+            .get(uid)
+            .is_some_and(|shell| shell.lock().closed.is_none())
+    }
+
     /// End the run `session_uid`'s shell, if it has one, viewers told `reason`. The hang-up runs on the shell's
     /// own task.
     pub(crate) fn end(&self, session_uid: &str, reason: &'static str) {
@@ -435,6 +441,14 @@ pub(crate) async fn open(
         || request.output_credit > TERMINAL_MAX_OUTSTANDING_CREDIT
     {
         return Err(terminal_closed::PROTOCOL_ERROR);
+    }
+    let _control = daemon
+        .session_control_gate(&request.session_uid)
+        .await
+        .read_owned()
+        .await;
+    if daemon.handoff_fenced(&request.session_uid).await {
+        return Err(terminal_closed::NOT_LIVE);
     }
     let terminals = &daemon.terminals;
     let _opening = terminals.opening.lock().await;

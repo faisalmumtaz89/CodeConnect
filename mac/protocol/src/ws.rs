@@ -705,6 +705,25 @@ pub enum ClientMessage {
         expected_epoch: u64,
         edited_prompt: String,
     },
+    PreviewHandoff {
+        request_id: String,
+        session_id: String,
+        agent: crate::agent::AgentKind,
+        model: String,
+    },
+    HandoffLookup {
+        request_id: String,
+        session_id: String,
+        query: String,
+    },
+    ConfirmHandoff {
+        request_id: String,
+        session_id: String,
+        agent: crate::agent::AgentKind,
+        model: String,
+        token: String,
+        brief: String,
+    },
 
     Ping,
 }
@@ -1077,8 +1096,22 @@ pub enum ServerMessage {
         request_id: String,
         result: crate::rewind::RewindResult,
     },
+    HandoffResult {
+        request_id: String,
+        session_id: String,
+        result: HandoffResult,
+    },
 
     Pong,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum HandoffResult {
+    Preview { token: String, brief: String, omitted: bool },
+    Evidence { text: String, omitted: bool },
+    Started { session_uid: String },
+    Refused { detail: String },
 }
 
 /// Tailscale on this computer, as [`ServerMessage::Peers`] reports it.
@@ -2109,6 +2142,8 @@ pub struct Capabilities {
     /// paired device. Absent decodes `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rewind: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provider_handoff: bool,
 }
 
 /// What became of a message a Stop cancelled ([`ClientMessage::SettleNotSent`]).
@@ -3333,7 +3368,7 @@ mod tests {
         );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 77);
+        assert_eq!(crate::PROTOCOL_MINOR, 78);
     }
 
     /// **The tags, pinned on this side too.**
@@ -4057,6 +4092,7 @@ mod tests {
             settle_not_sent: true,
             agents: Vec::new(),
             rewind: false,
+            provider_handoff: false,
         }
     }
 

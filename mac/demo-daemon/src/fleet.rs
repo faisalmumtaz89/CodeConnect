@@ -689,6 +689,8 @@ impl Run {
             started_by: None,
             active_cuts: Vec::new(),
             rewind_epoch: 0,
+            handoff_from: None,
+            handoff_to: None,
             rewind: Default::default(),
         }
     }
