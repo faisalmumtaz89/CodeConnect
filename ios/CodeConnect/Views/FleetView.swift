@@ -1182,7 +1182,7 @@ struct FleetView: View {
             // disagreed, and the disagreement shipped: an `interrupt` left for
             // sessions the phone already knew were `bound`, `offline` or `none`,
             // measured at the send stub.
-            stopOffered: owner.stopUnavailable(for: key) == nil,
+            stopOffered: !row.summary.handoffReadOnly && owner.stopUnavailable(for: key) == nil,
             stopBlockedReason: stopBlockedReason(for: row),
             stop: owner.codexStop(for: key))
     }
