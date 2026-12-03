@@ -121,13 +121,13 @@ final class SessionListTests: XCTestCase {
     // MARK: Everyday names
 
     func testAComputersEverydayNameDropsItsOwner() {
-        XCTAssertEqual(SessionList.everydayName("Faisal's Mac Studio"), "Mac Studio")
-        XCTAssertEqual(SessionList.everydayName("Faisal’s MacBook Air"), "MacBook Air")
+        XCTAssertEqual(SessionList.everydayName("Jordan's Mac Studio"), "Mac Studio")
+        XCTAssertEqual(SessionList.everydayName("Jordan’s MacBook Air"), "MacBook Air")
         XCTAssertEqual(SessionList.everydayName("Mac Studio"), "Mac Studio")
         XCTAssertEqual(SessionList.everydayName("lumen5090"), "lumen5090")
-        XCTAssertEqual(SessionList.everydayName("Faisal's"), "Faisal's", "nothing after the owner: the name stays")
+        XCTAssertEqual(SessionList.everydayName("Jordan's"), "Jordan's", "nothing after the owner: the name stays")
         XCTAssertEqual(SessionList.everydayName("'s Mac"), "'s Mac", "no owner before the 's")
-        XCTAssertEqual(SessionList.everydayName("Studio of Faisal's"), "Studio of Faisal's", "only a leading owner")
+        XCTAssertEqual(SessionList.everydayName("Studio of Jordan's"), "Studio of Jordan's", "only a leading owner")
     }
 
     // MARK: A group's rows
@@ -194,8 +194,8 @@ final class SessionListTests: XCTestCase {
     func testGroupByComputerUsesItsEverydayName() {
         let list = SessionList(
             [
-                row("a", .running, cwd: "/work/api", on: "studio", minutes: 1, name: "Faisal's Mac Studio"),
-                row("b", .running, cwd: "/work/web", on: "studio", minutes: 2, name: "Faisal's Mac Studio"),
+                row("a", .running, cwd: "/work/api", on: "studio", minutes: 1, name: "Jordan's Mac Studio"),
+                row("b", .running, cwd: "/work/web", on: "studio", minutes: 2, name: "Jordan's Mac Studio"),
                 row("c", .running, cwd: "/work/web", on: "lumen", minutes: 3, name: "lumen5090"),
             ], grouping: .computer)
         XCTAssertEqual(list.groups.map(\.id), ["lumen", "studio"])
