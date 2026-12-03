@@ -54,6 +54,8 @@ public enum RunListWords {
 
     /// A computer not reached, in words (D1).
     public static let offline = "· Offline"
+    /// After a session's computer on its row's second line, while that computer is not reached.
+    public static let rowOffline = "· offline"
 
     /// An offline computer's line: when it was last reached (D4), else how many runs wait for it, else nothing.
     public static func offlineLine(lastSeen: Date?, waiting: Int, now: Date, calendar: Calendar = .current) -> String? {

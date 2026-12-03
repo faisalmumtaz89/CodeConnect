@@ -189,10 +189,12 @@ struct FleetList: View {
                                 .accessibilityIdentifier("fleet.none")
                         }
                     }
-                    // 30 pt above the first header, as the 20 above every other one; room below the last row.
-                    .padding(.top, 30)
+                    // 20 above the first header, as above every other one; room below the last row.
+                    .padding(.top, 20)
                     .padding(.bottom, 4)
                 }
+                // The list's own 10 pt under the tools, where a stuck header stops too.
+                .contentMargins(.top, 10, for: .scrollContent)
                 #if DEBUG
                     .defaultScrollAnchor(RenderWindow.listAtEnd ? .bottom : nil)
                 #endif
@@ -634,11 +636,8 @@ struct FleetList: View {
             .accessibilityIdentifier("fleet.search.field")
             // Return opens the first match, unless ↑ or ↓ already opened one.
             .onSubmit { if let first = results.first, !results.contains(opened ?? "") { opened = first } }
-            .modifier(StepsResults(active: searchFocused, results: results) { down in
+            .modifier(StepsResults(active: layout.search != nil, results: results) { down in
                 opened = ListStep.step(from: opened, in: results, down: down)
-                // The session opening beside the list would take the keyboard: the field keeps it for the next arrow.
-                searchFocused = true
-                DispatchQueue.main.async { searchFocused = true }
             })
             if let count = found?.found {
                 Text(RunListWords.found(count)).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize()
@@ -671,6 +670,8 @@ struct FleetList: View {
     private func openSearch() {
         if layout.search == nil { layout.search = "" }
         searchFocused = true
+        // A field just shown takes the keyboard once it is in the window.
+        DispatchQueue.main.async { searchFocused = true }
     }
 
     private func closeSearch() {
@@ -854,9 +855,10 @@ struct FleetList: View {
     }
 }
 
-/// ↑ and ↓ in search's field, which its text editor takes to move the caret before a key handler sees them: while
-/// `active`, a monitor sees a plain arrow first and steps the open session through `results` (`step`, down or up).
-/// ⇧, ⌥, ⌘ and ⌃ with an arrow stay the field's own: selecting, moving the caret.
+/// ↑ and ↓ through search's results, which a text field's editor takes to move the caret before a key handler sees
+/// them: while search is open (`active`), a monitor sees a plain arrow first and steps the open session through
+/// `results` (`step`, down or up), in the field or wherever the session that opened put the keyboard, except in a text
+/// area of its own (the reply box, the terminal). ⇧, ⌥, ⌘ and ⌃ with an arrow stay the field's own.
 private struct StepsResults: ViewModifier {
     let active: Bool
     let results: [String]
@@ -873,8 +875,14 @@ private struct StepsResults: ViewModifier {
                 monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                     let plain = event.modifierFlags.intersection([.shift, .option, .command, .control]).isEmpty
                     guard plain, event.keyCode == 125 || event.keyCode == 126 else { return event }
-                    MainActor.assumeIsolated { step(event.keyCode == 125) }
-                    return nil
+                    return MainActor.assumeIsolated {
+                        // A text area that is not a one-line field's editor keeps its arrows.
+                        let responder = event.window?.firstResponder
+                        if let text = responder as? NSTextView, !text.isFieldEditor { return event }
+                        if !(responder is NSTextView), responder is NSTextInputClient { return event }
+                        step(event.keyCode == 125)
+                        return nil
+                    }
                 }
             }
             .onDisappear(perform: stop)
@@ -1327,7 +1335,7 @@ private struct FleetLine: View {
     let roomForMore: Bool
     /// Its computer's system ("linux" or a Mac's), for its mark.
     var os: String? = nil
-    /// Its computer is not reached: nothing of it moves.
+    /// Its computer is not reached: nothing of it moves, it dims to the quiet ink, and its second line says so.
     var offline = false
     /// While choosing sessions to remove: whether this one is chosen; its box takes the agent icon's place.
     var chosen: Bool? = nil
@@ -1386,7 +1394,7 @@ private struct FleetLine: View {
                         ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
                     } else {
                         AgentIcon(row.summary.agent, size: 13)
-                            .foregroundStyle(selected ? Theme.text : Theme.text2)
+                            .foregroundStyle(offline ? Theme.text3 : selected ? Theme.text : Theme.text2)
                             .help(row.summary.agent.productName)
                     }
                 }
@@ -1394,7 +1402,7 @@ private struct FleetLine: View {
                 // The name fills the row up to its age: no spacer of its own, which would cost the row's gap twice.
                 Shimmer(on: moving) {
                     Text(lit).font(Theme.ui(14)).lineLimit(1).truncationMode(.tail)
-                } base: { selected && !moving ? Theme.text : Theme.text2 }
+                } base: { offline ? Theme.text3 : selected && !moving ? Theme.text : Theme.text2 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text(time(now: AgeTick.renderTime(lastTick: lastTick)))
                     .font(Theme.ui(12))
@@ -1410,6 +1418,7 @@ private struct FleetLine: View {
                 } else {
                     ComputerMark(os: os, size: 9)
                     Text(row.machineName ?? "")
+                    if offline { Text(RunListWords.rowOffline).fixedSize() }
                 }
                 Spacer(minLength: 4)
                 RowMark(status: row.status, limited: row.summary.atLimit)
