@@ -36,5 +36,20 @@
 	     (Inter-LICENSE.txt). -->
 	<key>ATSApplicationFontsPath</key>
 	<string>.</string>
+	<!-- A pinned session dragged within the list's Pinned to reorder it (FleetList's PinnedDrag): a type of the
+	     app's own, so no other drop target takes it. -->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.codeconnect.mac.pinned-session</string>
+			<key>UTTypeDescription</key>
+			<string>Pinned session</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

@@ -1,5 +1,6 @@
 import CodeConnectKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// How the person has laid the list out. Kept across launches (`kept`, `keep`): the sessions pinned (first first), the
 /// projects hidden (by key, with the name each had when hidden), the sub-sessions unfolded (by their parent), and how
@@ -371,7 +372,19 @@ struct FleetList: View {
         if highlight == nil {
             if !list.pinned.isEmpty {
                 heading(RunListWords.pinned, top: 4)
-                ForEach(list.pinned) { entry in entryRows(entry, context: context, selectable: selectable) }
+                // Dragged onto another pinned session, a pinned session takes its place: the pin order is the person's.
+                ForEach(list.pinned) { entry in
+                    VStack(spacing: 0) { entryRows(entry, context: context, selectable: selectable) }
+                        .draggable(PinnedDrag(id: entry.id))
+                        .dropDestination(for: PinnedDrag.self) { dropped, _ in
+                            guard let moved = dropped.first?.id, moved != entry.id,
+                                let from = layout.pinned.firstIndex(of: moved), let to = layout.pinned.firstIndex(of: entry.id)
+                            else { return false }
+                            layout.pinned.remove(at: from)
+                            layout.pinned.insert(moved, at: to)
+                            return true
+                        }
+                }
             }
             // 16 from Pinned's last row, which keeps 2 of them below itself.
             sessionsHeading(top: list.pinned.isEmpty ? 4 : 14, archivable: list.archivable)
@@ -908,6 +921,18 @@ private struct ArchiveAsk {
     let project: String?
     let computers: [String]
     let plan: ArchiveEnded
+}
+
+/// A pinned session dragged within Pinned: its id, as a type only Pinned takes, so a drop anywhere else does nothing.
+private struct PinnedDrag: Codable, Transferable {
+    let id: String
+
+    static var transferRepresentation: some TransferRepresentation { CodableRepresentation(contentType: .pinnedSession) }
+}
+
+extension UTType {
+    /// A pinned session being reordered (`PinnedDrag`), declared in the app's Info.plist.
+    fileprivate static let pinnedSession = UTType(exportedAs: "com.codeconnect.mac.pinned-session")
 }
 
 /// Sessions' "…" (S14f): the list's own menu, opened over the window by the window's row menu (`RowMenu`), its leading
