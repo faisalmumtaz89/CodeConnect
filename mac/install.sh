@@ -50,7 +50,9 @@ for binary in codeconnect ccd; do
         exit 1
     }
 done
-mv -f "$stage/codeconnect" "$stage/ccd" "$stage/cc-agent-host" "$stage/AGENT_HOST_NOTICES" "$bin/"
+for name in codeconnect ccd cc-agent-host AGENT_HOST_NOTICES; do
+    mv -f "$stage/$name" "$bin/"
+done
 
 echo "installed to $bin"
 echo

@@ -18,9 +18,9 @@ REAL_CARGO="$(command -v cargo)"
 export REAL_CARGO
 export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR CARGO_BUILD_TARGET
-work="$(mktemp -d)"
+work="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$work"' EXIT
-export CARGO_HOME="$work/cargo-home"
+export CARGO_HOME="$work/cargo-home" FIXTURE_WORK="$work"
 
 mkdir -p "$work/stand-in"
 cat > "$work/stand-in/cargo" <<'EOF'
@@ -37,6 +37,10 @@ while [ "$#" -gt 0 ]; do
 done
 target="$("$REAL_CARGO" metadata --no-deps --format-version 1 --manifest-path "$manifest" |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+case "$target" in
+    "$FIXTURE_WORK"/*) ;;
+    *) echo "stand-in cargo: $target is outside the test's folder" >&2; exit 1 ;;
+esac
 mkdir -p "$target/release"
 for name in "${bins[@]}"; do
     if [ "$name" = "${FIXTURE_MISSING:-}" ]; then rm -f "$target/release/$name"; continue; fi
