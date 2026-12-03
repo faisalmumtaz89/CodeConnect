@@ -139,11 +139,12 @@ public struct UnifiedDiff: Sendable, Hashable {
         /// The hunk as a diff says it, its header and every line under its mark: what Copy Hunk copies.
         public var text: String {
             ([header] + lines.map { line in
+                let text = line.endsInCarriageReturn ? line.text + "\r" : line.text
                 switch line.kind {
-                case .addition: "+\(line.text)"
-                case .deletion: "-\(line.text)"
-                case .context: " \(line.text)"
-                case .note: line.text
+                case .addition: return "+\(text)"
+                case .deletion: return "-\(text)"
+                case .context: return " \(text)"
+                case .note: return text
                 }
             }).joined(separator: "\n")
         }
@@ -162,13 +163,20 @@ public struct UnifiedDiff: Sendable, Hashable {
         public var text: String
         public var oldNumber: Int?
         public var newNumber: Int?
+        /// The file line ends `\r\n`. The carriage return is kept out of `text`, which draws it as a second line, and
+        /// put back in `Hunk.text`, so Copy Hunk keeps the line's ending as git wrote it.
+        public var endsInCarriageReturn: Bool
 
-        public init(id: Int, kind: Kind, text: String, oldNumber: Int? = nil, newNumber: Int? = nil) {
+        public init(
+            id: Int, kind: Kind, text: String, oldNumber: Int? = nil, newNumber: Int? = nil,
+            endsInCarriageReturn: Bool = false
+        ) {
             self.id = id
             self.kind = kind
             self.text = text
             self.oldNumber = oldNumber
             self.newNumber = newNumber
+            self.endsInCarriageReturn = endsInCarriageReturn
         }
     }
 
@@ -223,7 +231,9 @@ public struct UnifiedDiff: Sendable, Hashable {
             current = nil
         }
 
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+        // Split on the newline scalar: a Swift `Character` holds `\r\n` as one, so splitting on Characters never
+        // ends a CRLF line.
+        for raw in text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
             // Inside a hunk, the declared counts — not a guess about prefixes —
             // decide where the hunk ends. Trailing content that happens to start
             // with a space or a plus would otherwise be eaten as diff body.
@@ -405,13 +415,18 @@ public struct UnifiedDiff: Sendable, Hashable {
         // An empty line inside a hunk is a context line whose single space was
         // stripped somewhere in transit. Accepting it keeps a diff readable that
         // would otherwise stop dead at the first blank line.
-        let marker = raw.first ?? " "
-        let body = raw.isEmpty ? "" : String(raw.dropFirst())
+        // The marker is one scalar. As a Character it would take in a combining mark that begins the line's content.
+        let marker = raw.unicodeScalars.first ?? " "
+        var body = raw.unicodeScalars.dropFirst()
+        let endsInCarriageReturn = body.last == "\r"
+        if endsInCarriageReturn { body = body.dropLast() }
+        let text = String(body)
         switch marker {
         case " ":
             guard oldRemaining > 0, newRemaining > 0 else { return nil }
             let line = Line(
-                id: id, kind: .context, text: body, oldNumber: oldNumber, newNumber: newNumber)
+                id: id, kind: .context, text: text, oldNumber: oldNumber, newNumber: newNumber,
+                endsInCarriageReturn: endsInCarriageReturn)
             oldNumber += 1
             newNumber += 1
             oldRemaining -= 1
@@ -419,13 +434,17 @@ public struct UnifiedDiff: Sendable, Hashable {
             return line
         case "+":
             guard newRemaining > 0 else { return nil }
-            let line = Line(id: id, kind: .addition, text: body, oldNumber: nil, newNumber: newNumber)
+            let line = Line(
+                id: id, kind: .addition, text: text, oldNumber: nil, newNumber: newNumber,
+                endsInCarriageReturn: endsInCarriageReturn)
             newNumber += 1
             newRemaining -= 1
             return line
         case "-":
             guard oldRemaining > 0 else { return nil }
-            let line = Line(id: id, kind: .deletion, text: body, oldNumber: oldNumber, newNumber: nil)
+            let line = Line(
+                id: id, kind: .deletion, text: text, oldNumber: oldNumber, newNumber: nil,
+                endsInCarriageReturn: endsInCarriageReturn)
             oldNumber += 1
             oldRemaining -= 1
             return line

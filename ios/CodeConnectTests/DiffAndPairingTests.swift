@@ -106,6 +106,66 @@ final class DiffAndPairingTests: XCTestCase {
         XCTAssertTrue(diff.isEmpty)
     }
 
+    /// A file with Windows line endings, as `git diff HEAD` printed it: each body
+    /// line ends in a carriage return before the newline. Every line is its own
+    /// row, the next file is still a file, the drawn text leaves the carriage
+    /// return out, and Copy Hunk keeps each line's carriage return.
+    func testCRLFLinesAreRowsOfTheirOwn() {
+        let diff = UnifiedDiff.parse(
+            "diff --git a/crlf.txt b/crlf.txt\n"
+                + "index 1b7e4e0..44f6c9e 100644\n"
+                + "--- a/crlf.txt\n"
+                + "+++ b/crlf.txt\n"
+                + "@@ -1,3 +1,3 @@\n"
+                + "-before\r\n"
+                + "+after\r\n"
+                + " second\r\n"
+                + " \r\n"
+                + "diff --git a/lf.txt b/lf.txt\n"
+                + "index a5d8dd3..caa6d94 100644\n"
+                + "--- a/lf.txt\n"
+                + "+++ b/lf.txt\n"
+                + "@@ -1 +1 @@\n"
+                + "-before\n"
+                + "+after\n")
+        XCTAssertEqual(diff.files.map(\.id), ["crlf.txt", "lf.txt"])
+        let crlf = diff.files[0]
+        XCTAssertEqual(crlf.additions, 1)
+        XCTAssertEqual(crlf.deletions, 1)
+        let lines = crlf.hunks[0].lines
+        XCTAssertEqual(lines.map(\.text), ["before", "after", "second", ""])
+        XCTAssertEqual(lines.map(\.oldNumber), [1, nil, 2, 3])
+        XCTAssertEqual(lines.map(\.newNumber), [nil, 1, 2, 3])
+        XCTAssertEqual(crlf.hunks[0].text, "@@ -1,3 +1,3 @@\n-before\r\n+after\r\n second\r\n \r")
+        XCTAssertEqual(diff.files[1].additions, 1)
+        XCTAssertEqual(diff.files[1].deletions, 1)
+        XCTAssertEqual(diff.trailing, [""])
+    }
+
+    /// A line whose content begins with a combining mark: the mark joins git's
+    /// `+` into one character, and the row is still an addition.
+    func testCombiningMarkAfterTheMarkerIsStillContent() {
+        let diff = UnifiedDiff.parse(
+            """
+            diff --git a/mark.txt b/mark.txt
+            index 6fd4b3b..2d0c4bb 100644
+            --- a/mark.txt
+            +++ b/mark.txt
+            @@ -1,3 +1,3 @@
+             x
+            -mid
+            +\u{301}mid
+             y
+
+            """)
+        let file = diff.files[0]
+        XCTAssertEqual(file.additions, 1)
+        XCTAssertEqual(file.deletions, 1)
+        XCTAssertEqual(file.hunks[0].lines.map(\.kind), [.context, .deletion, .addition, .context])
+        XCTAssertEqual(file.hunks[0].lines[2].text, "\u{301}mid")
+        XCTAssertEqual(diff.trailing, [""])
+    }
+
     func testBinaryAndRenameAreRecognised() {
         let diff = UnifiedDiff.parse(
             """
