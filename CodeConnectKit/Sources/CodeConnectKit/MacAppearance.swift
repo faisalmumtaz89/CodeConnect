@@ -1329,7 +1329,7 @@ public struct ResolvedPalette: Equatable, Sendable {
         self.effortTrackFill = dark ? baseWindow.color(opacity: 0.6) : baseCode.color
         self.dropDashBorder = baseChromeInk.color(opacity: dark ? 0.22 : 0.24)
         self.badgeBorder = baseChromeInk.color(opacity: dark ? 0.18 : 0.16)
-        self.guideLine = baseChromeInk.color(opacity: increasedContrast ? (dark ? 0.24 : 0.32) : (dark ? 0.12 : 0.16))
+        self.guideLine = baseChromeInk.color(opacity: increasedContrast ? (dark ? 0.24 : 0.32) : (dark ? 0.14 : 0.16))
         self.startedFill = baseChromeInk.color(opacity: dark ? 0.03 : 0.035)
 
         self.keyCapRestFill = dark ? baseRaised.color : baseSheet.color
