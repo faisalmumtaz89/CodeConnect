@@ -351,11 +351,17 @@ public final class DaemonConnection {
         let token: String
     }
     private var handoffReviews: [HandoffReview] = []
-    var listedHandoffSource: ((String) -> Bool)?
+    var listedHandoffReadOnly: ((String) -> Bool)?
+    var listedPendingHandoffTarget: ((String) -> Bool)?
+    private var handoffEndRequests: Set<String> = []
     private var confirmedHandoffSources: Set<String> = []
 
-    func isHandoffSource(_ session: String) -> Bool {
-        confirmedHandoffSources.contains(session) || listedHandoffSource?(session) == true
+    func handoffBlocksWrites(to session: String) -> Bool {
+        confirmedHandoffSources.contains(session) || listedHandoffReadOnly?(session) == true
+    }
+    func canEndHandoffAttempt(_ session: String) -> Bool {
+        phase.isConnected && capabilities?.endsRuns == true && !confirmedHandoffSources.contains(session)
+            && listedPendingHandoffTarget?(session) == true
     }
     /// Which session each in-flight mutation was sent for, so the echoed
     /// `session_id` on its result can be checked rather than trusted.
@@ -974,8 +980,14 @@ public final class DaemonConnection {
     // MARK: - Sending
 
     private func checkBeforeSending(_ message: ClientMessage) throws {
-        if let uid = message.writeSession, isHandoffSource(uid) {
-            throw ConnectionError.transport("This run switched providers. Open its continuation to make changes.")
+        if case .stopRun(let uid, let id) = message {
+            if canEndHandoffAttempt(uid) { return }
+            if handoffEndRequests.contains(id) {
+                throw ConnectionError.transport("This handoff attempt is no longer pending on this connection.")
+            }
+        }
+        if let uid = message.writeSession, handoffBlocksWrites(to: uid) {
+            throw ConnectionError.transport("This run is read-only during or after its provider switch.")
         }
         switch message {
         case .previewHandoff(let session, let id, _, _), .handoffLookup(let session, let id, _):
@@ -1429,12 +1441,14 @@ public final class DaemonConnection {
     /// **End a run CodeConnect started**, Claude's or Codex's (`stop_run`, minor 35). No frame leaves
     /// unless the daemon advertised `stop_run`: an older one cannot answer it.
     /// `session` is the run's `session_uid`.
-    public func stopRun(session: String, requestID: String) async throws -> StopRunResult {
+    public func stopRun(session: String, requestID: String, endingHandoffAttempt: Bool = false) async throws -> StopRunResult {
         guard capabilities?.endsRuns == true else {
             throw ConnectionError.incompatible(
                 "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) has an older CodeConnect that cannot end a session. Update CodeConnect on it, then try again."
             )
         }
+        if endingHandoffAttempt { handoffEndRequests.insert(requestID) }
+        defer { if endingHandoffAttempt { handoffEndRequests.remove(requestID) } }
         mutationSessions[requestID] = session
         defer { mutationSessions.removeValue(forKey: requestID) }
         return try await request(
@@ -1534,7 +1548,7 @@ public final class DaemonConnection {
     }
 
     private func checkHandoffLink(session: String, id: String) throws {
-        guard offersProviderHandoff, handoffWaiters[id]?.first?.expectedSession == session else {
+        guard offersProviderHandoff, !handoffBlocksWrites(to: session), handoffWaiters[id]?.first?.expectedSession == session else {
             throw ConnectionError.transport("A provider switch requires the original private, paired connection.")
         }
     }

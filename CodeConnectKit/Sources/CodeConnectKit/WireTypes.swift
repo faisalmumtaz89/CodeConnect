@@ -891,6 +891,10 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     public let startedBy: StartedBy?
     public let handoffFrom: String?
     public let handoffTo: String?
+    public let handoffPending: Bool
+
+    public var handoffReadOnly: Bool { handoffPending || handoffTo != nil }
+    public var canEndHandoffAttempt: Bool { handoffPending && handoffFrom != nil && handoffTo == nil }
     /// Canonical sorted, disjoint inclusive sequence intervals logically excised by committed rewinds (minor 77).
     /// Empty when this run has never been rewound, or from an older daemon.
     public let activeCuts: [RewindCut]
@@ -934,6 +938,7 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         case startedBy = "started_by"
         case handoffFrom = "handoff_from"
         case handoffTo = "handoff_to"
+        case handoffPending = "handoff_pending"
         case activeCuts = "active_cuts"
         case rewindEpoch = "rewind_epoch"
         case rewind
@@ -975,6 +980,7 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         startedBy = try c.decodeIfPresent(StartedBy.self, forKey: .startedBy)
         handoffFrom = try c.decodeIfPresent(String.self, forKey: .handoffFrom)
         handoffTo = try c.decodeIfPresent(String.self, forKey: .handoffTo)
+        handoffPending = try c.decodeIfPresent(Bool.self, forKey: .handoffPending) ?? false
         activeCuts = RewindCut.normalize(try c.decodeIfPresent([RewindCut].self, forKey: .activeCuts) ?? [])
         rewindEpoch = try c.decodeIfPresent(UInt64.self, forKey: .rewindEpoch) ?? 0
         rewind = try c.decodeIfPresent(SessionRewindState.self, forKey: .rewind)
@@ -991,13 +997,13 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// answers it. A daemon predating the field sends nothing, so the read falls back to the Codex-only
     /// `codexLink` signal — a thread bound but not yet run, on a run that has exited.
     public var relaunchesOnMessage: Bool {
-        handoffTo == nil && (relaunchable ?? (lifecycle == .exited && codexLink == .boundNotStarted))
+        !handoffReadOnly && (relaunchable ?? (lifecycle == .exited && codexLink == .boundNotStarted))
     }
 
     /// **The run takes no reply**: it has ended (or never started) and the next message would not relaunch it, so
     /// both apps show it no reply box, only that it has ended (`SessionWords.runEnded`).
     public var takesNoReply: Bool {
-        handoffTo != nil || ((lifecycle == .exited || lifecycle == .failed) && !relaunchesOnMessage)
+        handoffReadOnly || ((lifecycle == .exited || lifecycle == .failed) && !relaunchesOnMessage)
     }
 
     /// The `claude --resume` session id to offer at the computer for an ended run, or nil. **Not offered
@@ -1005,7 +1011,7 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// message, so the manual command would be a second, worse path beside the open composer. Also nil for
     /// a run still running, or one the daemon recorded no session id for.
     public var resumeSessionID: String? {
-        guard handoffTo == nil, lifecycle == .exited, !relaunchesOnMessage, let id = claudeSessionID, !id.isEmpty else {
+        guard !handoffReadOnly, lifecycle == .exited, !relaunchesOnMessage, let id = claudeSessionID, !id.isEmpty else {
             return nil
         }
         return id
@@ -1028,7 +1034,7 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// derived Ended status. An adopted run is offered at any lifecycle, because
     /// no probe can ever prove it ended and a row awaiting an unobtainable proof
     /// would be immortal.
-    public var isRemovable: Bool { handoffTo == nil && (lifecycle == .exited || lifecycle == .failed || isAdopted) }
+    public var isRemovable: Bool { !handoffPending && (lifecycle == .exited || lifecycle == .failed || isAdopted) }
 
     public var id: String { sessionKey }
     public var updatedDate: Date { ISO8601.parse(updatedAt) ?? .distantPast }

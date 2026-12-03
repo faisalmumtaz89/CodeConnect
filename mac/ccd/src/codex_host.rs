@@ -169,11 +169,16 @@ pub(crate) async fn start_linked(
         Err(why) => return failed(why),
     };
     // The run and its first message are named together, before the row, as a Claude run's.
-    let (uid, start_uuid) =
-        match protocol::uid::new().and_then(|uid| Ok((uid, protocol::uid::uuid_v4()?))) {
-            Ok(names) => names,
-            Err(err) => return failed(format!("could not name the session: {err}")),
+    let (uid, start_uuid) = match protocol::uid::new().and_then(|uid| {
+        let first = match &handoff {
+            Some(transfer) => transfer.receipt_uuid.clone(),
+            None => protocol::uid::uuid_v4()?,
         };
+        Ok((uid, first))
+    }) {
+        Ok(names) => names,
+        Err(err) => return failed(format!("could not name the session: {err}")),
+    };
     // As a Claude run's: the start's uploads become the run's before its row, or nothing.
     let prompt = match daemon
         .uploads
@@ -897,6 +902,10 @@ async fn link(
     mut cards: HashMap<String, Card>,
     first: Option<ComposeAsk>,
 ) {
+    let mut handoff_receipt = crate::handoff::CodexReceipt::pending(&daemon, &uid)
+        .await
+        .ok()
+        .flatten();
     let (answers, mut asked) = answer_channel();
     let (commands, mut commanded) = tokio::sync::mpsc::unbounded_channel();
     if let Some(ask) = first {
@@ -1002,6 +1011,12 @@ async fn link(
                         _ => crate::starts::Ending::Finished,
                     };
                     crate::starts::report_later(&daemon, &uid, ending, end.seq);
+                }
+                if let (Some(receipt), Some(thread_id), Some("item/started" | "item/completed")) =
+                    (&handoff_receipt, thread, frame["method"].as_str()) {
+                    if receipt.accept(&daemon, &uid, thread_id, &frame["params"]["item"]).await.unwrap_or(false) {
+                        handoff_receipt = None;
+                    }
                 }
                 heard(&daemon, &uid, &mut sends, &frame).await;
                 let Some(due) =
@@ -2450,6 +2465,20 @@ async fn resumed(
                 unfiled(daemon, uid, &items, seed.take_events()).await,
             )
             .await;
+            if let Some(receipt) = crate::handoff::CodexReceipt::pending(daemon, uid)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                for item in items {
+                    if receipt
+                        .accept(daemon, uid, thread, item)
+                        .await
+                        .map_err(|e| e.to_string())?
+                    {
+                        break;
+                    }
+                }
+            }
             adapter.apply_resume_seed(&seed);
             let settings = adapter.settings_answered(thread, answer);
             (seed.running_turn_ids().to_vec(), settings)
@@ -4027,6 +4056,7 @@ mod tests {
 
     #[tokio::test]
     async fn handoff_claude_to_codex_sends_only_after_acknowledged_settings() {
+        let _env = crate::ProcessEnvRead::take();
         for accepted in [true, false] {
             let rig = rig();
             let codex = stand_in(&rig, "exec sleep 30");
@@ -4055,9 +4085,18 @@ printf '%s"#);
             }
             let (result, seen) = tokio::time::timeout(Duration::from_secs(45), async {
                 tokio::join!(crate::handoff::answer(&d, confirm, 7), async {
-                    let (mut seen, ws) = play_app_server(&rig, replies).await;
+                    let (mut seen, mut ws) = play_app_server(&rig, replies).await;
                     if !accepted {
                         seen.extend(until_closed(ws).await);
+                    } else {
+                        let target=run_folder(&rig).await.file_name().unwrap().to_str().unwrap().to_owned();
+                        row_once(&rig,&target,Lifecycle::Live).await;
+                        assert!(d.handoff_fenced(&target).await, "turn/start alone must not activate the target");
+                        let turn=&seen.iter().find(|v|v["method"]=="turn/start").unwrap()["params"];
+                        let frame=json!({"method":"item/completed","params":{"threadId":"thr-x3","turnId":"turn-1",
+                            "item":{"id":"received","type":"userMessage","clientId":turn["clientUserMessageId"],"content":turn["input"]}}});
+                        ws.send(Message::Text(frame.to_string())).await.unwrap();
+                        while d.handoff_fenced(&target).await {tokio::time::sleep(POLL).await;}
                     }
                     seen
                 })

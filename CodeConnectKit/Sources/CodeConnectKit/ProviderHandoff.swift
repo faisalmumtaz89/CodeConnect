@@ -32,7 +32,7 @@ public enum HandoffResult: Hashable, Sendable, Decodable {
 extension AppModel {
     public func canLookupHandoff(sessionKey key: String) -> Bool {
         guard !fixturesActive, !sampleFleetActive, connection.offersProviderHandoff,
-            let source = summary(for: key), !source.sessionUID.isEmpty, !connection.isHandoffSource(key)
+            let source = summary(for: key), !source.sessionUID.isEmpty, !connection.handoffBlocksWrites(to: key)
         else { return false }
         return source.agent == .claude || source.agent == .codex
     }
@@ -106,7 +106,7 @@ extension ClientMessage {
             .settleNotSent(let uid, _, _), .compose(let uid, _, _, _, _), .setModel(let uid, _, _, _),
             .setMode(let uid, _, _, _), .rewind(let uid, _, _, _, _), .terminalOpen(_, let uid, _, _, _, _, _),
             .commit(_, let uid, _), .createPullRequest(_, let uid), .mergePullRequest(_, let uid, _, _, _),
-            .archiveRun(_, let uid, _, _), .deleteSession(let uid),
+            .archiveRun(_, let uid, _, _),
             .previewHandoff(let uid, _, _, _), .confirmHandoff(let uid, _, _, _, _, _): uid
         default: nil
         }

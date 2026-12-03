@@ -499,7 +499,7 @@ struct FleetList: View {
     ) -> some View {
         let selected = opened == row.id
         let model = machines.model(for: row.machineID)
-        let endable = model?.canEndRun(row.summary) == true
+        let endable = !row.summary.handoffPending && model?.canEndRun(row.summary) == true
         // The iPhone's rule for its Remove: ended (or adopted), on a computer whose ccd removes runs. Never with End
         // run: a run CodeConnect started is removable only once it has ended.
         let removable = row.summary.isRemovable && model?.daemonProfile.removesSessions == true
@@ -706,7 +706,7 @@ struct FleetList: View {
     ) {
         let id = "fleet.project.\(named).more"
         let hidden = layout.hidden[project.id] != nil
-        let archivable = project.archivable.filter { machines.model(for: $0.machineID)?.archivesRuns == true }
+        let archivable = project.archivable.filter { !$0.summary.handoffReadOnly && machines.model(for: $0.machineID)?.archivesRuns == true }
         let archive = archivable.isEmpty ? nil : RowMenu.Item(
             id: "\(id).archiveEnded", title: FleetWords.archiveEnded(archivable.count), symbol: "archivebox",
             destructive: false, apart: true

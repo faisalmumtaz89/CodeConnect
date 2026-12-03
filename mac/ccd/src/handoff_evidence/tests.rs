@@ -83,8 +83,8 @@ fn sdk_recording_keeps_only_confirmed_dialogue_and_local_shell_output() {
     ] {
         assert!(!brief.contains(forbidden), "{forbidden}");
     }
-    assert!(evidence(&s, &k, "#70").contains("No permitted"));
-    assert!(evidence(&s, &k, "#84").contains("No permitted"));
+    assert!(evidence(&s, &k, "#70").is_empty());
+    assert!(evidence(&s, &k, "#84").is_empty());
     let shell = events
         .iter()
         .find(|e| {
@@ -93,11 +93,6 @@ fn sdk_recording_keeps_only_confirmed_dialogue_and_local_shell_output() {
         .unwrap();
     let text = evidence(&s, &k, &format!("#{}", shell.seq));
     assert!(text.contains("Traceback (most recent") && !text.contains("tool_use_id"));
-    let card = events
-        .iter()
-        .find(|e| e.kind == K::ApprovalRequest)
-        .unwrap();
-    assert!(evidence(&s, &k, &format!("#{}", card.seq)).contains("No permitted"));
     let plan = events
         .iter()
         .find(|e| e.kind == K::ToolResult && e.payload.to_string().contains("User has approved"))
@@ -127,6 +122,12 @@ fn transcript_capture_rejects_meta_tools_and_scheduled_input_as_user_words() {
         project("agent_message", "sdk", &p, false, false),
         Some(("Assistant", "public sentence".into(), true))
     );
+    assert!(!sensitive(
+        "Use the task-4932 record to check disk-space reporting."
+    ));
+    assert!(sensitive(
+        "Credential sk-test-value must not leave this computer."
+    ));
     assert!(project(
         "agent_message",
         "sdk",
@@ -153,6 +154,23 @@ fn deliberate_lookup_recovers_matching_old_output_not_command_sidecars_or_creden
         .find(|e| e["kind"] == "tool_result" && e["payload"]["aggregated_output"].is_string())
         .unwrap()["payload"]
         .clone();
+    for kind in [K::ApprovalRequest, K::ApprovalResolved, K::Reasoning] {
+        let recorded = fixture["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f.get("event"))
+            .find(|e| e["kind"] == kind.as_str())
+            .unwrap();
+        assert!(project(
+            kind.as_str(),
+            recorded["source"].as_str().unwrap(),
+            &recorded["payload"],
+            true,
+            true
+        )
+        .is_none());
+    }
     result["command"] = "never-index-arguments".into();
     result["sidecar"] = json!({"text":"never-index-sidecar"});
     result["aggregated_output"] = format!(
@@ -167,13 +185,13 @@ fn deliberate_lookup_recovers_matching_old_output_not_command_sidecars_or_creden
     let hit = evidence(&s, &k, "δELTA-741");
     assert!(hit.contains("record Δelta-741") && hit.contains(&format!("#{}", seq)));
     for q in ["never-index-arguments", "never-index-sidecar"] {
-        assert!(evidence(&s, &k, q).contains("No permitted"));
+        assert!(evidence(&s, &k, q).is_empty());
     }
     result["aggregated_output"] =
         "first safe-looking line\nAuthorization: Bearer synthetic-canary".into();
     event(&s, &k, K::ToolResult, S::Codex, result.clone());
     assert!(!evidence(&s, &k, "#2").contains("safe-looking"));
-    assert!(evidence(&s, &k, "synthetic-canary").contains("No permitted"));
+    assert!(evidence(&s, &k, "synthetic-canary").is_empty());
     result["interrupted"] = true.into();
     result["aggregated_output"] = "unsafe interrupted body".into();
     event(&s, &k, K::ToolResult, S::Codex, result);
@@ -189,12 +207,19 @@ fn deliberate_lookup_recovers_matching_old_output_not_command_sidecars_or_creden
 fn stopped_or_unacknowledged_sends_are_not_eligible_even_on_exact_lookup() {
     let s = Store::open_temp("handoff-unsent");
     let k = run(&s, AgentKind::Codex);
-    let row = crate::claude_host::person_row(&k.uid, "delivery", "not received", Some("req"), None);
+    let row = crate::claude_host::person_row(
+        &k.uid,
+        &crate::claude_host::send_uuid(&k.uid, "req"),
+        "not received",
+        Some("req"),
+        None,
+    )
+    .with_turn_id(Some("t".into()));
     s.append_event(&row).unwrap();
-    assert!(evidence(&s, &k, "#1").contains("No permitted"));
+    assert!(evidence(&s, &k, "#1").is_empty());
     s.write().execute("INSERT INTO mutation_ledger(operation_kind,session_uid,client_request_id,claimed_hash,
          thread_id,generation,route,status,started_at,outcome) VALUES('compose',?1,'req','h','t',1,'turn_start','done','now','stopped')",[&k.uid]).unwrap();
-    assert!(evidence(&s, &k, "#1").contains("No permitted"));
+    assert!(evidence(&s, &k, "#1").is_empty());
     s.write()
         .execute(
             "UPDATE mutation_ledger SET outcome='turn_start t' WHERE session_uid=?1",
@@ -202,6 +227,13 @@ fn stopped_or_unacknowledged_sends_are_not_eligible_even_on_exact_lookup() {
         )
         .unwrap();
     assert!(evidence(&s, &k, "#1").contains("not received"));
+    s.write()
+        .execute(
+            "UPDATE mutation_ledger SET outcome='turn_start other-turn' WHERE session_uid=?1",
+            [&k.uid],
+        )
+        .unwrap();
+    assert!(evidence(&s, &k, "#1").is_empty());
     let k = run(&s, AgentKind::Claude);
     s.append_event(&crate::claude_host::person_row(
         &k.uid,
@@ -223,7 +255,7 @@ fn stopped_or_unacknowledged_sends_are_not_eligible_even_on_exact_lookup() {
     )
     .with_source_event_id("not_sent:delivered");
     s.append_event(&row).unwrap();
-    assert!(evidence(&s, &k, "#1").contains("No permitted"));
+    assert!(evidence(&s, &k, "#1").is_empty());
 }
 
 #[test]
@@ -258,11 +290,11 @@ fn original_references_are_cut_scoped_and_never_reinsert_an_edited_brief() {
         !preview.brief.contains("old calibration") && !preview.brief.contains("generated brief")
     );
     assert!(evidence(&s, &b, &format!("{}#1", a.uid)).contains("old calibration"));
-    assert!(evidence(&s, &b, &format!("{}#2", a.uid)).contains("No permitted"));
-    assert!(evidence(&s, &b, "#1").contains("No permitted"));
+    assert!(evidence(&s, &b, &format!("{}#2", a.uid)).is_empty());
+    assert!(evidence(&s, &b, "#1").is_empty());
     let stranger = run(&s, AgentKind::Codex);
     user(&stranger, "unrelated");
-    assert!(evidence(&s, &b, &format!("{}#1", stranger.uid)).contains("No permitted"));
+    assert!(evidence(&s, &b, &format!("{}#1", stranger.uid)).is_empty());
     event(
         &s,
         &b,
@@ -271,8 +303,8 @@ fn original_references_are_cut_scoped_and_never_reinsert_an_edited_brief() {
         json!({"notification_type":"conversation_cleared"}),
     );
     user(&b, "after reset");
-    assert!(evidence(&s, &b, &format!("{}#1", a.uid)).contains("No permitted"));
-    assert!(evidence(&s, &b, "#2").contains("No permitted"));
+    assert!(evidence(&s, &b, &format!("{}#1", a.uid)).is_empty());
+    assert!(evidence(&s, &b, "#2").is_empty());
     s.write()
         .execute(
             "INSERT INTO session_rewind_cuts VALUES(?1,'rewind',3,4,1,'now')",
@@ -282,7 +314,7 @@ fn original_references_are_cut_scoped_and_never_reinsert_an_edited_brief() {
     let after = read(&s, &b.uid, None).unwrap();
     assert!(after.epoch == 1 && after.through_seq == 4 && after.fingerprint != preview.fingerprint);
     for q in ["#2", "#4", "calibration"] {
-        assert!(evidence(&s, &b, q).contains("No permitted"));
+        assert!(evidence(&s, &b, q).is_empty());
     }
     s.write()
         .execute(
@@ -333,11 +365,49 @@ fn compaction_keeps_user_constraints_amid_verbose_unicode_and_skips_oversize_row
         brief.fingerprint,
         read(&s, &k.uid, None).unwrap().fingerprint
     );
-    assert!(evidence(&s, &k, "#43").contains("No permitted"));
+    assert!(evidence(&s, &k, "#43").is_empty());
     assert!(evidence(&s, &k, "reply").len() <= BRIEF_BYTES);
     say(K::UserMessage, "My API_KEY=omitted-canary".into());
     assert!(!read(&s, &k.uid, None)
         .unwrap()
         .brief
         .contains("omitted-canary"));
+}
+
+#[test]
+fn admission_checks_original_visibility_without_counting_the_source_end_as_new_dialogue() {
+    let store = Store::open_temp("handoff-visibility");
+    let source = run(&store, AgentKind::Claude);
+    let active = run(&store, AgentKind::Codex);
+    event(
+        &store,
+        &source,
+        K::AgentMessage,
+        S::Sdk,
+        json!({"message":{"content":[{"type":"text","text":"original"}]}}),
+    );
+    event(
+        &store,
+        &active,
+        K::UserMessage,
+        S::Codex,
+        json!({"interrupted": false, "text":"handoff seed"}),
+    );
+    store.write().execute("INSERT INTO provider_handoffs(session_uid,target_uid,source_through_seq,source_epoch,confirmation_hash,accepted)
+        VALUES(?1,?2,1,0,'h',1)",params![source.uid,active.uid]).unwrap();
+    let at = read(&store, &active.uid, None).unwrap();
+    let check =
+        || matches_review(&store.read(), &active.uid, at.through_seq, &at.fingerprint).unwrap();
+    assert!(check());
+    event(&store, &active, K::SessionEnd, S::Daemon, json!({}));
+    assert!(check());
+    event(
+        &store,
+        &source,
+        K::Notification,
+        S::Sdk,
+        json!({"notification_type":"conversation_cleared"}),
+    );
+    assert!(!check());
+    assert!(evidence(&store, &active, &format!("{}#1", source.uid)).is_empty());
 }

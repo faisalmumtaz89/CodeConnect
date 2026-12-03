@@ -185,6 +185,23 @@ final class ProviderHandoffTests: XCTestCase {
         XCTAssertEqual(found, .evidence(text: "ancestor", omitted: true))
     }
 
+    func testDeletionUsesRetentionPolicyNotTheProviderWriteFence() async throws {
+        let model = try model()
+        let old = try row(source, extra: ["handoff_to": target, "lifecycle": "exited"])
+        model.adoptSummariesForTesting([old])
+        XCTAssertTrue(old.isRemovable)
+        XCTAssertFalse(try row(source, extra: ["handoff_to": target, "handoff_pending": true, "lifecycle": "exited"]).isRemovable)
+        XCTAssertFalse(model.canHandoff(sessionKey: source))
+        var askedToDelete = false
+        model.connection.sendStub = { [source] message in
+            guard case .deleteSession(let uid) = message, uid == source else { return XCTFail("Unexpected write") }
+            askedToDelete = true
+        }
+        try await model.connection.send(.deleteSession(sessionUID: source))
+        XCTAssertTrue(askedToDelete)
+        await fails { try await model.connection.send(.stopRun(session: source, requestID: "old")) }
+    }
+
     func testOnlyResumableExitedRunsWithTheirNativeIdentityCanSwitch() throws {
         let model = try model()
         for (agent, key) in [("claude", "claude_session_id"), ("codex", "codex_thread_id")] {
@@ -196,6 +213,61 @@ final class ProviderHandoffTests: XCTestCase {
                 XCTAssertFalse(model.canHandoff(sessionKey: source))
             }
         }
+    }
+
+    func testReservationFencesBothEndsUntilDeliveryIsConfirmedOrRolledBack() async throws {
+        let model = try model()
+        let ready = try row(source)
+        XCTAssertFalse(ready.handoffPending)
+        let c = model.connection
+        c.simulateCapabilitiesForTesting(Capabilities(extra: [
+            "provider_handoff": .bool(true), "private_transport": .bool(true), "stop_run": .bool(true),
+            "run_terminal": .bool(true), "uploads": .bool(true),
+        ]), minor: 78)
+        let old = try row(source, extra: ["handoff_pending": true, "handoff_to": target])
+        let new = try row(target, agent: "codex", extra: ["handoff_pending": true, "handoff_from": source, "lifecycle": "starting"])
+        var stopped: [String] = []
+        c.sendStub = { [weak c] message in
+            switch message {
+            case .stopRun(let uid, let id):
+                stopped.append(uid)
+                c?.injectForTesting(.stopRunResult(sessionID: uid, requestID: id, result: .stopping))
+            case .subscribe, .sessions: break
+            default: XCTFail("The pending source and target are both read-only")
+            }
+        }
+        c.injectForTesting(.sessions([old, new]))
+        for run in [old, new] {
+            XCTAssertTrue(run.handoffPending)
+            XCTAssertTrue(run.takesNoReply)
+            XCTAssertFalse(model.canHandoff(sessionKey: run.sessionUID))
+            XCTAssertFalse(model.canLookupHandoff(sessionKey: run.sessionUID))
+            XCTAssertEqual(run.canEndHandoffAttempt, run.sessionUID == target)
+            XCTAssertEqual(model.canEndRun(run), run.sessionUID == target)
+            XCTAssertNotNil(model.drafts(for: run.sessionUID))
+            XCTAssertFalse(model.canUpload(run.sessionUID))
+            await fails { _ = try await model.lookupHandoff(sessionKey: run.sessionUID, query: "needle") }
+            if run.sessionUID == source {
+                await fails { try await c.send(.stopRun(session: run.sessionUID, requestID: "delayed")) }
+                let refusal = await model.endRun(run)
+                XCTAssertNotNil(refusal)
+            }
+            XCTAssertFalse(c.sendInOrder(.setMode(session: run.sessionUID, requestID: "r", mode: "auto", confirmed: true)))
+            model.terminal.show(session: run.sessionUID, cols: 80, rows: 24)
+            XCTAssertNil(model.terminal.session)
+            model.attach(name: "held.txt", size: 1, to: run.sessionUID) { XCTFail("Pending run read attachment bytes"); return Data() }
+        }
+        let ended = await model.endRun(new)
+        XCTAssertNil(ended, "ending the unconfirmed target is allowed even while its run is starting")
+        XCTAssertEqual(stopped, [target])
+        let active = try row(target, agent: "codex", extra: ["handoff_from": source])
+        c.injectForTesting(.sessions([old, active]))
+        XCTAssertFalse(model.canEndRun(new), "a stale recovery confirmation cannot end an ordinary live run")
+        let stale = await model.endRun(new)
+        XCTAssertNotNil(stale)
+        XCTAssertEqual(stopped, [target])
+        model.adoptSummariesForTesting([ready])
+        XCTAssertTrue(model.canHandoff(sessionKey: source), "rollback restores the eligible source")
     }
 
     func testAcknowledgedHandoffCarriesOnlyReplyToMatchingEmptyDraftAcrossListOrdering() async throws {
@@ -235,6 +307,9 @@ final class ProviderHandoffTests: XCTestCase {
             _ = try await model.confirmHandoff(sessionKey: source, agent: .codex, model: "m", token: "t", brief: "public")
             if !alreadyListed {
                 XCTAssertNil(model.drafts(for: target))
+                let reserved = try row(target, agent: "codex", extra: ["handoff_from": parent, "handoff_pending": true])
+                c.injectForTesting(.sessions([old, reserved]))
+                XCTAssertEqual(model.drafts(for: target)?.reply, "", "the target has not acknowledged the brief")
                 c.injectForTesting(.sessions([old, new]))
             }
             let destination = try XCTUnwrap(model.drafts(for: target))
