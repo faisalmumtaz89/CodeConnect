@@ -659,8 +659,8 @@ pub(crate) enum Refusal {
     /// a capability this build may quietly exercise.
     UnmeasuredEnvironment,
     /// A question in a shape no capture holds. P1's is the one carded (cx/x7b/p/probe.out):
-    /// each question with an id, its words, a header and options that each carry a label and
-    /// a description, "Other" offered (`isOther`) and nothing secret (`isSecret`). Codex's
+    /// each question with its own id, its words, a header and options that each carry a label
+    /// and a description, "Other" offered (`isOther`) and nothing secret (`isSecret`). Codex's
     /// other askers on this method, an MCP tool's approval and a skill's dependency prompt,
     /// set `isOther` false (core/src/mcp_tool_call.rs:2065, mcp_skill_dependencies.rs:270 in
     /// 0.167.0), and a secret question would put the person's answer on a phone's screen, so
@@ -688,9 +688,9 @@ impl std::fmt::Display for Refusal {
             ),
             Refusal::UnmeasuredQuestion => write!(
                 f,
-                "the questions are not in the one shape this build cards: each with an id, its \
-                 words, a header and options with a label and a description, Other offered and \
-                 nothing secret"
+                "the questions are not in the one shape this build cards: each with its own id, \
+                 its words, a header and options with a label and a description, Other offered \
+                 and nothing secret"
             ),
         }
     }
@@ -914,10 +914,18 @@ pub(crate) fn question_reply(
         if answer.notes.is_some() {
             return Err(format!("question {number} takes no notes"));
         }
-        replies.insert(
-            question["id"].as_str().unwrap_or_default().to_string(),
-            serde_json::json!({ "answers": given }),
-        );
+        if replies
+            .insert(
+                question["id"].as_str().unwrap_or_default().to_string(),
+                serde_json::json!({ "answers": given }),
+            )
+            .is_some()
+        {
+            return Err(format!(
+                "question {number} shares its id with an earlier one, so its answer could not \
+                 reach Codex; decline this card instead"
+            ));
+        }
     }
     Ok((QUESTION_ANSWERED, serde_json::json!({ "answers": replies })))
 }
@@ -1132,6 +1140,13 @@ impl Approval {
             .map(card_question)
             .collect::<Option<Vec<_>>>()
             .ok_or(Refusal::UnmeasuredQuestion)?;
+        let mut ids = std::collections::HashSet::new();
+        if !questions
+            .iter()
+            .all(|question| ids.insert(question["id"].as_str()))
+        {
+            return Err(Refusal::UnmeasuredQuestion);
+        }
         Ok(Approval {
             family: Family::Question,
             thread_id,
@@ -2433,6 +2448,63 @@ mod tests {
             );
         }
     }
+
+    /// **Questions that share an id are never carded, and a stored card whose questions share
+    /// one is never answered.** Codex's reply files each answer under its question's id, so
+    /// one of two answers under one id would be lost: the request is refused as a shape this
+    /// build does not card, wherever the repeat stands, and an answer to a stored card whose
+    /// questions share an id is refused with the reason while a decline still goes.
+    ///
+    /// **Mutation:** take the repeated-id test out of `read_question`, or the overwrite test
+    /// out of `question_reply`, and the matching assertion fails.
+    #[test]
+    fn questions_that_share_an_id_are_neither_carded_nor_answered() {
+        let asked: Value = serde_json::from_str(PLAN_QUESTION).unwrap();
+        let question = asked["params"]["questions"][0].clone();
+        let with_ids = |ids: &[&str]| {
+            let mut params = asked["params"].clone();
+            params["questions"] = ids
+                .iter()
+                .map(|id| {
+                    let mut question = question.clone();
+                    question["id"] = json!(id);
+                    question
+                })
+                .collect();
+            params
+        };
+        assert!(Approval::read(Family::Question, &with_ids(&["a", "b", "c"]), None).is_ok());
+        for ids in [["a", "a", "b"], ["a", "b", "a"], ["b", "a", "a"]] {
+            assert_eq!(
+                Approval::read(Family::Question, &with_ids(&ids), None),
+                Err(Refusal::UnmeasuredQuestion),
+                "{ids:?}"
+            );
+        }
+        let stored = json!({"questions": [question.clone(), question]});
+        let pick = |index: u32| protocol::ws::QuestionAnswer {
+            selected: vec![index],
+            ..Default::default()
+        };
+        assert_eq!(
+            question_reply(
+                &stored,
+                &AnswerDecision::Answers {
+                    answers: vec![pick(1), pick(0)]
+                }
+            ),
+            Err(
+                "question 2 shares its id with an earlier one, so its answer could not reach \
+                 Codex; decline this card instead"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            question_reply(&stored, &AnswerDecision::Decline),
+            Ok((QUESTION_DECLINED, json!({"answers": {}})))
+        );
+    }
+
     // ------------------------------------------- what the risk class is, pinned
     //
     // The classifier is Claude's, pointed at the Codex wire. What that means for
