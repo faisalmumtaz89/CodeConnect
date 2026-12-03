@@ -53,6 +53,9 @@
         /// `-CC_ADD_AGENT YES`: New Session at launch: the start form, its first message given the keyboard.
         static var opensOnAgent: Bool { UserDefaults.standard.bool(forKey: "CC_ADD_AGENT") }
 
+        static var opensHandoffReview: Bool { UserDefaults.standard.bool(forKey: "CC_HANDOFF_REVIEW") }
+        static var opensHandoffEvidence: Bool { UserDefaults.standard.bool(forKey: "CC_HANDOFF_EVIDENCE") }
+
         /// `-CC_RESIZE_AFTER <seconds>`: that long after launch, the main window grows 40 pt wider, as a person
         /// dragging its edge does (an open panel closes).
         static var resizeAfter: Double { UserDefaults.standard.double(forKey: "CC_RESIZE_AFTER") }

@@ -59,7 +59,7 @@ public final class RunTerminal {
     public func show(session: String, cols: Int, rows: Int) {
         size = (cols, rows)
         if self.session == session, phase == .opening || isOpen { return }
-        if self.session != session { letGo() }
+        if self.session != session { hide() }
         self.session = session
         open(takeover: true)
     }
@@ -181,6 +181,7 @@ public final class RunTerminal {
     }
 
     private func flush() {
+        if let session, connection.isHandoffSource(session) { hide(); return }
         guard let attachmentID, isOpen else { return }
         while !pending.isEmpty, inputCredit > 0 {
             let count = min(pending.count, inputCredit, chunk)

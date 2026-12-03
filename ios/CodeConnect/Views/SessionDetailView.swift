@@ -936,6 +936,7 @@ struct SessionDetailView: View {
     var onStartNew: (StartSeed) -> Void = { _ in }
     /// Opens another session by its key: a started session's main, from its strip.
     var onOpenSession: (String) -> Void = { _ in }
+    var onOpenHandoff: (String) -> Void = { _ in }
 
     @Environment(AppModel.self) private var model
     @Environment(Machines.self) private var machines
@@ -966,6 +967,9 @@ struct SessionDetailView: View {
     }
     @State private var askingAgain = false
     @State private var showHostedSettingsSheet = false
+    @State private var handoffSource: SessionSummary?
+    @State private var handoffTarget: String?
+    @State private var evidenceSource: SessionSummary?
     @State private var showUsageSheet = false
     @State private var showCompactSheet = false
     @State private var compactSheetPrefill = ""
@@ -1002,6 +1006,7 @@ struct SessionDetailView: View {
     private var key: String { route.key }
     private var shown: SessionState.Shown? { model.shown(for: key) }
     private var summary: SessionSummary? { model.shownSummary(for: key) }
+    private var handedOff: Bool { summary?.handoffTo != nil }
     /// What to call this run — see `RunLabel`. The same words the fleet row,
     /// the card and the lock screen use.
     private var label: RunLabel { model.runLabel(for: key) }
@@ -1013,18 +1018,19 @@ struct SessionDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             startedByStrip
+            if let uid = summary?.handoffFrom { handoffLink(uid, forward: false) }
             // **The header is the bar.** The session's title and where it runs are the bar's title, its changes and
             // the rest one tap away at its end, so the conversation starts where the bar stops. What the header
             // carried only sometimes — a Codex turn's Stop, the permission note, an ended run's resume command —
             // still shows, under the bar, while it applies.
-            sessionNotices
+            if !handedOff { sessionNotices }
 
             if shown != nil {
                 SessionTimeline(
                     key: key, tailWatch: tailWatch,
                     openApproval: $openApproval, showLinkDetail: $showLinkDetail,
                     composerFocused: $composerFocused,
-                    onRewind: model.canRewind(sessionKey: key)
+                    onRewind: !handedOff && model.canRewind(sessionKey: key)
                         ? { seq in rewindTarget = RewindTarget(seq: seq, text: messageText(at: seq)) } : nil
                 )
                 .environment(\.rewindFrom, rewindTarget?.seq)
@@ -1054,7 +1060,9 @@ struct SessionDetailView: View {
             VStack(spacing: 0) {
                 // An edit takes the reply box's place, and the ended line's: ccd rewinds a hosted Claude run that has
                 // ended. One editor per message: Edit on another message starts from that message's words.
-                if let target = rewindTarget {
+                if let uid = summary?.handoffTo {
+                    handoffLink(uid, forward: true)
+                } else if let target = rewindTarget {
                     MessageEditor(
                         model: model, key: key, seq: target.seq, onClose: { rewindTarget = nil }, text: target.text)
                         .id(target.seq)
@@ -1101,6 +1109,30 @@ struct SessionDetailView: View {
         }
         // A new handshake is the link back: the unanswered send is asked again.
         .onChange(of: model.connection.generation) { _, _ in askUnansweredAgain() }
+        .sheet(item: $handoffSource, onDismiss: {
+            if let uid = handoffTarget {
+                handoffTarget = nil
+                onOpenHandoff(uid)
+            }
+        }) { source in
+            ProviderHandoffSheet(source: source) { uid in
+                handoffTarget = uid
+                handoffSource = nil
+            }
+            .environment(model)
+            .ccTallSheet()
+        }
+        .sheet(item: $evidenceSource) { source in
+            ProviderEvidenceSheet(source: source) { excerpt in
+                guard !excerpt.isEmpty, model.canLookupHandoff(sessionKey: source.sessionKey),
+                    model.shownSummary(for: source.sessionKey)?.handoffTo == nil,
+                    let draft = model.drafts(for: source.sessionKey)
+                else { return }
+                draft.reply += (draft.reply.isEmpty ? "" : "\n\n") + excerpt
+            }
+            .environment(model)
+            .ccTallSheet()
+        }
         .sheet(isPresented: $showHostedSettingsSheet) {
             HostedSettingsSheet(sessionKey: key, onLanded: consumeDraft, onStartNew: onStartNew)
                 .environment(model)
@@ -1158,6 +1190,27 @@ struct SessionDetailView: View {
                 .environment(model)
         }
         .sheet(isPresented: $showLinkDetail) { LinkHealthSheet() }
+        .onChange(of: handedOff) { _, readOnly in
+            guard readOnly else { return }
+            showHostedSettingsSheet = false
+            showCompactSheet = false
+            showClearConfirm = false
+            confirmingEndRun = false
+            rewindTarget = nil
+            evidenceSource = nil
+            composerFocused = false
+            openApproval = nil
+        }
+        #if DEBUG
+            .task(id: summary?.id) {
+                guard model.fixturesActive, UserDefaults.standard.string(forKey: "CC_FIXTURE") == "hostedSettings",
+                    UserDefaults.standard.string(forKey: "CC_OPEN") == key,
+                    let summary, summary.agent == .claude || summary.agent == .codex
+                else { return }
+                if UserDefaults.standard.bool(forKey: "CC_HANDOFF_REVIEW") { handoffSource = summary }
+                else if UserDefaults.standard.bool(forKey: "CC_HANDOFF_EVIDENCE") { evidenceSource = summary }
+            }
+        #endif
         .onAppear {
             appearedAt = Date()
             model.markReviewed(key)
@@ -1267,8 +1320,20 @@ struct SessionDetailView: View {
     /// health (the computer is named in the title), and last, on a live run CodeConnect started, End run.
     private var moreMenu: some View {
         return Menu {
+            if let summary, model.canHandoff(sessionKey: key) {
+                Button { handoffSource = summary } label: {
+                    Label("Switch provider…", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .accessibilityIdentifier("session.handoff")
+            }
+            if let summary, summary.handoffFrom != nil, !handedOff, model.canLookupHandoff(sessionKey: key) {
+                Button { evidenceSource = summary } label: {
+                    Label("Find earlier context…", systemImage: "magnifyingglass")
+                }
+                .accessibilityIdentifier("session.handoffLookup")
+            }
             // A hosted Claude or ACP run takes its agent's Compact when supported, and Claude's takes Clear.
-            if case .hostedLive = model.runSettings(for: key), let agent = summary?.agent,
+            if !handedOff, case .hostedLive = model.runSettings(for: key), let agent = summary?.agent,
                 agent.runsInAgentHost
             {
                 if agent.compactCommand(using: model.daemonProfile.descriptor(for: agent)) != nil {
@@ -1320,6 +1385,27 @@ struct SessionDetailView: View {
         .accessibilityLabel("More")
         .accessibilityIdentifier("session-more")
         .accessibilityShowsLargeContentViewer()
+    }
+
+    private func handoffLink(_ uid: String, forward: Bool) -> some View {
+        let other = model.shownSummary(for: uid)
+        let agent = other?.agent.displayName ?? "another provider"
+        let title = forward ? "Read-only · Continued in \(agent)" : "Continued from \(agent)"
+        return Button { onOpenHandoff(uid) } label: {
+            HStack(spacing: CC.space.sm) {
+                Text(verbatim: title)
+                Spacer(minLength: CC.space.xs)
+                if other != nil { Image(systemName: "chevron.right") }
+            }
+            .ccType(CC.type.footnote)
+            .padding(.horizontal, CC.space.md)
+            .frame(maxWidth: .infinity, minHeight: CC.size.hitTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(CC.text.secondary)
+        .disabled(other == nil)
+        .accessibilityIdentifier(forward ? "session.handoffTo" : "session.handoffFrom")
     }
 
     /// A started session's main, on its own strip under the bar (pick 2 B, board fix-p-started): "Started by “…”" with
@@ -1438,7 +1524,7 @@ struct SessionDetailView: View {
     /// A miss keeps the request standing; `pendingApprovals` changing is what
     /// asks again.
     private func openWantedApproval() {
-        guard let requestID = wantedRequestID, let shown,
+        guard !handedOff, let requestID = wantedRequestID, let shown,
             let approval = shown.pendingApprovals.first(where: { $0.card.requestID == requestID })
         else { return }
         wantedRequestID = nil
@@ -1610,6 +1696,7 @@ struct SessionDetailView: View {
     }
 
     private func send() {
+        guard !handedOff else { return }
         let text = composeText
         let again = askingAgain
         askingAgain = false
@@ -1668,7 +1755,7 @@ struct SessionDetailView: View {
 
     /// Ask the unanswered send once more (see `unansweredSend`), through `send`.
     private func askUnansweredAgain() {
-        guard let unanswered = unansweredSend,
+        guard !handedOff, let unanswered = unansweredSend,
             model.asksAgain(unanswered, to: key, draft: composeText, sending: sending)
         else { return }
         unansweredSend = nil

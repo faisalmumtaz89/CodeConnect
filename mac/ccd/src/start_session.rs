@@ -2004,6 +2004,180 @@ async fn agent_availability_in(
     }
 }
 
+pub(crate) struct HandoffTarget {
+    pub agent: AgentKind,
+    pub model: String,
+    root: PathBuf,
+    environment: HashMap<OsString, OsString>,
+    account: Option<crate::accounts::AccountEnv>,
+    binary: PathBuf,
+    host: Option<PathBuf>,
+    launcher: PathBuf,
+    menu: Vec<serde_json::Value>,
+}
+
+impl HandoffTarget {
+    pub(crate) async fn prepare(
+        daemon: &Daemon,
+        agent: &AgentKind,
+        model: &str,
+    ) -> Result<Self, String> {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, launcher) = daemon
+            .relaunch_from
+            .get()
+            .ok_or("The launcher is not ready.")?;
+        let launcher = launcher.clone()?;
+        let environment = phone_environment();
+        let account = crate::accounts::AccountEnv::active(&daemon.store, root, agent)
+            .map_err(|_| "The target account could not be checked.")?;
+        let configured = daemon.config.agent_bin(agent);
+        if daemon.config.has_explicit_agent_bin(agent) && configured.is_none() {
+            return Err("The configured provider executable is invalid.".into());
+        }
+        let known = KnownAgents::default();
+        let (binary, host, models, menu) = match agent {
+            AgentKind::Claude => {
+                let ready = claude_probe(&environment, account.as_ref(), configured)
+                    .await
+                    .map_err(|(_, why)| why)?;
+                if ready.signed_in != Some(true) {
+                    return Err("Claude sign-in could not be verified.".into());
+                }
+                let models = claude_models(&known, &environment, account.as_ref(), &ready).await;
+                let host = crate::claude_host::host_binary(&daemon.config)?;
+                (ready.path, Some(host), models, Vec::new())
+            }
+            AgentKind::Codex => {
+                let ready = codex_probe(&environment, configured)
+                    .await
+                    .map_err(|(_, why)| why)?;
+                let offer = offer(
+                    &known,
+                    &environment,
+                    account.as_ref(),
+                    &ready.path,
+                    agent,
+                    &ready.version,
+                )
+                .await
+                .filter(|o| o.signed_in == Some(true))
+                .ok_or("Codex sign-in could not be verified.")?;
+                (ready.path, None, offer.models, offer.menu)
+            }
+            _ => return Err("Only Claude and Codex support handoff.".into()),
+        };
+        for exe in std::iter::once(&launcher).chain(host.as_ref()) {
+            if !exe
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            {
+                return Err("The target launcher is not executable.".into());
+            }
+        }
+        if model == "default" || !models.iter().any(|entry| entry.value == model) {
+            return Err("Choose a specific model currently offered by the target account.".into());
+        }
+        Ok(Self {
+            agent: agent.clone(),
+            model: model.into(),
+            root: root.clone(),
+            environment,
+            account,
+            binary,
+            host,
+            launcher,
+            menu,
+        })
+    }
+
+    pub(crate) fn account(&self) -> Option<&str> {
+        self.account.as_ref().map(|a| a.id())
+    }
+
+    pub(crate) async fn launch(
+        self,
+        daemon: &Arc<Daemon>,
+        cwd: &str,
+        prompt: &str,
+        transfer: crate::handoff::Transfer,
+    ) -> StartSessionResult {
+        let request_id = match protocol::uid::uuid_v4() {
+            Ok(uuid) => format!("provider-handoff:{uuid}"),
+            Err(_) => {
+                return failed(
+                    StartFailure::LaunchFailed,
+                    "Could not name the target run.".into(),
+                )
+            }
+        };
+        let attachments = crate::uploads::Pending {
+            connection: 0,
+            ids: &[],
+        };
+        match self.host {
+            Some(host) => {
+                let Some(binary) = self.binary.to_str() else {
+                    return failed(
+                        StartFailure::LaunchFailed,
+                        "Invalid executable path.".into(),
+                    );
+                };
+                crate::claude_host::start_linked(
+                    daemon,
+                    crate::claude_host::Run {
+                        agent: self.agent,
+                        root: &self.root,
+                        request_id: &request_id,
+                        cwd,
+                        prompt,
+                        model: Some(&self.model),
+                        worktree: None,
+                        trust: Trust::NotTrusted,
+                        claude_path: binary,
+                        host_bin: &host,
+                        codeconnect: &self.launcher,
+                        environment: &self.environment,
+                        account: self.account.as_ref(),
+                        attachments,
+                        starts: false,
+                        permission_mode: Some("plan"),
+                        effort: None,
+                    },
+                    START_TIMEOUT,
+                    Some(transfer),
+                )
+                .await
+            }
+            None => {
+                crate::codex_host::start_linked(
+                    daemon,
+                    crate::codex_host::Run {
+                        root: &self.root,
+                        request_id: &request_id,
+                        cwd,
+                        prompt,
+                        model: Some(&self.model),
+                        models: &self.menu,
+                        codex: &self.binary,
+                        codeconnect: &self.launcher,
+                        git_bin: daemon.config.git_bin.as_deref(),
+                        environment: &self.environment,
+                        account: self.account.as_ref(),
+                        trust: Trust::NotTrusted,
+                        attachments,
+                        starts: false,
+                        settings: Vec::new(),
+                    },
+                    START_TIMEOUT,
+                    Some(transfer),
+                )
+                .await
+            }
+        }
+    }
+}
+
 /// The lowest Claude Code a start runs (decision 171).
 const CLAUDE_FLOOR: (u32, u32, u32) = (2, 1, 268);
 

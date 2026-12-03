@@ -9,6 +9,7 @@ import UserNotifications
 /// names no run, so it never builds one of these.
 struct SessionRoute: Hashable {
     let key: String
+    var machineID: String?
     /// Set when arriving from the Deck, so the card opens without a second tap.
     var openRequestID: String?
     /// Set for a session this phone just asked a computer to start: the
@@ -338,11 +339,20 @@ struct FleetView: View {
             )
             .environment(
                 machines.models.first { $0.starter.starts[requestID] != nil } ?? model)
-        } else {
+        } else if let owner = owner(of: route) {
             SessionDetailView(
-                route: route, onStartNew: startNew, onOpenSession: { path.append(SessionRoute(key: $0)) })
-                .environment(owner(route.key))
+                route: route, onStartNew: startNew, onOpenSession: { path.append(SessionRoute(key: $0)) },
+                onOpenHandoff: { uid in
+                    if let index = path.lastIndex(where: { $0.key == uid && self.owner(of: $0) === owner }) {
+                        path.removeSubrange(path.index(after: index)...)
+                    } else {
+                        path.append(SessionRoute(key: uid, machineID: owner.machineID))
+                    }
+                })
+                .environment(owner)
                 .id(route.key)
+        } else {
+            Text("This computer is no longer paired.")
         }
     }
 
@@ -670,6 +680,11 @@ struct FleetView: View {
     /// The model of the machine this session is on.
     private func owner(_ key: String) -> AppModel {
         machines.model(forSession: key) ?? model
+    }
+
+    private func owner(of route: SessionRoute) -> AppModel? {
+        if let id = route.machineID { return machines.model(for: id) }
+        return owner(route.key)
     }
 
     private func owner(of row: FleetRow) -> AppModel {
@@ -1206,7 +1221,7 @@ struct FleetView: View {
             guard !batchRunning else { return }
             if selected.contains(key) { selected.remove(key) } else { selected.insert(key) }
         } else {
-            path.append(SessionRoute(key: key))
+            path.append(SessionRoute(key: key, machineID: cell.row.machineID))
         }
     }
 
@@ -3219,6 +3234,3 @@ struct LinkHealthSheet: View {
             })
     }
 }
-
-
-

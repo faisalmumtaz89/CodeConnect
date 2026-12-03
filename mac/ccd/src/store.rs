@@ -727,10 +727,12 @@ fn codex_relaunch_sql() -> String {
             AND (h.host_pid IS NOT NULL OR h.switching IS NOT NULL)
             AND s.codex_thread_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
-            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
+            AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = ?1)
+            AND (EXISTS (SELECT 1 FROM handoff_pauses WHERE session_uid = ?1)
+                 OR EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
                                         WHERE session_uid = ?1 AND kind = ?3
                                         ORDER BY seq DESC LIMIT 1)
-                         WHERE reason = ?4 OR reason GLOB '{switched}*')",
+                         WHERE reason = ?4 OR reason GLOB '{switched}*'))",
         switched = crate::switch::SWITCHED
     )
 }
@@ -782,10 +784,12 @@ fn claude_relaunch_sql() -> String {
                  OR EXISTS (SELECT 1 FROM rewind_ops r
                              WHERE r.session_uid = h.session_uid AND r.state = 'committed'))
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
-            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
+            AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = ?1)
+            AND (EXISTS (SELECT 1 FROM handoff_pauses WHERE session_uid = ?1)
+                 OR EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
                                         WHERE session_uid = ?1 AND kind = ?3
                                         ORDER BY seq DESC LIMIT 1)
-                         WHERE reason = ?4 OR reason GLOB '{switched}*')",
+                         WHERE reason = ?4 OR reason GLOB '{switched}*'))",
         switched = crate::switch::SWITCHED
     )
 }
@@ -887,6 +891,9 @@ const SESSION_SCOPED_TABLES: &[&str] = &[
     "run_repos",
     "started_sessions",
     "archived_runs",
+    "provider_handoffs",
+    "handoff_pauses",
+    "handoff_aborted",
     "prompt_checkpoints",
     "session_rewind_cuts",
     "rewind_ops",
@@ -940,6 +947,7 @@ pub enum MailTaken {
     RateLimited,
     /// The receiving run has no session row.
     NoSession,
+    Handoff,
 }
 
 /// The bounds the daemon puts on mail, passed in so tests can name them.
@@ -2040,6 +2048,14 @@ impl Store {
         Ok(started)
     }
 
+    pub fn handoff_edges(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.read();
+        let mut stmt =
+            conn.prepare_cached("SELECT session_uid, target_uid FROM provider_handoffs")?;
+        let edges = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(edges.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Each run's repository ([`Store::keep_run_repo`]), by its uid, with the folder it was read in.
     pub fn run_repos(
         &self,
@@ -2569,6 +2585,17 @@ impl Store {
         start: Option<&str>,
         account: Option<&str>,
     ) -> Result<Option<HostedRun>> {
+        self.begin_linked_run(row, request_id, start, account, None)
+    }
+
+    pub(crate) fn begin_linked_run(
+        &self,
+        row: &SessionRow,
+        request_id: &str,
+        start: Option<&str>,
+        account: Option<&str>,
+        handoff: Option<&crate::handoff::Transfer>,
+    ) -> Result<Option<HostedRun>> {
         let (table, _) = session_tables_for(&row.agent);
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -2582,7 +2609,11 @@ impl Store {
             )
             .optional()?;
         if existing.is_some() {
+            anyhow::ensure!(handoff.is_none(), "handoff launch ID already used");
             return Ok(existing);
+        }
+        if let Some(transfer) = handoff {
+            transfer.record(&tx, row)?;
         }
         tx.execute(
             // The table name is a compile-time literal from `session_tables_for`.
@@ -4302,7 +4333,11 @@ impl Store {
         };
         // A run due to move, or moving, reads live until a message has started it; one whose move failed is ended.
         let switching: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM run_hosts WHERE session_uid = ?1 AND switching IN (?2, ?3))",
+            "SELECT EXISTS(SELECT 1 FROM run_hosts WHERE session_uid = ?1 AND switching IN (?2, ?3))
+                 OR EXISTS(SELECT 1 FROM provider_handoffs h JOIN all_sessions a ON a.session_uid = h.target_uid
+                            WHERE h.session_uid = ?1)
+                 OR EXISTS(SELECT 1 FROM handoff_pauses p WHERE p.session_uid = ?1
+                       AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = ?1))",
             params![session_uid, Store::SWITCH_WAITING, Store::SWITCH_MOVED],
             |row| row.get(0),
         )?;
@@ -4453,6 +4488,10 @@ impl Store {
                                       AND b.lifecycle NOT IN (?1, ?2))
                     AND NOT EXISTS(SELECT 1 FROM run_hosts AS h
                                     WHERE h.session_uid = a.session_uid AND h.switching IS NOT NULL)
+                    AND NOT EXISTS(SELECT 1 FROM provider_handoffs h JOIN all_sessions t ON t.session_uid = h.target_uid
+                                    WHERE h.session_uid = a.session_uid)
+                    AND NOT EXISTS(SELECT 1 FROM handoff_pauses p WHERE p.session_uid = a.session_uid
+                                    AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = p.session_uid))
                     AND NOT EXISTS(SELECT 1 FROM rewind_ops AS r
                                     WHERE r.session_uid = a.session_uid
                                       AND r.state IN ('prepared', 'provider_rewound'))
@@ -5836,6 +5875,11 @@ impl Store {
         if !exists {
             return Ok(MailTaken::NoSession);
         }
+        if mail_handoff_blocked(&tx, &mail.session_uid)?
+            || (mail.sender_computer.is_empty() && mail_handoff_blocked(&tx, &mail.sender_uid)?)
+        {
+            return Ok(MailTaken::Handoff);
+        }
         let last_hour: u32 = tx.query_row(
             "SELECT COUNT(*) FROM mail
               WHERE session_uid = ?1 AND sender_computer = ?2 AND sender_uid = ?3
@@ -5906,7 +5950,7 @@ impl Store {
     ) -> Result<bool> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if !unread_mail(&tx, session_uid, now_ms)? {
+        if mail_handoff_blocked(&tx, session_uid)? || !unread_mail(&tx, session_uid, now_ms)? {
             return Ok(false);
         }
         tx.execute(
@@ -6037,7 +6081,10 @@ impl Store {
     pub fn mail_runs(&self) -> Result<Vec<(SessionRow, u32)>> {
         let minors: std::collections::HashMap<String, u32> = {
             let conn = self.read();
-            let mut stmt = conn.prepare("SELECT session_uid, minor FROM mail_runs")?;
+            let mut stmt = conn.prepare(
+                "SELECT session_uid, minor FROM mail_runs
+                  WHERE session_uid NOT IN (SELECT session_uid FROM handoff_closed_mailboxes)",
+            )?;
             let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
@@ -6092,6 +6139,10 @@ impl Store {
     pub fn offer_mail(&self, session_uid: &str, offer: &str, now_ms: i64) -> Result<MailOffer> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        anyhow::ensure!(
+            !mail_handoff_blocked(&tx, session_uid)?,
+            "provider switch closed this mailbox"
+        );
         // A read card's offer that still holds its batch (kept across a restart) is that batch, and takes no more.
         if offer.starts_with(CARD_OFFER) {
             let held = offered_in(&tx, session_uid, offer, now_ms)?;
@@ -6157,6 +6208,10 @@ impl Store {
     ) -> Result<MailOffer> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        anyhow::ensure!(
+            !mail_handoff_blocked(&tx, session_uid)?,
+            "provider switch closed this mailbox"
+        );
         tx.execute(
             "UPDATE mail SET offer = ?2 WHERE offer = ?1 AND state = 'offered'",
             params![card, offer],
@@ -6313,8 +6368,13 @@ impl Store {
 
     /// Keep a message this computer's agent sent, before it goes anywhere.
     pub fn file_sent_mail(&self, mail: &SentMail, now_ms: i64) -> Result<()> {
-        let conn = self.write();
-        conn.execute(
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        anyhow::ensure!(
+            !mail_handoff_blocked(&tx, &mail.session_uid)?,
+            "provider switch closed this mailbox"
+        );
+        tx.execute(
             "INSERT INTO mail_sent(message_id, context_id, in_reply_to, session_uid, recipient,
                                    recipient_computer, text, created_ms, state, told_state, noticed)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'sent', 'sent', 'not_yet_sent')",
@@ -6329,6 +6389,7 @@ impl Store {
                 now_ms
             ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -7585,6 +7646,49 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             session_uid TEXT PRIMARY KEY
         );
 
+        CREATE TABLE IF NOT EXISTS provider_handoffs(
+            session_uid TEXT PRIMARY KEY,
+            target_uid TEXT NOT NULL UNIQUE,
+            source_through_seq INTEGER NOT NULL,
+            source_epoch INTEGER NOT NULL,
+            confirmation_hash TEXT NOT NULL,
+            accepted INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS handoff_pauses(session_uid TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS handoff_aborted(session_uid TEXT PRIMARY KEY);
+        CREATE VIEW IF NOT EXISTS handoff_closed_mailboxes AS
+            SELECT session_uid FROM handoff_pauses
+            UNION ALL SELECT session_uid FROM provider_handoffs
+            UNION ALL SELECT session_uid FROM handoff_aborted;
+        CREATE INDEX IF NOT EXISTS mail_sent_pending_by_session ON mail_sent(session_uid)
+            WHERE state IN ('sent','waiting') OR offer IS NOT NULL;
+        CREATE VIEW IF NOT EXISTS pending_handoff_mail AS
+            SELECT session_uid FROM mail WHERE state IN ('waiting','offered')
+            UNION ALL SELECT session_uid FROM mail_sent WHERE state IN ('sent','waiting') OR offer IS NOT NULL
+            UNION ALL SELECT session_uid FROM mail_wake WHERE outstanding = 1;
+        CREATE TRIGGER IF NOT EXISTS refuse_handoff_pause_with_mail BEFORE INSERT ON handoff_pauses
+            WHEN EXISTS (SELECT 1 FROM pending_handoff_mail WHERE session_uid = NEW.session_uid)
+            BEGIN SELECT RAISE(ABORT, 'settle pending mail before switching provider'); END;
+        CREATE TRIGGER IF NOT EXISTS refuse_handoff_with_mail BEFORE INSERT ON provider_handoffs
+            WHEN EXISTS (SELECT 1 FROM pending_handoff_mail WHERE session_uid = NEW.session_uid)
+            BEGIN SELECT RAISE(ABORT, 'settle pending mail before switching provider'); END;
+        CREATE TRIGGER IF NOT EXISTS clear_claude_handoff_pause AFTER UPDATE OF lifecycle ON sessions
+            WHEN NEW.lifecycle = 'live' AND OLD.lifecycle = 'starting' BEGIN
+            DELETE FROM handoff_pauses WHERE session_uid = NEW.session_uid;
+            UPDATE provider_handoffs SET accepted=1 WHERE target_uid=NEW.session_uid; END;
+        CREATE TRIGGER IF NOT EXISTS clear_codex_handoff_pause AFTER UPDATE OF lifecycle ON codex_sessions
+            WHEN NEW.lifecycle = 'live' AND OLD.lifecycle = 'starting' BEGIN
+            DELETE FROM handoff_pauses WHERE session_uid = NEW.session_uid;
+            UPDATE provider_handoffs SET accepted=1 WHERE target_uid=NEW.session_uid; END;
+        CREATE TRIGGER IF NOT EXISTS fence_claude_handoff BEFORE UPDATE OF lifecycle ON sessions
+            WHEN NEW.lifecycle IN ('starting', 'live') AND EXISTS
+                (SELECT 1 FROM provider_handoffs WHERE session_uid = NEW.session_uid)
+            BEGIN SELECT RAISE(ABORT, 'handed off session is read-only'); END;
+        CREATE TRIGGER IF NOT EXISTS fence_codex_handoff BEFORE UPDATE OF lifecycle ON codex_sessions
+            WHEN NEW.lifecycle IN ('starting', 'live') AND EXISTS
+                (SELECT 1 FROM provider_handoffs WHERE session_uid = NEW.session_uid)
+            BEGIN SELECT RAISE(ABORT, 'handed off session is read-only'); END;
+
         -- Per-prompt rewind checkpoints filed with each user prompt (schema v8, minor 77).
         -- Links a visible user prompt `prompt_seq` to its provider-specific rollback anchor
         -- (`claude_user_uuid`, `codex_turn_id`).
@@ -8657,6 +8761,14 @@ fn parse_source(value: &str) -> Source {
 }
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
+
+fn mail_handoff_blocked(conn: &Connection, uid: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM handoff_closed_mailboxes WHERE session_uid = ?1)",
+        params![uid],
+        |row| row.get(0),
+    )?)
+}
 
 /// Whether unread mail waits for `session_uid`.
 fn unread_mail(tx: &rusqlite::Transaction<'_>, session_uid: &str, now_ms: i64) -> Result<bool> {
@@ -11043,6 +11155,82 @@ mod tests {
             .iter()
             .map(|m| m.message_id.clone())
             .collect()
+    }
+
+    #[test]
+    fn handoff_and_mail_admission_exclude_each_other() {
+        let (store, _path, receiver, sender) = mail_store();
+        let at = 1_000;
+        let pause = |uid: &str| {
+            store
+                .write()
+                .execute("INSERT INTO handoff_pauses(session_uid) VALUES (?1)", [uid])
+        };
+        let link = |uid: &str| {
+            store.write().execute(
+                "INSERT INTO provider_handoffs(session_uid, target_uid, source_through_seq, source_epoch, confirmation_hash)
+                 VALUES (?1, 'new-run', 1, 0, 'confirmation')", [uid])
+        };
+        let take = |id: &str| {
+            store
+                .take_mail(
+                    &intake(id, &receiver, "other-machine", &sender.uid, "hi"),
+                    at,
+                    MAIL_LIMITS,
+                )
+                .unwrap()
+        };
+        assert_eq!(take("m1"), MailTaken::Kept);
+        assert!(pause(&receiver.uid).is_err());
+        assert!(link(&receiver.uid).is_err());
+        assert!(store.claim_mail_wake(&receiver.uid, at, false).unwrap());
+        assert_eq!(
+            offered_ids(&store.offer_mail(&receiver.uid, "offer", at).unwrap()),
+            ["m1"]
+        );
+        assert!(pause(&receiver.uid).is_err());
+        store.read_mail("offer").unwrap();
+        assert!(pause(&receiver.uid).is_err());
+        store.release_mail_wake(&receiver.uid).unwrap();
+        store.file_sent_mail(&sent("m2", &receiver), at).unwrap();
+        assert!(pause(&receiver.uid).is_err());
+        store
+            .note_sent_mail("m2", protocol::ipc::MailState::Waiting, None, true)
+            .unwrap();
+        assert!(pause(&receiver.uid).is_err());
+        store
+            .note_sent_mail("m2", protocol::ipc::MailState::Read, None, true)
+            .unwrap();
+        pause(&receiver.uid).unwrap();
+        for state in ["paused", "linked"] {
+            if state == "linked" {
+                link(&receiver.uid).unwrap();
+                store
+                    .write()
+                    .execute(
+                        "DELETE FROM handoff_pauses WHERE session_uid = ?1",
+                        [&receiver.uid],
+                    )
+                    .unwrap();
+            }
+            assert_eq!(take(state), MailTaken::Handoff);
+            assert!(store.file_sent_mail(&sent(state, &receiver), at).is_err());
+            assert_eq!(
+                store
+                    .take_mail(
+                        &intake(state, &sender, "", &receiver.uid, "local report"),
+                        at,
+                        MAIL_LIMITS
+                    )
+                    .unwrap(),
+                MailTaken::Handoff
+            );
+            assert!(store.offer_mail(&receiver.uid, "stale", at).is_err());
+            assert!(store
+                .hand_over_mail(&receiver.uid, "card", "stale", at)
+                .is_err());
+            assert!(!store.claim_mail_wake(&receiver.uid, at, false).unwrap());
+        }
     }
 
     /// **One copy per message id, and a bounded number per sender and receiver.**

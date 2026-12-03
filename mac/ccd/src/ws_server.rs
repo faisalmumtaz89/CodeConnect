@@ -430,6 +430,7 @@ where
     // Bound concurrent off-loop rewind tasks per connection so a noisy client cannot spawn
     // unbounded provider RPC tasks on the daemon.
     let rewind_permits = Arc::new(tokio::sync::Semaphore::new(8));
+    let handoff_permits = Arc::new(tokio::sync::Semaphore::new(2));
     let mut keepalive = tokio::time::interval(KEEPALIVE);
     keepalive.tick().await; // the first tick completes immediately
                             // The `peers` frame this connection last sent, and the re-reads that keep it
@@ -806,6 +807,62 @@ where
                             session_uid,
                             result,
                         });
+                    });
+                    continue;
+                }
+
+                if let ClientMessage::PreviewHandoff { session_id, request_id, .. }
+                    | ClientMessage::ConfirmHandoff { session_id, request_id, .. }
+                    | ClientMessage::HandoffLookup { session_id, request_id, .. } = &parsed
+                {
+                    let refuse = |detail: &str| ServerMessage::HandoffResult {
+                        session_id: session_id.clone(),
+                        request_id: request_id.clone(),
+                        result: protocol::ws::HandoffResult::Refused { detail: detail.into() },
+                    };
+                    if device_id.is_none() || !private_transport {
+                        send(&mut sink, &refuse("Provider handoff requires a paired device on a private connection.")).await?;
+                        continue;
+                    }
+                    if session_id.is_empty() || session_id.len() > 256 || request_id.is_empty() || request_id.len() > 128 {
+                        send(&mut sink, &ServerMessage::Error { code: "bad_request".into(), message: "Invalid handoff identifiers.".into() }).await?;
+                        continue;
+                    }
+                    let valid = match &parsed {
+                        ClientMessage::PreviewHandoff { model, .. } =>
+                            !model.trim().is_empty() && model.len() <= 256,
+                        ClientMessage::ConfirmHandoff { model, token, brief, .. } =>
+                            !model.trim().is_empty() && model.len() <= 256
+                                && !token.is_empty() && token.len() <= 256
+                                && !brief.trim().is_empty() && brief.len() <= protocol::ws::MAX_COMPOSE_BYTES,
+                        ClientMessage::HandoffLookup { query, .. } =>
+                            !query.trim().is_empty() && query.len() <= 256,
+                        _ => unreachable!(),
+                    };
+                    if !valid {
+                        send(&mut sink, &refuse("Invalid or oversized handoff request.")).await?;
+                        continue;
+                    }
+                    let Ok(permit) = Arc::clone(&handoff_permits).try_acquire_owned() else {
+                        send(&mut sink, &refuse("Too many handoff requests. Try again.")).await?;
+                        continue;
+                    };
+                    let daemon = Arc::clone(&daemon);
+                    let replies = replies_tx.clone();
+                    let connection = connection.id;
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let answer = match parsed {
+                            ClientMessage::HandoffLookup { session_id, request_id, query } => {
+                                let result = match crate::handoff_evidence::lookup(&daemon, &session_id, &query).await {
+                                    Ok((text, omitted)) => protocol::ws::HandoffResult::Evidence { text, omitted },
+                                    Err(err) => protocol::ws::HandoffResult::Refused { detail: err.to_string() },
+                                };
+                                ServerMessage::HandoffResult { session_id, request_id, result }
+                            }
+                            other => crate::handoff::answer(&daemon, other, connection).await,
+                        };
+                        let _ = replies.send(answer);
                     });
                     continue;
                 }
@@ -1299,6 +1356,9 @@ where
         | ClientMessage::GetConflict { .. }
         | ClientMessage::GitAction { .. }
         | ClientMessage::SettleNotSent { .. }
+        | ClientMessage::PreviewHandoff { .. }
+        | ClientMessage::ConfirmHandoff { .. }
+        | ClientMessage::HandoffLookup { .. }
         | ClientMessage::ListProjects
         | ClientMessage::GetProjectGit { .. }
         | ClientMessage::ListFolder { .. }
@@ -1719,16 +1779,37 @@ where
                     .map_err(|err| format!("{err}")),
             };
             let result = match session_uid {
-                Ok(session_uid) => put_file(
-                    daemon,
-                    connection,
-                    &session_uid,
-                    &upload_id,
-                    &name,
-                    size,
-                    offset,
-                    &data,
-                ),
+                Ok(session_uid) => {
+                    let pending = session_uid == crate::uploads::PENDING;
+                    let _control = if pending {
+                        None
+                    } else {
+                        Some(
+                            daemon
+                                .session_control_gate(&session_uid)
+                                .await
+                                .read_owned()
+                                .await,
+                        )
+                    };
+                    if !pending && daemon.handoff_fenced(&session_uid).await {
+                        protocol::ws::PutFileResult::Refused {
+                            reason: "This session switched providers and cannot receive files."
+                                .into(),
+                        }
+                    } else {
+                        put_file(
+                            daemon,
+                            connection,
+                            &session_uid,
+                            &upload_id,
+                            &name,
+                            size,
+                            offset,
+                            &data,
+                        )
+                    }
+                }
                 Err(reason) => protocol::ws::PutFileResult::Refused { reason },
             };
             send(sink, &ServerMessage::PutFileResult { upload_id, result }).await?;
@@ -2616,6 +2697,7 @@ pub(crate) fn capabilities(
             .collect(),
         // Conversation rewind, offered to paired devices only.
         rewind: paired,
+        provider_handoff: paired && private_transport && supports_codex,
     }
 }
 
@@ -6520,6 +6602,8 @@ mod tests {
             started_by: None,
             active_cuts: Vec::new(),
             rewind_epoch: 0,
+            handoff_from: None,
+            handoff_to: None,
             rewind: Default::default(),
         };
         serde_json::json!({
@@ -6596,6 +6680,8 @@ mod tests {
                 started_by: None,
                 active_cuts: Vec::new(),
                 rewind_epoch: 0,
+                handoff_from: None,
+                handoff_to: None,
                 rewind: Default::default(),
             }
         };
@@ -7274,6 +7360,40 @@ mod tests {
         phone.send(open).await.unwrap();
         let refused = next_json(&mut phone).await.unwrap();
         assert_eq!(refused["reason"], "not_authorised", "{refused}");
+    }
+
+    #[tokio::test]
+    async fn handoff_requests_require_a_paired_device_on_a_private_transport() {
+        for (trust, token, authorised) in [
+            (PlaintextTrust::TrustedPath, None, false),
+            (PlaintextTrust::OperatorAllowed, Some("device-token-for-tests"), false),
+            (PlaintextTrust::TrustedPath, Some("device-token-for-tests"), true),
+        ] {
+            let (server, _) = live_server_on(
+                protocol::config::Config::default(),
+                Arc::new(crate::apns::LoggingPushSender::new()),
+                trust,
+            ).await;
+            let (mut client, ack) = server.hello(protocol::PROTOCOL_VERSION, token).await;
+            assert_eq!(ack["capabilities"]["provider_handoff"].as_bool().unwrap_or(false), authorised);
+            for kind in ["preview_handoff", "confirm_handoff", "handoff_lookup"] {
+                let request = serde_json::json!({
+                    "type": kind, "request_id": "handoff-test", "session_id": "absent",
+                    "agent": "codex", "model": "", "query": "", "token": "", "brief": ""
+                });
+                client.send(Message::Text(request.to_string().into())).await.unwrap();
+                let reply = next_json(&mut client).await.unwrap();
+                assert_eq!(reply["type"], "handoff_result");
+                assert_eq!(reply["request_id"], "handoff-test");
+                assert_eq!(reply["session_id"], "absent");
+                assert_eq!(reply["result"]["status"], "refused");
+                assert_eq!(reply["result"]["detail"], if authorised {
+                    "Invalid or oversized handoff request."
+                } else {
+                    "Provider handoff requires a paired device on a private connection."
+                });
+            }
+        }
     }
 
     /// A stub claude for a list test, signed out, and a live server whose check asks
@@ -7992,6 +8112,44 @@ mod tests {
         );
         crate::switch::window::keep(&frames, "accounts-answer-then-push-wire.json");
         let _ = std::fs::remove_dir_all(&agents);
+    }
+
+    #[tokio::test]
+    async fn handoff_refuses_the_next_chunk_of_a_source_upload() {
+        let (server, _) = live_server(protocol::config::Config::default()).await;
+        register_stub_session(&server.store, "/tmp".into());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNPQR";
+        let upload = protocol::uid::new().unwrap();
+        let chunk = |offset| {
+            Message::Text(
+                serde_json::json!({"type":"put_file", "session_id":uid, "upload_id":upload,
+                "name":"a.txt", "size":2, "offset":offset, "data":"YQ=="})
+                .to_string(),
+            )
+        };
+        let (mut phone, _) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        phone.send(chunk(0)).await.unwrap();
+        let first = next_json(&mut phone).await.unwrap();
+        assert_eq!(first["result"]["received"], 1, "{first}");
+        let exclusive = server
+            .daemon
+            .session_control_gate(uid)
+            .await
+            .write_owned()
+            .await;
+        phone.send(chunk(1)).await.unwrap();
+        server.store.write().execute(
+            "INSERT INTO provider_handoffs(session_uid, target_uid, source_through_seq, source_epoch, confirmation_hash)
+             VALUES (?1, 'target', 1, 0, 'confirmation')", [uid]
+        ).unwrap();
+        drop(exclusive);
+        let second = next_json(&mut phone).await.unwrap();
+        assert_eq!(second["result"]["status"], "refused", "{second}");
+        let folder = crate::uploads::root().join(uid).join(upload);
+        assert!(!folder.join("a.txt").exists());
+        assert_eq!(std::fs::read(folder.join(".part")).unwrap(), b"a");
     }
 
     /// **A file sent from the start box is held pending, for a paired device only, until its

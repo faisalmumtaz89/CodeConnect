@@ -142,6 +142,7 @@ struct FirstSend {
     boot: Option<BootIdentity>,
     /// The start's own deadline.
     deadline: Instant,
+    handoff: bool,
 }
 
 /// Start `run`: its row, its folder, its app-server, the connection and `initialize`, then
@@ -153,6 +154,16 @@ pub(crate) async fn start(daemon: &Arc<Daemon>, run: Run<'_>) -> StartSessionRes
 /// [`start`], with `timeout` from the launch to the first message's answer: the tests' way
 /// to a deadline shorter than START_TIMEOUT.
 async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> StartSessionResult {
+    start_linked(daemon, run, timeout, None).await
+}
+
+pub(crate) async fn start_linked(
+    daemon: &Arc<Daemon>,
+    run: Run<'_>,
+    timeout: Duration,
+    handoff: Option<crate::handoff::Transfer>,
+) -> StartSessionResult {
+    let is_handoff = handoff.is_some();
     let folders = match folders(run.cwd, run.git_bin).await {
         Ok(folders) => folders,
         Err(why) => return failed(why),
@@ -192,9 +203,10 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
     let trust = serde_json::to_string(&run.trust).expect("a folder answer is always JSON");
     match daemon
         .db
-        .begin_run(
+        .begin_linked_run(
             row,
             run.request_id.to_string(),
+            handoff,
             Some(trust),
             run.account.map(|a| a.id().to_string()),
         )
@@ -242,6 +254,7 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
                 leader,
                 boot,
                 deadline,
+                handoff: is_handoff,
             };
             tokio::spawn(first_send(Arc::clone(daemon), client, send));
             StartSessionResult::Started {
@@ -2598,6 +2611,17 @@ async fn resume_thread(
         )
         .await
         .map_err(|err| format!("Codex did not list the folder's skills: {err}"))?;
+    let handoff = daemon
+        .db
+        .handoff_parent(uid.to_owned())
+        .await
+        .map_err(|e| e.to_string())?
+        .is_some();
+    let kept = if handoff && kept.is_none() {
+        Some(json!({"sandbox":"readOnly","approval_policy":"on-request","mode":"read-only"}))
+    } else {
+        kept
+    };
     // `model` given, the thread is resumed on it; otherwise Codex keeps the thread's own.
     let mut params = thread_params(&run.cwd, model.as_deref());
     if let Some(kept) = &kept {
@@ -2605,12 +2629,13 @@ async fn resume_thread(
     }
     params["threadId"] = json!(run.thread);
     // A run started by another session starts none, resumed too.
-    let starts = !daemon
-        .db
-        .started_sessions()
-        .await
-        .map_err(|err| format!("could not read whether it was started: {err:#}"))?
-        .contains_key(uid);
+    let starts = !handoff
+        && !daemon
+            .db
+            .started_sessions()
+            .await
+            .map_err(|err| format!("could not read whether it was started: {err:#}"))?
+            .contains_key(uid);
     params["config"] = thread_config(
         uid,
         &codeconnect.to_string_lossy(),
@@ -3184,6 +3209,9 @@ async fn send_first(
         .await
         .map_err(|err| format!("Codex did not list the folder's skills: {err}"))?;
     let mut params = thread_params(&send.cwd, send.model.as_deref());
+    if send.handoff {
+        params["sandbox"] = json!("read-only");
+    }
     params["config"] = thread_config(
         &send.uid,
         &send.codeconnect,
@@ -3199,6 +3227,12 @@ async fn send_first(
     let thread = started["thread"]["id"]
         .as_str()
         .ok_or("Codex's thread/start named no thread")?;
+    if send.handoff
+        && (started["model"].as_str() != send.model.as_deref()
+            || started["sandbox"]["type"].as_str() != Some("readOnly"))
+    {
+        return Err("Codex did not acknowledge the reviewed model and read-only sandbox.".into());
+    }
     match daemon
         .db
         .record_hosted_thread(send.uid.clone(), thread.to_string())
@@ -3223,7 +3257,7 @@ async fn send_first(
         }
     }
     if !send.prompt.is_empty() {
-        client
+        let accepted = client
             .call(
                 "turn/start",
                 json!({
@@ -3234,6 +3268,13 @@ async fn send_first(
             )
             .await
             .map_err(|err| format!("Codex did not take the first message: {err}"))?;
+        if send.handoff
+            && !accepted["turn"]["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+        {
+            return Err("Codex did not identify the accepted handoff turn.".into());
+        }
     }
     Ok((thread.to_string(), started))
 }
@@ -3981,6 +4022,76 @@ mod tests {
                 return dir;
             }
             tokio::time::sleep(POLL).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn handoff_claude_to_codex_sends_only_after_acknowledged_settings() {
+        for accepted in [true, false] {
+            let rig = rig();
+            let codex = stand_in(&rig, "exec sleep 30");
+            let program=std::fs::read_to_string(&codex).unwrap().replace("printf '%s", r#"case "$*" in
+"login status") exit 0 ;;
+app-server) printf '%s\n' '{"id":1,"result":{}}' '{"id":2,"result":{"data":[{"model":"gpt-test","displayName":"Test"}]}}'; cat >/dev/null; exit 0 ;;
+esac
+printf '%s"#);
+            std::fs::write(&codex, program).unwrap();
+            let d = daemon_with(&rig.root, codex.to_str().unwrap());
+            d.relaunch_from
+                .set((rig.root.clone(), Ok("/bin/true".into())))
+                .unwrap();
+            let confirm = crate::handoff::tests::reviewed_confirm(
+                &d,
+                AgentKind::Claude,
+                &rig.project,
+                "gpt-test",
+            )
+            .await;
+            let mut replies = whole_start();
+            replies[2].1["result"]["sandbox"] =
+                json!({"type":if accepted {"readOnly"} else {"workspaceWrite"}});
+            if !accepted {
+                replies.pop();
+            }
+            let (result, seen) = tokio::time::timeout(Duration::from_secs(45), async {
+                tokio::join!(crate::handoff::answer(&d, confirm, 7), async {
+                    let (mut seen, ws) = play_app_server(&rig, replies).await;
+                    if !accepted {
+                        seen.extend(until_closed(ws).await);
+                    }
+                    seen
+                })
+            })
+            .await
+            .expect("Codex handoff completed");
+            let params = &seen.iter().find(|v| v["method"] == "thread/start").unwrap()["params"];
+            assert_eq!(params["model"], "gpt-test");
+            assert_eq!(params["sandbox"], "read-only");
+            assert!(params["config"]["mcp_servers.codeconnect"]["tools"].is_null());
+            let turn = seen.iter().find(|v| v["method"] == "turn/start");
+            if accepted {
+                assert_eq!(
+                    turn.unwrap()["params"]["input"],
+                    json!([{"type":"text","text":"Edited line one.\nLine two: 42."}])
+                );
+                let protocol::ws::ServerMessage::HandoffResult {
+                    result: protocol::ws::HandoffResult::Started { session_uid },
+                    ..
+                } = result
+                else {
+                    panic!("{result:?}")
+                };
+                end_run(&rig, &session_uid).await;
+            } else {
+                assert!(turn.is_none());
+                assert!(matches!(
+                    result,
+                    protocol::ws::ServerMessage::HandoffResult {
+                        result: protocol::ws::HandoffResult::Refused { .. },
+                        ..
+                    }
+                ));
+            }
         }
     }
 

@@ -61,10 +61,11 @@ struct ChangesPanel: View {
                 // into the repository the computer names, while the branch has none. The line under the state says
                 // whether it can be done now; Commit's row follows it, and Create PR stands at the state line's end. A
                 // session another session started stops at Commit: that session merges its branch.
-                let committable = !offline && model.commitsChanges && git.changed.files > 0
+                let writable = !offline && row.summary.handoffTo == nil
+                let committable = writable && model.commitsChanges && git.changed.files > 0
                 let target = git.ghRepo.map { ChangesWords.pullRequestTarget(repo: $0, base: git.base?.name) }
                 let proposable =
-                    !offline && !committable && model.opensPullRequests && git.pullRequest == nil && opened == nil
+                    writable && !committable && model.opensPullRequests && git.pullRequest == nil && opened == nil
                     && (git.ahead ?? 0) > 0 && git.branch != nil && target != nil && row.summary.startedBy == nil
                 // The run's commit compared with its base (artboard 17): its conflicts lead the line and name their
                 // files under it.
@@ -83,11 +84,11 @@ struct ChangesPanel: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if proposable {
                         PullRequestRow(row: row, model: model, ready: pullRequestWait(git) == nil, line: line)
-                    } else if !offline, model.mergesPullRequests, let pr = git.pullRequest, pr.state == .open {
+                    } else if writable, model.mergesPullRequests, let pr = git.pullRequest, pr.state == .open {
                         MergeRow(
                             row: row, model: model, pr: pr, conflicts: compared, quiet: commitWait(git) == nil,
                             line: line)
-                    } else if !offline, model.archivesRuns, !row.summary.archived,
+                    } else if writable, model.archivesRuns, !row.summary.archived,
                         ChangesWords.archivable(git, inWorktree: row.summary.inWorktree),
                         let branch = git.branch, let head = git.headOID
                     {
@@ -127,7 +128,7 @@ struct ChangesPanel: View {
                 unread(state)
             }
             // The run's shell, under both tabs, at the panel's foot; it sets its own height.
-            TerminalFoot(row: row, model: model)
+            if row.summary.handoffTo == nil { TerminalFoot(row: row, model: model) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Theme.window, ignoresSafeAreaEdges: [])
@@ -596,7 +597,7 @@ private struct ConflictBlock: View {
                 Text(ChangesWords.conflictTitle(path)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
                 Spacer(minLength: 8)
                 // Its hunks, once read, are what is sent.
-                if let hunks = reply?.hunks {
+                if model.shownSummary(for: key)?.handoffTo == nil, let hunks = reply?.hunks {
                     SendToRun(
                         model: model, key: key,
                         title: ChangesWords.askToResolve(
@@ -972,11 +973,13 @@ private struct CheckRow: View {
                             .accessibilityIdentifier("changes.check.failure")
                     }
                     HStack(spacing: 8) {
-                        SendToRun(
-                            model: model, key: key,
-                            title: ChangesWords.sendTo(model.shownSummary(for: key)?.agent.displayName ?? "the agent"),
-                            id: "changes.check.send.\(check.name)"
-                        ) { ChangesWords.sendCheck(nil, check: check) }
+                        if model.shownSummary(for: key)?.handoffTo == nil {
+                            SendToRun(
+                                model: model, key: key,
+                                title: ChangesWords.sendTo(model.shownSummary(for: key)?.agent.displayName ?? "the agent"),
+                                id: "changes.check.send.\(check.name)"
+                            ) { ChangesWords.sendCheck(nil, check: check) }
+                        }
                         if let url = check.url.flatMap(URL.init(string:)) {
                             Link(destination: url) { Text(verbatim: "Log ↗") }
                                 .font(Theme.ui(11.5))
