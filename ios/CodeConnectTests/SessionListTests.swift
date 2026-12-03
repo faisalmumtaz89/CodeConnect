@@ -11,14 +11,15 @@ final class SessionListTests: XCTestCase {
     private func row(
         _ id: String, _ status: FleetStatus, cwd: String = "/work/web", on machine: String = "m1", minutes: Double = 0,
         created: Double = 0, lifecycle: String = "running", archived: Bool = false, worktree: Bool = false,
-        name: String? = nil, title: String? = nil, startedBy: String? = nil
+        name: String? = nil, repo: String? = nil, title: String? = nil, startedBy: String? = nil
     ) -> FleetRow {
         let createdAt = t0.addingTimeInterval(created * 60).formatted(Date.ISO8601FormatStyle())
         let archive: String = archived ? #","archived":true"# : ""
         let inWorktree: String = worktree ? #","in_worktree":true"# : ""
         let titleJSON: String = title.map { #","title":""# + $0 + #"""# } ?? ""
         let startedByJSON: String = startedBy.map { #","started_by":{"session_uid":""# + $0 + #""}"# } ?? ""
-        let extra = archive + inWorktree + titleJSON + startedByJSON
+        let repoJSON: String = repo.map { #","repo":"# + $0 } ?? ""
+        let extra = archive + inWorktree + repoJSON + titleJSON + startedByJSON
         let json = """
             {"session_uid":"\(id)","session_id":"\(id)","cwd":"\(cwd)","lifecycle":"\(lifecycle)","link":"attached",\
             "last_seq":3,"created_at":"\(createdAt)","updated_at":"2026-07-31T09:14:00.000Z"\(extra)}
@@ -38,6 +39,84 @@ final class SessionListTests: XCTestCase {
 
     private func ids(_ group: SessionList.Group) -> [String] { group.entries.map(\.id) }
     private func ids(_ list: SessionList) -> [[String]] { list.groups.map(ids) }
+
+    // MARK: Projects and their names
+
+    /// A session in a worktree of its own (the worktree its folder's last component) belongs to the folder that
+    /// holds the worktree; a folder under the worktree is a project of its own.
+    func testAWorktreeSessionJoinsItsFolder() {
+        let rows = [
+            row("wt", .running, cwd: "/work/web/.claude/worktrees/fix-login/", minutes: 1),
+            row("main", .done, cwd: "/work/web"),
+            row("deep", .done, cwd: "/work/web/.claude/worktrees/fix-login/src"),
+        ]
+        XCTAssertEqual(SessionList.home(rows[0]), "/work/web")
+        let list = SessionList(rows)
+        XCTAssertEqual(list.groups.map(\.name), ["web", "src"])
+        XCTAssertEqual(ids(list), [["wt", "main"], ["deep"]])
+    }
+
+    /// With the daemon's repository fact a project is its repository: one GitHub remote is one project on every
+    /// computer, whatever its folders; without a remote, its main checkout on its computer, an outside worktree too; a
+    /// session without the fact joins the project whose main checkout is its folder on its computer.
+    func testAProjectIsItsRepository() {
+        let web = #"{"name":"web","remote":"github.com/o/web","main_path":"/src/web"}"#
+        let copy = #"{"name":"web-copy","remote":"github.com/o/web","main_path":"/home/f/web-copy"}"#
+        let rows = [
+            row("m1", .running, cwd: "/src/web/.claude/worktrees/a", on: "m1", minutes: 3, repo: web),
+            row("m2", .done, cwd: "/home/f/web-copy", on: "m2", minutes: 2, repo: copy),
+            row("old", .done, cwd: "/src/web", on: "m1", minutes: 1),
+            row("other", .done, cwd: "/src/web", on: "m3"),
+            row("ext", .done, cwd: "/wt/feature", on: "m1", repo: #"{"name":"api","main_path":"/src/api"}"#),
+            row("api", .done, cwd: "/src/api", on: "m1", minutes: -1),
+        ]
+        let list = SessionList(rows)
+        XCTAssertEqual(ids(list), [["m1", "m2", "old"], ["ext", "api"], ["other"]])
+        XCTAssertEqual(list.groups.map(\.count), [3, 2, 1])
+        XCTAssertEqual(list.groups[1].name, "api")
+        XCTAssertEqual(SessionList.home(rows[4]), "/src/api")
+    }
+
+    /// Two projects with one name say their computers when no other of that name is on it, else the folder each is
+    /// in; a name that still repeats (computers of one name, one folder on two computers) is numbered in the order of
+    /// the projects' keys, whatever order the sessions come in; a hidden project lends no one a suffix; suffixes are
+    /// drawn on one line.
+    func testTwoProjectsWithOneNameSayWhatTellsThemApart() {
+        let names = { (list: SessionList) in list.groups.map(\.name) }
+        let twins = [row("a", .done, on: "m1", name: "Studio"), row("b", .done, on: "m2", minutes: 1, name: "Studio")]
+        XCTAssertEqual(names(SessionList(twins)), ["web · Studio · 2", "web · Studio · 1"])
+        XCTAssertEqual(names(SessionList(twins.reversed())), ["web · Studio · 2", "web · Studio · 1"])
+        let mirrored = SessionList([
+            row("m1src", .done, cwd: "/src/web", on: "m1", minutes: 4),
+            row("m1work", .done, cwd: "/work/web", on: "m1", minutes: 3),
+            row("m2src", .done, cwd: "/src/web", on: "m2", minutes: 2),
+            row("m2work", .done, cwd: "/work/web", on: "m2", minutes: 1),
+        ])
+        XCTAssertEqual(names(mirrored), ["web · /src · 1", "web · /work · 1", "web · /src · 2", "web · /work · 2"])
+        let computers = SessionList([row("a", .done, on: "m1"), row("b", .done, on: "m2", minutes: 1)])
+        XCTAssertEqual(names(computers), ["web · m2 name", "web · m1 name"])
+        let folders = SessionList([row("a", .done, cwd: "/a/web"), row("b", .done, cwd: "/b/web", minutes: 1)])
+        XCTAssertEqual(names(folders), ["web · /b", "web · /a"])
+        let three = SessionList([
+            row("m1src", .done, cwd: "/src/web", on: "m1", minutes: 3),
+            row("m2src", .done, cwd: "/src/web", on: "m2", minutes: 2),
+            row("m1tmp", .done, cwd: "/tmp/web", on: "m1", minutes: 1),
+        ])
+        XCTAssertEqual(names(three), ["web · /src", "web · m2 name", "web · /tmp"])
+        let hiddenOld = [row("new", .done, cwd: "/work/web"), row("old", .done, cwd: "/old/web")]
+        XCTAssertEqual(names(SessionList(hiddenOld, hidden: [SessionList.key(hiddenOld[1])])), ["web"])
+        let odd = SessionList([
+            row("a", .done, on: "m1", name: "Mac\u{2028}\u{202E}Studio"), row("b", .done, on: "m2", minutes: 1),
+        ])
+        XCTAssertFalse(names(odd).contains { $0.contains("\u{2028}") || $0.contains("\u{202E}") })
+        let repo = #"{"name":"web","remote":"github.com/o/web","main_path":"/src/web"}"#
+        let spread = [
+            row("here", .done, cwd: "/src/web", on: "m1", minutes: 1, repo: repo),
+            row("there", .done, cwd: "/src/web", on: "m2", minutes: 2, repo: repo),
+            row("local", .done, cwd: "/work/web", on: "m1"),
+        ]
+        XCTAssertEqual(SessionList(spread), SessionList(spread.reversed()), "the rows' order names nothing")
+    }
 
     // MARK: Everyday names
 
@@ -360,5 +439,6 @@ final class SessionListTests: XCTestCase {
         XCTAssertEqual(RunListWords.noneNote, "newest first")
         XCTAssertEqual(RunListWords.newSession(in: "local-ai"), "New Session in local-ai")
         XCTAssertEqual(RunListWords.hide(project: "local-ai"), "Hide local-ai")
+        XCTAssertEqual([true, false].map(RunListWords.subSessions), ["Hide Sub-sessions", "Show Sub-sessions"])
     }
 }

@@ -176,12 +176,14 @@ public struct SessionList: Sendable, Equatable {
             keyed[key, default: []].append(item)
         }
 
-        let names = Self.names(keyed.map { ($0.key, $0.value[0].entry.row) })
+        let sorted = keyed.mapValues { items in
+            items.sorted { a, b in a.latest != b.latest ? a.latest > b.latest : a.entry.id < b.entry.id }
+        }
+        // A project is named by its newest session, whatever order the rows came in.
+        let names = Self.names(sorted.map { ($0.key, $0.value[0].entry.row) })
         var built: [(group: Group, latest: Date)] = []
-        for (key, items) in keyed {
-            let ordered = items.sorted { a, b in
-                a.latest != b.latest ? a.latest > b.latest : a.entry.id < b.entry.id
-            }.map(\.entry)
+        for (key, items) in sorted {
+            let ordered = items.map(\.entry)
             let live = ordered.filter { Self.bucket($0) != .done }
             let finished = ordered.filter { Self.bucket($0) == .done }
             let reveals = revealed[key] ?? 0

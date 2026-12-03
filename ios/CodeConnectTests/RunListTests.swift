@@ -52,7 +52,7 @@ final class RunListTests: XCTestCase {
             row("starting", FleetStatusRule.status(summary: starting, shown: nil, reviewedSeq: 0), on: "m1"),
             row("failed", FleetStatusRule.status(summary: failed, shown: nil, reviewedSeq: 0), on: "m1"),
         ]
-        XCTAssertEqual(ids(rows.filter(ProjectList.needsYou)), ["failed"])
+        XCTAssertEqual(ids(rows.filter(SessionList.needsYou)), ["failed"])
     }
 
     /// W1-2: a session at its usage limit waits on the person, whatever its last turn's status, and is counted among its
@@ -62,7 +62,7 @@ final class RunListTests: XCTestCase {
         let over = row("capped-over", .ended, on: "m2", limited: true, lifecycle: "exited")
         let stopped = row("capped-stopped", .ended, on: "m2", limited: true, lifecycle: "exited", relaunchable: true)
         XCTAssertEqual(
-            ids((fleet + [capped, over, stopped]).filter(ProjectList.needsYou)),
+            ids((fleet + [capped, over, stopped]).filter(SessionList.needsYou)),
             ["approval", "failed", "idle", "question", "capped", "capped-stopped"])
         XCTAssertEqual(RunList.activeCount(fleet + [capped, over, stopped], on: "m2"), 6)
         XCTAssertEqual(RunList.activeCount(fleet + [capped, over, stopped], on: nil), 10, "every computer's")
@@ -80,11 +80,7 @@ final class RunListTests: XCTestCase {
         XCTAssertEqual(RunListWords.runs(1), "1 session")
         XCTAssertEqual(RunListWords.runs(2), "2 sessions")
         XCTAssertEqual(RunListWords.runs(0), "0 sessions")
-        XCTAssertEqual(RunListWords.needYou(1), "1 needs you")
-        XCTAssertEqual(RunListWords.needYou(4), "4 need you")
-        XCTAssertEqual(RunListWords.earlier(7), "7 earlier ›")
         XCTAssertEqual(RunListWords.noneOn("lumen5090"), "None on lumen5090")
-        XCTAssertEqual(RunListWords.allComputers, "all computers")
         XCTAssertEqual(RunListWords.allTitle, "All computers")
         XCTAssertEqual(RunListWords.offline, "· Offline")
     }

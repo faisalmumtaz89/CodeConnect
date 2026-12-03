@@ -14,19 +14,13 @@ public enum RunListWords {
     /// A count of runs, the word following the count.
     public static func runs(_ count: Int) -> String { count == 1 ? "1 session" : "\(count) sessions" }
 
-    /// What needs the person, on every computer: the list's first row, and a project header's count.
-    public static func needYou(_ count: Int) -> String { count == 1 ? "1 needs you" : "\(count) need you" }
-
-    /// A project's ended sessions not yet shown, and the way to fold the shown ones back.
-    public static func earlier(_ count: Int) -> String { "\(count) earlier ›" }
+    /// The way to fold a group's revealed rows back.
     public static let showFewer = "Show fewer"
 
-    /// A project's header menu, and the head menu's way back to a hidden project.
-    public static let newSessionHere = "New Session Here"
+    /// A session's Pin to Top.
     public static func pin(_ pinned: Bool) -> String { pinned ? "Unpin" : "Pin to Top" }
-    public static let collapseOthers = "Collapse Other Projects"
-    public static func hide(_ hidden: Bool) -> String { hidden ? "Unhide Project" : "Hide Project" }
-    public static let hiddenProjects = "Hidden Projects"
+    /// A parent's chevron, as VoiceOver names it: what pressing it does to its sub-sessions.
+    public static func subSessions(shown: Bool) -> String { shown ? "Hide Sub-sessions" : "Show Sub-sessions" }
 
     /// The list's headings: Pinned, while anything is pinned, then Sessions.
     public static let pinned = "Pinned"
@@ -81,16 +75,11 @@ public enum RunListWords {
     /// The list with nothing in it while it is narrowed to one computer.
     public static func noneOn(_ computer: String) -> String { "None on \(computer)" }
 
-    /// The first row's note while the list is narrowed to one computer: it still counts every computer's sessions.
-    public static let allComputers = "all computers"
-
     /// The head menu's first row, every computer's runs.
     public static let allTitle = "All computers"
 
     /// A computer not reached, in words (D1).
     public static let offline = "· Offline"
-    /// After a session's computer on its row's second line, while that computer is not reached.
-    public static let rowOffline = "· offline"
 
     /// An offline computer's line: when it was last reached (D4), else how many runs wait for it, else nothing.
     public static func offlineLine(lastSeen: Date?, waiting: Int, now: Date, calendar: Calendar = .current) -> String? {

@@ -1,7 +1,7 @@
 import XCTest
 
 /// A project is a repository (the owner's ruling, 29 Nov): every session inside one, its worktrees and subfolders
-/// too, sits in its one card, as the Mac's list groups them (`ProjectList.keys`). `started` is a main and the two
+/// too, sits in its one card, as the Mac's list groups them (`SessionList.keys`). `started` is a main and the two
 /// sessions it started, each in a worktree of the repository `p-claude-3-keep`.
 final class ProjectGroupUITests: XCTestCase {
 
