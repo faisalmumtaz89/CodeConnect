@@ -2779,7 +2779,7 @@ impl Store {
         initialize: Option<&str>,
         events: &[PendingEvent],
         send: Option<&str>,
-    ) -> Result<Option<Vec<Event>>> {
+    ) -> Result<Option<(Vec<Event>, Lifecycle)>> {
         let seq = i64::try_from(seq).context("a host sequence number past i64")?;
         let now = protocol::time::now_rfc3339();
         let mut conn = self.write();
@@ -2843,8 +2843,17 @@ impl Store {
             };
             tx.execute(settle, params![session_uid, request_id, now])?;
         }
+        let persisted = if moved > 0 {
+            lifecycle
+        } else {
+            tx.query_row(
+                "SELECT lifecycle FROM all_sessions WHERE session_uid=?1",
+                [session_uid],
+                |row| Ok(parse_lifecycle(&row.get::<_, String>(0)?)),
+            )?
+        };
         tx.commit()?;
-        Ok(Some(filed))
+        Ok(Some((filed, persisted)))
     }
 
     /// Commit the host's outcome for a message ccd sent it, message `seq` from the host
@@ -3651,18 +3660,11 @@ impl Store {
                 None => {
                     let dir = crate::claude_host::run_dir(root, &uid);
                     if claude {
-                        crate::start_session::stale_host_claim(&dir.join("host.json"), None, |v| {
-                            serde_json::from_slice::<protocol::host::HostFile>(v)
-                                .ok()
-                                .map(|h| h.host_pid)
-                        })
-                        .is_ok()
+                        crate::start_session::HostClaim::Claude
+                            .stale_in(&dir, None)
+                            .is_ok()
                     } else {
-                        match crate::start_session::stale_host_claim(
-                            &dir.join("as.pid"),
-                            None,
-                            |v| std::str::from_utf8(v).ok()?.trim().parse().ok(),
-                        ) {
+                        match crate::start_session::HostClaim::Codex.stale_in(&dir, None) {
                             Ok(true) => true,
                             Ok(false) => matches!(dir.join("as.sock").try_exists(), Ok(false)),
                             Err(_) => false,

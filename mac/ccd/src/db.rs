@@ -657,7 +657,7 @@ impl Db {
         initialize: Option<String>,
         events: Vec<PendingEvent>,
         send: Option<String>,
-    ) -> Result<Option<Vec<Event>>> {
+    ) -> Result<Option<(Vec<Event>, Lifecycle)>> {
         self.run(move |store| {
             store.commit_outcome(
                 &session_uid,

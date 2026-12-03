@@ -5066,7 +5066,7 @@ impl Daemon {
     /// Commit the run's start outcome with its cursor and, when it makes the run live,
     /// `events`, the person's first words, then fan them out
     /// ([`crate::store::Store::commit_outcome`]); a relaunch's start settles the person's
-    /// message `send` with it. `false` when the cursor did not move: nothing was written, and
+    /// message `send` with it. Returns the persisted lifecycle, or `None` when the cursor did not move and
     /// the outcome must not be acknowledged.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn commit_start_outcome(
@@ -5078,11 +5078,11 @@ impl Daemon {
         initialize: Option<String>,
         events: Vec<PendingEvent>,
         send: Option<String>,
-    ) -> Result<bool> {
+    ) -> Result<Option<Lifecycle>> {
         let gate = self.publish_gate(session_uid).await;
-        let events = {
+        let (events, persisted) = {
             let _ordered = gate.lock().await;
-            let Some(events) = self
+            let Some((events, persisted)) = self
                 .db
                 .commit_outcome(
                     session_uid.to_string(),
@@ -5095,15 +5095,15 @@ impl Daemon {
                 )
                 .await?
             else {
-                return Ok(false);
+                return Ok(None);
             };
             for event in &events {
                 let _ = self.events_tx.send(event.clone());
             }
-            events
+            (events, persisted)
         };
         self.published(session_uid, &events).await;
-        Ok(true)
+        Ok(Some(persisted))
     }
 
     /// The hosted Claude run `uid`'s model as its menu marks it chosen

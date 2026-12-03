@@ -1594,7 +1594,11 @@ mod tests {
             let folder = dir.join("runs").join(run);
             std::fs::create_dir_all(&folder).unwrap();
             let record = serde_json::json!({"protocol_version": 1, "host_pid": pid});
-            std::fs::write(folder.join("host.json"), record.to_string()).unwrap();
+            protocol::fsperm::write_private(
+                &folder.join("host.json"),
+                record.to_string().as_bytes(),
+            )
+            .unwrap();
         }
         for (run, pid) in [("d", codex.id()), ("e", other.id())] {
             let folder = dir.join("runs").join(run);

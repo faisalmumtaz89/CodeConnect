@@ -338,11 +338,7 @@ async fn bring_up(
     let dir = run_dir(run.root, uid);
     let log = if let LaunchFolder::Relaunch { prior } = folder {
         let path = dir.join("host.json");
-        if crate::start_session::stale_host_claim(&path, prior, |bytes| {
-            serde_json::from_slice::<HostFile>(bytes)
-                .ok()
-                .map(|record| record.host_pid)
-        })? {
+        if crate::start_session::HostClaim::Claude.stale_in(&dir, prior)? {
             std::fs::remove_file(path)
                 .map_err(|err| format!("could not remove the session's old host.json: {err}"))?;
         }
@@ -1381,8 +1377,8 @@ async fn link(
                     .commit_start_outcome(&uid, host, seq, lifecycle, initialize, words, relaunched)
                     .await
                 {
-                    Ok(true) => {
-                        live = lifecycle == Lifecycle::Live;
+                    Ok(Some(persisted)) => {
+                        live = persisted == Lifecycle::Live;
                         // Live on the account it was launched on, whether or not anyone still waits for the answer;
                         // then due to move unless that is the active one ([`crate::switch::settle`]). One whose
                         // launch account is not known (attached again after a restart) is due when it was moving.
@@ -1405,14 +1401,13 @@ async fn link(
                         if let (true, Err(why)) = (switching, &said) {
                             crate::switch::relaunch_failed(&daemon, &uid, why.clone()).await;
                         }
-                        // From the outcome, not the lifecycle committed: a refused relaunch is
-                        // `exited`, and its host's `exited` is still acknowledged so it ends.
-                        refused = status == OutcomeStatus::Refused;
+                        // A refused or already-ended start still acknowledges the host's exit.
+                        refused = status == OutcomeStatus::Refused || !live;
                         if live {
                             daemon.mail_run_live(&uid).await;
                         }
                     }
-                    Ok(false) => {
+                    Ok(None) => {
                         break format!(
                             "message {seq} is not past the session's cursor for this host"
                         )
@@ -1424,13 +1419,20 @@ async fn link(
                 }
                 // Told once committed, before the ack: a failed ack keeps what is stored.
                 if let Some(begun) = begun.take() {
-                    let _ = begun.send(said.map_err(|detail| {
-                        if uncertain {
-                            NotBegun::Ended(detail)
-                        } else {
-                            NotBegun::Refused(detail)
-                        }
-                    }));
+                    let result = if status == OutcomeStatus::Done && !live {
+                        Err(NotBegun::Ended(
+                            "The run ended before this start was confirmed.".into(),
+                        ))
+                    } else {
+                        said.map_err(|detail| {
+                            if uncertain {
+                                NotBegun::Ended(detail)
+                            } else {
+                                NotBegun::Refused(detail)
+                            }
+                        })
+                    };
+                    let _ = begun.send(result);
                 }
                 if let Err(why) = send(&mut write, &ToHost::Ack { seq }).await {
                     break why;
@@ -4455,7 +4457,7 @@ mod tests {
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\necho $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{version},\"host_pid\":%s}}' \
+                "#!/bin/sh\numask 077\necho $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{version},\"host_pid\":%s}}' \
                  \"{pid}\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
         )
@@ -4472,7 +4474,7 @@ mod tests {
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\necho $$ > \"$1/stub.pid\"\n(trap '' TERM; exec sleep 60) &\necho $! > \"$1/child.pid\"\n\
+                "#!/bin/sh\numask 077\necho $$ > \"$1/stub.pid\"\n(trap '' TERM; exec sleep 60) &\necho $! > \"$1/child.pid\"\n\
                  printf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \"$$\" > \
                  \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -5052,7 +5054,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" > \"$1/folder\"\n\
+                "#!/bin/sh\numask 077\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" > \"$1/folder\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -5592,7 +5594,7 @@ mod tests {
         let writer = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1)).await;
             let record = format!(r#"{{"protocol_version":{HOST_PROTOCOL_VERSION},"host_pid":1}}"#);
-            std::fs::write(path, record).unwrap();
+            protocol::fsperm::write_private(&path, record.as_bytes()).unwrap();
         });
         let found = host_record(&dir, 0, &mut child, begun + Duration::from_secs(80)).await;
         writer.await.unwrap();
@@ -15626,6 +15628,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn late_handoff_relaunch_outcome_does_not_release_the_uncertain_message() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = relaunch_rig();
+        let ended = ended_on_its_own(&rig).await;
+        let uid = &ended.uid;
+        let store = &rig.daemon.store;
+        store
+            .write()
+            .execute("INSERT INTO handoff_pauses VALUES (?1)", [uid])
+            .unwrap();
+        let request = "resume";
+        let text = "continue the investigation";
+        let uuid = send_uuid(uid, request);
+        let mut start: serde_json::Value =
+            serde_json::from_str(&store.claude_relaunch(uid).unwrap().unwrap().start).unwrap();
+        start["uuid"] = uuid.clone().into();
+        start["prompt"] = text.into();
+        store
+            .claim_text_mutation(
+                uid,
+                request,
+                &protocol::hash::send_text_hash(uid, text, true),
+                Some(text),
+                "2020-01-01T00:00:00Z",
+            )
+            .unwrap();
+        assert!(store
+            .begin_claude_relaunch(uid, &start.to_string(), None)
+            .unwrap());
+        let mut process = tokio::process::Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = process.id().unwrap() as i32;
+        store
+            .record_host(
+                uid,
+                &ProcessIdentity {
+                    pid,
+                    birth: read_birth_identity(pid).unwrap(),
+                },
+                protocol::proc_identity::boot_identity(),
+            )
+            .unwrap();
+        let daemon = relauncher(
+            &rig.root,
+            &rig.root.join("bin/claude"),
+            &rig.root.join("stub-host"),
+        );
+        let (daemon, mut lines, mut write) = restarted_as(&rig, &ended.dir, daemon).await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Attach { after: 0 }));
+        store
+            .write()
+            .execute(
+                "UPDATE sessions SET updated_at='2020-01-01T00:00:00Z' WHERE session_uid=?1",
+                [uid],
+            )
+            .unwrap();
+        daemon.watch_hosted_runs().await;
+        assert_eq!(
+            store.get_session(uid).unwrap().unwrap().lifecycle,
+            Lifecycle::Failed
+        );
+        say(&mut write, serde_json::json!({"type":"outcome","seq":1,"uuid":uuid,"status":"done","initialize":initialize_answer()})).await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 1 }));
+        say(
+            &mut write,
+            serde_json::json!({"type":"state","seq":2,"pending":[]}),
+        )
+        .await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 2 }));
+        let _ = process.kill().await;
+        process.wait().await.unwrap();
+        drop((write, lines));
+        daemon.watch_hosted_runs().await;
+        assert_eq!(
+            store.get_session(uid).unwrap().unwrap().lifecycle,
+            Lifecycle::Exited
+        );
+        assert!(matches!(
+            send_as_app(&daemon, uid, request, text).await,
+            SendTextResult::Indeterminate { .. }
+        ));
+    }
+
+    #[tokio::test]
     async fn interrupted_paused_handoff_relaunch_needs_an_explicit_send() {
         let _env = crate::ProcessEnvRead::take();
         let mut rig = relaunch_rig();
@@ -15736,15 +15826,15 @@ mod tests {
             protocol_version: HOST_PROTOCOL_VERSION,
         };
         let claim = serde_json::to_vec(&live).unwrap();
-        std::fs::write(&path, &claim).unwrap();
+        protocol::fsperm::write_private(&path, &claim).unwrap();
         assert!(matches!(
             send_as_app(&rig.daemon, uid, "unsafe", text).await,
             SendTextResult::Refused { .. }
         ));
         assert_eq!(std::fs::read(&path).unwrap(), claim);
-        std::fs::write(
+        protocol::fsperm::write_private(
             &path,
-            serde_json::to_vec(&HostFile {
+            &serde_json::to_vec(&HostFile {
                 host_pid: old,
                 ..live
             })
@@ -15966,7 +16056,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" >> \"$1/account\"\n\
+                "#!/bin/sh\numask 077\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" >> \"$1/account\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -16165,7 +16255,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" >> \"$1/account\"\n\
+                "#!/bin/sh\numask 077\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" >> \"$1/account\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -16345,7 +16435,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\necho $$ > \"$1/stub.pid\"\necho $$ >> \"$1/hosts\"\n(trap '' TERM; exec sleep 60) &\n\
+                "#!/bin/sh\numask 077\necho $$ > \"$1/stub.pid\"\necho $$ >> \"$1/hosts\"\n(trap '' TERM; exec sleep 60) &\n\
                  echo $! > \"$1/child.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -16784,7 +16874,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CLAUDE_SECURESTORAGE_CONFIG_DIR-unset}}\" >> \"$1/account\"\n\
+                "#!/bin/sh\numask 077\nprintf '%s\\n' \"${{CLAUDE_SECURESTORAGE_CONFIG_DIR-unset}}\" >> \"$1/account\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -17042,7 +17132,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CLAUDE_SECURESTORAGE_CONFIG_DIR-unset}}\" >> \"$1/account\"\n\
+                "#!/bin/sh\numask 077\nprintf '%s\\n' \"${{CLAUDE_SECURESTORAGE_CONFIG_DIR-unset}}\" >> \"$1/account\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -18142,7 +18232,7 @@ mod tests {
         std::fs::write(
             &deaf,
             format!(
-                "#!/bin/sh\necho $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
+                "#!/bin/sh\numask 077\necho $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\ntrap '' TERM\nexec sleep 30\n"
             ),
         )
