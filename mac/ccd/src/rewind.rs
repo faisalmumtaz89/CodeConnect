@@ -1891,9 +1891,13 @@ mod tests {
 
     impl TestDir {
         fn new(tag: &str) -> Self {
+            use std::os::unix::fs::DirBuilderExt;
             let unique = protocol::uid::new().unwrap();
             let path = PathBuf::from(format!("/tmp/cc-rw-{tag}.{}", &unique[20..]));
-            std::fs::create_dir_all(&path).unwrap();
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .unwrap();
             Self(path)
         }
 
