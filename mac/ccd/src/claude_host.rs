@@ -545,7 +545,7 @@ pub(crate) async fn attach_run(
             Ok(Some(crate::store::Store::SWITCH_MOVED))
         );
     let resend = match linked.lifecycle {
-        Lifecycle::Starting => start,
+        Lifecycle::Starting if !daemon.store.is_paused_source(&uid).unwrap_or(true) => start,
         _ if linked.lifecycle == Lifecycle::Stopping || moving => match protocol::uid::uuid_v4() {
             Ok(uuid) => Some(ToHost::Stop { uuid }),
             Err(err) => {
@@ -1288,6 +1288,8 @@ async fn link(
                 if switching || rewind_relaunch {
                     turns.launched = None;
                 }
+                let uncertain = status == OutcomeStatus::Refused
+                    && daemon.store.is_paused_source(&uid).unwrap_or(true);
                 let (lifecycle, said) = match status {
                     OutcomeStatus::Done => (Lifecycle::Live, Ok(())),
                     // claude never took a refused relaunch's message, so the run stays
@@ -1422,7 +1424,13 @@ async fn link(
                 }
                 // Told once committed, before the ack: a failed ack keeps what is stored.
                 if let Some(begun) = begun.take() {
-                    let _ = begun.send(said.map_err(NotBegun::Refused));
+                    let _ = begun.send(said.map_err(|detail| {
+                        if uncertain {
+                            NotBegun::Ended(detail)
+                        } else {
+                            NotBegun::Refused(detail)
+                        }
+                    }));
                 }
                 if let Err(why) = send(&mut write, &ToHost::Ack { seq }).await {
                     break why;
@@ -1835,6 +1843,16 @@ pub(crate) async fn end_if_host_gone(daemon: &Arc<Daemon>, uid: &str) {
         watch.lifecycle,
         Lifecycle::Starting | Lifecycle::Live | Lifecycle::Stopping
     ) {
+        return;
+    }
+    if watch.lifecycle == Lifecycle::Starting && daemon.store.is_paused_source(uid).unwrap_or(true)
+    {
+        if let Err(err) = daemon
+            .recover_paused_relaunches(None, Some(uid.to_owned()))
+            .await
+        {
+            crate::log_error!("{uid}: could not reconcile a paused relaunch: {err:#}");
+        }
         return;
     }
     if liveness(&watch.host) != Liveness::Gone {
@@ -3106,6 +3124,8 @@ async fn relaunch(
                 .ok()
                 .flatten()
                 .map(|watch| watch.host);
+            let uncertain =
+                launched.is_some() && daemon.store.is_paused_source(uid).unwrap_or(true);
             if let Err(err) = daemon
                 .db
                 .undo_relaunch(uid.to_string(), old, launched)
@@ -3115,6 +3135,9 @@ async fn relaunch(
             }
             if switching {
                 crate::switch::relaunch_failed(daemon, uid, why.clone()).await;
+            }
+            if uncertain {
+                return SendTextResult::Indeterminate { reason: "The interrupted start may have reached Claude. This message will not be sent again.".into() };
             }
             let reason = format!("This session could not start again ({why}); nothing was sent.");
             return refuse_relaunch(daemon, uid, request_id, &reason).await;
@@ -15643,6 +15666,70 @@ mod tests {
         assert_eq!(kept(&rig, uid).0, "exited");
         assert_eq!(words(&rig, uid), ["fix the tests"]);
         assert_eq!(pid_in(&ended.dir, "stub.pid"), old);
+        let mut process = tokio::process::Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = process.id().unwrap() as i32;
+        let host = ProcessIdentity {
+            pid,
+            birth: read_birth_identity(pid).unwrap(),
+        };
+        let uncertain = "possibly-delivered";
+        start["uuid"] = send_uuid(uid, uncertain).into();
+        rig.daemon
+            .store
+            .claim_text_mutation(
+                uid,
+                uncertain,
+                &protocol::hash::send_text_hash(uid, text, true),
+                Some(text),
+                &protocol::time::now_rfc3339(),
+            )
+            .unwrap();
+        assert!(rig
+            .daemon
+            .store
+            .begin_claude_relaunch(uid, &start.to_string(), None)
+            .unwrap());
+        rig.daemon
+            .store
+            .record_host(uid, &host, protocol::proc_identity::boot_identity())
+            .unwrap();
+        let d = relauncher(
+            &rig.root,
+            &rig.root.join("bin/claude"),
+            &rig.root.join("stub-host"),
+        );
+        let (d, mut lines, mut write) = restarted_as(&rig, &ended.dir, d).await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Attach { after: 0 }));
+        say(
+            &mut write,
+            serde_json::json!({"type":"state","seq":1,"pending":[]}),
+        )
+        .await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 1 }));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), lines.next_line())
+                .await
+                .is_err()
+        );
+        process.kill().await.unwrap();
+        drop((write, lines));
+        d.watch_hosted_runs().await;
+        rig.daemon = relauncher(
+            &rig.root,
+            &rig.root.join("bin/claude"),
+            &rig.root.join("stub-host"),
+        );
+        rig.daemon.recover_hosted_runs(&rig.root).await;
+        assert_eq!(kept(&rig, uid).0, "exited");
+        assert!(matches!(
+            send_as_app(&rig.daemon, uid, uncertain, text).await,
+            SendTextResult::Indeterminate { .. }
+        ));
         let path = ended.dir.join("host.json");
         let live = HostFile {
             host_pid: std::process::id() as i32,

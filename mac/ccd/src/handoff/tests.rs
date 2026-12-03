@@ -381,6 +381,154 @@ async fn a_pause_recovers_after_restart_and_failed_target_cannot_resurrect() {
     assert!(d.handoff_fenced("failed-target").await);
 }
 
+#[tokio::test]
+async fn paused_handoff_recovery_waits_for_the_whole_recorded_group_and_repairs_old_failures() {
+    use protocol::proc_identity::{read_birth_identity, ProcessIdentity};
+    let path = TempDb::unique("handoff-recorded-death");
+    let root = path.path().with_extension("root");
+    let d = daemon(Store::open(path.path()).unwrap());
+    d.relaunch_from
+        .set((root.clone(), Err("no launcher".into())))
+        .unwrap();
+    let t = seed(&d.store, AgentKind::Claude, Lifecycle::Live);
+    t.pause(&d.store).unwrap();
+    let uid = &t.source;
+    d.store.set_lifecycle(uid, Lifecycle::Exited).unwrap();
+    assert!(d.store.begin_claude_relaunch(uid, "{}", None).unwrap());
+    let mut leader = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = leader.id().unwrap() as i32;
+    let host = ProcessIdentity {
+        pid,
+        birth: read_birth_identity(pid).unwrap(),
+    };
+    let mut member = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(pid)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let today = boot_identity().unwrap();
+    d.store.record_host(uid, &host, Some(today)).unwrap();
+    leader.kill().await.unwrap();
+    for _ in 0..2 {
+        d.recover_hosted_runs(&root).await;
+        d.watch_hosted_runs().await;
+        assert!(!d.store.relaunchable(uid).unwrap());
+        assert!(member.try_wait().unwrap().is_none());
+    }
+    d.store.set_lifecycle(uid, Lifecycle::Exited).unwrap();
+    assert!(!d.store.relaunchable(uid).unwrap());
+    assert!(!d.store.begin_claude_relaunch(uid, "{}", None).unwrap());
+    assert_eq!(d.store.watched_host(uid).unwrap().unwrap().host, host);
+    d.store.set_lifecycle(uid, Lifecycle::Starting).unwrap();
+    member.kill().await.unwrap();
+    d.watch_hosted_runs().await;
+    assert!(d.store.relaunchable(uid).unwrap());
+    let mut stranger = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = stranger.id().unwrap() as i32;
+    let actual = ProcessIdentity {
+        pid,
+        birth: read_birth_identity(pid).unwrap(),
+    };
+    let mut other = actual;
+    other.birth.start_usec ^= 1;
+    for (identity, boot) in [(actual, None), (other, Some(today))] {
+        d.store.set_lifecycle(uid, Lifecycle::Failed).unwrap();
+        d.store.record_host(uid, &identity, boot).unwrap();
+        d.store
+            .write()
+            .execute(
+                "UPDATE sessions SET updated_at='2000-01-01T00:00:00Z' WHERE session_uid=?1",
+                [uid],
+            )
+            .unwrap();
+        d.recover_hosted_runs(&root).await;
+        d.watch_hosted_runs().await;
+        assert!(!d.store.relaunchable(uid).unwrap());
+        assert!(stranger.try_wait().unwrap().is_none());
+    }
+    let mut earlier = today;
+    earlier.boot_sec ^= 1;
+    d.store.record_host(uid, &actual, Some(earlier)).unwrap();
+    d.recover_hosted_runs(&root).await;
+    assert!(d.store.relaunchable(uid).unwrap());
+    assert!(stranger.try_wait().unwrap().is_none());
+    assert!(d.store.begin_claude_relaunch(uid, "{}", None).unwrap());
+    d.store.set_lifecycle(uid, Lifecycle::Failed).unwrap();
+    let dir = crate::claude_host::run_dir(&root, uid);
+    std::fs::create_dir_all(&dir).unwrap();
+    let claim = dir.join("host.json");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&claim)
+        .status()
+        .unwrap()
+        .success());
+    d.recover_hosted_runs(&root).await;
+    assert!(!d.store.relaunchable(uid).unwrap());
+    std::fs::remove_file(&claim).unwrap();
+    std::fs::write(&claim, vec![b'0'; 8192]).unwrap();
+    d.recover_hosted_runs(&root).await;
+    assert!(!d.store.relaunchable(uid).unwrap());
+    std::fs::write(
+        &claim,
+        serde_json::to_vec(&protocol::host::HostFile {
+            protocol_version: 1,
+            host_pid: pid,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    d.recover_hosted_runs(&root).await;
+    assert!(!d.store.relaunchable(uid).unwrap());
+    stranger.kill().await.unwrap();
+    d.watch_hosted_runs().await;
+    assert!(d.store.relaunchable(uid).unwrap());
+    assert!(d.store.begin_claude_relaunch(uid, "{}", None).unwrap());
+    let mut hung = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = hung.id().unwrap() as i32;
+    d.store
+        .record_host(
+            uid,
+            &ProcessIdentity {
+                pid,
+                birth: read_birth_identity(pid).unwrap(),
+            },
+            Some(today),
+        )
+        .unwrap();
+    d.store
+        .write()
+        .execute(
+            "UPDATE sessions SET updated_at='2000-01-01T00:00:00Z' WHERE session_uid=?1",
+            [uid],
+        )
+        .unwrap();
+    d.watch_hosted_runs().await;
+    assert!(!d.store.relaunchable(uid).unwrap());
+    tokio::time::timeout(Duration::from_secs(5), hung.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    d.watch_hosted_runs().await;
+    assert!(d.store.relaunchable(uid).unwrap());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn archiving_a_childless_paused_handoff_retires_only_its_resume_entitlement() {
     for delete in [true, false] {
@@ -644,6 +792,10 @@ async fn a_missing_checkpoint_target_is_neither_a_receipt_nor_a_warrant_to_prune
     reconcile(&d).await;
     assert!(d.handoff_fenced(&t.source).await);
     assert!(!release_failed(&d, &t.source, "lost").await.unwrap());
+    assert_eq!(
+        d.handoff_write_refusal(&t.source, true).await,
+        Some(MISSING_TARGET)
+    );
     assert_eq!(
         outcome(&d, &t.source, "lost")
             .await

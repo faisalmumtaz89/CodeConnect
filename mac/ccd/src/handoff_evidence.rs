@@ -215,11 +215,6 @@ fn sensitive(text: &str) -> bool {
     if [
         "private key",
         "-----begin",
-        "password",
-        "passwd",
-        "passphrase",
-        "secret",
-        "credential=",
         "ghp_",
         "github_pat_",
         "gho_",
@@ -233,6 +228,11 @@ fn sensitive(text: &str) -> bool {
         "xoxp-",
         "authorization:",
         "sk_live_",
+        "sk_test_",
+        "whsec_",
+        "xoxe-",
+        "npm_",
+        "pypi-",
         "rk_live_",
         "data:image",
         ";base64,",
@@ -258,9 +258,41 @@ fn sensitive(text: &str) -> bool {
                 .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
                 .next()
                 .unwrap_or_default();
+            let auth_field = label
+                .split(['-', '_'])
+                .any(|key| matches!(key, "pass" | "pw" | "auth"));
             let label: String = label.chars().filter(char::is_ascii_alphanumeric).collect();
+            let value = s[i + sep.len()..]
+                .trim_start()
+                .trim_start_matches(['\'', '"', '`']);
+            if matches!(
+                label.as_str(),
+                "tokens"
+                    | "maxtokens"
+                    | "tokencount"
+                    | "tokenlimit"
+                    | "inputtokens"
+                    | "outputtokens"
+                    | "prompttokens"
+                    | "completiontokens"
+                    | "maxcompletiontokens"
+            ) && value
+                .split(|c: char| {
+                    c.is_whitespace() || matches!(c, ',' | ';' | '}' | '\'' | '"' | '`')
+                })
+                .next()
+                .is_some_and(|n| {
+                    !n.is_empty() && n.len() <= 9 && n.bytes().all(|c| c.is_ascii_digit())
+                })
+            {
+                continue;
+            }
             if [
                 "token",
+                "password",
+                "passwd",
+                "passphrase",
+                "secret",
                 "pwd",
                 "credential",
                 "apikey",
@@ -272,50 +304,65 @@ fn sensitive(text: &str) -> bool {
             ]
             .iter()
             .any(|k| label.contains(k))
+                || label.ends_with("pass")
+                || auth_field
                 || label.ends_with("key") && sep != " is "
             {
                 return true;
             }
         }
     }
-    let mut cli = "";
     let mut basic = false;
-    for w in text.split_whitespace() {
-        let w = w.trim_matches(['\'', '"', '`', '(', ')', ',', ';']);
-        if basic {
-            use base64::Engine;
-            if base64::engine::general_purpose::STANDARD
-                .decode(w)
-                .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(w))
-                .is_ok_and(|pair| pair.contains(&b':'))
+    for phrase in text.split(['\n', ';', '|', '&']) {
+        let mut cli = "";
+        let mut user_arg = false;
+        for w in phrase.split_whitespace() {
+            let w = w.trim_matches(['\'', '"', '`', '(', ')', ',', ';']);
+            let lower = w.to_ascii_lowercase();
+            if user_arg
+                && w.split_once(':')
+                    .is_some_and(|(u, p)| !u.is_empty() && !p.is_empty() && !p.starts_with("//"))
             {
                 return true;
             }
-        }
-        basic = w.eq_ignore_ascii_case("basic");
-        match w.rsplit('/').next().unwrap_or_default() {
-            "curl" | "wget" => cli = "http",
-            "mysql" | "mysqladmin" | "mysqldump" | "mariadb" => cli = "sql",
-            "sshpass" => return true,
-            _ => {}
-        }
-        if w.eq_ignore_ascii_case("bearer")
-            || w.contains("://") && w.contains('@')
-            || w.strip_prefix("--").is_some_and(|option| {
-                let name = option.split('=').next().unwrap_or_default();
-                name.contains("token")
-                    || name.contains("credential")
-                    || name.ends_with("-key")
-                    || matches!(name, "user" | "proxy-user")
-            })
-        {
-            return true;
-        }
-        if let Some(short) = w.strip_prefix('-').filter(|s| !s.starts_with('-')) {
-            if cli == "http" && (short.contains('u') || short.contains('U'))
-                || cli == "sql" && short.contains('p')
+            user_arg = matches!(lower.as_str(), "-u" | "--user" | "--proxy-user");
+            if basic {
+                use base64::Engine;
+                if base64::engine::general_purpose::STANDARD
+                    .decode(w)
+                    .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(w))
+                    .is_ok_and(|pair| pair.contains(&b':'))
+                {
+                    return true;
+                }
+            }
+            basic = w.eq_ignore_ascii_case("basic");
+            match lower.rsplit('/').next().unwrap_or_default() {
+                "curl" | "wget" => cli = "http",
+                "mysql" | "mysqladmin" | "mysqldump" | "mariadb" => cli = "sql",
+                "sshpass" => return true,
+                "and" | "then" | "but" | "while" | "before" | "after" => cli = "",
+                _ if w.ends_with(['.', '!', '?']) => cli = "",
+                _ => {}
+            }
+            if w.eq_ignore_ascii_case("bearer")
+                || w.contains("://") && w.contains('@')
+                || lower.strip_prefix("--").is_some_and(|option| {
+                    let name = option.split('=').next().unwrap_or_default();
+                    name.contains("token")
+                        || name.contains("credential")
+                        || name.contains("password")
+                        || name.contains("secret")
+                        || name.ends_with("-key")
+                        || cli == "http" && matches!(name, "user" | "proxy-user")
+                })
             {
                 return true;
+            }
+            if let Some(short) = lower.strip_prefix('-').filter(|s| !s.starts_with('-')) {
+                if cli == "http" && short.contains('u') || cli == "sql" && short.contains('p') {
+                    return true;
+                }
             }
         }
     }
@@ -328,9 +375,60 @@ fn sensitive(text: &str) -> bool {
         })
 }
 
+// Recognize word-shaped identifiers, not random mixed case: every component must look
+// like a word, a short conventional acronym, or a small numeric suffix.
+fn engineering_symbol(word: &str, min_words: usize) -> bool {
+    let b = word.as_bytes();
+    if b.len() > 160
+        || !b.first().is_some_and(u8::is_ascii_alphabetic)
+        || b.iter().any(|c| !c.is_ascii_alphanumeric() && *c != b'_')
+    {
+        return false;
+    }
+    let mut words = 0;
+    let mut start = 0;
+    for i in 1..=b.len() {
+        let split = i == b.len()
+            || b[i] == b'_'
+            || b[i - 1] == b'_'
+            || b[i - 1].is_ascii_digit() != b[i].is_ascii_digit()
+            || b[i].is_ascii_uppercase()
+                && (b[i - 1].is_ascii_lowercase()
+                    || b[i - 1].is_ascii_uppercase()
+                        && b.get(i + 1).is_some_and(u8::is_ascii_lowercase));
+        if !split {
+            continue;
+        }
+        let part = &word[start..i];
+        start = i;
+        if part == "_"
+            || part.len() <= 6 && part.bytes().all(|c| c.is_ascii_digit())
+            || part.len() <= 4 && part.bytes().all(|c| c.is_ascii_uppercase())
+        {
+            continue;
+        }
+        if !(2..=28).contains(&part.len())
+            || !part.as_bytes()[1..].iter().all(u8::is_ascii_lowercase)
+            || !part.bytes().any(|c| {
+                matches!(
+                    c.to_ascii_lowercase(),
+                    b'a' | b'e' | b'i' | b'o' | b'u' | b'y'
+                )
+            })
+        {
+            return false;
+        }
+        words += 1;
+    }
+    words >= min_words && b.iter().filter(|c| c.is_ascii_lowercase()).count() * 3 >= b.len() * 2
+}
+
 fn opaque(word: &str, padded: bool) -> bool {
     if word.len() < 32 {
         return false;
+    }
+    if padded {
+        return true;
     }
     if word.len() == 36
         && word.bytes().enumerate().all(|(i, c)| {
@@ -355,8 +453,10 @@ fn opaque(word: &str, padded: bool) -> bool {
             -freq * freq.log2()
         })
         .sum::<f64>();
-    padded
-        || entropy >= 4.2
+    if entropy <= 4.45 && engineering_symbol(word, 3) {
+        return false;
+    }
+    entropy >= 4.2
         || word.len() >= 96
         || word.bytes().any(|c| c.is_ascii_alphabetic())
             && (word.bytes().any(|c| c.is_ascii_digit())
@@ -399,35 +499,46 @@ fn contains_opaque_value(text: &str) -> bool {
             return true;
         }
         let (name, ext) = word.rsplit_once('.').unwrap_or_default();
-        let path_context = text[..at]
-            .trim_end_matches(|c: char| !c.is_ascii_alphanumeric())
-            .rsplit(|c: char| !c.is_ascii_alphanumeric())
-            .next()
-            .unwrap_or_default();
-        let path = word.contains('/')
-            && !word.contains('+')
-            && b != b'='
-            && (!name.is_empty()
+        let filesystem = (word.starts_with('/') && !word.starts_with("//")
+            || word.starts_with("./")
+            || word.starts_with("../")
+            || !name.is_empty()
                 && !ext.is_empty()
                 && ext.len() <= 8
-                && ext.bytes().all(|c| c.is_ascii_alphanumeric())
-                || [
-                    "path",
-                    "folder",
-                    "under",
-                    "file",
-                    "directory",
-                    "repo",
-                    "repository",
-                    "cd",
-                ]
-                .iter()
-                .any(|k| path_context.eq_ignore_ascii_case(k)));
-        if path {
-            if word.split('/').any(|part| opaque(part, false)) {
-                return true;
+                && ext.bytes().all(|c| c.is_ascii_alphanumeric()))
+            && word.contains('/');
+        let github_repo = word.strip_prefix("//github.com/").is_some_and(|tail| {
+            let mut parts = tail.split('/');
+            [parts.next(), parts.next()].iter().all(|p| {
+                p.is_some_and(|s| {
+                    !s.is_empty()
+                        && s.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_'))
+                })
+            }) && parts.next().is_none()
+        });
+        if (github_repo || filesystem) && !word.contains('+') && b != b'=' {
+            let plausible = word.split('/').all(|part| {
+                part.split(['.', '-', '_']).all(|p| {
+                    if opaque(p, false) {
+                        return false;
+                    }
+                    let bytes = p.as_bytes();
+                    bytes.is_empty()
+                        || !bytes.iter().any(u8::is_ascii_uppercase)
+                        || bytes.len() <= 8 && bytes.iter().all(u8::is_ascii_uppercase)
+                        || bytes[1..]
+                            .iter()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                        || engineering_symbol(p, 2)
+                })
+            });
+            if plausible {
+                continue;
             }
-        } else if opaque(word, b == b'=') {
+            return true;
+        }
+        if opaque(word, b == b'=') {
             return true;
         }
     }
