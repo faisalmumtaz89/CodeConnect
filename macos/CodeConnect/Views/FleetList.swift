@@ -465,7 +465,8 @@ struct FleetList: View {
         }
         .foregroundStyle(Theme.text3)
         .padding(.leading, Theme.size(12))
-        .padding(.trailing, Theme.size(12))
+        // The board's 4, then 8 after a 7 pt gap: the count stands clear of the ages.
+        .padding(.trailing, Theme.size(19))
         .frame(height: Theme.size(24))
         .padding(.top, Theme.size(top))
         .padding(.bottom, Theme.size(2))
