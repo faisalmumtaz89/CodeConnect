@@ -3,6 +3,17 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.46, with the iPhone app 1.1.46
+
+- The Mac app is tighter: text is a step smaller, icons are smaller and the sidebar is darker, at the same window
+  size.
+- Settings › General shows Tailscale, the version and the background service together on one This Mac card, each
+  described in one line.
+- Settings › Appearance › Size and type has a new Interface size: 80%, 90%, 100%, 110% or 125%. It makes everything
+  in the window smaller or larger at once, and is kept on this Mac. ⌘+ and ⌘− still change only the reading text.
+- When Tailscale is connected, the Add a computer sheet says "Tailscale is connected as …" and, under it, "A computer
+  signed in to your Tailscale is trusted as a whole."
+
 ## CodeConnect 0.19.45, with the iPhone app 1.1.45
 
 - Every computer keeps itself on the newest version. The Mac app downloads a new version by itself about once a day,
