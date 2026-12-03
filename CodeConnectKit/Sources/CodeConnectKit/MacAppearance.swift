@@ -730,12 +730,12 @@ public struct ThemePalette: Codable, Hashable, Sendable {
 extension ThemePalette {
     /// The app's original dark look.
     public static let defaultDark = ThemePalette(
-        window: ThemeColor(0x111113), sidebar: ThemeColor(0x0C0C0E),
+        window: ThemeColor(0x111113), sidebar: ThemeColor(0x09090A),
         text: ThemeColor(0xD8D8DC), accent: ThemeColor(0xF4F4F5),
         code: ThemeColor(0x0E0E10), amber: ThemeColor(0xE9A23B),
         green: ThemeColor(0x4CB782), red: ThemeColor(0xE5636A),
         raised: ThemeColor(0x1C1C1F), sheet: ThemeColor(0x19191C),
-        text2: ThemeColor(0x9C9CA3), text3: ThemeColor(0x83838A),
+        text2: ThemeColor(0x9C9CA3), text3: ThemeColor(0x737378),
         terminal: ThemeColor(0x0B0B0D), terminalText: ThemeColor(0xB4B4BA),
         onAccent: ThemeColor(0x111113), pane: ThemeColor(0x151517),
         link: ThemeColor(0xEDEDED), diffAddBg: ThemeColor(0x141D1A),

@@ -22,7 +22,7 @@ final class MacAppearanceTests: XCTestCase {
 
         let p = store.activePalette
         XCTAssertEqual(p.windowColor.hex, 0x111113)
-        XCTAssertEqual(p.sidebarColor.hex, 0x0C0C0E)
+        XCTAssertEqual(p.sidebarColor.hex, 0x09090A)
         XCTAssertEqual(p.paneColor.hex, 0x151517)
         XCTAssertEqual(p.raisedColor.hex, 0x1C1C1F)
         XCTAssertEqual(p.sheetColor.hex, 0x19191C)
@@ -30,7 +30,7 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertEqual(p.terminalColor.hex, 0x0B0B0D)
         XCTAssertEqual(p.textColor.hex, 0xD8D8DC)
         XCTAssertEqual(p.text2Color.hex, 0x9C9CA3)
-        XCTAssertEqual(p.text3Color.hex, 0x83838A)
+        XCTAssertEqual(p.text3Color.hex, 0x737378)
         XCTAssertEqual(p.terminalTextColor.hex, 0xB4B4BA)
         XCTAssertEqual(p.linkColor.hex, 0xEDEDED)
         XCTAssertEqual(p.greenColor.hex, 0x4CB782)

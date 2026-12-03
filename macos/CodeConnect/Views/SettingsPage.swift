@@ -104,7 +104,8 @@ struct SettingsList: View {
         return all.firstIndex(of: each).flatMap { $0 > 0 ? all[$0 - 1] : nil }
     }
 
-    /// 32 pt: a 15 pt outline icon in t3 and the name in 14 pt t2; the open page in t1 on the selection fill.
+    /// 29 pt: an 11 pt outline glyph in a 13 pt box in t3 and the name in 13 pt t2; the open page in t1 on the selection
+    /// fill.
     private func row(_ each: SettingsSection) -> some View {
         let selected = section == each
         return Button {
@@ -112,15 +113,15 @@ struct SettingsList: View {
             focused = true
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: each.symbol).font(.system(size: 12.5)).foregroundStyle(selected ? Theme.text : Theme.text3)
-                    .frame(width: 15)
+                Image(systemName: each.symbol).font(.system(size: 11)).foregroundStyle(selected ? Theme.text : Theme.text3)
+                    .frame(width: 13, height: 13)
                     .accessibilityHidden(true)
-                Text(each.title).font(Theme.ui(14)).foregroundStyle(selected ? Theme.text : Theme.text2)
+                Text(each.title).font(Theme.ui(13)).foregroundStyle(selected ? Theme.text : Theme.text2)
                 Spacer()
             }
             .padding(.leading, 12)
             .padding(.trailing, 12.5)
-            .frame(height: 32)
+            .frame(height: 29)
             .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }
@@ -183,7 +184,7 @@ struct SettingsColumn<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 36) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(Theme.ui(24, .medium)).tracking(-0.24).foregroundStyle(Theme.text)
+                Text(title).font(Theme.ui(22, .medium)).tracking(-0.22).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
                 if let intro {
                     Text(intro).font(Theme.ui(14)).foregroundStyle(Theme.text3).fixedSize(horizontal: false, vertical: true)
@@ -199,7 +200,7 @@ struct SettingsColumn<Content: View>: View {
     }
 }
 
-/// A group of Settings rows: its name, 15 pt medium t1, over its line, 13 pt t3, with an accessory at the right end
+/// A group of Settings rows: its name, 14 pt medium t1, over its line, 13 pt t3, with an accessory at the right end
 /// (+ Add, a table's column names); 12 pt below, a card (radius 10, the card fill, a 1 pt hairline) of rows with
 /// hairlines between them, 16 pt in.
 struct SettingsGroup<Accessory: View, Rows: View>: View {
@@ -214,7 +215,7 @@ struct SettingsGroup<Accessory: View, Rows: View>: View {
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
                         if let title {
-                            Text(title).font(Theme.ui(15, .medium)).foregroundStyle(Theme.text)
+                            Text(title).font(Theme.ui(14, .medium)).foregroundStyle(Theme.text)
                                 .accessibilityAddTraits(.isHeader)
                         }
                         if let line {
@@ -257,7 +258,7 @@ struct SettingsCard<Rows: View>: View {
     }
 }
 
-/// One Settings row, at least 60 pt: an icon in a 16 pt slot if it has one, its title, 14 pt t1, over its line, 13 pt
+/// One Settings row, at least 60 pt: an icon in a 16 pt slot if it has one, its title, 13 pt t1, over its line, 13 pt
 /// t3, and one control (or none) at the right; 11 pt above and below, 16 pt at the sides.
 struct SettingsRow<Lead: View, Control: View>: View {
     let title: Text
@@ -284,7 +285,7 @@ struct SettingsRow<Lead: View, Control: View>: View {
 extension SettingsRow {
     /// A row's words in the page type's faces.
     static func title(_ words: String, dim: Bool = false) -> Text {
-        Text(words).font(Theme.ui(14)).foregroundStyle(dim ? Theme.text3 : Theme.text)
+        Text(words).font(Theme.ui(13)).foregroundStyle(dim ? Theme.text3 : Theme.text)
     }
 
     static func line(_ words: String) -> Text {
@@ -691,7 +692,7 @@ private struct SettingsComputerRow<Control: View>: View {
             ComputerMark(os: os, size: 12.5).foregroundStyle(connected ? Theme.text2 : Theme.text3)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 3) {
-                Text(name).font(Theme.ui(14)).foregroundStyle(connected ? Theme.text : Theme.text3)
+                Text(name).font(Theme.ui(13)).foregroundStyle(connected ? Theme.text : Theme.text3)
                     .lineLimit(1).truncationMode(.middle)
                 if let line { Text(line).font(Theme.ui(13)).foregroundStyle(Theme.text3) }
                 if why != nil || action != nil { notice }
@@ -816,7 +817,7 @@ private struct AgentSignInGroup: View {
         let columns = AccountRow.columns([facts].compactMap { $0 })
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 0) {
-                Text(agent.displayName).font(Theme.ui(15, .medium)).foregroundStyle(Theme.text)
+                Text(agent.displayName).font(Theme.ui(14, .medium)).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 AccountRow.headings(columns)
@@ -833,7 +834,7 @@ private struct AgentSignInGroup: View {
                         choose: {}, acts: model.signsAgentsIn ? signIn?.acts ?? [] : [], remove: {},
                         signOut: { signingOut = true })
                 } else {
-                    Text("Asking this Mac…").font(Theme.ui(14)).foregroundStyle(Theme.text3)
+                    Text("Asking this Mac…").font(Theme.ui(13)).foregroundStyle(Theme.text3)
                         .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading).padding(.horizontal, 16)
                 }
             }
@@ -879,7 +880,7 @@ private struct AgentAccounts: View {
         let columns = book.map(columns) ?? []
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 0) {
-                Text(agent.displayName).font(Theme.ui(15, .medium)).foregroundStyle(Theme.text)
+                Text(agent.displayName).font(Theme.ui(14, .medium)).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 AccountRow.headings(columns)
@@ -910,7 +911,7 @@ private struct AgentAccounts: View {
                         HStack(spacing: 14) {
                             Image(systemName: "plus").font(.system(size: 11)).foregroundStyle(Theme.text3)
                                 .frame(width: AccountRow.lead)
-                            Text("Add Account…").font(Theme.ui(14)).foregroundStyle(Theme.text2)
+                            Text("Add Account…").font(Theme.ui(13)).foregroundStyle(Theme.text2)
                             Spacer()
                         }
                         .padding(.horizontal, 16)
@@ -922,7 +923,7 @@ private struct AgentAccounts: View {
                     .accessibilityIdentifier("settings.accounts.\(agent.rawValue).add")
                 } else {
                     // Not yet answered: no account is shown as in use before the computer says which.
-                    Text("Asking this Mac…").font(Theme.ui(14)).foregroundStyle(Theme.text3)
+                    Text("Asking this Mac…").font(Theme.ui(13)).foregroundStyle(Theme.text3)
                         .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading).padding(.horizontal, 16)
                 }
             }
@@ -1065,12 +1066,12 @@ private struct AccountRow: View {
                     // its figures are.
                     ZStack(alignment: .leading) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(" ").font(Theme.ui(14))
+                            Text(" ").font(Theme.ui(13))
                             Text(" ").font(Theme.ui(13))
                         }
                         .hidden()
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(id == nil ? label : facts?.email ?? label).font(Theme.ui(14)).foregroundStyle(Theme.text)
+                            Text(id == nil ? label : facts?.email ?? label).font(Theme.ui(13)).foregroundStyle(Theme.text)
                                 .lineLimit(1).truncationMode(.middle)
                                 .accessibilityIdentifier("\(rowID).email")
                             if !secondLine.isEmpty {

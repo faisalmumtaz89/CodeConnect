@@ -433,14 +433,15 @@ struct FleetList: View {
         .accessibilityIdentifier(id)
     }
 
-    /// One of the tools row's buttons: a 15 pt glyph in a 28 pt square, the selection's fill and the brightest ink
+    /// One of the tools row's buttons: an 11 pt glyph in a 13 pt box, in a 28 pt square, the selection's fill and the brightest ink
     /// while it is `on`.
     private func tool(
         _ symbol: String, id: String, help: String, label: String, on: Bool = false, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 13.5))
+            Image(systemName: symbol).font(.system(size: 11))
                 .foregroundStyle(on ? Theme.text : Theme.text2)
+                .frame(width: 13, height: 13)
                 .frame(width: 28, height: 28)
                 .background(on ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
@@ -902,7 +903,7 @@ private struct ProjectHeader: View {
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: 0) {
-                Text(project.name).font(Theme.ui(14, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(project.name).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).lineLimit(1)
                     .truncationMode(.middle)
                 if folded {
                     Image(systemName: "chevron.right").font(.system(size: 7, weight: .semibold))
@@ -1380,7 +1381,7 @@ private struct FleetLine: View {
                 .frame(width: 14)
                 // The name fills the row up to its age: no spacer of its own, which would cost the row's gap twice.
                 Shimmer(on: moving) {
-                    Text(lit).font(Theme.ui(14)).lineLimit(1).truncationMode(.tail)
+                    Text(lit).font(Theme.ui(13)).lineLimit(1).truncationMode(.tail)
                 } base: { offline ? Theme.text3 : selected && !moving ? Theme.text : Theme.text2 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text(time(now: AgeTick.renderTime(lastTick: lastTick)))

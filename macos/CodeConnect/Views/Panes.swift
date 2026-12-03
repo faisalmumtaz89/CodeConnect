@@ -43,7 +43,8 @@ extension FocusedValues {
     @Entry var windowCovered: Bool?
 }
 
-/// The list's toggle, at the end of the list's title row: a 15 pt glyph in a 28 pt square, in the quiet ink.
+/// The list's toggle, at the end of the list's title row: an 11 pt glyph in a 13 pt box, in a 28 pt square, in the
+/// quiet ink.
 struct ListToggle: View {
     let title: String
     /// A 6 pt dot in the accent at its top trailing corner: the hidden list holds an update that waits for the person.
@@ -52,7 +53,8 @@ struct ListToggle: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "sidebar.left").font(.system(size: 13.5)).foregroundStyle(Theme.text3)
+            Image(systemName: "sidebar.left").font(.system(size: 11)).foregroundStyle(Theme.text3)
+                .frame(width: 13, height: 13)
                 .frame(width: 28, height: 28)
                 .overlay(alignment: .topTrailing) {
                     if dot {
