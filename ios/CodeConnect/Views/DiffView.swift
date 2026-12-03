@@ -1157,7 +1157,7 @@ struct DiffDocumentView: View {
             CCHunkHeader(
                 header: hunk.header, fontSize: metrics.fontSize,
                 actions: CCHunkActions(
-                    comment: model.shownSummary(for: key)?.handoffTo == nil
+                    comment: model.shownSummary(for: key)?.handoffReadOnly == false
                         ? { comment = DiffCommentTarget(file: file, hunk: hunk) } : nil,
                     copyHunk: { CCPasteboard.copy(hunk.text) },
                     copyPath: { CCPasteboard.copy(file.displayPath) }))
@@ -1408,7 +1408,9 @@ private struct DiffCommentSheet: View {
     /// disables for exactly what the send would refuse. A Claude run keeps the link/observe reason it
     /// answers with.
     private var admissionReason: String? {
-        if model.shownSummary(for: key)?.handoffTo != nil { return "This session continued with another provider." }
+        let summary = model.shownSummary(for: key)
+        if summary?.handoffPending == true { return "Switch pending — target delivery not confirmed" }
+        if summary?.handoffTo != nil { return "This session continued with another provider." }
         if model.shownSummary(for: key)?.isCodex == true {
             return model.composeBlocked(for: key)
         }

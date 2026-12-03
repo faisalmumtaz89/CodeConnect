@@ -49,6 +49,14 @@ pub(crate) async fn start_sessions(
     closed: impl std::future::Future<Output = ()>,
 ) -> (String, bool) {
     let refused = |text: &str| (text.to_string(), true);
+    let control = daemon
+        .session_control_gate(from_uid)
+        .await
+        .read_owned()
+        .await;
+    if daemon.handoff_limits_start(from_uid).await {
+        return refused("This run may not start other sessions after a provider handoff.");
+    }
     let row = match daemon.db.get_session(from_uid.to_string()).await {
         Ok(Some(row)) => row,
         _ => return refused("This session is not one CodeConnect knows, so nothing was started."),
@@ -156,6 +164,7 @@ pub(crate) async fn start_sessions(
             "The ask could not be shown ({err:#}); nothing was started."
         ));
     }
+    drop(control);
     tokio::select! {
         told = waiting => told.unwrap_or_else(|_| refused("The ask closed before the person answered; nothing was started.")),
         () = closed => {
@@ -396,6 +405,13 @@ async fn launch(
     oid: &str,
     sessions: &[StartRow],
 ) -> (String, bool) {
+    let _control = daemon.session_control_gate(uid).await.read_owned().await;
+    if daemon.handoff_limits_start(uid).await {
+        return (
+            "This run may not start other sessions after a provider handoff.".into(),
+            true,
+        );
+    }
     // Held until it is told they started, so no started session's report comes before that.
     let _starting = daemon.start_gate.lock().await;
     let git_bin = daemon.config.git_bin.as_deref();

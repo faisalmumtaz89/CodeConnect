@@ -2048,11 +2048,11 @@ impl Store {
         Ok(started)
     }
 
-    pub fn handoff_edges(&self) -> Result<Vec<(String, String)>> {
+    pub fn handoff_edges(&self) -> Result<Vec<(String, String, bool)>> {
         let conn = self.read();
         let mut stmt =
-            conn.prepare_cached("SELECT session_uid, target_uid FROM provider_handoffs")?;
-        let edges = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            conn.prepare_cached("SELECT session_uid, target_uid, accepted FROM provider_handoffs")?;
+        let edges = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         Ok(edges.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -2578,6 +2578,7 @@ impl Store {
     /// its reconnect resumes with. If `request_id` already has a run, of
     /// either agent, nothing is written and that run is returned, so a repeated start never
     /// makes a second one.
+    #[cfg(test)]
     pub fn begin_run(
         &self,
         row: &SessionRow,
@@ -2613,7 +2614,7 @@ impl Store {
             return Ok(existing);
         }
         if let Some(transfer) = handoff {
-            transfer.record(&tx, row)?;
+            transfer.record(&tx, row, start)?;
         }
         tx.execute(
             // The table name is a compile-time literal from `session_tables_for`.
@@ -3027,6 +3028,8 @@ impl Store {
             )?;
         }
         for uuid in &notes.delivered_uuids {
+            tx.execute("UPDATE provider_handoffs SET accepted=1 WHERE target_uid=?1 AND receipt_uuid=?2 AND accepted=0",
+                       params![session_uid, uuid])?;
             crate::store_rewind::bind_delivered_claude_uuid_in_tx(&tx, session_uid, uuid)?;
         }
         tx.commit()?;
@@ -3249,8 +3252,9 @@ impl Store {
     /// is still open; and no mail wake is outstanding. `sending`, the message being sent
     /// now, is no message waiting. Anything not known reads not quiet.
     pub fn certainly_quiet(&self, session_uid: &str, sending: &str) -> Result<bool> {
-        let conn = self.read();
-        let agent = conn
+        let mut conn = self.read();
+        let db = conn.transaction()?;
+        let agent = db
             .query_row(
                 "SELECT agent FROM all_sessions WHERE session_uid = ?1",
                 params![session_uid],
@@ -3258,7 +3262,7 @@ impl Store {
             )
             .optional()?;
         let codex = agent.as_deref() == Some(AgentKind::Codex.as_str());
-        let waiting: bool = conn.query_row(
+        let waiting: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM text_mutations
                             WHERE session_uid = ?1 AND status = 'applying' AND request_id IS NOT ?3)
                  OR EXISTS(SELECT 1 FROM mutation_ledger
@@ -3275,124 +3279,107 @@ impl Store {
             .as_deref()
             .is_some_and(|a| AgentKind::from_str_lossy(a).is_acp())
         {
-            return acp_quiet(&conn, session_uid);
+            return acp_quiet(&db, session_uid);
         }
-        // What its process has filed: everything since the run's newest end, whose process this one followed.
-        let mut stmt = conn.prepare(
-            "SELECT kind, source, payload FROM events
-              WHERE session_uid = ?1
-                AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND kind = ?2), 0)
-              ORDER BY seq",
+        let process: i64 = db.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_uid=?1 AND kind='session_end'",
+            [session_uid],
+            |r| r.get(0),
         )?;
-        let events = stmt
-            .query_map(
-                params![session_uid, EventKind::SessionEnd.as_str()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                },
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let kind_at = |i: usize| events[i].0.as_str();
-        let Some(ended) = (0..events.len())
-            .rev()
-            .find(|&i| kind_at(i) == EventKind::TurnComplete.as_str())
-        else {
-            return Ok(false);
-        };
-        // Where its last turn began: a Claude turn's init; a Codex turn's first user message after the turn before,
-        // whose tools are read from that turn's end on.
-        let before = (0..ended)
-            .rev()
-            .find(|&i| kind_at(i) == EventKind::TurnComplete.as_str())
-            .map_or(0, |i| i + 1);
-        let began = if codex {
-            (before..ended).find(|&i| kind_at(i) == EventKind::UserMessage.as_str())
+        let (ended, previous): (Option<i64>, i64) = db.query_row(
+            "SELECT MAX(seq), CASE COUNT(*) WHEN 2 THEN MIN(seq) ELSE ?2 END FROM
+                (SELECT seq FROM events WHERE session_uid=?1 AND seq>?2 AND kind='turn_complete'
+                  ORDER BY seq DESC LIMIT 2)",
+            params![session_uid, process],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let Some(ended) = ended else { return Ok(false) };
+        let (turn_start, start_query, lower) = if codex {
+            ("user_message", "SELECT MIN(seq) FROM events WHERE session_uid=?1 AND seq>?2 AND seq<?3 AND kind=?4", previous)
         } else {
-            (0..ended)
-                .rev()
-                .find(|&i| kind_at(i) == EventKind::SessionStart.as_str())
+            ("session_start", "SELECT MAX(seq) FROM events WHERE session_uid=?1 AND seq>?2 AND seq<?3 AND kind=?4", process)
         };
-        let Some(began) = began else {
-            return Ok(false);
-        };
-        let turn_start = if codex {
-            EventKind::UserMessage.as_str()
-        } else {
-            EventKind::SessionStart.as_str()
-        };
-        let blocks = |payload: &str| -> Vec<serde_json::Value> {
-            serde_json::from_str::<serde_json::Value>(payload)
-                .ok()
-                .and_then(|payload| payload["message"]["content"].as_array().cloned())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|block| block["type"] == "tool_use")
-                .collect()
-        };
-        // A background task claude runs, from its start until its end, whichever turn began it.
+        let began: Option<i64> = db.query_row(
+            start_query,
+            params![session_uid, lower, ended, turn_start],
+            |r| r.get(0),
+        )?;
+        let Some(began) = began else { return Ok(false) };
+        let mut stmt = db.prepare(
+            "SELECT seq, kind, CASE
+                    WHEN kind IN ('agent_message', 'background_task') THEN payload
+                    WHEN kind IN ('tool_call', 'tool_result') AND json_valid(payload) THEN
+                        CASE WHEN EXISTS(SELECT 1 FROM json_each(payload)
+                                          WHERE key='tool' AND atom='file_change') THEN payload END
+                    END
+               FROM events WHERE session_uid=?1 AND seq>?2 AND (
+                    kind IN ('agent_message', 'background_task')
+                 OR (seq>?3 AND kind=?4)
+                 OR (seq>?5 AND kind='user_message' AND (?6 OR source='daemon'))
+                 OR (?6 AND (kind='codex_collabAgentToolCall'
+                           OR (seq>?7 AND kind IN ('tool_call','tool_result')))))
+               ORDER BY seq",
+        )?;
+        let mut rows = stmt.query(params![
+            session_uid,
+            process,
+            ended,
+            turn_start,
+            began,
+            codex,
+            previous
+        ])?;
         let mut open = std::collections::HashSet::new();
-        for (kind, _, payload) in &events {
-            if kind != protocol::sdk_map::BACKGROUND_TASK {
-                continue;
-            }
-            let task = serde_json::from_str::<serde_json::Value>(payload).unwrap_or_default();
-            let Some(id) = task["task_id"].as_str() else {
-                continue;
-            };
-            if task["ended"] == true {
-                open.remove(id);
-            } else {
-                open.insert(id.to_string());
-            }
-        }
-        if !open.is_empty() {
-            return Ok(false);
-        }
-        for (i, (kind, source, payload)) in events.iter().enumerate() {
-            let in_last_turn = i > began;
-            let quiet = match kind.as_str() {
-                // A turn begun after the last one ended.
-                kind if i > ended && kind == turn_start => false,
-                // The person's message after the last turn began, which may run as a turn of its own.
-                kind if in_last_turn
-                    && kind == EventKind::UserMessage.as_str()
-                    && (codex || source == Source::Daemon.as_str()) =>
-                {
-                    false
+        while let Some(row) = rows.next()? {
+            match row.get_ref(1)?.as_str()? {
+                protocol::sdk_map::BACKGROUND_TASK => {
+                    let task = serde_json::from_str::<serde_json::Value>(row.get_ref(2)?.as_str()?)
+                        .unwrap_or_default();
+                    if let Some(id) = task["task_id"].as_str() {
+                        if task["ended"] == true {
+                            open.remove(id);
+                        } else {
+                            open.insert(id.to_owned());
+                        }
+                    }
                 }
-                // A Codex command in its last turn; a file change is no command.
-                kind if codex
-                    && i >= before
-                    && (kind == EventKind::ToolCall.as_str()
-                        || kind == EventKind::ToolResult.as_str()) =>
-                {
-                    serde_json::from_str::<serde_json::Value>(payload)
-                        .is_ok_and(|payload| payload["tool"] == "file_change")
+                "agent_message" => {
+                    let message =
+                        serde_json::from_str::<serde_json::Value>(row.get_ref(2)?.as_str()?)
+                            .unwrap_or_default();
+                    let in_last_turn = row.get::<_, i64>(0)? > began;
+                    if message["message"]["content"]
+                        .as_array()
+                        .is_some_and(|blocks| {
+                            blocks.iter().any(|b| {
+                                b["type"] == "tool_use"
+                                    && (b["name"] == "CronCreate"
+                                        || in_last_turn
+                                            && matches!(
+                                                b["name"].as_str(),
+                                                Some("Bash" | "Task" | "Agent")
+                                            ))
+                            })
+                        })
+                    {
+                        return Ok(false);
+                    }
                 }
-                // A Codex subagent it spawned in any turn of this app-server, which may work on after that turn: Codex
-                // files no end of a subagent that ccd reads, so the run keeps its account until the app-server ends.
-                kind if codex && kind == "codex_collabAgentToolCall" => false,
-                // A prompt it scheduled may still come, whichever turn scheduled it.
-                kind if kind == EventKind::AgentMessage.as_str() => {
-                    blocks(payload).iter().all(|block| {
-                        !(block["name"] == "CronCreate"
-                            || in_last_turn
-                                && ["Bash", "Task", "Agent"]
-                                    .iter()
-                                    .any(|name| block["name"] == *name))
-                    })
+                "tool_call" | "tool_result" => {
+                    if !row
+                        .get_ref(2)?
+                        .as_str()
+                        .ok()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                        .is_some_and(|payload| payload["tool"] == "file_change")
+                    {
+                        return Ok(false);
+                    }
                 }
-                _ => true,
-            };
-            if !quiet {
-                return Ok(false);
+                _ => return Ok(false),
             }
         }
-        Ok(true)
+        Ok(open.is_empty())
     }
 
     /// Whether the Codex run `session_uid` is in a turn: its newest visible user message, the
@@ -4336,6 +4323,7 @@ impl Store {
             "SELECT EXISTS(SELECT 1 FROM run_hosts WHERE session_uid = ?1 AND switching IN (?2, ?3))
                  OR EXISTS(SELECT 1 FROM provider_handoffs h JOIN all_sessions a ON a.session_uid = h.target_uid
                             WHERE h.session_uid = ?1)
+                 OR EXISTS(SELECT 1 FROM provider_handoffs WHERE target_uid = ?1 AND accepted = 0)
                  OR EXISTS(SELECT 1 FROM handoff_pauses p WHERE p.session_uid = ?1
                        AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = ?1))",
             params![session_uid, Store::SWITCH_WAITING, Store::SWITCH_MOVED],
@@ -4490,6 +4478,7 @@ impl Store {
                                     WHERE h.session_uid = a.session_uid AND h.switching IS NOT NULL)
                     AND NOT EXISTS(SELECT 1 FROM provider_handoffs h JOIN all_sessions t ON t.session_uid = h.target_uid
                                     WHERE h.session_uid = a.session_uid)
+                    AND NOT EXISTS(SELECT 1 FROM provider_handoffs WHERE target_uid = a.session_uid AND accepted = 0)
                     AND NOT EXISTS(SELECT 1 FROM handoff_pauses p WHERE p.session_uid = a.session_uid
                                     AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = p.session_uid))
                     AND NOT EXISTS(SELECT 1 FROM rewind_ops AS r
@@ -7652,6 +7641,8 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             source_through_seq INTEGER NOT NULL,
             source_epoch INTEGER NOT NULL,
             confirmation_hash TEXT NOT NULL,
+            receipt_uuid TEXT,
+            brief_hash TEXT,
             accepted INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS handoff_pauses(session_uid TEXT PRIMARY KEY);
@@ -7659,6 +7650,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         CREATE VIEW IF NOT EXISTS handoff_closed_mailboxes AS
             SELECT session_uid FROM handoff_pauses
             UNION ALL SELECT session_uid FROM provider_handoffs
+            UNION ALL SELECT target_uid FROM provider_handoffs WHERE accepted = 0
             UNION ALL SELECT session_uid FROM handoff_aborted;
         CREATE INDEX IF NOT EXISTS mail_sent_pending_by_session ON mail_sent(session_uid)
             WHERE state IN ('sent','waiting') OR offer IS NOT NULL;
@@ -7674,12 +7666,10 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             BEGIN SELECT RAISE(ABORT, 'settle pending mail before switching provider'); END;
         CREATE TRIGGER IF NOT EXISTS clear_claude_handoff_pause AFTER UPDATE OF lifecycle ON sessions
             WHEN NEW.lifecycle = 'live' AND OLD.lifecycle = 'starting' BEGIN
-            DELETE FROM handoff_pauses WHERE session_uid = NEW.session_uid;
-            UPDATE provider_handoffs SET accepted=1 WHERE target_uid=NEW.session_uid; END;
+            DELETE FROM handoff_pauses WHERE session_uid = NEW.session_uid; END;
         CREATE TRIGGER IF NOT EXISTS clear_codex_handoff_pause AFTER UPDATE OF lifecycle ON codex_sessions
             WHEN NEW.lifecycle = 'live' AND OLD.lifecycle = 'starting' BEGIN
-            DELETE FROM handoff_pauses WHERE session_uid = NEW.session_uid;
-            UPDATE provider_handoffs SET accepted=1 WHERE target_uid=NEW.session_uid; END;
+            DELETE FROM handoff_pauses WHERE session_uid = NEW.session_uid; END;
         CREATE TRIGGER IF NOT EXISTS fence_claude_handoff BEFORE UPDATE OF lifecycle ON sessions
             WHEN NEW.lifecycle IN ('starting', 'live') AND EXISTS
                 (SELECT 1 FROM provider_handoffs WHERE session_uid = NEW.session_uid)
@@ -7866,7 +7856,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         CREATE UNIQUE INDEX IF NOT EXISTS devices_name ON devices(name);
         "#,
     )?;
-    Ok(())
+    crate::handoff_evidence::index_boundaries(conn)
 }
 
 /// A card in the shared table whose run is a Codex run.
@@ -16425,6 +16415,89 @@ mod tests {
             ),
             "nothing an operator can read named the column: {told}"
         );
+    }
+
+    #[test]
+    fn certainly_quiet_with_long_tool_output_history() {
+        let (store, _path) = temp_store();
+        let run = key("Q1", "long-quiet");
+        begin(&store, &run);
+        let output = json!({"output": "x".repeat(64 * 1024)}).to_string();
+        {
+            let mut conn = store.write();
+            let tx = conn.transaction().unwrap();
+            let mut insert = tx
+                .prepare(
+                    "INSERT INTO events(session_uid,session_id,seq,ts,kind,payload,source)
+                 VALUES (?1,?1,?2,'now',?3,?4,'sdk')",
+                )
+                .unwrap();
+            insert
+                .execute(params![run.uid, 1, "session_start", "{}"])
+                .unwrap();
+            for seq in 2..514 {
+                insert
+                    .execute(params![run.uid, seq, "tool_result", output])
+                    .unwrap();
+            }
+            insert
+                .execute(params![run.uid, 514, "turn_complete", "{}"])
+                .unwrap();
+            drop(insert);
+            tx.commit().unwrap();
+        }
+        assert!(store.certainly_quiet(&run.uid, "").unwrap());
+        store
+            .append_event(&PendingEvent::new(
+                &run,
+                EventKind::UserMessage,
+                json!({"text":"queued"}),
+                Source::Daemon,
+            ))
+            .unwrap();
+        assert!(!store.certainly_quiet(&run.uid, "").unwrap());
+    }
+
+    #[test]
+    fn certainly_quiet_codex_requires_a_valid_file_change_after_the_previous_turn() {
+        let (store, _path) = temp_store();
+        let run = key("Q2", "codex-quiet");
+        let mut row = session_row(&run);
+        row.agent = AgentKind::Codex;
+        store.begin_run(&row, &run.uid, None, None).unwrap();
+        for (seq, kind) in [
+            (1, "user_message"),
+            (2, "tool_result"),
+            (3, "turn_complete"),
+            (4, "tool_call"),
+            (5, "user_message"),
+            (6, "turn_complete"),
+        ] {
+            store
+                .write()
+                .execute(
+                    "INSERT INTO events(session_uid,session_id,seq,ts,kind,payload,source)
+                 VALUES (?1,?1,?2,'now',?3,'{}','codex')",
+                    params![run.uid, seq, kind],
+                )
+                .unwrap();
+        }
+        for (payload, quiet) in [
+            (r#"{"tool":"file_change"}"#, true),
+            (r#"{"tool":"command","tool":"file_change"}"#, true),
+            (r#"{"tool":"file_change","tool":"command"}"#, false),
+            (r#"{"tool":"file_change","bad":1e999}"#, false),
+            ("invalid", false),
+        ] {
+            store
+                .write()
+                .execute(
+                    "UPDATE events SET payload=?2 WHERE session_uid=?1 AND seq=4",
+                    params![run.uid, payload],
+                )
+                .unwrap();
+            assert_eq!(store.certainly_quiet(&run.uid, "").unwrap(), quiet);
+        }
     }
 
     /// **An Antigravity run is certainly quiet once every message it was given has its turn's end** (306 G3): agy takes

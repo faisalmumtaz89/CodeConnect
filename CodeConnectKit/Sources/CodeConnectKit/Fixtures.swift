@@ -1140,6 +1140,27 @@ enum Fixtures {
         if observed == "detached", let range = json.range(of: cx1) {
             json.replaceSubrange(range, with: #""last_seq":0,"lifecycle":"live","link":"detached""#)
         }
+        #if DEBUG
+            if let state = UserDefaults.standard.string(forKey: "CC_HANDOFF_STATE"), ["pending", "confirmed"].contains(state),
+                let frame = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                var runs = frame["sessions"] as? [[String: Any]],
+                let old = runs.firstIndex(where: { $0["session_id"] as? String == "fx-1" }),
+                let new = runs.firstIndex(where: { $0["session_id"] as? String == "cx-1" })
+            {
+                let previous = runs[old]["session_uid"], next = runs[new]["session_uid"]
+                let cwd = runs[old]["cwd"], project = runs[old]["project_label"]
+                runs[old]["handoff_to"] = next
+                runs[old]["lifecycle"] = "exited"
+                runs[old]["handoff_pending"] = state == "pending"
+                runs[new]["cwd"] = cwd
+                runs[new]["project_label"] = project
+                runs[new]["handoff_from"] = previous
+                runs[new]["handoff_pending"] = state == "pending"
+                if let data = try? JSONSerialization.data(withJSONObject: ["type": "sessions", "sessions": runs]) {
+                    return String(decoding: data, as: UTF8.self)
+                }
+            }
+        #endif
         return json
     }
 

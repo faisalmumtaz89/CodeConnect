@@ -54,7 +54,7 @@ struct Cut {
     agent: String,
 }
 
-fn scope(db: &Connection, uid: &str) -> Result<(Vec<Cut>, bool)> {
+fn scope(db: &Connection, uid: &str, through: Option<u64>) -> Result<(Vec<Cut>, bool)> {
     let mut cuts: Vec<Cut> = Vec::new();
     let mut next = uid.to_owned();
     let mut bound = None;
@@ -91,20 +91,22 @@ fn scope(db: &Connection, uid: &str) -> Result<(Vec<Cut>, bool)> {
                 omitted = true;
                 break;
             }
-            None => tail,
+            None => {
+                ensure!(
+                    through.is_none_or(|n| n <= tail),
+                    "Reviewed history is unavailable."
+                );
+                through.unwrap_or(tail)
+            }
         };
         // A clear is a disclosure boundary even if a later rewind hides its notification.
         // An unreadable or oversized possible reset fails closed too.
-        let floor = db.query_row(
-            "SELECT IFNULL(MAX(seq),0) FROM events WHERE session_uid=?1
-               AND kind IN ('notification','session_start','user_message')
-               AND CASE WHEN octet_length(payload)>?2 OR NOT json_valid(payload)
-                        THEN kind != 'user_message'
-                        WHEN kind='notification' THEN json_extract(payload,'$.notification_type')='conversation_cleared'
-                        WHEN kind='session_start' THEN json_extract(payload,'$.source')='clear'
-                        ELSE json_extract(payload,'$.command')='clear' END",
-            params![next, ROW_BYTES], |r| r.get::<_, u64>(0)
-        )?;
+        let floor = db
+            .prepare_cached(&format!(
+                "SELECT IFNULL(MAX(seq),0) FROM events
+            INDEXED BY handoff_boundaries WHERE session_uid=?1 AND {BOUNDARY}"
+            ))?
+            .query_row([&next], |r| r.get::<_, u64>(0))?;
         if floor > through {
             omitted = true;
             break;
@@ -151,6 +153,40 @@ fn scope(db: &Connection, uid: &str) -> Result<(Vec<Cut>, bool)> {
     Ok((cuts, omitted))
 }
 
+const BOUNDARY: &str = "kind IN ('notification','session_start','user_message') AND CASE
+    WHEN octet_length(payload)>65536 THEN 1
+    WHEN NOT json_valid(payload) THEN 1
+    WHEN kind='notification' THEN json_extract(payload,'$.notification_type')='conversation_cleared'
+    WHEN kind='session_start' THEN json_extract(payload,'$.source')='clear'
+    ELSE json_extract(payload,'$.command')='clear' END";
+
+pub(crate) fn index_boundaries(db: &Connection) -> Result<()> {
+    db.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS handoff_boundaries
+        ON events(session_uid,seq) WHERE {BOUNDARY}"
+    ))?;
+    Ok(())
+}
+
+pub(crate) fn matches_review(
+    db: &Connection,
+    uid: &str,
+    through: u64,
+    fingerprint: &str,
+) -> Result<bool> {
+    let Some((reviewed, _)) = fingerprint.split_once('.') else {
+        return Ok(false);
+    };
+    let (cuts, omitted) = scope(db, uid, Some(through))?;
+    Ok(!cuts.is_empty() && reviewed == scope_hash(&cuts, omitted)?)
+}
+
+fn scope_hash(cuts: &[Cut], omitted: bool) -> Result<String> {
+    Ok(protocol::hash::sha256_hex(&serde_json::to_vec(&(
+        cuts, omitted,
+    ))?))
+}
+
 /// Entire suspect excerpts are withheld before clipping/searching, including multi-line
 /// credentials. This is a conservative safeguard, not a claim that ordinary prose is public.
 fn sensitive(text: &str) -> bool {
@@ -158,7 +194,6 @@ fn sensitive(text: &str) -> bool {
     [
         "private key",
         "-----begin",
-        "sk-",
         "ghp_",
         "github_pat_",
         "gho_",
@@ -187,7 +222,9 @@ fn sensitive(text: &str) -> bool {
             .iter()
             .any(|key| text.contains(key))
         || s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|w| w.ends_with("_token") || w.ends_with("_key"))
+            .any(|w| w == "token" || w.ends_with("_token") || w.ends_with("_key"))
+        || s.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|w| w.starts_with("sk-"))
         || text
             .split_whitespace()
             .any(|word| word.contains("://") && word.contains('@'))
@@ -230,10 +267,15 @@ fn receipt(kind: &str, source: &str, p: &Value, paired_output: bool) -> Option<S
             if kind == "tool_call" {
                 return Some(format!("{tool} requested."));
             }
-            let status = match p["status"].as_str() {
-                Some(s @ ("completed" | "failed" | "declined" | "interrupted" | "inProgress")) => s,
-                _ => "unavailable",
-            };
+            let status = p["status"]
+                .as_str()
+                .filter(|s| {
+                    matches!(
+                        *s,
+                        "completed" | "failed" | "declined" | "interrupted" | "inProgress"
+                    )
+                })
+                .unwrap_or("unavailable");
             let mut summary = format!("{tool} result; recorded status: {status}");
             if p["interrupted"] == true {
                 summary.push_str("; marked interrupted");
@@ -407,19 +449,19 @@ fn delivered(db: &Connection, cut: &Cut, seq: u64, p: &Value) -> Result<bool> {
     let Some(req) = p["request_id"].as_str() else {
         return Ok(false);
     };
-    let outcome: Option<String> = db
+    let receipt: Option<(String,String)> = db
         .query_row(
-            "SELECT outcome FROM mutation_ledger WHERE session_uid=?1 AND operation_kind='compose'
-        AND client_request_id=?2 AND status='done' AND octet_length(outcome)<=512",
-            params![cut.uid, req],
-            |r| r.get(0),
+            "SELECT m.outcome,e.turn_id FROM mutation_ledger m JOIN events e ON e.session_uid=m.session_uid
+               WHERE m.session_uid=?1 AND m.operation_kind='compose' AND m.client_request_id=?2
+                 AND m.status='done' AND octet_length(m.outcome)<=512 AND octet_length(e.turn_id)<=512
+                 AND e.seq=?3 AND e.source_event_id=?4",
+            params![cut.uid, req, seq, format!("say:{}",crate::claude_host::send_uuid(&cut.uid,req))],
+            |r| Ok((r.get(0)?,r.get(1)?)),
         )
-        .optional()?
-        .flatten();
-    Ok(outcome
-        .as_deref()
-        .and_then(crate::store::parse_compose_outcome)
-        .is_some())
+        .optional()?;
+    Ok(receipt.is_some_and(|(outcome, tid)| {
+        crate::store::parse_compose_outcome(&outcome).is_some_and(|(_, turn)| turn == tid)
+    }))
 }
 
 fn clipped(s: &str, limit: usize) -> String {
@@ -462,10 +504,11 @@ fn excerpt(s: &str, limit: usize, terms: &[String]) -> String {
     }
 }
 
-fn read(store: &Store, uid: &str, query: Option<&str>) -> Result<Snapshot> {
+pub(crate) fn read(store: &Store, uid: &str, query: Option<&str>) -> Result<Snapshot> {
     let mut conn = store.read();
     let tx = conn.transaction()?;
-    let (cuts, mut omitted) = scope(&tx, uid)?;
+    let (cuts, mut omitted) = scope(&tx, uid, None)?;
+    let visibility = scope_hash(&cuts, omitted)?;
     let current = cuts.first().context("Run history unavailable.")?;
     let exact = if let Some((u, s)) = query.map(str::trim).and_then(|q| q.rsplit_once('#')) {
         ensure!(
@@ -644,7 +687,7 @@ fn read(store: &Store, uid: &str, query: Option<&str>) -> Result<Snapshot> {
     let mut brief = header;
     if query.is_some() {
         if hits.is_empty() {
-            brief.push_str("\nNo permitted matching evidence.");
+            brief.clear();
         }
         for (_, line) in hits {
             brief.push_str(&line);
@@ -657,10 +700,13 @@ fn read(store: &Store, uid: &str, query: Option<&str>) -> Result<Snapshot> {
             brief.push_str(&line);
         }
     }
-    if omitted {
+    if omitted && !brief.is_empty() {
         brief.push_str(OMISSIONS);
     }
-    let fingerprint = protocol::hash::sha256_hex(&serde_json::to_vec(&(&cuts, &brief, omitted))?);
+    let fingerprint = format!(
+        "{visibility}.{}",
+        protocol::hash::sha256_hex(brief.as_bytes())
+    );
     Ok(Snapshot {
         through_seq: current.through,
         epoch: current.epoch,

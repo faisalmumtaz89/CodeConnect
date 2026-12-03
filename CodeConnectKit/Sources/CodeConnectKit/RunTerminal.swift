@@ -57,6 +57,7 @@ public final class RunTerminal {
 
     /// Show run `session`'s shell at `cols` by `rows`: the person opened it, so it is taken from any other viewer.
     public func show(session: String, cols: Int, rows: Int) {
+        guard !connection.handoffBlocksWrites(to: session) else { hide(); return }
         size = (cols, rows)
         if self.session == session, phase == .opening || isOpen { return }
         if self.session != session { hide() }
@@ -181,7 +182,7 @@ public final class RunTerminal {
     }
 
     private func flush() {
-        if let session, connection.isHandoffSource(session) { hide(); return }
+        if let session, connection.handoffBlocksWrites(to: session) { hide(); return }
         guard let attachmentID, isOpen else { return }
         while !pending.isEmpty, inputCredit > 0 {
             let count = min(pending.count, inputCredit, chunk)

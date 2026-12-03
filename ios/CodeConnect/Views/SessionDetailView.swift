@@ -989,6 +989,7 @@ struct SessionDetailView: View {
     @State private var showDiff = false
     @State private var showLinkDetail = false
     @State private var confirmingEndRun = false
+    @State private var confirmingEndSwitch = false
     /// Why End run did not go through, in the computer's words: said once.
     @State private var endRunNote: String?
     /// The sent message being edited: non-nil dims it and what follows and puts `MessageEditor` in the reply box's place.
@@ -1006,7 +1007,7 @@ struct SessionDetailView: View {
     private var key: String { route.key }
     private var shown: SessionState.Shown? { model.shown(for: key) }
     private var summary: SessionSummary? { model.shownSummary(for: key) }
-    private var handedOff: Bool { summary?.handoffTo != nil }
+    private var handoffReadOnly: Bool { summary?.handoffReadOnly == true }
     /// What to call this run — see `RunLabel`. The same words the fleet row,
     /// the card and the lock screen use.
     private var label: RunLabel { model.runLabel(for: key) }
@@ -1018,19 +1019,21 @@ struct SessionDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             startedByStrip
-            if let uid = summary?.handoffFrom { handoffLink(uid, forward: false) }
+            if let summary, summary.handoffPending {
+                pendingSwitchNotice(summary)
+            } else if let uid = summary?.handoffFrom { handoffLink(uid, forward: false) }
             // **The header is the bar.** The session's title and where it runs are the bar's title, its changes and
             // the rest one tap away at its end, so the conversation starts where the bar stops. What the header
             // carried only sometimes — a Codex turn's Stop, the permission note, an ended run's resume command —
             // still shows, under the bar, while it applies.
-            if !handedOff { sessionNotices }
+            if !handoffReadOnly { sessionNotices }
 
             if shown != nil {
                 SessionTimeline(
                     key: key, tailWatch: tailWatch,
                     openApproval: $openApproval, showLinkDetail: $showLinkDetail,
                     composerFocused: $composerFocused,
-                    onRewind: !handedOff && model.canRewind(sessionKey: key)
+                    onRewind: !handoffReadOnly && model.canRewind(sessionKey: key)
                         ? { seq in rewindTarget = RewindTarget(seq: seq, text: messageText(at: seq)) } : nil
                 )
                 .environment(\.rewindFrom, rewindTarget?.seq)
@@ -1060,7 +1063,9 @@ struct SessionDetailView: View {
             VStack(spacing: 0) {
                 // An edit takes the reply box's place, and the ended line's: ccd rewinds a hosted Claude run that has
                 // ended. One editor per message: Edit on another message starts from that message's words.
-                if let uid = summary?.handoffTo {
+                if summary?.handoffPending == true {
+                    EmptyView()
+                } else if let uid = summary?.handoffTo {
                     handoffLink(uid, forward: true)
                 } else if let target = rewindTarget {
                     MessageEditor(
@@ -1125,7 +1130,7 @@ struct SessionDetailView: View {
         .sheet(item: $evidenceSource) { source in
             ProviderEvidenceSheet(source: source) { excerpt in
                 guard !excerpt.isEmpty, model.canLookupHandoff(sessionKey: source.sessionKey),
-                    model.shownSummary(for: source.sessionKey)?.handoffTo == nil,
+                    !handoffReadOnly,
                     let draft = model.drafts(for: source.sessionKey)
                 else { return }
                 draft.reply += (draft.reply.isEmpty ? "" : "\n\n") + excerpt
@@ -1190,7 +1195,7 @@ struct SessionDetailView: View {
                 .environment(model)
         }
         .sheet(isPresented: $showLinkDetail) { LinkHealthSheet() }
-        .onChange(of: handedOff) { _, readOnly in
+        .onChange(of: handoffReadOnly) { _, readOnly in
             guard readOnly else { return }
             showHostedSettingsSheet = false
             showCompactSheet = false
@@ -1236,6 +1241,41 @@ struct SessionDetailView: View {
         .onChange(of: shown?.pendingApprovals.map(\.card.requestID) ?? []) { _, _ in
             openWantedApproval()
         }
+    }
+
+    private func pendingSwitchNotice(_ pending: SessionSummary) -> some View {
+        VStack(alignment: .leading, spacing: CC.space.xs) {
+            Text("Switch pending — target delivery not confirmed")
+                .foregroundStyle(CC.text.secondary)
+                .accessibilityIdentifier("session.handoffPending")
+            if pending.canEndHandoffAttempt {
+                Button("End switch attempt", role: .destructive) { confirmingEndSwitch = true }
+                    .disabled(!model.canEndRun(pending))
+                    .ccHitTarget()
+                    .accessibilityIdentifier("session.endSwitchAttempt")
+            }
+        }
+        .ccType(CC.type.footnote)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, CC.space.md)
+        .padding(.vertical, CC.space.sm)
+        .ccConfirmation(isPresented: $confirmingEndSwitch) {
+            CCConfirmation(
+                title: "End switch attempt · \(pending.agent.displayName)",
+                message: "End this destination run? If the brief has already arrived, this ends the new run; it does not undo delivery.",
+                answers: [
+                    .init(title: "Cancel", kind: .cancel, id: "endSwitchAttempt.cancel"),
+                    .init(title: "End switch attempt", kind: .destructive, id: "endSwitchAttempt.confirm") {
+                        Task {
+                            guard let current = model.shownSummary(for: pending.sessionKey),
+                                current.canEndHandoffAttempt, model.canEndRun(current)
+                            else { return }
+                            endRunNote = await model.endRun(current)
+                        }
+                    },
+                ])
+        }
+        .onDisappear { confirmingEndSwitch = false }
     }
 
     // MARK: Bar
@@ -1320,20 +1360,20 @@ struct SessionDetailView: View {
     /// health (the computer is named in the title), and last, on a live run CodeConnect started, End run.
     private var moreMenu: some View {
         return Menu {
-            if let summary, model.canHandoff(sessionKey: key) {
+            if let summary, !handoffReadOnly, model.canHandoff(sessionKey: key) {
                 Button { handoffSource = summary } label: {
                     Label("Switch provider…", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .accessibilityIdentifier("session.handoff")
             }
-            if let summary, summary.handoffFrom != nil, !handedOff, model.canLookupHandoff(sessionKey: key) {
+            if let summary, summary.handoffFrom != nil, !handoffReadOnly, model.canLookupHandoff(sessionKey: key) {
                 Button { evidenceSource = summary } label: {
                     Label("Find earlier context…", systemImage: "magnifyingglass")
                 }
                 .accessibilityIdentifier("session.handoffLookup")
             }
             // A hosted Claude or ACP run takes its agent's Compact when supported, and Claude's takes Clear.
-            if !handedOff, case .hostedLive = model.runSettings(for: key), let agent = summary?.agent,
+            if !handoffReadOnly, case .hostedLive = model.runSettings(for: key), let agent = summary?.agent,
                 agent.runsInAgentHost
             {
                 if agent.compactCommand(using: model.daemonProfile.descriptor(for: agent)) != nil {
@@ -1360,7 +1400,7 @@ struct SessionDetailView: View {
                 }
             }
             // Ending a run cannot be undone, so it is last, and asks first.
-            if let summary, model.canEndRun(summary) {
+            if let summary, !summary.handoffPending, model.canEndRun(summary) {
                 // iOS draws a menu's destructive item in its own red and draws
                 // a coloured label in plain white, so this red is the system's.
                 Button(role: .destructive) {
@@ -1388,9 +1428,9 @@ struct SessionDetailView: View {
     }
 
     private func handoffLink(_ uid: String, forward: Bool) -> some View {
-        let other = model.shownSummary(for: uid)
-        let agent = other?.agent.displayName ?? "another provider"
-        let title = forward ? "Read-only · Continued in \(agent)" : "Continued from \(agent)"
+        let other = model.shownSummary(for: uid).flatMap { $0.handoffPending ? nil : $0 }
+        let title = other.map { forward ? "Read-only · Continued in \($0.agent.displayName)" : "Continued from \($0.agent.displayName)" }
+            ?? (forward ? "Read-only · Continuation unavailable" : "Earlier run unavailable")
         return Button { onOpenHandoff(uid) } label: {
             HStack(spacing: CC.space.sm) {
                 Text(verbatim: title)
@@ -1524,7 +1564,7 @@ struct SessionDetailView: View {
     /// A miss keeps the request standing; `pendingApprovals` changing is what
     /// asks again.
     private func openWantedApproval() {
-        guard !handedOff, let requestID = wantedRequestID, let shown,
+        guard !handoffReadOnly, let requestID = wantedRequestID, let shown,
             let approval = shown.pendingApprovals.first(where: { $0.card.requestID == requestID })
         else { return }
         wantedRequestID = nil
@@ -1696,7 +1736,7 @@ struct SessionDetailView: View {
     }
 
     private func send() {
-        guard !handedOff else { return }
+        guard !handoffReadOnly else { return }
         let text = composeText
         let again = askingAgain
         askingAgain = false
@@ -1755,7 +1795,7 @@ struct SessionDetailView: View {
 
     /// Ask the unanswered send once more (see `unansweredSend`), through `send`.
     private func askUnansweredAgain() {
-        guard !handedOff, let unanswered = unansweredSend,
+        guard !handoffReadOnly, let unanswered = unansweredSend,
             model.asksAgain(unanswered, to: key, draft: composeText, sending: sending)
         else { return }
         unansweredSend = nil

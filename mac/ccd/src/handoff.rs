@@ -1,3 +1,10 @@
+//! Provider transition: preview is read-only; confirmation is bound to that connection's reviewed
+//! snapshot. Under the source control gate, a live→stopping transaction keeps a native-resume
+//! pause first. Until a child row exists, a crash leaves only the original run, resumable once
+//! its process group ends. Admitting the target inserts its host row AND retires the source in
+//! one transaction before spawning. Starting→live acknowledges that exact child durably. An
+//! uncertain admission is never retried automatically; only a failed, gone, never-acknowledged
+//! child can be retired to release the source again.
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -136,6 +143,9 @@ pub(crate) struct Transfer {
     through: u64,
     epoch: u64,
     confirmation: String,
+    fingerprint: String,
+    pub(crate) receipt_uuid: String,
+    brief_hash: String,
 }
 
 fn accounts_match(db: &Connection, t: &Transfer) -> Result<bool> {
@@ -149,6 +159,7 @@ fn accounts_match(db: &Connection, t: &Transfer) -> Result<bool> {
 fn eligible(db: &Connection, uid: &str) -> Result<bool> {
     Ok(db.query_row("SELECT NOT (
         EXISTS(SELECT 1 FROM provider_handoffs WHERE session_uid=?1)
+        OR EXISTS(SELECT 1 FROM provider_handoffs WHERE target_uid=?1 AND accepted=0)
         OR EXISTS(SELECT 1 FROM archived_runs WHERE session_uid=?1)
         OR EXISTS(SELECT 1 FROM handoff_aborted WHERE session_uid=?1)
         OR EXISTS(SELECT 1 FROM rewind_ops WHERE session_uid=?1 AND (state IN ('prepared','provider_rewound') OR edited_prompt IS NOT NULL))
@@ -164,11 +175,22 @@ fn eligible(db: &Connection, uid: &str) -> Result<bool> {
 }
 
 impl Transfer {
-    pub(crate) fn record(&self, db: &Connection, target: &SessionRow) -> Result<()> {
+    pub(crate) fn record(
+        &self,
+        db: &Connection,
+        target: &SessionRow,
+        start: Option<&str>,
+    ) -> Result<()> {
         ensure!(
             target.agent == self.target_agent
                 && accounts_match(db, self)?
-                && eligible(db, &self.source)?,
+                && eligible(db, &self.source)?
+                && crate::handoff_evidence::matches_review(
+                    db,
+                    &self.source,
+                    self.through,
+                    &self.fingerprint
+                )?,
             "{STALE}"
         );
         let same: bool = db.query_row(
@@ -178,8 +200,22 @@ impl Transfer {
                             AND NOT(kind='session_end' AND source='daemon'))",
             params![self.source, self.source_agent.as_str(), self.epoch, self.through], |r| r.get(0))?;
         ensure!(same, "{STALE}");
-        db.execute("INSERT INTO provider_handoffs(session_uid,target_uid,source_through_seq,source_epoch,confirmation_hash)
-            VALUES (?1,?2,?3,?4,?5)", params![self.source,target.session_uid,self.through,self.epoch,self.confirmation])?;
+        let receipt = if target.agent == AgentKind::Claude {
+            let Some(protocol::host::ToHost::Start { uuid, .. }) =
+                start.map(serde_json::from_str).transpose()?
+            else {
+                anyhow::bail!("Missing Claude handoff delivery identity.");
+            };
+            ensure!(
+                uuid == self.receipt_uuid,
+                "Unexpected initial message identity."
+            );
+            uuid
+        } else {
+            self.receipt_uuid.clone()
+        };
+        db.execute("INSERT INTO provider_handoffs(session_uid,target_uid,source_through_seq,source_epoch,confirmation_hash,receipt_uuid,brief_hash)
+            VALUES (?1,?2,?3,?4,?5,?6,?7)", params![self.source,target.session_uid,self.through,self.epoch,self.confirmation,receipt,self.brief_hash])?;
         Ok(())
     }
 
@@ -219,6 +255,68 @@ impl Transfer {
     }
 }
 
+pub(crate) struct CodexReceipt {
+    uuid: String,
+    digest: String,
+}
+
+impl CodexReceipt {
+    pub(crate) async fn pending(d: &Daemon, uid: &str) -> Result<Option<Self>> {
+        let uid = uid.to_owned();
+        d.db.run(move |store| {
+            Ok(store
+                .read()
+                .query_row(
+                    "SELECT receipt_uuid,brief_hash FROM provider_handoffs
+            WHERE target_uid=?1 AND accepted=0",
+                    [uid],
+                    |r| {
+                        Ok(Self {
+                            uuid: r.get(0)?,
+                            digest: r.get(1)?,
+                        })
+                    },
+                )
+                .optional()?)
+        })
+        .await
+    }
+
+    pub(crate) async fn accept(
+        &self,
+        d: &Daemon,
+        uid: &str,
+        thread: &str,
+        item: &serde_json::Value,
+    ) -> Result<bool> {
+        if item["type"] != "userMessage" || item["clientId"].as_str() != Some(&self.uuid) {
+            return Ok(false);
+        }
+        let Some([part]) = item["content"].as_array().map(Vec::as_slice) else {
+            return Ok(false);
+        };
+        let Some(text) = part["text"].as_str() else {
+            return Ok(false);
+        };
+        if part["type"] != "text"
+            || text.len() > protocol::ws::MAX_COMPOSE_BYTES
+            || protocol::hash::sha256_hex(text.as_bytes()) != self.digest
+        {
+            return Ok(false);
+        }
+        let (uid, thread, uuid) = (uid.to_owned(), thread.to_owned(), self.uuid.clone());
+        d.db.run(move |s| {
+            Ok(s.write().execute(
+                "UPDATE provider_handoffs SET accepted=1 WHERE target_uid=?1
+            AND receipt_uuid=?2 AND accepted=0 AND EXISTS(SELECT 1 FROM codex_sessions
+            WHERE session_uid=?1 AND codex_thread_id=?3 AND lifecycle='live')",
+                params![uid, uuid, thread],
+            )? == 1)
+        })
+        .await
+    }
+}
+
 impl crate::db::Db {
     pub(crate) async fn handoff_parent(&self, uid: String) -> Result<Option<String>> {
         self.run(move |store| {
@@ -236,14 +334,36 @@ impl crate::db::Db {
 }
 
 impl Daemon {
+    pub(crate) async fn handoff_limits_start(&self, uid: &str) -> bool {
+        let uid = uid.to_owned();
+        self.db
+            .run(move |store| {
+                Ok(store.read().query_row(
+                    "SELECT EXISTS(
+            SELECT 1 FROM provider_handoffs WHERE session_uid=?1 OR target_uid=?1
+            UNION ALL SELECT 1 FROM handoff_aborted WHERE session_uid=?1
+            UNION ALL SELECT 1 FROM handoff_pauses WHERE session_uid=?1)",
+                    [uid],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap_or(true)
+    }
+
     pub(crate) async fn handoff_fenced(&self, uid: &str) -> bool {
+        self.handoff_read_only(uid, true).await
+    }
+
+    pub(crate) async fn handoff_read_only(&self, uid: &str, include_pending_target: bool) -> bool {
         let uid = uid.to_owned();
         self.db
             .run(move |store| {
                 Ok(store.read().query_row(
                     "SELECT EXISTS(SELECT 1 FROM provider_handoffs WHERE session_uid=?1)
-                 OR EXISTS(SELECT 1 FROM handoff_aborted WHERE session_uid=?1)",
-                    [uid],
+                 OR EXISTS(SELECT 1 FROM handoff_aborted WHERE session_uid=?1)
+                 OR (?2 AND EXISTS(SELECT 1 FROM provider_handoffs WHERE target_uid=?1 AND accepted=0))",
+                    params![uid,include_pending_target],
                     |row| row.get(0),
                 )?)
             })
@@ -358,7 +478,7 @@ async fn source(
 
 async fn release_failed(d: &Daemon, uid: &str, target: &str) -> Result<bool> {
     if d.has_host_link(target).await
-        || !matches!(d.db.get_session(target.into()).await?, Some(row) if row.lifecycle == Lifecycle::Failed)
+        || !matches!(d.db.get_session(target.into()).await?, Some(row) if matches!(row.lifecycle,Lifecycle::Failed|Lifecycle::Exited))
     {
         return Ok(false);
     }
@@ -375,7 +495,7 @@ async fn release_failed(d: &Daemon, uid: &str, target: &str) -> Result<bool> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if tx.execute(
             "DELETE FROM provider_handoffs WHERE session_uid=?1 AND target_uid=?2 AND accepted=0
-            AND EXISTS(SELECT 1 FROM all_sessions WHERE session_uid=?2 AND lifecycle='failed')",
+            AND EXISTS(SELECT 1 FROM all_sessions WHERE session_uid=?2 AND lifecycle IN ('failed','exited'))",
             params![uid, target],
         )? != 1
         {
@@ -405,13 +525,35 @@ async fn outcome(d: &Daemon, uid: &str, target: &str) -> Result<HandoffResult> {
                     session_uid: target.into(),
                 })
             }
-            Some((false, "starting")) if tokio::time::Instant::now() < deadline => {
+            Some((false, "starting" | "live" | "stopping"))
+                if tokio::time::Instant::now() < deadline =>
+            {
                 tokio::time::sleep(Duration::from_millis(100)).await
             }
-            Some((false, "failed")) if release_failed(d, uid, target).await? => {
-                anyhow::bail!("The destination failed and no longer runs. The brief may have reached it; nothing was resent. The source is available again.")
+            Some((false, "failed" | "exited")) => {
+                if release_failed(d, uid, target).await? {
+                    anyhow::bail!("The destination ended. The brief may have reached it; nothing was resent. The source is available again.");
+                }
+                ensure!(tokio::time::Instant::now() < deadline, "{UNCERTAIN}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
             _ => anyhow::bail!("{UNCERTAIN}"),
+        }
+    }
+}
+
+pub(crate) async fn reconcile(d: &Daemon) {
+    let ended = d.db.run(|store| {
+        let db = store.read();
+        let mut stmt = db.prepare("SELECT h.session_uid,h.target_uid FROM provider_handoffs h
+            JOIN all_sessions s ON s.session_uid=h.target_uid WHERE h.accepted=0 AND s.lifecycle IN ('failed','exited')")?;
+        let pairs=stmt.query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(pairs)
+    }).await;
+    if let Ok(pairs) = ended {
+        for (source, child) in pairs {
+            let _ = release_failed(d, &source, &child).await;
         }
     }
 }
@@ -516,6 +658,9 @@ async fn transact(
         through: scope.through,
         epoch: scope.epoch,
         confirmation: confirmation.expect("confirm hash"),
+        fingerprint: scope.fingerprint,
+        receipt_uuid: protocol::uid::uuid_v4()?,
+        brief_hash: protocol::hash::sha256_hex(brief.as_bytes()),
     };
     if row.lifecycle == Lifecycle::Live {
         let pause = transfer.clone();
@@ -573,292 +718,6 @@ async fn transact(
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::store::{DeleteOutcome, TempDb};
-    use protocol::event::{EventKind, PendingEvent, SessionKey, Source};
-
-    fn row(uid: &str, agent: AgentKind, lifecycle: Lifecycle) -> SessionRow {
-        SessionRow {
-            session_uid: uid.into(),
-            session_id: uid.into(),
-            cwd: "/tmp".into(),
-            claude_session_id: Some("native-claude".into()),
-            transcript_path: None,
-            codex_thread_id: None,
-            agent,
-            lifecycle,
-            created_at: "2026-01-01T00:00:00Z".into(),
-            updated_at: "2026-01-01T00:00:00Z".into(),
-        }
-    }
-
-    pub(crate) fn seed(store: &Store, source: AgentKind, lifecycle: Lifecycle) -> Transfer {
-        let uid = protocol::uid::new().unwrap();
-        store
-            .begin_run(
-                &row(&uid, source.clone(), lifecycle),
-                &uid,
-                Some("{}"),
-                None,
-            )
-            .unwrap();
-        Transfer {
-            source: uid,
-            source_agent: source.clone(),
-            target_agent: if source == AgentKind::Claude {
-                AgentKind::Codex
-            } else {
-                AgentKind::Claude
-            },
-            source_account: None,
-            target_account: None,
-            through: 0,
-            epoch: 0,
-            confirmation: "reviewed".into(),
-        }
-    }
-
-    pub(crate) async fn reviewed_confirm(
-        d: &Arc<Daemon>,
-        source: AgentKind,
-        cwd: &str,
-        model: &str,
-    ) -> ClientMessage {
-        let uid = protocol::uid::new().unwrap();
-        let agent = if source == AgentKind::Codex {
-            AgentKind::Claude
-        } else {
-            AgentKind::Codex
-        };
-        let mut source_row = row(&uid, source.clone(), Lifecycle::Starting);
-        source_row.cwd = cwd.into();
-        let start = serde_json::json!({"type":"start","uuid":"initial","prompt":"one",
-            "options":{"cwd":cwd,"claude_path":"/not-invoked","trust":"not_trusted","mail":{"command":"none","args":[]}}}).to_string();
-        d.store
-            .begin_run(&source_row, &uid, Some(&start), None)
-            .unwrap();
-        if source == AgentKind::Codex {
-            assert!(d.store.record_hosted_thread(&uid, "native-source").unwrap());
-        }
-        d.store
-            .record_host(
-                &uid,
-                &protocol::proc_identity::ProcessIdentity {
-                    pid: 2147483640,
-                    birth: protocol::proc_identity::BirthIdentity {
-                        start_sec: 1,
-                        start_usec: 0,
-                    },
-                },
-                boot_identity(),
-            )
-            .unwrap();
-        d.store.set_lifecycle(&uid, Lifecycle::Exited).unwrap();
-        d.store
-            .write()
-            .execute("INSERT INTO handoff_pauses VALUES(?1)", [&uid])
-            .unwrap();
-        let result = answer(
-            d,
-            ClientMessage::PreviewHandoff {
-                request_id: "review".into(),
-                session_id: uid.clone(),
-                agent: agent.clone(),
-                model: model.into(),
-            },
-            7,
-        )
-        .await;
-        let ServerMessage::HandoffResult {
-            result: HandoffResult::Preview { token, .. },
-            ..
-        } = result
-        else {
-            panic!("Preview refused: {result:?}")
-        };
-        ClientMessage::ConfirmHandoff {
-            request_id: "confirm".into(),
-            session_id: uid,
-            agent,
-            model: model.into(),
-            token,
-            brief: "Edited line one.\nLine two: 42.".into(),
-        }
-    }
-
-    fn child(store: &Store, transfer: &Transfer, uid: &str) -> Result<()> {
-        store.begin_linked_run(
-            &row(uid, transfer.target_agent.clone(), Lifecycle::Starting),
-            uid,
-            Some("{}"),
-            None,
-            Some(transfer),
-        )?;
-        Ok(())
-    }
-
-    fn daemon(store: Store) -> Arc<Daemon> {
-        Daemon::new(
-            Default::default(),
-            Arc::new(store),
-            Arc::new(crate::apns::LoggingPushSender::new()),
-            crate::state::Endpoint {
-                host: "localhost".into(),
-                port: 0,
-                tls: false,
-            },
-        )
-    }
-
-    #[test]
-    fn two_independent_writers_can_admit_only_one_linked_child() {
-        let path = TempDb::unique("handoff-fence");
-        let store = Store::open(path.path()).unwrap();
-        let transfer = seed(&store, AgentKind::Claude, Lifecycle::Exited);
-        let left = Store::open(path.path()).unwrap();
-        let right = Store::open(path.path()).unwrap();
-        let start = std::sync::Barrier::new(2);
-        let wins = std::thread::scope(|s| {
-            let run = |db, uid| {
-                start.wait();
-                child(&db, &transfer, uid).is_ok()
-            };
-            let a = s.spawn(move || run(left, "left"));
-            let b = s.spawn(move || run(right, "right"));
-            [a.join().unwrap(), b.join().unwrap()]
-                .into_iter()
-                .filter(|won| *won)
-                .count()
-        });
-        assert_eq!(wins, 1);
-        let reopened = Store::open(path.path()).unwrap();
-        assert_eq!(reopened.list_sessions().unwrap().len(), 2);
-        assert!(reopened
-            .set_lifecycle(&transfer.source, Lifecycle::Starting)
-            .is_err());
-        assert!(!reopened.relaunchable(&transfer.source).unwrap());
-        assert!(matches!(
-            reopened.delete_exited_session(&transfer.source).unwrap(),
-            DeleteOutcome::NotExited { .. }
-        ));
-        assert!(reopened
-            .prune_exited_sessions(&[], false)
-            .unwrap()
-            .is_empty());
-    }
-
-    #[test]
-    fn admission_rechecks_events_epoch_account_and_request_namespace_before_spawn() {
-        let path = TempDb::unique("handoff-cas");
-        let store = Store::open(path.path()).unwrap();
-        let t = seed(&store, AgentKind::Claude, Lifecycle::Exited);
-        for altered in [
-            Transfer {
-                epoch: 1,
-                ..t.clone()
-            },
-            Transfer {
-                target_account: Some("unknown".into()),
-                ..t.clone()
-            },
-        ] {
-            assert!(child(&store, &altered, "candidate").is_err());
-        }
-        assert!(
-            child(&store, &t, &t.source).is_err(),
-            "a regular start ID cannot masquerade as handoff"
-        );
-        let event = PendingEvent::new(
-            &SessionKey::new(&t.source, &t.source),
-            EventKind::UserMessage,
-            serde_json::json!({"text":"later"}),
-            Source::Daemon,
-        );
-        store.append_event(&event).unwrap();
-        assert!(child(&store, &t, "stale").is_err());
-        assert_eq!(store.list_sessions().unwrap().len(), 1);
-        assert!(store.handoff_edges().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_pause_recovers_after_restart_and_failed_target_cannot_resurrect() {
-        let path = TempDb::unique("handoff-pause");
-        let store = Store::open(path.path()).unwrap();
-        let t = seed(&store, AgentKind::Claude, Lifecycle::Live);
-        t.pause(&store).unwrap();
-        drop(store);
-        let store = Store::open(path.path()).unwrap();
-        assert_eq!(
-            store.get_session(&t.source).unwrap().unwrap().lifecycle,
-            Lifecycle::Stopping
-        );
-        store.set_lifecycle(&t.source, Lifecycle::Exited).unwrap();
-        assert!(store.relaunchable(&t.source).unwrap());
-        child(&store, &t, "failed-target").unwrap();
-        assert!(!store.relaunchable(&t.source).unwrap());
-        store
-            .set_lifecycle("failed-target", Lifecycle::Failed)
-            .unwrap();
-        drop(store);
-        let d = daemon(Store::open(path.path()).unwrap());
-        assert!(release_failed(&d, &t.source, "failed-target")
-            .await
-            .unwrap());
-        assert!(d.handoff_fenced("failed-target").await);
-        assert!(!d.handoff_fenced(&t.source).await);
-        assert!(d.store.relaunchable(&t.source).unwrap());
-    }
-
-    #[tokio::test]
-    async fn accepted_confirm_replays_after_exit_and_can_never_release_the_fence() {
-        let path = TempDb::unique("handoff-replay");
-        let store = Store::open(path.path()).unwrap();
-        let mut t = seed(&store, AgentKind::Claude, Lifecycle::Exited);
-        let token = protocol::uid::uuid_v4().unwrap();
-        let brief = "edited exact text";
-        t.confirmation = protocol::hash::sha256_hex(
-            &serde_json::to_vec(&("id", &t.source, &t.target_agent, "model", &token, brief))
-                .unwrap(),
-        );
-        child(&store, &t, "accepted").unwrap();
-        store.set_lifecycle("accepted", Lifecycle::Live).unwrap();
-        store.set_lifecycle("accepted", Lifecycle::Exited).unwrap();
-        drop(store);
-        let d = daemon(Store::open(path.path()).unwrap());
-        let result = transact(
-            &d,
-            "id",
-            &t.source,
-            &t.target_agent,
-            "model",
-            Some((&token, brief)),
-            102,
-        )
-        .await
-        .unwrap();
-        assert!(matches!(result,HandoffResult::Started {session_uid} if session_uid=="accepted"));
-        assert!(transact(
-            &d,
-            "id",
-            &t.source,
-            &t.target_agent,
-            "model",
-            Some((&token, "altered")),
-            102
-        )
-        .await
-        .is_err());
-        d.store
-            .set_lifecycle("accepted", Lifecycle::Failed)
-            .unwrap();
-        assert!(!release_failed(&d, &t.source, "accepted").await.unwrap());
-        assert!(d.handoff_fenced(&t.source).await);
-        assert_eq!(d.store.list_sessions().unwrap().len(), 2);
-    }
-}
-
 pub(crate) async fn answer(
     daemon: &Arc<Daemon>,
     message: ClientMessage,
@@ -900,3 +759,6 @@ pub(crate) async fn answer(
         result,
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

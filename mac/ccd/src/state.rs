@@ -4294,12 +4294,14 @@ impl Daemon {
             .enumerate()
             .map(|(i, s)| (s.session_uid.clone(), i))
             .collect();
-        for (source, target) in edges {
+        for (source, target, accepted) in edges {
             if let Some(&i) = by_uid.get(&target) {
                 sessions[i].handoff_from = Some(source.clone());
+                sessions[i].handoff_pending |= !accepted;
             }
             if let Some(&i) = by_uid.get(&source) {
                 sessions[i].handoff_to = Some(target);
+                sessions[i].handoff_pending |= !accepted;
             }
         }
         for session in &mut sessions {
@@ -4342,7 +4344,7 @@ impl Daemon {
                 }
                 None => {}
             }
-            if session.handoff_to.is_some() {
+            if session.handoff_to.is_some() || session.handoff_pending {
                 session.relaunchable = false;
                 session.rewind.available = false;
                 session.menus = None;
@@ -4464,7 +4466,7 @@ impl Daemon {
             .await
             .read_owned()
             .await;
-        if self.handoff_fenced(&row.session_uid).await {
+        if self.handoff_read_only(&row.session_uid, false).await {
             return refuse(crate::handoff::READ_ONLY);
         }
         self.stop_run_under_control(&row.session_uid).await
@@ -4637,6 +4639,7 @@ impl Daemon {
     /// while linked: its leader is the launch's, which can die alone while its app-server
     /// keeps the link. On the liveness tick.
     pub async fn watch_hosted_runs(self: &Arc<Self>) {
+        crate::handoff::reconcile(self).await;
         let watched = match self.db.watched_hosts().await {
             Ok(watched) => watched,
             Err(err) => {
@@ -4715,6 +4718,7 @@ impl Daemon {
             ));
         }
         self.recover_codex_runs(root, codex_launcher()).await;
+        crate::handoff::reconcile(self).await;
     }
 
     /// The Codex half of [`Self::recover_hosted_runs`], before any socket is open. Every
@@ -5889,6 +5893,7 @@ impl Daemon {
                 active_cuts: session_cuts,
                 handoff_from: None,
                 handoff_to: None,
+                handoff_pending: false,
                 rewind_epoch,
                 rewind: protocol::rewind::SessionRewindState {
                     available: rewindable.contains(&row.session_uid),
@@ -6324,6 +6329,14 @@ impl Daemon {
         request_id: &str,
         how: protocol::ws::NotSentSettled,
     ) -> Result<(), String> {
+        let _control = self
+            .session_control_gate(session_uid)
+            .await
+            .read_owned()
+            .await;
+        if self.handoff_fenced(session_uid).await {
+            return Err(crate::handoff::READ_ONLY.into());
+        }
         let Some(row) = self
             .db
             .get_session(session_uid.to_string())
