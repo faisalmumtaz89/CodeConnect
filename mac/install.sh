@@ -1,16 +1,25 @@
 #!/bin/bash
 # Build and install the CodeConnect Mac binaries into ~/.codeconnect/bin.
 #
-# The `rm` before each `cp` is not cosmetic. macOS caches a binary's ad-hoc code
-# signature against its inode; overwriting an installed binary in place leaves
-# the cached signature pointing at different bytes, and the kernel then SIGKILLs
-# every subsequent exec with no diagnostic at all (observed: exit 137, no
-# output). Replacing the inode avoids it, and the re-sign makes it explicit.
+# Every file is staged in a folder inside the bin folder, checked there, and only
+# then renamed over the installed one, so a build that fails or leaves a binary
+# out changes nothing installed. The rename is not cosmetic either. macOS caches
+# a binary's ad-hoc code signature against its inode; overwriting an installed
+# binary in place leaves the cached signature pointing at different bytes, and
+# the kernel then SIGKILLs every subsequent exec with no diagnostic at all
+# (observed: exit 137, no output). Replacing the inode avoids it, and the
+# re-sign makes it explicit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 prefix="${CODECONNECT_HOME:-$HOME/.codeconnect}"
 bin="$prefix/bin"
+# Wherever Cargo builds: CARGO_TARGET_DIR, a Cargo config's `build.target-dir`,
+# or `target` beside the workspace. Exported, absolute, so the agent host's build
+# writes to the same place.
+CARGO_TARGET_DIR="$(cargo metadata --no-deps --format-version 1 --manifest-path "$here/Cargo.toml" |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+export CARGO_TARGET_DIR
 
 echo "building release binaries…"
 # Named explicitly rather than building the whole workspace, which also builds
@@ -23,27 +32,27 @@ echo "building the agent host…"
 # ccd runs it from beside itself for every Claude run started from the app. Its
 # build compiles it with cargo and signs a macOS executable with the
 # entitlements it needs, so it is installed as built, never re-signed here.
-host_out="$(mktemp -d)"
-trap 'rm -rf "$host_out"' EXIT
-"$here/agent-host/build.sh" "$host_out"
-
 mkdir -p "$bin"
+stage="$(mktemp -d "$bin/.install.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+"$here/agent-host/build.sh" "$stage"
+mv "$stage"/cc-agent-host-* "$stage/cc-agent-host"
+"$here/agent-host/check.sh" "$stage/cc-agent-host" >/dev/null || {
+    echo "built cc-agent-host does not run" >&2
+    exit 1
+}
+
 for binary in codeconnect ccd; do
-    rm -f "$bin/$binary"
-    cp "$here/target/release/$binary" "$bin/$binary"
-    codesign --force --sign - "$bin/$binary" 2>/dev/null || true
-    "$bin/$binary" --version </dev/null >/dev/null || {
-        echo "installed $binary does not run" >&2
+    cp "$CARGO_TARGET_DIR/release/$binary" "$stage/$binary"
+    codesign --force --sign - "$stage/$binary" 2>/dev/null || true
+    "$stage/$binary" --version </dev/null >/dev/null || {
+        echo "built $binary does not run" >&2
         exit 1
     }
 done
-rm -f "$bin/cc-agent-host" "$bin/AGENT_HOST_NOTICES"
-cp "$host_out"/cc-agent-host-* "$bin/cc-agent-host"
-cp "$host_out/AGENT_HOST_NOTICES" "$bin/AGENT_HOST_NOTICES"
-"$here/agent-host/check.sh" "$bin/cc-agent-host" >/dev/null || {
-    echo "installed cc-agent-host does not run" >&2
-    exit 1
-}
+for name in codeconnect ccd cc-agent-host AGENT_HOST_NOTICES; do
+    mv -f "$stage/$name" "$bin/$name"
+done
 
 echo "installed to $bin"
 echo

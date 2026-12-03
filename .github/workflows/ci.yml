@@ -47,6 +47,9 @@ jobs:
         working-directory: mac
         run: cargo test --workspace
 
+      - name: Source installer
+        run: mac/install-test.sh
+
   linux:
     name: Rust on Linux (${{ matrix.arch }})
     strategy:
