@@ -3067,8 +3067,8 @@ impl Daemon {
             .await
             .read_owned()
             .await;
-        if self.handoff_fenced(&session.uid).await {
-            return refuse(crate::handoff::READ_ONLY.into());
+        if let Some(reason) = self.handoff_write_refusal(&session.uid, true).await {
+            return refuse(reason.into());
         }
         // The files are the message's from here, before anything is said. A message the ledger
         // already holds claimed them when it was first sent, and is answered from its record
@@ -3803,9 +3803,9 @@ impl Daemon {
             .await
             .read_owned()
             .await;
-        if self.handoff_fenced(&session_uid).await {
+        if let Some(reason) = self.handoff_write_refusal(&session_uid, true).await {
             return SendTextResult::Refused {
-                reason: crate::handoff::READ_ONLY.into(),
+                reason: reason.into(),
             };
         }
         let _moving = self.move_guard(&session_uid).await;
@@ -4113,6 +4113,7 @@ impl Daemon {
         let repos = self.db.run_repos().await?;
         let started = self.db.started_sessions().await?;
         let edges = self.db.handoff_edges().await?;
+        let aborted = self.db.aborted_handoffs().await?;
         let active_cuts = self.db.all_active_cuts().await?;
         let visible_checkpoint_counts = self.db.all_visible_checkpoint_counts().await?;
         let hosted_rewind_uids = self.db.all_hosted_rewindable_uids().await?;
@@ -4350,7 +4351,11 @@ impl Daemon {
                 }
                 None => {}
             }
-            if session.handoff_to.is_some() || session.handoff_pending {
+            if session.handoff_to.is_some()
+                || session.handoff_pending
+                || aborted.contains(&session.session_uid)
+            {
+                session.claude_session_id = None;
                 session.relaunchable = false;
                 session.rewind.available = false;
                 session.menus = None;
@@ -4472,8 +4477,8 @@ impl Daemon {
             .await
             .read_owned()
             .await;
-        if self.handoff_read_only(&row.session_uid, false).await {
-            return refuse(crate::handoff::READ_ONLY);
+        if let Some(reason) = self.handoff_write_refusal(&row.session_uid, false).await {
+            return refuse(reason);
         }
         self.stop_run_under_control(&row.session_uid).await
     }

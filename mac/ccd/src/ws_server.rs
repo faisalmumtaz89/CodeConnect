@@ -8195,6 +8195,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_handoff_clients_get_no_resume_command_and_an_actionable_send_refusal() {
+        use protocol::agent::AgentKind::{Claude, Codex};
+        use serde_json::json;
+
+        let (server, _) = live_server(protocol::config::Config::default()).await;
+        register_stub_session(&server.store, "/tmp".into());
+        let stub = server
+            .store
+            .get_session("01K1B3XQ8ZC0DE5FGH7JKMNPQR")
+            .unwrap()
+            .unwrap();
+        let run = |agent| {
+            let mut row = stub.clone();
+            row.session_uid = protocol::uid::new().unwrap();
+            row.session_id = row.session_uid.clone();
+            row.agent = agent;
+            row.claude_session_id = row.agent.is_claude().then(|| "native-resume-id".into());
+            server
+                .store
+                .begin_run(&row, &row.session_uid, None, None)
+                .unwrap();
+            row.session_uid
+        };
+        let (old_claude, new_codex) = (run(Claude), run(Codex));
+        let (old_codex, new_claude) = (run(Codex), run(Claude));
+        let (aborted, normal) = (run(Claude), run(Claude));
+        for pair in [[&old_claude, &new_codex], [&old_codex, &new_claude]] {
+            server.store.write().execute(
+                "INSERT INTO provider_handoffs(session_uid,target_uid,source_through_seq,source_epoch,confirmation_hash)
+                 VALUES (?1,?2,0,0,'fixture')", pair
+            ).unwrap();
+        }
+        server
+            .store
+            .write()
+            .execute("INSERT INTO handoff_aborted VALUES (?1)", [&aborted])
+            .unwrap();
+        let (mut phone, _) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        for accepted in [false, true] {
+            server
+                .store
+                .write()
+                .execute("UPDATE provider_handoffs SET accepted=?1", [accepted])
+                .unwrap();
+            phone
+                .send(Message::Text(json!({"type":"sessions"}).to_string()))
+                .await
+                .unwrap();
+            let frame = next_json(&mut phone).await.unwrap();
+            let rows = frame["sessions"].as_array().unwrap();
+            let native = |uid: &str| {
+                rows.iter()
+                    .find(|r| r["session_uid"] == uid)
+                    .unwrap()
+                    .get("claude_session_id")
+                    .and_then(|v| v.as_str())
+            };
+            assert_eq!(native(&old_claude), None);
+            assert_eq!(native(&new_claude), accepted.then_some("native-resume-id"));
+            assert_eq!(native(&aborted), None);
+            assert_eq!(native(&normal), Some("native-resume-id"));
+            if !accepted {
+                for (uid, claude, reason) in [
+                    (&old_claude, true, crate::handoff::READ_ONLY),
+                    (&new_codex, false, crate::handoff::PENDING_DESTINATION),
+                    (&old_codex, false, crate::handoff::READ_ONLY),
+                    (&new_claude, true, crate::handoff::PENDING_DESTINATION),
+                ] {
+                    let msg = if claude {
+                        json!({"type":"send_text","session_id":uid,"text":"old draft"})
+                    } else {
+                        json!({"type":"compose","session_id":uid,"text":"old draft","request_id":"legacy",
+                            "payload_hash":protocol::hash::compose_hash(uid, "old draft")})
+                    };
+                    phone.send(Message::Text(msg.to_string())).await.unwrap();
+                    let reply = next_json(&mut phone).await.unwrap();
+                    assert_eq!(
+                        reply["result"]["status"],
+                        if claude { "refused" } else { "rejected" }
+                    );
+                    assert_eq!(reply["result"]["reason"], reason);
+                    assert_eq!(server.store.max_seq(uid).unwrap(), 0);
+                }
+            }
+        }
+        assert_eq!(
+            server
+                .store
+                .get_session(&old_claude)
+                .unwrap()
+                .unwrap()
+                .claude_session_id
+                .as_deref(),
+            Some("native-resume-id")
+        );
+    }
+
+    #[tokio::test]
     async fn handoff_refuses_the_next_chunk_of_a_source_upload() {
         let (server, _) = live_server(protocol::config::Config::default()).await;
         register_stub_session(&server.store, "/tmp".into());

@@ -1588,6 +1588,18 @@ impl Store {
             table_exists(&tx, "devices")? && !column_exists(&tx, "devices", "tailnet_node")?;
         // Asked before the schema makes it: a store without `run_titles` has its runs' titles filled from history once.
         let titles_kept = table_exists(&tx, "run_titles")?;
+        if table_exists(&tx, "provider_handoffs")?
+            && !column_exists(&tx, "provider_handoffs", "receipt_uuid")?
+        {
+            tx.execute_batch(
+                "ALTER TABLE provider_handoffs ADD COLUMN receipt_uuid TEXT;
+                 ALTER TABLE provider_handoffs ADD COLUMN brief_hash TEXT;
+                 DROP TRIGGER IF EXISTS clear_claude_handoff_pause;
+                 DROP TRIGGER IF EXISTS clear_codex_handoff_pause;
+                 DROP VIEW IF EXISTS handoff_closed_mailboxes;
+                 UPDATE provider_handoffs SET accepted=0;",
+            )?;
+        }
         create_schema(&tx)?;
         if !titles_kept {
             fill_run_titles(&tx)?;
@@ -2054,6 +2066,13 @@ impl Store {
             conn.prepare_cached("SELECT session_uid, target_uid, accepted FROM provider_handoffs")?;
         let edges = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         Ok(edges.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn aborted_handoffs(&self) -> Result<std::collections::HashSet<String>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached("SELECT session_uid FROM handoff_aborted")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Each run's repository ([`Store::keep_run_repo`]), by its uid, with the folder it was read in.
@@ -3028,7 +3047,8 @@ impl Store {
             )?;
         }
         for uuid in &notes.delivered_uuids {
-            tx.execute("UPDATE provider_handoffs SET accepted=1 WHERE target_uid=?1 AND receipt_uuid=?2 AND accepted=0",
+            tx.execute("UPDATE provider_handoffs SET accepted=1 WHERE target_uid=?1 AND receipt_uuid=?2 AND accepted=0
+                        AND EXISTS(SELECT 1 FROM sessions WHERE session_uid=?1 AND lifecycle='live')",
                        params![session_uid, uuid])?;
             crate::store_rewind::bind_delivered_claude_uuid_in_tx(&tx, session_uid, uuid)?;
         }
@@ -4635,6 +4655,7 @@ impl Store {
     /// it.** One lifecycle transition happened, at one time, and reading the
     /// clock per table would say it happened twice — a millisecond apart if the
     /// two reads land in different milliseconds.
+    #[cfg(test)]
     pub fn set_lifecycle(&self, session_uid: &str, lifecycle: Lifecycle) -> Result<()> {
         let conn = self.write();
         let now = protocol::time::now_rfc3339();

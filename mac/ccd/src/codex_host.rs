@@ -270,7 +270,7 @@ pub(crate) async fn start_linked(
         Err(detail) => {
             if let Err(err) = daemon
                 .db
-                .set_lifecycle(uid.clone(), Lifecycle::Failed)
+                .advance_lifecycle(uid.clone(), Lifecycle::Starting, Lifecycle::Failed)
                 .await
             {
                 crate::log_error!("could not mark {uid} failed: {err:#}");
@@ -3286,8 +3286,13 @@ async fn send_first(
         }
     }
     if !send.prompt.is_empty() {
-        let accepted = client
-            .call(
+        let _write = if send.handoff {
+            Some(crate::handoff::start_write(daemon, &send.uid).await?)
+        } else {
+            None
+        };
+        let reply = client
+            .issue(
                 "turn/start",
                 json!({
                     "threadId": thread,
@@ -3296,6 +3301,11 @@ async fn send_first(
                 }),
             )
             .await
+            .map_err(|err| format!("Codex did not take the first message: {err}"))?;
+        drop(_write);
+        let accepted = reply
+            .await
+            .unwrap_or(Err(CallError::Closed))
             .map_err(|err| format!("Codex did not take the first message: {err}"))?;
         if send.handoff
             && !accepted["turn"]["id"]
@@ -4068,7 +4078,7 @@ printf '%s"#);
             std::fs::write(&codex, program).unwrap();
             let d = daemon_with(&rig.root, codex.to_str().unwrap());
             d.relaunch_from
-                .set((rig.root.clone(), Ok("/bin/true".into())))
+                .set((rig.root.clone(), Ok("/usr/bin/true".into())))
                 .unwrap();
             let confirm = crate::handoff::tests::reviewed_confirm(
                 &d,
@@ -4084,7 +4094,11 @@ printf '%s"#);
                 replies.pop();
             }
             let (result, seen) = tokio::time::timeout(Duration::from_secs(45), async {
-                tokio::join!(crate::handoff::answer(&d, confirm, 7), async {
+                let duplicate=confirm.clone();
+                tokio::join!(biased; crate::handoff::answer(&d, confirm, 7), async {
+                    let retried=crate::handoff::answer(&d,duplicate,7).await;
+                    assert!(matches!(retried,protocol::ws::ServerMessage::HandoffResult{
+                        result:protocol::ws::HandoffResult::Refused{detail},..} if detail.contains("already in progress")));
                     let (mut seen, mut ws) = play_app_server(&rig, replies).await;
                     if !accepted {
                         seen.extend(until_closed(ws).await);

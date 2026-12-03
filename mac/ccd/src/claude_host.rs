@@ -274,7 +274,7 @@ pub(crate) async fn start_linked(
         Err(detail) => {
             if let Err(err) = daemon
                 .db
-                .set_lifecycle(uid.clone(), Lifecycle::Failed)
+                .advance_lifecycle(uid.clone(), Lifecycle::Starting, Lifecycle::Failed)
                 .await
             {
                 crate::log_error!("could not mark {uid} failed: {err:#}");
@@ -427,7 +427,10 @@ async fn attach(
             .map_err(|why| format!("could not commit the agent host's state: {why}"))?,
         _ => return Err("the agent host's first message was not its state".into()),
     }
-    send(&mut write, start).await?;
+    {
+        let _write = crate::handoff::start_write(daemon, uid).await?;
+        send(&mut write, start).await?;
+    }
     // The link is a task of its own, so the start's answer timing out never ends it.
     let (begun, outcome) = oneshot::channel();
     tokio::spawn(link(
@@ -1236,6 +1239,14 @@ async fn link(
                     // A start goes again only while no outcome has come.
                     let due = !matches!(command, ToHost::Start { .. }) || (!live && !refused);
                     if due {
+                        let _write = if matches!(command, ToHost::Start { .. }) {
+                            match crate::handoff::start_write(&daemon, &uid).await {
+                                Ok(guard) => Some(guard),
+                                Err(_) => continue,
+                            }
+                        } else {
+                            None
+                        };
                         if let Err(why) = send(&mut write, &command).await {
                             break why;
                         }
@@ -1912,7 +1923,7 @@ pub(crate) async fn stop_run(daemon: &Arc<Daemon>, uid: &str) -> StopRunResult {
             }
             return StopRunResult::AlreadyEnded;
         }
-        Lifecycle::Starting => return refuse("It is still starting; end it once it has started."),
+        Lifecycle::Starting => return crate::handoff::stop_pending_start(daemon, uid).await,
         Lifecycle::Unknown => return refuse("This computer does not know whether it is running."),
     }
     match daemon
@@ -4645,7 +4656,7 @@ mod tests {
             },
         );
         d.relaunch_from
-            .set((rig.root.clone(), Ok("/bin/true".into())))
+            .set((rig.root.clone(), Ok("/usr/bin/true".into())))
             .unwrap();
         let confirm = crate::handoff::tests::reviewed_confirm(
             &d,
