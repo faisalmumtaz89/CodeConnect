@@ -6279,6 +6279,62 @@ mod tests {
         end_run(&rig, &uid).await;
     }
 
+    /// **Two questions that share an id are refused, and the link takes the next request.**
+    /// Codex's reply files each answer under its question's id, so two questions with one id
+    /// could carry only one of the person's answers: the request is answered -32602 and no
+    /// card is raised. The same two questions with their own ids, asked next, are carded and
+    /// both answers reach Codex.
+    ///
+    /// **Must-fail:** take the repeated-id test out of `Approval::read_question`, and a card
+    /// is raised whose reply drops the first question's answer.
+    #[tokio::test]
+    async fn questions_that_share_an_id_are_refused_and_the_next_request_is_carded() {
+        let rig = rig();
+        let (valid, thread, turn) = two_questions();
+        let (uid, mut ws) = engine_run(&rig, "req-shared-id", &thread, &turn).await;
+        let mut shared = valid.clone();
+        shared["params"]["questions"][1]["id"] = json!("colour");
+        tell(&mut ws, &shared).await;
+        let refused = response_to(&mut ws, &shared["id"], Duration::from_secs(20))
+            .await
+            .unwrap();
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+        assert!(cards_of(&rig.daemon, &uid, 0).await.is_empty());
+        let mut next = valid;
+        next["id"] = json!(71);
+        next["params"]["itemId"] = json!("item-next");
+        tell(&mut ws, &next).await;
+        let card = cards_of(&rig.daemon, &uid, 1).await.remove(0);
+        let (result, response) = tokio::join!(
+            decided(
+                &rig.daemon,
+                &uid,
+                &card,
+                AnswerDecision::Answers {
+                    answers: vec![pick(1), pick(0)]
+                }
+            ),
+            async {
+                let response = response_to(&mut ws, &next["id"], Duration::from_secs(20)).await;
+                tell(&mut ws, &resolved(&next["params"]["threadId"], &next["id"])).await;
+                response
+            }
+        );
+        assert!(
+            matches!(result, protocol::ws::AnswerResult::Applied { .. }),
+            "{result:?}"
+        );
+        assert_eq!(
+            response,
+            Some(json!({"id": 71, "result": {"answers": {
+                "colour": {"answers": ["Blue"]},
+                "size": {"answers": ["Small"]}
+            }}}))
+        );
+        drop(ws);
+        end_run(&rig, &uid).await;
+    }
+
     /// **G2 (X7b): a declined question card answers no question, `{"answers": {}}`, and files
     /// the decline**: Codex is told nothing was chosen, and the turn goes on.
     #[tokio::test]
