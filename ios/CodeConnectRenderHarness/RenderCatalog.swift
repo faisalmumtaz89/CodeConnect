@@ -485,6 +485,73 @@ enum RenderCatalog {
     }
 
     static let product: [RenderScenario] = [
+        RenderScenario(
+            name: "handoff-saved-edits", purpose: "choosing saved edits or a fresh preview does not itself send the brief",
+            arguments: [
+                "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
+                "-CC_OPEN", "01CL000000000000000000DEF1", "-CC_HANDOFF_REVIEW", "YES", "-CC_HANDOFF_REVIEW_EDITS", "YES",
+            ],
+            reach: { app, driver in
+                try driver.require(app.buttons["handoff-use-edits"], "the explicit choice to use saved edits")
+                try driver.requireExists(app.buttons["handoff-use-fresh"], "the choice to use the fresh preview")
+                XCTAssertFalse(app.textViews["handoff-brief"].exists)
+                XCTAssertFalse(app.buttons["handoff-confirm"].isEnabled)
+            }),
+        RenderScenario(
+            name: "handoff-model-removed", purpose: "a withdrawn model leaves the edited draft available for a fresh review",
+            arguments: [
+                "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
+                "-CC_OPEN", "01CL000000000000000000DEF1", "-CC_HANDOFF_REVIEW", "YES", "-CC_HANDOFF_MODEL_REMOVED", "YES",
+            ],
+            reach: { app, driver in
+                try driver.require(app.buttons["Review with selected model"], "a fresh preview on the replacement")
+                let brief = try driver.requireExists(app.textViews["handoff-brief"], "the kept draft")
+                XCTAssertTrue((brief.value as? String)?.hasSuffix("Check cancellation first.") == true)
+                XCTAssertFalse(app.buttons["handoff-confirm"].exists)
+            }),
+        RenderScenario(
+            name: "handoff-pending", purpose: "a reserved destination is not yet a confirmed continuation",
+            arguments: ["-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/cx-1", "-CC_HANDOFF_STATE", "pending"],
+            reach: { app, driver in
+                try driver.requireExists(app.descendants(matching: .any)["session.handoffPending"].firstMatch, "the pending notice")
+            }),
+        RenderScenario(
+            name: "handoff-end-attempt", purpose: "ending the destination does not retract a brief it may have received",
+            arguments: ["-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/cx-1", "-CC_HANDOFF_STATE", "pending"],
+            reach: { app, driver in
+                try driver.require(app.buttons["session.endSwitchAttempt"], "end this pending destination").tap()
+                let warning = try driver.requireExists(driver.text(containing: "End this destination run?", in: app), "the delivery warning")
+                XCTAssertEqual(warning.label.replacingOccurrences(of: "\u{00A0}", with: " "),
+                               "End this destination run? If the brief has already arrived, this ends the new run; it does not undo delivery.")
+                try driver.requireExists(app.buttons["endSwitchAttempt.confirm"], "the distinct destructive confirmation")
+            }),
+        RenderScenario(
+            name: "handoff-history", purpose: "the original run is read-only and links to the confirmed continuation",
+            arguments: ["-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1", "-CC_HANDOFF_STATE", "confirmed"],
+            reach: { app, driver in
+                try driver.require(app.buttons["session.handoffTo"], "the continuation link").tap()
+                try driver.require(app.buttons["session.handoffFrom"], "the earlier run link").tap()
+                try driver.require(app.buttons["session.handoffTo"], "the original read-only run")
+            }),
+        RenderScenario(
+            name: "handoff-review", purpose: "the exact outgoing brief, the destination and the separate confirmation",
+            arguments: [
+                "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
+                "-CC_OPEN", "01CL000000000000000000DEF1", "-CC_HANDOFF_REVIEW", "YES",
+            ],
+            reach: { app, driver in
+                try driver.requireExists(app.textViews["handoff-brief"], "the editable outgoing brief")
+                try driver.requireExists(app.buttons["handoff-confirm"], "the separate switch confirmation")
+            }),
+        RenderScenario(
+            name: "handoff-evidence", purpose: "looking up earlier context without sending a message",
+            arguments: [
+                "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
+                "-CC_OPEN", "01CL000000000000000000DEF1", "-CC_HANDOFF_EVIDENCE", "YES",
+            ],
+            reach: { app, driver in
+                try driver.requireExists(app.textFields["handoff-query"], "the lookup field")
+            }),
         // The first screen, launched unpaired with no arguments, exactly as the
         // App Store build opens. Taller than a phone at any type size, so it is
         // photographed three times: the top, the steps, and the way to pair.

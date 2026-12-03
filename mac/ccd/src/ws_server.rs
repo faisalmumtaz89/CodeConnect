@@ -430,6 +430,7 @@ where
     // Bound concurrent off-loop rewind tasks per connection so a noisy client cannot spawn
     // unbounded provider RPC tasks on the daemon.
     let rewind_permits = Arc::new(tokio::sync::Semaphore::new(8));
+    let handoff_permits = Arc::new(tokio::sync::Semaphore::new(2));
     let mut keepalive = tokio::time::interval(KEEPALIVE);
     keepalive.tick().await; // the first tick completes immediately
                             // The `peers` frame this connection last sent, and the re-reads that keep it
@@ -806,6 +807,64 @@ where
                             session_uid,
                             result,
                         });
+                    });
+                    continue;
+                }
+
+                if let ClientMessage::PreviewHandoff { session_id, request_id, .. }
+                    | ClientMessage::ConfirmHandoff { session_id, request_id, .. }
+                    | ClientMessage::HandoffLookup { session_id, request_id, .. } = &parsed
+                {
+                    let refuse = |detail: &str| ServerMessage::HandoffResult {
+                        session_id: session_id.clone(),
+                        request_id: request_id.clone(),
+                        result: protocol::ws::HandoffResult::Refused { detail: detail.into() },
+                    };
+                    if device_id.is_none() || !private_transport {
+                        send(&mut sink, &refuse("Provider handoff requires a paired device on a private connection.")).await?;
+                        continue;
+                    }
+                    if session_id.is_empty() || session_id.len() > 256 || request_id.is_empty() || request_id.len() > 128 {
+                        send(&mut sink, &ServerMessage::Error { code: "bad_request".into(), message: "Invalid handoff identifiers.".into() }).await?;
+                        continue;
+                    }
+                    let valid = match &parsed {
+                        ClientMessage::PreviewHandoff { model, .. } =>
+                            !model.trim().is_empty() && model.len() <= 256,
+                        ClientMessage::ConfirmHandoff { model, token, brief, .. } =>
+                            !model.trim().is_empty() && model.len() <= 256
+                                && !token.is_empty() && token.len() <= 256
+                                && !brief.trim().is_empty() && brief.len() <= protocol::ws::MAX_COMPOSE_BYTES,
+                        ClientMessage::HandoffLookup { query, .. } =>
+                            !query.trim().is_empty() && query.len() <= 256,
+                        _ => unreachable!(),
+                    };
+                    if !valid {
+                        send(&mut sink, &refuse("Invalid or oversized handoff request.")).await?;
+                        continue;
+                    }
+                    let Ok(permit) = Arc::clone(&handoff_permits).try_acquire_owned() else {
+                        send(&mut sink, &refuse("Too many handoff requests. Try again.")).await?;
+                        continue;
+                    };
+                    let daemon = Arc::clone(&daemon);
+                    let replies = replies_tx.clone();
+                    let connection = connection.id;
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let answer = match parsed {
+                            ClientMessage::HandoffLookup { session_id, request_id, query } => {
+                                let result = match crate::handoff_evidence::lookup(&daemon, &session_id, &query).await {
+                                    Ok((text, omitted)) => protocol::ws::HandoffResult::Evidence { text, omitted },
+                                    Err(err) => protocol::ws::HandoffResult::Refused { detail: err.to_string() },
+                                };
+                                ServerMessage::HandoffResult { session_id, request_id, result }
+                            }
+                            other => crate::handoff::answer(&daemon, other, connection).await,
+                        };
+                        if replies.send(answer).is_err() {
+                            daemon.handoff_reviews.close_connection(connection);
+                        }
                     });
                     continue;
                 }
@@ -1299,6 +1358,9 @@ where
         | ClientMessage::GetConflict { .. }
         | ClientMessage::GitAction { .. }
         | ClientMessage::SettleNotSent { .. }
+        | ClientMessage::PreviewHandoff { .. }
+        | ClientMessage::ConfirmHandoff { .. }
+        | ClientMessage::HandoffLookup { .. }
         | ClientMessage::ListProjects
         | ClientMessage::GetProjectGit { .. }
         | ClientMessage::ListFolder { .. }
@@ -1719,16 +1781,35 @@ where
                     .map_err(|err| format!("{err}")),
             };
             let result = match session_uid {
-                Ok(session_uid) => put_file(
-                    daemon,
-                    connection,
-                    &session_uid,
-                    &upload_id,
-                    &name,
-                    size,
-                    offset,
-                    &data,
-                ),
+                Ok(session_uid) => {
+                    let put = || {
+                        put_file(
+                            daemon,
+                            connection,
+                            &session_uid,
+                            &upload_id,
+                            &name,
+                            size,
+                            offset,
+                            &data,
+                        )
+                    };
+                    if session_uid == crate::uploads::PENDING {
+                        put()
+                    } else {
+                        let _control = daemon
+                            .session_control_gate(&session_uid)
+                            .await
+                            .read_owned()
+                            .await;
+                        match daemon.handoff_write_refusal(&session_uid, true).await {
+                            Some(reason) => protocol::ws::PutFileResult::Refused {
+                                reason: reason.into(),
+                            },
+                            None => put(),
+                        }
+                    }
+                }
                 Err(reason) => protocol::ws::PutFileResult::Refused { reason },
             };
             send(sink, &ServerMessage::PutFileResult { upload_id, result }).await?;
@@ -1865,6 +1946,7 @@ impl UploadOwner {
 
 impl Drop for UploadOwner {
     fn drop(&mut self) {
+        self.daemon.handoff_reviews.close_connection(self.id);
         self.daemon
             .uploads
             .close_connection(&crate::uploads::root(), self.id);
@@ -2616,6 +2698,7 @@ pub(crate) fn capabilities(
             .collect(),
         // Conversation rewind, offered to paired devices only.
         rewind: paired,
+        provider_handoff: paired && private_transport && supports_codex,
     }
 }
 
@@ -6520,6 +6603,9 @@ mod tests {
             started_by: None,
             active_cuts: Vec::new(),
             rewind_epoch: 0,
+            handoff_from: None,
+            handoff_to: None,
+            handoff_pending: false,
             rewind: Default::default(),
         };
         serde_json::json!({
@@ -6596,6 +6682,9 @@ mod tests {
                 started_by: None,
                 active_cuts: Vec::new(),
                 rewind_epoch: 0,
+                handoff_from: None,
+                handoff_to: None,
+                handoff_pending: false,
                 rewind: Default::default(),
             }
         };
@@ -7274,6 +7363,60 @@ mod tests {
         phone.send(open).await.unwrap();
         let refused = next_json(&mut phone).await.unwrap();
         assert_eq!(refused["reason"], "not_authorised", "{refused}");
+    }
+
+    #[tokio::test]
+    async fn handoff_requests_require_a_paired_device_on_a_private_transport() {
+        for (trust, token, authorised) in [
+            (PlaintextTrust::TrustedPath, None, false),
+            (
+                PlaintextTrust::OperatorAllowed,
+                Some("device-token-for-tests"),
+                false,
+            ),
+            (
+                PlaintextTrust::TrustedPath,
+                Some("device-token-for-tests"),
+                true,
+            ),
+        ] {
+            let (server, _) = live_server_on(
+                protocol::config::Config::default(),
+                Arc::new(crate::apns::LoggingPushSender::new()),
+                trust,
+            )
+            .await;
+            let (mut client, ack) = server.hello(protocol::PROTOCOL_VERSION, token).await;
+            assert_eq!(
+                ack["capabilities"]["provider_handoff"]
+                    .as_bool()
+                    .unwrap_or(false),
+                authorised
+            );
+            for kind in ["preview_handoff", "confirm_handoff", "handoff_lookup"] {
+                let request = serde_json::json!({
+                    "type": kind, "request_id": "handoff-test", "session_id": "absent",
+                    "agent": "codex", "model": "", "query": "", "token": "", "brief": ""
+                });
+                client
+                    .send(Message::Text(request.to_string()))
+                    .await
+                    .unwrap();
+                let reply = next_json(&mut client).await.unwrap();
+                assert_eq!(reply["type"], "handoff_result");
+                assert_eq!(reply["request_id"], "handoff-test");
+                assert_eq!(reply["session_id"], "absent");
+                assert_eq!(reply["result"]["status"], "refused");
+                assert_eq!(
+                    reply["result"]["detail"],
+                    if authorised {
+                        "Invalid or oversized handoff request."
+                    } else {
+                        "Provider handoff requires a paired device on a private connection."
+                    }
+                );
+            }
+        }
     }
 
     /// A stub claude for a list test, signed out, and a live server whose check asks
@@ -7992,6 +8135,328 @@ mod tests {
         );
         crate::switch::window::keep(&frames, "accounts-answer-then-push-wire.json");
         let _ = std::fs::remove_dir_all(&agents);
+    }
+
+    #[tokio::test]
+    async fn handoff_fleet_distinguishes_reserved_from_received_and_rejects_old_settlements() {
+        let (daemon, _) = daemon_with_a_device();
+        let source = "01K1B3XQ8ZC0DE5FGH7JKMNPQR";
+        register_stub_session(&daemon.store, "/tmp".into());
+        let mut child = daemon.store.get_session(source).unwrap().unwrap();
+        child.session_uid = protocol::uid::new().unwrap();
+        child.session_id = child.session_uid.clone();
+        child.agent = protocol::agent::AgentKind::Codex;
+        daemon.store.begin_run(&child, "child", None, None).unwrap();
+        daemon.store.write().execute(
+            "INSERT INTO provider_handoffs(session_uid,target_uid,source_through_seq,source_epoch,confirmation_hash)
+             VALUES (?1,?2,0,0,'fixture')", [source, &child.session_uid],
+        ).unwrap();
+        for received in [false, true] {
+            daemon
+                .store
+                .write()
+                .execute(
+                    "UPDATE provider_handoffs SET accepted=?1 WHERE session_uid=?2",
+                    rusqlite::params![received, source],
+                )
+                .unwrap();
+            let rows = daemon.sessions().await.unwrap();
+            let old = rows.iter().find(|s| s.session_uid == source).unwrap();
+            let new = rows
+                .iter()
+                .find(|s| s.session_uid == child.session_uid)
+                .unwrap();
+            assert_eq!(old.handoff_to.as_ref(), Some(&child.session_uid));
+            assert_eq!(new.handoff_from.as_deref(), Some(source));
+            assert_eq!(
+                (old.handoff_pending, new.handoff_pending),
+                (!received, !received)
+            );
+            assert!(!old.relaunchable && !old.rewind.available);
+            assert_eq!(
+                daemon
+                    .settle_not_sent(source, "stale", protocol::ws::NotSentSettled::Deleted)
+                    .await
+                    .unwrap_err(),
+                crate::handoff::READ_ONLY,
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn handoff_controls_distinguish_a_pending_destination_from_its_predecessor() {
+        use serde_json::json;
+
+        let (server, _) = live_server(protocol::config::Config::default()).await;
+        let source = "01K1B3XQ8ZC0DE5FGH7JKMNPQR";
+        let target = protocol::uid::new().unwrap();
+        register_stub_session(&server.store, "/tmp".into());
+        codex_run(&server.daemon, &target, &target).await;
+        server.store.write().execute(
+            "INSERT INTO provider_handoffs(session_uid,target_uid,source_through_seq,source_epoch,confirmation_hash)
+             VALUES (?1,?2,0,0,'fixture')", [source, &target]
+        ).unwrap();
+        let (mut phone, _) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        for (uid, reason) in [
+            (source, crate::handoff::READ_ONLY),
+            (target.as_str(), crate::handoff::PENDING_DESTINATION),
+        ] {
+            for (mut request, reply_type, status) in [
+                (
+                    json!({"type":"interrupt","turn_id":"turn","payload_hash":protocol::hash::interrupt_hash(uid,"turn")}),
+                    "interrupt_result",
+                    "rejected",
+                ),
+                (
+                    json!({"type":"answer","decision":{"type":"deny"},"payload_hash":"card-hash"}),
+                    "answer_result",
+                    "rejected",
+                ),
+                (
+                    json!({"type":"set_model","model":"default"}),
+                    "setting_result",
+                    "refused",
+                ),
+                (
+                    json!({"type":"set_mode","mode":"plan"}),
+                    "setting_result",
+                    "refused",
+                ),
+                (
+                    json!({"type":"put_file","upload_id":"pending-file","name":"a.txt","size":1,"offset":0,"data":"YQ=="}),
+                    "put_file_result",
+                    "refused",
+                ),
+                (
+                    json!({"type":"settle_not_sent","how":"deleted"}),
+                    "error",
+                    "bad_request",
+                ),
+                (
+                    json!({"type":"git_action","action":{"kind":"commit","message":"change"}}),
+                    "git_action_result",
+                    "refused",
+                ),
+                (
+                    json!({"type":"rewind","prompt_seq":1,"expected_epoch":0,"edited_prompt":"revised"}),
+                    "rewind_result",
+                    "refused",
+                ),
+            ] {
+                let git = reply_type == "git_action_result";
+                request[if git { "session_uid" } else { "session_id" }] = json!(uid);
+                request["request_id"] = json!("legacy");
+                phone
+                    .send(Message::Text(request.to_string()))
+                    .await
+                    .unwrap();
+                let reply = next_json(&mut phone).await.unwrap();
+                assert_eq!(reply["type"], reply_type, "{request}: {reply}");
+                if reply_type == "error" {
+                    assert_eq!(reply["code"], status);
+                    assert_eq!(reply["message"], reason);
+                } else {
+                    assert_eq!(reply["result"]["status"], status);
+                    assert_eq!(
+                        reply["result"][if git { "detail" } else { "reason" }],
+                        reason
+                    );
+                    if git {
+                        assert_eq!(reply["result"]["code"], "bad_request");
+                    }
+                }
+            }
+            assert_eq!(server.store.max_seq(uid).unwrap(), 0);
+        }
+        let sender = protocol::uid::new().unwrap();
+        codex_run(&server.daemon, &sender, &sender).await;
+        let status = server
+            .daemon
+            .send_agent_message_on(
+                None,
+                &sender,
+                &format!("{target}@this.computer"),
+                "hello",
+                None,
+            )
+            .await;
+        assert_eq!(status.state, protocol::ipc::MailState::Refused);
+        assert_eq!(
+            status.reason.as_deref(),
+            Some(crate::handoff::PENDING_DESTINATION)
+        );
+        let queued: i64 = server
+            .store
+            .read()
+            .query_row(
+                "SELECT COUNT(*) FROM mail WHERE session_uid=?1",
+                [&target],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 0);
+        let outgoing = server
+            .daemon
+            .send_agent_message_on(
+                None,
+                &target,
+                &format!("{sender}@this.computer"),
+                "hello",
+                None,
+            )
+            .await;
+        assert_eq!(outgoing.state, protocol::ipc::MailState::Refused);
+        assert_eq!(
+            outgoing.reason.as_deref(),
+            Some(crate::handoff::PENDING_DESTINATION)
+        );
+        assert_eq!(
+            server
+                .store
+                .sent_mail_computer(&outgoing.message_id)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_handoff_clients_get_no_resume_command_and_an_actionable_send_refusal() {
+        use protocol::agent::AgentKind::{Claude, Codex};
+        use serde_json::json;
+
+        let (server, _) = live_server(protocol::config::Config::default()).await;
+        register_stub_session(&server.store, "/tmp".into());
+        let stub = server
+            .store
+            .get_session("01K1B3XQ8ZC0DE5FGH7JKMNPQR")
+            .unwrap()
+            .unwrap();
+        let run = |agent| {
+            let mut row = stub.clone();
+            row.session_uid = protocol::uid::new().unwrap();
+            row.session_id = row.session_uid.clone();
+            row.agent = agent;
+            row.claude_session_id = row.agent.is_claude().then(|| "native-resume-id".into());
+            server
+                .store
+                .begin_run(&row, &row.session_uid, None, None)
+                .unwrap();
+            row.session_uid
+        };
+        let (old_claude, new_codex) = (run(Claude), run(Codex));
+        let (old_codex, new_claude) = (run(Codex), run(Claude));
+        let (aborted, normal) = (run(Claude), run(Claude));
+        for pair in [[&old_claude, &new_codex], [&old_codex, &new_claude]] {
+            server.store.write().execute(
+                "INSERT INTO provider_handoffs(session_uid,target_uid,source_through_seq,source_epoch,confirmation_hash)
+                 VALUES (?1,?2,0,0,'fixture')", pair
+            ).unwrap();
+        }
+        server
+            .store
+            .write()
+            .execute("INSERT INTO handoff_aborted VALUES (?1)", [&aborted])
+            .unwrap();
+        let (mut phone, _) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        for accepted in [false, true] {
+            server
+                .store
+                .write()
+                .execute("UPDATE provider_handoffs SET accepted=?1", [accepted])
+                .unwrap();
+            phone
+                .send(Message::Text(json!({"type":"sessions"}).to_string()))
+                .await
+                .unwrap();
+            let frame = next_json(&mut phone).await.unwrap();
+            let rows = frame["sessions"].as_array().unwrap();
+            let native = |uid: &str| {
+                rows.iter()
+                    .find(|r| r["session_uid"] == uid)
+                    .unwrap()
+                    .get("claude_session_id")
+                    .and_then(|v| v.as_str())
+            };
+            assert_eq!(native(&old_claude), None);
+            assert_eq!(native(&new_claude), accepted.then_some("native-resume-id"));
+            assert_eq!(native(&aborted), None);
+            assert_eq!(native(&normal), Some("native-resume-id"));
+            if !accepted {
+                for (uid, claude, reason) in [
+                    (&old_claude, true, crate::handoff::READ_ONLY),
+                    (&new_codex, false, crate::handoff::PENDING_DESTINATION),
+                    (&old_codex, false, crate::handoff::READ_ONLY),
+                    (&new_claude, true, crate::handoff::PENDING_DESTINATION),
+                ] {
+                    let msg = if claude {
+                        json!({"type":"send_text","session_id":uid,"text":"old draft"})
+                    } else {
+                        json!({"type":"compose","session_id":uid,"text":"old draft","request_id":"legacy",
+                            "payload_hash":protocol::hash::compose_hash(uid, "old draft")})
+                    };
+                    phone.send(Message::Text(msg.to_string())).await.unwrap();
+                    let reply = next_json(&mut phone).await.unwrap();
+                    assert_eq!(
+                        reply["result"]["status"],
+                        if claude { "refused" } else { "rejected" }
+                    );
+                    assert_eq!(reply["result"]["reason"], reason);
+                    assert_eq!(server.store.max_seq(uid).unwrap(), 0);
+                }
+            }
+        }
+        assert_eq!(
+            server
+                .store
+                .get_session(&old_claude)
+                .unwrap()
+                .unwrap()
+                .claude_session_id
+                .as_deref(),
+            Some("native-resume-id")
+        );
+    }
+
+    #[tokio::test]
+    async fn handoff_refuses_the_next_chunk_of_a_source_upload() {
+        let (server, _) = live_server(protocol::config::Config::default()).await;
+        register_stub_session(&server.store, "/tmp".into());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNPQR";
+        let upload = protocol::uid::new().unwrap();
+        let chunk = |offset| {
+            Message::Text(
+                serde_json::json!({"type":"put_file", "session_id":uid, "upload_id":upload,
+                "name":"a.txt", "size":2, "offset":offset, "data":"YQ=="})
+                .to_string(),
+            )
+        };
+        let (mut phone, _) = server
+            .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
+            .await;
+        phone.send(chunk(0)).await.unwrap();
+        let first = next_json(&mut phone).await.unwrap();
+        assert_eq!(first["result"]["received"], 1, "{first}");
+        let exclusive = server
+            .daemon
+            .session_control_gate(uid)
+            .await
+            .write_owned()
+            .await;
+        phone.send(chunk(1)).await.unwrap();
+        server.store.write().execute(
+            "INSERT INTO provider_handoffs(session_uid, target_uid, source_through_seq, source_epoch, confirmation_hash)
+             VALUES (?1, 'target', 1, 0, 'confirmation')", [uid]
+        ).unwrap();
+        drop(exclusive);
+        let second = next_json(&mut phone).await.unwrap();
+        assert_eq!(second["result"]["status"], "refused", "{second}");
+        let folder = crate::uploads::root().join(uid).join(upload);
+        assert!(!folder.join("a.txt").exists());
+        assert_eq!(std::fs::read(folder.join(".part")).unwrap(), b"a");
     }
 
     /// **A file sent from the start box is held pending, for a paired device only, until its

@@ -889,6 +889,12 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// The session that started this one (minor 73), while that session is listed and not archived; its branch is then
     /// this run's base. `nil` for every other run, and from an older daemon.
     public let startedBy: StartedBy?
+    public let handoffFrom: String?
+    public let handoffTo: String?
+    public let handoffPending: Bool
+
+    public var handoffReadOnly: Bool { handoffPending || handoffTo != nil }
+    public var canEndHandoffAttempt: Bool { handoffPending && handoffFrom != nil && handoffTo == nil }
     /// Canonical sorted, disjoint inclusive sequence intervals logically excised by committed rewinds (minor 77).
     /// Empty when this run has never been rewound, or from an older daemon.
     public let activeCuts: [RewindCut]
@@ -930,6 +936,9 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         case inWorktree = "in_worktree"
         case repo
         case startedBy = "started_by"
+        case handoffFrom = "handoff_from"
+        case handoffTo = "handoff_to"
+        case handoffPending = "handoff_pending"
         case activeCuts = "active_cuts"
         case rewindEpoch = "rewind_epoch"
         case rewind
@@ -969,6 +978,9 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         repo = try c.decodeIfPresent(RepoFact.self, forKey: .repo)
         startedBy = try c.decodeIfPresent(StartedBy.self, forKey: .startedBy)
+        handoffFrom = try c.decodeIfPresent(String.self, forKey: .handoffFrom)
+        handoffTo = try c.decodeIfPresent(String.self, forKey: .handoffTo)
+        handoffPending = try c.decodeIfPresent(Bool.self, forKey: .handoffPending) ?? false
         activeCuts = RewindCut.normalize(try c.decodeIfPresent([RewindCut].self, forKey: .activeCuts) ?? [])
         rewindEpoch = try c.decodeIfPresent(UInt64.self, forKey: .rewindEpoch) ?? 0
         rewind = try c.decodeIfPresent(SessionRewindState.self, forKey: .rewind)
@@ -985,13 +997,13 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// answers it. A daemon predating the field sends nothing, so the read falls back to the Codex-only
     /// `codexLink` signal — a thread bound but not yet run, on a run that has exited.
     public var relaunchesOnMessage: Bool {
-        relaunchable ?? (lifecycle == .exited && codexLink == .boundNotStarted)
+        !handoffReadOnly && (relaunchable ?? (lifecycle == .exited && codexLink == .boundNotStarted))
     }
 
     /// **The run takes no reply**: it has ended (or never started) and the next message would not relaunch it, so
     /// both apps show it no reply box, only that it has ended (`SessionWords.runEnded`).
     public var takesNoReply: Bool {
-        (lifecycle == .exited || lifecycle == .failed) && !relaunchesOnMessage
+        handoffReadOnly || ((lifecycle == .exited || lifecycle == .failed) && !relaunchesOnMessage)
     }
 
     /// The `claude --resume` session id to offer at the computer for an ended run, or nil. **Not offered
@@ -999,7 +1011,7 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// message, so the manual command would be a second, worse path beside the open composer. Also nil for
     /// a run still running, or one the daemon recorded no session id for.
     public var resumeSessionID: String? {
-        guard lifecycle == .exited, !relaunchesOnMessage, let id = claudeSessionID, !id.isEmpty else {
+        guard !handoffReadOnly, lifecycle == .exited, !relaunchesOnMessage, let id = claudeSessionID, !id.isEmpty else {
             return nil
         }
         return id
@@ -1022,7 +1034,7 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// derived Ended status. An adopted run is offered at any lifecycle, because
     /// no probe can ever prove it ended and a row awaiting an unobtainable proof
     /// would be immortal.
-    public var isRemovable: Bool { lifecycle == .exited || lifecycle == .failed || isAdopted }
+    public var isRemovable: Bool { !handoffPending && (lifecycle == .exited || lifecycle == .failed || isAdopted) }
 
     public var id: String { sessionKey }
     public var updatedDate: Date { ISO8601.parse(updatedAt) ?? .distantPast }
@@ -1469,6 +1481,7 @@ public struct Capabilities: Codable, Sendable, Hashable {
     /// minor 77, paired devices only).
     /// Absent is false: an older daemon answers rewind messages with `bad_request`.
     public var supportsRewind: Bool { advertises(["rewind"]) }
+    public var providerHandoff: Bool { advertises(["provider_handoff"]) }
     /// Which agents this daemon hosts. **Omitted entirely while it would only
     /// name Claude** (`ws.rs`), so empty and absent both read as `["claude"]`.
     var supportedAgents: [String] {
@@ -3008,6 +3021,9 @@ public enum ClientMessage: Sendable {
     /// Rewind `session` back to before `promptSeq` and send `editedPrompt` as the next turn (minor 77, `rewind`),
     /// fenced by `expectedEpoch`. Idempotent per `(session, requestID)`.
     case rewind(session: String, requestID: String, promptSeq: UInt64, editedPrompt: String, expectedEpoch: UInt64)
+    case previewHandoff(session: String, requestID: String, agent: StartAgent, model: String)
+    case confirmHandoff(session: String, requestID: String, agent: StartAgent, model: String, token: String, brief: String)
+    case handoffLookup(session: String, requestID: String, query: String)
     case ping
 }
 
@@ -3068,6 +3084,7 @@ extension ClientMessage: Encodable {
         case promptSeq = "prompt_seq"
         case editedPrompt = "edited_prompt"
         case expectedEpoch = "expected_epoch"
+        case brief, query
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3343,6 +3360,25 @@ extension ClientMessage: Encodable {
             try c.encode(promptSeq, forKey: .promptSeq)
             try c.encode(expectedEpoch, forKey: .expectedEpoch)
             try c.encode(editedPrompt, forKey: .editedPrompt)
+        case .previewHandoff(let session, let id, let agent, let model):
+            try c.encode("preview_handoff", forKey: .type)
+            try c.encode(session, forKey: .sessionID)
+            try c.encode(id, forKey: .requestID)
+            try c.encode(agent.rawValue, forKey: .agent)
+            try c.encode(model, forKey: .model)
+        case .confirmHandoff(let session, let id, let agent, let model, let token, let brief):
+            try c.encode("confirm_handoff", forKey: .type)
+            try c.encode(session, forKey: .sessionID)
+            try c.encode(id, forKey: .requestID)
+            try c.encode(agent.rawValue, forKey: .agent)
+            try c.encode(model, forKey: .model)
+            try c.encode(token, forKey: .token)
+            try c.encode(brief, forKey: .brief)
+        case .handoffLookup(let session, let id, let query):
+            try c.encode("handoff_lookup", forKey: .type)
+            try c.encode(session, forKey: .sessionID)
+            try c.encode(id, forKey: .requestID)
+            try c.encode(query, forKey: .query)
         case .ping:
             try c.encode("ping", forKey: .type)
         }
@@ -3644,6 +3680,7 @@ public enum ServerMessage: Sendable {
     case peers(PeerDirectory)
     /// The answer to `rewind` (minor 77).
     case rewindResult(sessionID: String, requestID: String, result: RewindResult)
+    case handoffResult(sessionID: String, requestID: String, result: HandoffResult)
     case error(code: String, message: String)
     case pong
     /// A message type this build does not know. Kept rather than thrown away so
@@ -3887,6 +3924,11 @@ extension ServerMessage: Decodable {
                 sessionID: try c.decode(String.self, forKey: .sessionID),
                 requestID: try c.decode(String.self, forKey: .requestID),
                 result: try c.decode(RewindResult.self, forKey: .result))
+        case "handoff_result":
+            self = .handoffResult(
+                sessionID: try c.decode(String.self, forKey: .sessionID),
+                requestID: try c.decode(String.self, forKey: .requestID),
+                result: try c.decode(HandoffResult.self, forKey: .result))
         case "pong":
             self = .pong
         case let other:

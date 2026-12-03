@@ -147,7 +147,7 @@ extension AppModel {
     /// This run's computer takes files, and the run takes a reply they could go with: no file control is drawn, and
     /// no drop taken, otherwise.
     public func canUpload(_ key: String) -> Bool {
-        !sampleFleetActive && connection.capabilities?.takesUploads == true && drafts(for: key) != nil
+        !sampleFleetActive && !connection.handoffBlocksWrites(to: key) && connection.capabilities?.takesUploads == true && drafts(for: key) != nil
             && shownSummary(for: key)?.takesNoReply != true
     }
 
@@ -157,7 +157,7 @@ extension AppModel {
     /// Adds a file to this run's next message and sends it to the computer at once. Its limits are checked first, with
     /// only its name and size: `read` is called only for a file inside them, and its failure refuses the tile.
     public func attach(name: String, size: Int, to key: String, read: () throws -> Data) {
-        guard let drafts = drafts(for: key) else { return }
+        guard !connection.handoffBlocksWrites(to: key), let drafts = drafts(for: key) else { return }
         let file = Attachment.taking(name: name, size: size, count: drafts.files.count, read: read)
         drafts.files.append(file)
         if case .uploading = file.state { Task { await upload(file.id, of: key) } }
@@ -173,7 +173,7 @@ extension AppModel {
 
     /// The same bytes again, under a new id, from the start.
     public func retryFile(_ id: String, in key: String) {
-        guard let drafts = drafts(for: key), let index = drafts.files.firstIndex(where: { $0.id == id }),
+        guard !connection.handoffBlocksWrites(to: key), let drafts = drafts(for: key), let index = drafts.files.firstIndex(where: { $0.id == id }),
             case .failed = drafts.files[index].state, drafts.files[index].data != nil
         else { return }
         let again = drafts.files[index].again()

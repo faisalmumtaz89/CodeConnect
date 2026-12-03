@@ -671,6 +671,31 @@ fn watched_host_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<WatchedHost> {
     })
 }
 
+const PAUSED_NATIVE_SOURCES: &str = "(SELECT p.session_uid, s.agent, s.lifecycle, s.updated_at
+    FROM handoff_pauses p JOIN all_sessions s USING(session_uid) JOIN run_hosts h USING(session_uid)
+    WHERE h.switching IS NULL AND ((s.agent='claude' AND s.claude_session_id IS NOT NULL)
+          OR (s.agent='codex' AND s.codex_thread_id IS NOT NULL))
+      AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid=p.session_uid)
+      AND NOT EXISTS (SELECT 1 FROM handoff_aborted WHERE session_uid=p.session_uid)
+      AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid=p.session_uid
+                      OR (target_uid=p.session_uid AND accepted=0)))";
+
+fn paused_source(conn: &Connection, uid: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM {PAUSED_NATIVE_SOURCES} WHERE session_uid=?1)"),
+        [uid],
+        |row| row.get(0),
+    )?)
+}
+
+fn paused_group_remains(conn: &Connection, uid: &str) -> Result<bool> {
+    let watch = conn.prepare_cached("SELECT p.session_uid, s.lifecycle, h.host_pid, h.host_start_sec,
+            h.host_start_usec, h.boot_sec, h.boot_usec FROM handoff_pauses p JOIN run_hosts h USING(session_uid)
+            JOIN all_sessions s USING(session_uid) WHERE p.session_uid=?1 AND h.host_pid IS NOT NULL")?
+        .query_row([uid],watched_host_from).optional()?;
+    Ok(watch.is_some_and(|watch| !crate::handoff::gone(&watch)))
+}
+
 /// Whether `host` is the host recorded for the hosted run `session_uid`: the launch a caller
 /// inspected is still the run's.
 fn recorded_host_is(conn: &Connection, session_uid: &str, host: &ProcessIdentity) -> Result<bool> {
@@ -724,19 +749,22 @@ fn codex_relaunch_sql() -> String {
                 h.boot_sec, h.boot_usec, s.cwd, s.codex_thread_id, h.start
            FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
           WHERE h.session_uid = ?1 AND s.lifecycle = ?2
-            AND (h.host_pid IS NOT NULL OR h.switching IS NOT NULL)
+            AND (h.host_pid IS NOT NULL OR h.switching IS NOT NULL OR
+                 EXISTS (SELECT 1 FROM handoff_pauses WHERE session_uid = ?1))
             AND s.codex_thread_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
-            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
+            AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = ?1)
+            AND (EXISTS (SELECT 1 FROM handoff_pauses WHERE session_uid = ?1)
+                 OR EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
                                         WHERE session_uid = ?1 AND kind = ?3
                                         ORDER BY seq DESC LIMIT 1)
-                         WHERE reason = ?4 OR reason GLOB '{switched}*')",
+                         WHERE reason = ?4 OR reason GLOB '{switched}*'))",
         switched = crate::switch::SWITCHED
     )
 }
 
 fn relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<LiveCodexRun>> {
-    Ok(conn
+    let run = conn
         .prepare_cached(&codex_relaunch_sql())?
         .query_row(
             params![
@@ -747,7 +775,11 @@ fn relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<LiveCo
             ],
             live_codex_run_from,
         )
-        .optional()?)
+        .optional()?;
+    if run.is_some() && paused_group_remains(conn, session_uid)? {
+        return Ok(None);
+    }
+    Ok(run)
 }
 
 /// What a message's relaunch of an ended hosted Claude run starts from ([`Store::claude_relaunch`]).
@@ -782,16 +814,18 @@ fn claude_relaunch_sql() -> String {
                  OR EXISTS (SELECT 1 FROM rewind_ops r
                              WHERE r.session_uid = h.session_uid AND r.state = 'committed'))
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
-            AND EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
+            AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = ?1)
+            AND (EXISTS (SELECT 1 FROM handoff_pauses WHERE session_uid = ?1)
+                 OR EXISTS (SELECT 1 FROM (SELECT json_extract(payload, '$.reason') AS reason FROM events
                                         WHERE session_uid = ?1 AND kind = ?3
                                         ORDER BY seq DESC LIMIT 1)
-                         WHERE reason = ?4 OR reason GLOB '{switched}*')",
+                         WHERE reason = ?4 OR reason GLOB '{switched}*'))",
         switched = crate::switch::SWITCHED
     )
 }
 
 fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<ClaudeRelaunch>> {
-    Ok(conn
+    let run = conn
         .prepare_cached(&claude_relaunch_sql())?
         .query_row(
             params![
@@ -808,7 +842,11 @@ fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option
                 })
             },
         )
-        .optional()?)
+        .optional()?;
+    if run.is_some() && paused_group_remains(conn, session_uid)? {
+        return Ok(None);
+    }
+    Ok(run)
 }
 
 fn hosted_run_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostedRun> {
@@ -887,6 +925,9 @@ const SESSION_SCOPED_TABLES: &[&str] = &[
     "run_repos",
     "started_sessions",
     "archived_runs",
+    "provider_handoffs",
+    "handoff_pauses",
+    "handoff_aborted",
     "prompt_checkpoints",
     "session_rewind_cuts",
     "rewind_ops",
@@ -940,6 +981,7 @@ pub enum MailTaken {
     RateLimited,
     /// The receiving run has no session row.
     NoSession,
+    Handoff,
 }
 
 /// The bounds the daemon puts on mail, passed in so tests can name them.
@@ -1580,6 +1622,18 @@ impl Store {
             table_exists(&tx, "devices")? && !column_exists(&tx, "devices", "tailnet_node")?;
         // Asked before the schema makes it: a store without `run_titles` has its runs' titles filled from history once.
         let titles_kept = table_exists(&tx, "run_titles")?;
+        if table_exists(&tx, "provider_handoffs")?
+            && !column_exists(&tx, "provider_handoffs", "receipt_uuid")?
+        {
+            tx.execute_batch(
+                "ALTER TABLE provider_handoffs ADD COLUMN receipt_uuid TEXT;
+                 ALTER TABLE provider_handoffs ADD COLUMN brief_hash TEXT;
+                 DROP TRIGGER IF EXISTS clear_claude_handoff_pause;
+                 DROP TRIGGER IF EXISTS clear_codex_handoff_pause;
+                 DROP VIEW IF EXISTS handoff_closed_mailboxes;
+                 UPDATE provider_handoffs SET accepted=0;",
+            )?;
+        }
         create_schema(&tx)?;
         if !titles_kept {
             fill_run_titles(&tx)?;
@@ -1616,6 +1670,7 @@ impl Store {
         if needs_column_additions(&tx)? {
             add_missing_columns(&tx)?;
         }
+        retire_archived_handoff_pauses(&tx, None)?;
         // Every row, revoked or not: a device paired before this release and
         // revoked after it, before it ever connected through Tailscale, has no
         // node either, and must keep out what it was just as a revocation from
@@ -2038,6 +2093,21 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(started)
+    }
+
+    pub fn handoff_edges(&self) -> Result<Vec<(String, String, bool)>> {
+        let conn = self.read();
+        let mut stmt =
+            conn.prepare_cached("SELECT session_uid, target_uid, accepted FROM provider_handoffs")?;
+        let edges = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(edges.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn aborted_handoffs(&self) -> Result<std::collections::HashSet<String>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached("SELECT session_uid FROM handoff_aborted")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Each run's repository ([`Store::keep_run_repo`]), by its uid, with the folder it was read in.
@@ -2562,12 +2632,24 @@ impl Store {
     /// its reconnect resumes with. If `request_id` already has a run, of
     /// either agent, nothing is written and that run is returned, so a repeated start never
     /// makes a second one.
+    #[cfg(test)]
     pub fn begin_run(
         &self,
         row: &SessionRow,
         request_id: &str,
         start: Option<&str>,
         account: Option<&str>,
+    ) -> Result<Option<HostedRun>> {
+        self.begin_linked_run(row, request_id, start, account, None)
+    }
+
+    pub(crate) fn begin_linked_run(
+        &self,
+        row: &SessionRow,
+        request_id: &str,
+        start: Option<&str>,
+        account: Option<&str>,
+        handoff: Option<&crate::handoff::Transfer>,
     ) -> Result<Option<HostedRun>> {
         let (table, _) = session_tables_for(&row.agent);
         let mut conn = self.write();
@@ -2582,7 +2664,11 @@ impl Store {
             )
             .optional()?;
         if existing.is_some() {
+            anyhow::ensure!(handoff.is_none(), "handoff launch ID already used");
             return Ok(existing);
+        }
+        if let Some(transfer) = handoff {
+            transfer.record(&tx, row, start)?;
         }
         tx.execute(
             // The table name is a compile-time literal from `session_tables_for`.
@@ -2693,7 +2779,7 @@ impl Store {
         initialize: Option<&str>,
         events: &[PendingEvent],
         send: Option<&str>,
-    ) -> Result<Option<Vec<Event>>> {
+    ) -> Result<Option<(Vec<Event>, Lifecycle)>> {
         let seq = i64::try_from(seq).context("a host sequence number past i64")?;
         let now = protocol::time::now_rfc3339();
         let mut conn = self.write();
@@ -2717,6 +2803,12 @@ impl Store {
         if changed != 1 {
             return Ok(None);
         }
+        let paused_refusal = lifecycle != Lifecycle::Live && paused_source(&tx, session_uid)?;
+        let lifecycle = if paused_refusal {
+            Lifecycle::Failed
+        } else {
+            lifecycle
+        };
         let mut moved = 0;
         for table in SESSION_TABLES {
             moved += tx.execute(
@@ -2744,14 +2836,24 @@ impl Store {
             let settle = if lifecycle == Lifecycle::Live {
                 "UPDATE text_mutations SET status = 'sent', settled_at = ?3
                   WHERE session_uid = ?1 AND request_id = ?2 AND status = 'applying'"
+            } else if paused_refusal {
+                "UPDATE text_mutations SET status='indeterminate', settled_at=?3 WHERE session_uid=?1 AND request_id=?2 AND status='applying'"
             } else {
-                "DELETE FROM text_mutations
-                  WHERE session_uid = ?1 AND request_id = ?2 AND status = 'applying' AND ?3 IS NOT NULL"
+                "DELETE FROM text_mutations WHERE session_uid = ?1 AND request_id = ?2 AND status = 'applying' AND ?3 IS NOT NULL"
             };
             tx.execute(settle, params![session_uid, request_id, now])?;
         }
+        let persisted = if moved > 0 {
+            lifecycle
+        } else {
+            tx.query_row(
+                "SELECT lifecycle FROM all_sessions WHERE session_uid=?1",
+                [session_uid],
+                |row| Ok(parse_lifecycle(&row.get::<_, String>(0)?)),
+            )?
+        };
         tx.commit()?;
-        Ok(Some(filed))
+        Ok(Some((filed, persisted)))
     }
 
     /// Commit the host's outcome for a message ccd sent it, message `seq` from the host
@@ -2996,6 +3098,9 @@ impl Store {
             )?;
         }
         for uuid in &notes.delivered_uuids {
+            tx.execute("UPDATE provider_handoffs SET accepted=1 WHERE target_uid=?1 AND receipt_uuid=?2 AND accepted=0
+                        AND EXISTS(SELECT 1 FROM sessions WHERE session_uid=?1 AND lifecycle='live')",
+                       params![session_uid, uuid])?;
             crate::store_rewind::bind_delivered_claude_uuid_in_tx(&tx, session_uid, uuid)?;
         }
         tx.commit()?;
@@ -3218,8 +3323,9 @@ impl Store {
     /// is still open; and no mail wake is outstanding. `sending`, the message being sent
     /// now, is no message waiting. Anything not known reads not quiet.
     pub fn certainly_quiet(&self, session_uid: &str, sending: &str) -> Result<bool> {
-        let conn = self.read();
-        let agent = conn
+        let mut conn = self.read();
+        let db = conn.transaction()?;
+        let agent = db
             .query_row(
                 "SELECT agent FROM all_sessions WHERE session_uid = ?1",
                 params![session_uid],
@@ -3227,7 +3333,7 @@ impl Store {
             )
             .optional()?;
         let codex = agent.as_deref() == Some(AgentKind::Codex.as_str());
-        let waiting: bool = conn.query_row(
+        let waiting: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM text_mutations
                             WHERE session_uid = ?1 AND status = 'applying' AND request_id IS NOT ?3)
                  OR EXISTS(SELECT 1 FROM mutation_ledger
@@ -3244,124 +3350,107 @@ impl Store {
             .as_deref()
             .is_some_and(|a| AgentKind::from_str_lossy(a).is_acp())
         {
-            return acp_quiet(&conn, session_uid);
+            return acp_quiet(&db, session_uid);
         }
-        // What its process has filed: everything since the run's newest end, whose process this one followed.
-        let mut stmt = conn.prepare(
-            "SELECT kind, source, payload FROM events
-              WHERE session_uid = ?1
-                AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session_uid = ?1 AND kind = ?2), 0)
-              ORDER BY seq",
+        let process: i64 = db.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE session_uid=?1 AND kind='session_end'",
+            [session_uid],
+            |r| r.get(0),
         )?;
-        let events = stmt
-            .query_map(
-                params![session_uid, EventKind::SessionEnd.as_str()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                },
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let kind_at = |i: usize| events[i].0.as_str();
-        let Some(ended) = (0..events.len())
-            .rev()
-            .find(|&i| kind_at(i) == EventKind::TurnComplete.as_str())
-        else {
-            return Ok(false);
-        };
-        // Where its last turn began: a Claude turn's init; a Codex turn's first user message after the turn before,
-        // whose tools are read from that turn's end on.
-        let before = (0..ended)
-            .rev()
-            .find(|&i| kind_at(i) == EventKind::TurnComplete.as_str())
-            .map_or(0, |i| i + 1);
-        let began = if codex {
-            (before..ended).find(|&i| kind_at(i) == EventKind::UserMessage.as_str())
+        let (ended, previous): (Option<i64>, i64) = db.query_row(
+            "SELECT MAX(seq), CASE COUNT(*) WHEN 2 THEN MIN(seq) ELSE ?2 END FROM
+                (SELECT seq FROM events WHERE session_uid=?1 AND seq>?2 AND kind='turn_complete'
+                  ORDER BY seq DESC LIMIT 2)",
+            params![session_uid, process],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let Some(ended) = ended else { return Ok(false) };
+        let (turn_start, start_query, lower) = if codex {
+            ("user_message", "SELECT MIN(seq) FROM events WHERE session_uid=?1 AND seq>?2 AND seq<?3 AND kind=?4", previous)
         } else {
-            (0..ended)
-                .rev()
-                .find(|&i| kind_at(i) == EventKind::SessionStart.as_str())
+            ("session_start", "SELECT MAX(seq) FROM events WHERE session_uid=?1 AND seq>?2 AND seq<?3 AND kind=?4", process)
         };
-        let Some(began) = began else {
-            return Ok(false);
-        };
-        let turn_start = if codex {
-            EventKind::UserMessage.as_str()
-        } else {
-            EventKind::SessionStart.as_str()
-        };
-        let blocks = |payload: &str| -> Vec<serde_json::Value> {
-            serde_json::from_str::<serde_json::Value>(payload)
-                .ok()
-                .and_then(|payload| payload["message"]["content"].as_array().cloned())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|block| block["type"] == "tool_use")
-                .collect()
-        };
-        // A background task claude runs, from its start until its end, whichever turn began it.
+        let began: Option<i64> = db.query_row(
+            start_query,
+            params![session_uid, lower, ended, turn_start],
+            |r| r.get(0),
+        )?;
+        let Some(began) = began else { return Ok(false) };
+        let mut stmt = db.prepare(
+            "SELECT seq, kind, CASE
+                    WHEN kind IN ('agent_message', 'background_task') THEN payload
+                    WHEN kind IN ('tool_call', 'tool_result') AND json_valid(payload) THEN
+                        CASE WHEN EXISTS(SELECT 1 FROM json_each(payload)
+                                          WHERE key='tool' AND atom='file_change') THEN payload END
+                    END
+               FROM events WHERE session_uid=?1 AND seq>?2 AND (
+                    kind IN ('agent_message', 'background_task')
+                 OR (seq>?3 AND kind=?4)
+                 OR (seq>?5 AND kind='user_message' AND (?6 OR source='daemon'))
+                 OR (?6 AND (kind='codex_collabAgentToolCall'
+                           OR (seq>?7 AND kind IN ('tool_call','tool_result')))))
+               ORDER BY seq",
+        )?;
+        let mut rows = stmt.query(params![
+            session_uid,
+            process,
+            ended,
+            turn_start,
+            began,
+            codex,
+            previous
+        ])?;
         let mut open = std::collections::HashSet::new();
-        for (kind, _, payload) in &events {
-            if kind != protocol::sdk_map::BACKGROUND_TASK {
-                continue;
-            }
-            let task = serde_json::from_str::<serde_json::Value>(payload).unwrap_or_default();
-            let Some(id) = task["task_id"].as_str() else {
-                continue;
-            };
-            if task["ended"] == true {
-                open.remove(id);
-            } else {
-                open.insert(id.to_string());
-            }
-        }
-        if !open.is_empty() {
-            return Ok(false);
-        }
-        for (i, (kind, source, payload)) in events.iter().enumerate() {
-            let in_last_turn = i > began;
-            let quiet = match kind.as_str() {
-                // A turn begun after the last one ended.
-                kind if i > ended && kind == turn_start => false,
-                // The person's message after the last turn began, which may run as a turn of its own.
-                kind if in_last_turn
-                    && kind == EventKind::UserMessage.as_str()
-                    && (codex || source == Source::Daemon.as_str()) =>
-                {
-                    false
+        while let Some(row) = rows.next()? {
+            match row.get_ref(1)?.as_str()? {
+                protocol::sdk_map::BACKGROUND_TASK => {
+                    let task = serde_json::from_str::<serde_json::Value>(row.get_ref(2)?.as_str()?)
+                        .unwrap_or_default();
+                    if let Some(id) = task["task_id"].as_str() {
+                        if task["ended"] == true {
+                            open.remove(id);
+                        } else {
+                            open.insert(id.to_owned());
+                        }
+                    }
                 }
-                // A Codex command in its last turn; a file change is no command.
-                kind if codex
-                    && i >= before
-                    && (kind == EventKind::ToolCall.as_str()
-                        || kind == EventKind::ToolResult.as_str()) =>
-                {
-                    serde_json::from_str::<serde_json::Value>(payload)
-                        .is_ok_and(|payload| payload["tool"] == "file_change")
+                "agent_message" => {
+                    let message =
+                        serde_json::from_str::<serde_json::Value>(row.get_ref(2)?.as_str()?)
+                            .unwrap_or_default();
+                    let in_last_turn = row.get::<_, i64>(0)? > began;
+                    if message["message"]["content"]
+                        .as_array()
+                        .is_some_and(|blocks| {
+                            blocks.iter().any(|b| {
+                                b["type"] == "tool_use"
+                                    && (b["name"] == "CronCreate"
+                                        || in_last_turn
+                                            && matches!(
+                                                b["name"].as_str(),
+                                                Some("Bash" | "Task" | "Agent")
+                                            ))
+                            })
+                        })
+                    {
+                        return Ok(false);
+                    }
                 }
-                // A Codex subagent it spawned in any turn of this app-server, which may work on after that turn: Codex
-                // files no end of a subagent that ccd reads, so the run keeps its account until the app-server ends.
-                kind if codex && kind == "codex_collabAgentToolCall" => false,
-                // A prompt it scheduled may still come, whichever turn scheduled it.
-                kind if kind == EventKind::AgentMessage.as_str() => {
-                    blocks(payload).iter().all(|block| {
-                        !(block["name"] == "CronCreate"
-                            || in_last_turn
-                                && ["Bash", "Task", "Agent"]
-                                    .iter()
-                                    .any(|name| block["name"] == *name))
-                    })
+                "tool_call" | "tool_result" => {
+                    if !row
+                        .get_ref(2)?
+                        .as_str()
+                        .ok()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                        .is_some_and(|payload| payload["tool"] == "file_change")
+                    {
+                        return Ok(false);
+                    }
                 }
-                _ => true,
-            };
-            if !quiet {
-                return Ok(false);
+                _ => return Ok(false),
             }
         }
-        Ok(true)
+        Ok(open.is_empty())
     }
 
     /// Whether the Codex run `session_uid` is in a turn: its newest visible user message, the
@@ -3538,6 +3627,92 @@ impl Store {
         Ok(rows)
     }
 
+    pub(crate) fn is_paused_source(&self, uid: &str) -> Result<bool> {
+        paused_source(&self.read(), uid)
+    }
+
+    pub(crate) fn recover_paused_relaunches(
+        &self,
+        root: &Path,
+        startup: bool,
+        uid: Option<&str>,
+    ) -> Result<Vec<WatchedHost>> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let runs = tx.prepare(&format!(
+            "SELECT p.session_uid, p.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
+                    h.boot_sec, h.boot_usec, p.agent,
+                    CASE WHEN json_valid(h.start) THEN CAST(json_extract(h.start, '$.uuid') AS TEXT) END,
+                    COALESCE(unixepoch() - unixepoch(p.updated_at) >= ?3, 0)
+               FROM {PAUSED_NATIVE_SOURCES} p JOIN run_hosts h USING(session_uid)
+              WHERE (?1 IS NULL OR p.session_uid=?1)
+                AND (h.host_pid IS NULL OR (h.host_pid>1 AND h.host_start_sec IS NOT NULL AND h.host_start_usec IS NOT NULL)) AND
+                    (p.lifecycle='failed' OR (p.lifecycle='starting' AND (?2 OR h.host_pid IS NOT NULL)))"
+        ))?.query_map(params![uid,startup,crate::start_session::START_TIMEOUT.as_secs()], |row| {
+            let host = row.get::<_,Option<i32>>(2)?.map(|_| watched_host_from(row)).transpose()?;
+            Ok((row.get::<_,String>(0)?,host,row.get::<_,String>(7)?,row.get::<_,Option<String>>(8)?,row.get::<_,bool>(9)?))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut overdue_hosts = Vec::new();
+        for (uid, host, agent, start_uuid, overdue) in runs {
+            let claude = agent == AgentKind::Claude.as_str();
+            let gone = match &host {
+                Some(watch) => crate::handoff::gone(watch),
+                None => {
+                    let dir = crate::claude_host::run_dir(root, &uid);
+                    if claude {
+                        crate::start_session::HostClaim::Claude
+                            .stale_in(&dir, None)
+                            .is_ok()
+                    } else {
+                        match crate::start_session::HostClaim::Codex.stale_in(&dir, None) {
+                            Ok(true) => true,
+                            Ok(false) => matches!(dir.join("as.sock").try_exists(), Ok(false)),
+                            Err(_) => false,
+                        }
+                    }
+                }
+            };
+            let table = if claude { "sessions" } else { "codex_sessions" };
+            if !gone {
+                if let Some(watch) = host.filter(|w| {
+                    overdue
+                        && w.boot.is_some()
+                        && w.boot == protocol::proc_identity::boot_identity()
+                        && protocol::proc_identity::liveness(&w.host)
+                            == protocol::proc_identity::Liveness::Alive
+                }) {
+                    tx.execute(&format!("UPDATE {table} SET lifecycle='failed', updated_at=?2 WHERE session_uid=?1"), params![uid,protocol::time::now_rfc3339()])?;
+                    overdue_hosts.push(watch);
+                }
+                continue;
+            }
+            if claude {
+                if let Some(start_uuid) = start_uuid {
+                    let requests = tx.prepare_cached("SELECT request_id FROM text_mutations WHERE session_uid=?1 AND status='applying'")?
+                        .query_map([&uid], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                    if let Some(request) = requests
+                        .iter()
+                        .find(|id| crate::claude_host::send_uuid(&uid, id) == start_uuid)
+                    {
+                        if host.is_some() {
+                            tx.execute("UPDATE text_mutations SET status='indeterminate', settled_at=?3 WHERE session_uid=?1 AND request_id=?2 AND status='applying'", params![uid, request, protocol::time::now_rfc3339()])?;
+                        } else {
+                            tx.execute("DELETE FROM text_mutations WHERE session_uid=?1 AND request_id=?2 AND status='applying'", params![uid, request])?;
+                        }
+                    }
+                }
+            }
+            tx.execute(
+                &format!(
+                    "UPDATE {table} SET lifecycle='exited', updated_at=?2 WHERE session_uid=?1"
+                ),
+                params![uid, protocol::time::now_rfc3339()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(overdue_hosts)
+    }
+
     /// Every `starting` hosted Claude run with no recorded host becomes `failed`: the ccd
     /// that began it died before it recorded a host, so no `start` was ever sent; one its switch was relaunching
     /// goes back to `exited`, still switching, for its next message. Only before this ccd starts any run of its own.
@@ -3598,7 +3773,8 @@ impl Store {
                 "SELECT h.session_uid, s.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
                         h.boot_sec, h.boot_usec
                    FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
-                  WHERE s.lifecycle = ?1 AND h.host_pid IS NOT NULL"
+                  WHERE s.lifecycle = ?1 AND h.host_pid IS NOT NULL
+                    AND NOT EXISTS(SELECT 1 FROM {PAUSED_NATIVE_SOURCES} WHERE session_uid=h.session_uid)"
             ))?
             .query_map(
                 params![lifecycle_str(Lifecycle::Starting)],
@@ -3611,7 +3787,9 @@ impl Store {
                         lifecycle = CASE WHEN session_uid IN
                                          (SELECT session_uid FROM run_hosts WHERE switching IS NOT NULL)
                                     THEN ?4 ELSE ?1 END
-                  WHERE lifecycle = ?3 AND session_uid IN (SELECT session_uid FROM run_hosts)"
+                  WHERE lifecycle = ?3 AND session_uid IN (SELECT session_uid FROM run_hosts)
+                    AND session_uid NOT IN (SELECT p.session_uid FROM {PAUSED_NATIVE_SOURCES} p
+                                            JOIN run_hosts h USING(session_uid) WHERE h.host_pid IS NOT NULL)"
             ),
             params![
                 lifecycle_str(Lifecycle::Failed),
@@ -3802,6 +3980,19 @@ impl Store {
     ) -> Result<bool> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(owner) = launched {
+            if paused_source(&tx, session_uid)? {
+                if !recorded_host_is(&tx, session_uid, owner)? {
+                    return Ok(false);
+                }
+                let mut changed = 0;
+                for table in SESSION_TABLES {
+                    changed += tx.execute(&format!("UPDATE {table} SET lifecycle='failed', updated_at=?2 WHERE session_uid=?1 AND lifecycle='starting'"), params![session_uid,protocol::time::now_rfc3339()])?;
+                }
+                tx.commit()?;
+                return Ok(changed == 1);
+            }
+        }
         let failed_by_its_launch = match launched {
             Some(host) => recorded_host_is(&tx, session_uid, host)?,
             None => false,
@@ -4302,7 +4493,12 @@ impl Store {
         };
         // A run due to move, or moving, reads live until a message has started it; one whose move failed is ended.
         let switching: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM run_hosts WHERE session_uid = ?1 AND switching IN (?2, ?3))",
+            "SELECT EXISTS(SELECT 1 FROM run_hosts WHERE session_uid = ?1 AND switching IN (?2, ?3))
+                 OR EXISTS(SELECT 1 FROM provider_handoffs h WHERE h.session_uid = ?1 AND
+                            (h.accepted = 0 OR EXISTS(SELECT 1 FROM all_sessions a WHERE a.session_uid = h.target_uid)))
+                 OR EXISTS(SELECT 1 FROM provider_handoffs WHERE target_uid = ?1 AND accepted = 0)
+                 OR EXISTS(SELECT 1 FROM handoff_pauses p WHERE p.session_uid = ?1
+                       AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = ?1))",
             params![session_uid, Store::SWITCH_WAITING, Store::SWITCH_MOVED],
             |row| row.get(0),
         )?;
@@ -4453,6 +4649,11 @@ impl Store {
                                       AND b.lifecycle NOT IN (?1, ?2))
                     AND NOT EXISTS(SELECT 1 FROM run_hosts AS h
                                     WHERE h.session_uid = a.session_uid AND h.switching IS NOT NULL)
+                    AND NOT EXISTS(SELECT 1 FROM provider_handoffs h WHERE h.session_uid = a.session_uid AND
+                                    (h.accepted = 0 OR EXISTS(SELECT 1 FROM all_sessions t WHERE t.session_uid = h.target_uid)))
+                    AND NOT EXISTS(SELECT 1 FROM provider_handoffs WHERE target_uid = a.session_uid AND accepted = 0)
+                    AND NOT EXISTS(SELECT 1 FROM handoff_pauses p WHERE p.session_uid = a.session_uid
+                                    AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = p.session_uid))
                     AND NOT EXISTS(SELECT 1 FROM rewind_ops AS r
                                     WHERE r.session_uid = a.session_uid
                                       AND r.state IN ('prepared', 'provider_rewound'))
@@ -4591,6 +4792,7 @@ impl Store {
     /// it.** One lifecycle transition happened, at one time, and reading the
     /// clock per table would say it happened twice — a millisecond apart if the
     /// two reads land in different milliseconds.
+    #[cfg(test)]
     pub fn set_lifecycle(&self, session_uid: &str, lifecycle: Lifecycle) -> Result<()> {
         let conn = self.write();
         let now = protocol::time::now_rfc3339();
@@ -5836,6 +6038,11 @@ impl Store {
         if !exists {
             return Ok(MailTaken::NoSession);
         }
+        if mail_handoff_blocked(&tx, &mail.session_uid)?
+            || (mail.sender_computer.is_empty() && mail_handoff_blocked(&tx, &mail.sender_uid)?)
+        {
+            return Ok(MailTaken::Handoff);
+        }
         let last_hour: u32 = tx.query_row(
             "SELECT COUNT(*) FROM mail
               WHERE session_uid = ?1 AND sender_computer = ?2 AND sender_uid = ?3
@@ -5906,7 +6113,7 @@ impl Store {
     ) -> Result<bool> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if !unread_mail(&tx, session_uid, now_ms)? {
+        if mail_handoff_blocked(&tx, session_uid)? || !unread_mail(&tx, session_uid, now_ms)? {
             return Ok(false);
         }
         tx.execute(
@@ -6037,7 +6244,10 @@ impl Store {
     pub fn mail_runs(&self) -> Result<Vec<(SessionRow, u32)>> {
         let minors: std::collections::HashMap<String, u32> = {
             let conn = self.read();
-            let mut stmt = conn.prepare("SELECT session_uid, minor FROM mail_runs")?;
+            let mut stmt = conn.prepare(
+                "SELECT session_uid, minor FROM mail_runs
+                  WHERE session_uid NOT IN (SELECT session_uid FROM handoff_closed_mailboxes)",
+            )?;
             let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
@@ -6092,6 +6302,10 @@ impl Store {
     pub fn offer_mail(&self, session_uid: &str, offer: &str, now_ms: i64) -> Result<MailOffer> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        anyhow::ensure!(
+            !mail_handoff_blocked(&tx, session_uid)?,
+            "provider switch closed this mailbox"
+        );
         // A read card's offer that still holds its batch (kept across a restart) is that batch, and takes no more.
         if offer.starts_with(CARD_OFFER) {
             let held = offered_in(&tx, session_uid, offer, now_ms)?;
@@ -6157,6 +6371,10 @@ impl Store {
     ) -> Result<MailOffer> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        anyhow::ensure!(
+            !mail_handoff_blocked(&tx, session_uid)?,
+            "provider switch closed this mailbox"
+        );
         tx.execute(
             "UPDATE mail SET offer = ?2 WHERE offer = ?1 AND state = 'offered'",
             params![card, offer],
@@ -6313,8 +6531,13 @@ impl Store {
 
     /// Keep a message this computer's agent sent, before it goes anywhere.
     pub fn file_sent_mail(&self, mail: &SentMail, now_ms: i64) -> Result<()> {
-        let conn = self.write();
-        conn.execute(
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        anyhow::ensure!(
+            !mail_handoff_blocked(&tx, &mail.session_uid)?,
+            "provider switch closed this mailbox"
+        );
+        tx.execute(
             "INSERT INTO mail_sent(message_id, context_id, in_reply_to, session_uid, recipient,
                                    recipient_computer, text, created_ms, state, told_state, noticed)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'sent', 'sent', 'not_yet_sent')",
@@ -6329,6 +6552,7 @@ impl Store {
                 now_ms
             ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -7585,6 +7809,57 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             session_uid TEXT PRIMARY KEY
         );
 
+        CREATE TABLE IF NOT EXISTS provider_handoffs(
+            session_uid TEXT PRIMARY KEY,
+            target_uid TEXT NOT NULL UNIQUE,
+            source_through_seq INTEGER NOT NULL,
+            source_epoch INTEGER NOT NULL,
+            confirmation_hash TEXT NOT NULL,
+            receipt_uuid TEXT,
+            brief_hash TEXT,
+            accepted INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS handoff_pauses(session_uid TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS handoff_aborted(session_uid TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS handoff_abort_receipts(
+            target_uid TEXT PRIMARY KEY,
+            confirmation_hash TEXT NOT NULL,
+            expires_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS handoff_abort_confirm ON handoff_abort_receipts(confirmation_hash);
+        CREATE INDEX IF NOT EXISTS handoff_abort_expiry ON handoff_abort_receipts(expires_at);
+        CREATE VIEW IF NOT EXISTS handoff_closed_mailboxes AS
+            SELECT session_uid FROM handoff_pauses
+            UNION ALL SELECT session_uid FROM provider_handoffs
+            UNION ALL SELECT target_uid FROM provider_handoffs WHERE accepted = 0
+            UNION ALL SELECT session_uid FROM handoff_aborted;
+        CREATE INDEX IF NOT EXISTS mail_sent_pending_by_session ON mail_sent(session_uid)
+            WHERE state IN ('sent','waiting') OR offer IS NOT NULL;
+        CREATE VIEW IF NOT EXISTS pending_handoff_mail AS
+            SELECT session_uid FROM mail WHERE state IN ('waiting','offered')
+            UNION ALL SELECT session_uid FROM mail_sent WHERE state IN ('sent','waiting') OR offer IS NOT NULL
+            UNION ALL SELECT session_uid FROM mail_wake WHERE outstanding = 1;
+        CREATE TRIGGER IF NOT EXISTS refuse_handoff_pause_with_mail BEFORE INSERT ON handoff_pauses
+            WHEN EXISTS (SELECT 1 FROM pending_handoff_mail WHERE session_uid = NEW.session_uid)
+            BEGIN SELECT RAISE(ABORT, 'settle pending mail before switching provider'); END;
+        CREATE TRIGGER IF NOT EXISTS refuse_handoff_with_mail BEFORE INSERT ON provider_handoffs
+            WHEN EXISTS (SELECT 1 FROM pending_handoff_mail WHERE session_uid = NEW.session_uid)
+            BEGIN SELECT RAISE(ABORT, 'settle pending mail before switching provider'); END;
+        CREATE TRIGGER IF NOT EXISTS clear_claude_handoff_pause AFTER UPDATE OF lifecycle ON sessions
+            WHEN NEW.lifecycle = 'live' AND OLD.lifecycle = 'starting' BEGIN
+            DELETE FROM handoff_pauses WHERE session_uid = NEW.session_uid; END;
+        CREATE TRIGGER IF NOT EXISTS clear_codex_handoff_pause AFTER UPDATE OF lifecycle ON codex_sessions
+            WHEN NEW.lifecycle = 'live' AND OLD.lifecycle = 'starting' BEGIN
+            DELETE FROM handoff_pauses WHERE session_uid = NEW.session_uid; END;
+        CREATE TRIGGER IF NOT EXISTS fence_claude_handoff BEFORE UPDATE OF lifecycle ON sessions
+            WHEN NEW.lifecycle IN ('starting', 'live') AND EXISTS
+                (SELECT 1 FROM provider_handoffs WHERE session_uid = NEW.session_uid)
+            BEGIN SELECT RAISE(ABORT, 'handed off session is read-only'); END;
+        CREATE TRIGGER IF NOT EXISTS fence_codex_handoff BEFORE UPDATE OF lifecycle ON codex_sessions
+            WHEN NEW.lifecycle IN ('starting', 'live') AND EXISTS
+                (SELECT 1 FROM provider_handoffs WHERE session_uid = NEW.session_uid)
+            BEGIN SELECT RAISE(ABORT, 'handed off session is read-only'); END;
+
         -- Per-prompt rewind checkpoints filed with each user prompt (schema v8, minor 77).
         -- Links a visible user prompt `prompt_seq` to its provider-specific rollback anchor
         -- (`claude_user_uuid`, `codex_turn_id`).
@@ -7762,7 +8037,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         CREATE UNIQUE INDEX IF NOT EXISTS devices_name ON devices(name);
         "#,
     )?;
-    Ok(())
+    crate::handoff_evidence::index_boundaries(conn)
 }
 
 /// A card in the shared table whose run is a Codex run.
@@ -8192,10 +8467,17 @@ fn drop_column(conn: &Connection, table: &str, column: &str) -> Result<()> {
 /// that survived, already logged, so a caller can assert on what an operator was
 /// told.
 fn drop_retired_columns(conn: &mut Connection) -> Result<Vec<String>> {
-    if retired_columns_present(conn)?.is_empty() {
+    if retired_columns_present(conn)?.is_empty()
+        && !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='view' AND name='paused_native_sources')", [], |r| r.get::<_,bool>(0))?
+    {
         return Ok(Vec::new());
     }
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch("DROP VIEW IF EXISTS paused_native_sources")?;
+    if retired_columns_present(&tx)?.is_empty() {
+        tx.commit()?;
+        return Ok(Vec::new());
+    }
     tx.execute_batch("DROP VIEW IF EXISTS all_sessions;")?;
     let mut warnings = Vec::new();
     // Asked again under the write lock, so the daemon that lost a startup race
@@ -8514,6 +8796,7 @@ fn append_in_tx(tx: &rusqlite::Transaction<'_>, pending: &PendingEvent) -> Resul
     {
         tx.prepare_cached("INSERT OR IGNORE INTO archived_runs(session_uid) VALUES(?1)")?
             .execute(params![pending.session_uid])?;
+        retire_archived_handoff_pauses(tx, Some(&pending.session_uid))?;
     }
 
     Ok(Some(Event {
@@ -8528,6 +8811,15 @@ fn append_in_tx(tx: &rusqlite::Transaction<'_>, pending: &PendingEvent) -> Resul
         turn_id: pending.turn_id.clone(),
         item_id: pending.item_id.clone(),
     }))
+}
+
+fn retire_archived_handoff_pauses(tx: &rusqlite::Transaction<'_>, uid: Option<&str>) -> Result<()> {
+    tx.execute("DELETE FROM handoff_pauses WHERE (?1 IS NULL OR session_uid=?1)
+        AND session_uid IN (SELECT session_uid FROM archived_runs)
+        AND EXISTS (SELECT 1 FROM all_sessions s WHERE s.session_uid=handoff_pauses.session_uid AND s.lifecycle IN ('exited','failed'))
+        AND NOT EXISTS (SELECT 1 FROM provider_handoffs h WHERE h.session_uid=handoff_pauses.session_uid
+                          OR (h.target_uid=handoff_pauses.session_uid AND h.accepted=0))", [uid])?;
+    Ok(())
 }
 
 /// The task id [`file_unknown_tasks`] files: no task claude names.
@@ -8657,6 +8949,14 @@ fn parse_source(value: &str) -> Source {
 }
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
+
+fn mail_handoff_blocked(conn: &Connection, uid: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM handoff_closed_mailboxes WHERE session_uid = ?1)",
+        params![uid],
+        |row| row.get(0),
+    )?)
+}
 
 /// Whether unread mail waits for `session_uid`.
 fn unread_mail(tx: &rusqlite::Transaction<'_>, session_uid: &str, now_ms: i64) -> Result<bool> {
@@ -11043,6 +11343,82 @@ mod tests {
             .iter()
             .map(|m| m.message_id.clone())
             .collect()
+    }
+
+    #[test]
+    fn handoff_and_mail_admission_exclude_each_other() {
+        let (store, _path, receiver, sender) = mail_store();
+        let at = 1_000;
+        let pause = |uid: &str| {
+            store
+                .write()
+                .execute("INSERT INTO handoff_pauses(session_uid) VALUES (?1)", [uid])
+        };
+        let link = |uid: &str| {
+            store.write().execute(
+                "INSERT INTO provider_handoffs(session_uid, target_uid, source_through_seq, source_epoch, confirmation_hash)
+                 VALUES (?1, 'new-run', 1, 0, 'confirmation')", [uid])
+        };
+        let take = |id: &str| {
+            store
+                .take_mail(
+                    &intake(id, &receiver, "other-machine", &sender.uid, "hi"),
+                    at,
+                    MAIL_LIMITS,
+                )
+                .unwrap()
+        };
+        assert_eq!(take("m1"), MailTaken::Kept);
+        assert!(pause(&receiver.uid).is_err());
+        assert!(link(&receiver.uid).is_err());
+        assert!(store.claim_mail_wake(&receiver.uid, at, false).unwrap());
+        assert_eq!(
+            offered_ids(&store.offer_mail(&receiver.uid, "offer", at).unwrap()),
+            ["m1"]
+        );
+        assert!(pause(&receiver.uid).is_err());
+        store.read_mail("offer").unwrap();
+        assert!(pause(&receiver.uid).is_err());
+        store.release_mail_wake(&receiver.uid).unwrap();
+        store.file_sent_mail(&sent("m2", &receiver), at).unwrap();
+        assert!(pause(&receiver.uid).is_err());
+        store
+            .note_sent_mail("m2", protocol::ipc::MailState::Waiting, None, true)
+            .unwrap();
+        assert!(pause(&receiver.uid).is_err());
+        store
+            .note_sent_mail("m2", protocol::ipc::MailState::Read, None, true)
+            .unwrap();
+        pause(&receiver.uid).unwrap();
+        for state in ["paused", "linked"] {
+            if state == "linked" {
+                link(&receiver.uid).unwrap();
+                store
+                    .write()
+                    .execute(
+                        "DELETE FROM handoff_pauses WHERE session_uid = ?1",
+                        [&receiver.uid],
+                    )
+                    .unwrap();
+            }
+            assert_eq!(take(state), MailTaken::Handoff);
+            assert!(store.file_sent_mail(&sent(state, &receiver), at).is_err());
+            assert_eq!(
+                store
+                    .take_mail(
+                        &intake(state, &sender, "", &receiver.uid, "local report"),
+                        at,
+                        MAIL_LIMITS
+                    )
+                    .unwrap(),
+                MailTaken::Handoff
+            );
+            assert!(store.offer_mail(&receiver.uid, "stale", at).is_err());
+            assert!(store
+                .hand_over_mail(&receiver.uid, "card", "stale", at)
+                .is_err());
+            assert!(!store.claim_mail_wake(&receiver.uid, at, false).unwrap());
+        }
     }
 
     /// **One copy per message id, and a bounded number per sender and receiver.**
@@ -14093,6 +14469,33 @@ mod tests {
         assert_eq!(store.list_devices().unwrap().len(), 1);
     }
 
+    #[test]
+    fn a_preview_recovery_view_does_not_block_retired_column_migrations() {
+        let path = legacy_path();
+        drop(Store::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE VIEW paused_native_sources AS SELECT session_uid FROM all_sessions;
+            ALTER TABLE pairing_codes ADD COLUMN allow_ssh INTEGER NOT NULL DEFAULT 0;",
+        )
+        .unwrap();
+        drop(conn);
+        drop(Store::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        assert!(!column_exists(&conn, "pairing_codes", "allow_ssh").unwrap());
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name='paused_native_sources'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        conn.prepare("SELECT session_uid FROM all_sessions")
+            .unwrap();
+    }
+
     /// The second start finds nothing retired, and does not open a transaction
     /// to establish it.
     ///
@@ -16237,6 +16640,89 @@ mod tests {
             ),
             "nothing an operator can read named the column: {told}"
         );
+    }
+
+    #[test]
+    fn certainly_quiet_with_long_tool_output_history() {
+        let (store, _path) = temp_store();
+        let run = key("Q1", "long-quiet");
+        begin(&store, &run);
+        let output = json!({"output": "x".repeat(64 * 1024)}).to_string();
+        {
+            let mut conn = store.write();
+            let tx = conn.transaction().unwrap();
+            let mut insert = tx
+                .prepare(
+                    "INSERT INTO events(session_uid,session_id,seq,ts,kind,payload,source)
+                 VALUES (?1,?1,?2,'now',?3,?4,'sdk')",
+                )
+                .unwrap();
+            insert
+                .execute(params![run.uid, 1, "session_start", "{}"])
+                .unwrap();
+            for seq in 2..514 {
+                insert
+                    .execute(params![run.uid, seq, "tool_result", output])
+                    .unwrap();
+            }
+            insert
+                .execute(params![run.uid, 514, "turn_complete", "{}"])
+                .unwrap();
+            drop(insert);
+            tx.commit().unwrap();
+        }
+        assert!(store.certainly_quiet(&run.uid, "").unwrap());
+        store
+            .append_event(&PendingEvent::new(
+                &run,
+                EventKind::UserMessage,
+                json!({"text":"queued"}),
+                Source::Daemon,
+            ))
+            .unwrap();
+        assert!(!store.certainly_quiet(&run.uid, "").unwrap());
+    }
+
+    #[test]
+    fn certainly_quiet_codex_requires_a_valid_file_change_after_the_previous_turn() {
+        let (store, _path) = temp_store();
+        let run = key("Q2", "codex-quiet");
+        let mut row = session_row(&run);
+        row.agent = AgentKind::Codex;
+        store.begin_run(&row, &run.uid, None, None).unwrap();
+        for (seq, kind) in [
+            (1, "user_message"),
+            (2, "tool_result"),
+            (3, "turn_complete"),
+            (4, "tool_call"),
+            (5, "user_message"),
+            (6, "turn_complete"),
+        ] {
+            store
+                .write()
+                .execute(
+                    "INSERT INTO events(session_uid,session_id,seq,ts,kind,payload,source)
+                 VALUES (?1,?1,?2,'now',?3,'{}','codex')",
+                    params![run.uid, seq, kind],
+                )
+                .unwrap();
+        }
+        for (payload, quiet) in [
+            (r#"{"tool":"file_change"}"#, true),
+            (r#"{"tool":"command","tool":"file_change"}"#, true),
+            (r#"{"tool":"file_change","tool":"command"}"#, false),
+            (r#"{"tool":"file_change","bad":1e999}"#, false),
+            ("invalid", false),
+        ] {
+            store
+                .write()
+                .execute(
+                    "UPDATE events SET payload=?2 WHERE session_uid=?1 AND seq=4",
+                    params![run.uid, payload],
+                )
+                .unwrap();
+            assert_eq!(store.certainly_quiet(&run.uid, "").unwrap(), quiet);
+        }
     }
 
     /// **An Antigravity run is certainly quiet once every message it was given has its turn's end** (306 G3): agy takes

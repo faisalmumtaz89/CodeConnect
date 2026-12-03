@@ -78,7 +78,8 @@ const POLL: Duration = Duration::from_millis(50);
 /// The line in front of codex, run by `/bin/sh` as `$0` = its name, `$1` = the run's
 /// folder, and codex's own argv after it: claim the run with this shell's pid, which
 /// noclobber lets only one writer do, then become codex.
-const CLAIM: &str = r#"cd "$1" || exit 1; set -C; echo $$ > as.pid || exit 1; shift; exec "$@""#;
+const CLAIM: &str =
+    r#"cd "$1" || exit 1; (umask 077; set -C; echo $$ > as.pid) || exit 1; shift; exec "$@""#;
 
 /// One Codex start, as the app asked for it and the checks before the row resolved it. A
 /// relaunch's launch is one too, asked for by the message that relaunches the run
@@ -142,6 +143,7 @@ struct FirstSend {
     boot: Option<BootIdentity>,
     /// The start's own deadline.
     deadline: Instant,
+    handoff: bool,
 }
 
 /// Start `run`: its row, its folder, its app-server, the connection and `initialize`, then
@@ -153,16 +155,31 @@ pub(crate) async fn start(daemon: &Arc<Daemon>, run: Run<'_>) -> StartSessionRes
 /// [`start`], with `timeout` from the launch to the first message's answer: the tests' way
 /// to a deadline shorter than START_TIMEOUT.
 async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> StartSessionResult {
+    start_linked(daemon, run, timeout, None).await
+}
+
+pub(crate) async fn start_linked(
+    daemon: &Arc<Daemon>,
+    run: Run<'_>,
+    timeout: Duration,
+    handoff: Option<crate::handoff::Transfer>,
+) -> StartSessionResult {
+    let is_handoff = handoff.is_some();
     let folders = match folders(run.cwd, run.git_bin).await {
         Ok(folders) => folders,
         Err(why) => return failed(why),
     };
     // The run and its first message are named together, before the row, as a Claude run's.
-    let (uid, start_uuid) =
-        match protocol::uid::new().and_then(|uid| Ok((uid, protocol::uid::uuid_v4()?))) {
-            Ok(names) => names,
-            Err(err) => return failed(format!("could not name the session: {err}")),
+    let (uid, start_uuid) = match protocol::uid::new().and_then(|uid| {
+        let first = match &handoff {
+            Some(transfer) => transfer.receipt_uuid.clone(),
+            None => protocol::uid::uuid_v4()?,
         };
+        Ok((uid, first))
+    }) {
+        Ok(names) => names,
+        Err(err) => return failed(format!("could not name the session: {err}")),
+    };
     // As a Claude run's: the start's uploads become the run's before its row, or nothing.
     let prompt = match daemon
         .uploads
@@ -192,9 +209,10 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
     let trust = serde_json::to_string(&run.trust).expect("a folder answer is always JSON");
     match daemon
         .db
-        .begin_run(
+        .begin_linked_run(
             row,
             run.request_id.to_string(),
+            handoff,
             Some(trust),
             run.account.map(|a| a.id().to_string()),
         )
@@ -242,6 +260,7 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
                 leader,
                 boot,
                 deadline,
+                handoff: is_handoff,
             };
             tokio::spawn(first_send(Arc::clone(daemon), client, send));
             StartSessionResult::Started {
@@ -252,7 +271,7 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
         Err(detail) => {
             if let Err(err) = daemon
                 .db
-                .set_lifecycle(uid.clone(), Lifecycle::Failed)
+                .advance_lifecycle(uid.clone(), Lifecycle::Starting, Lifecycle::Failed)
                 .await
             {
                 crate::log_error!("could not mark {uid} failed: {err:#}");
@@ -884,6 +903,10 @@ async fn link(
     mut cards: HashMap<String, Card>,
     first: Option<ComposeAsk>,
 ) {
+    let mut handoff_receipt = crate::handoff::CodexReceipt::pending(&daemon, &uid)
+        .await
+        .ok()
+        .flatten();
     let (answers, mut asked) = answer_channel();
     let (commands, mut commanded) = tokio::sync::mpsc::unbounded_channel();
     if let Some(ask) = first {
@@ -989,6 +1012,12 @@ async fn link(
                         _ => crate::starts::Ending::Finished,
                     };
                     crate::starts::report_later(&daemon, &uid, ending, end.seq);
+                }
+                if let (Some(receipt), Some(thread_id), Some("item/started" | "item/completed")) =
+                    (&handoff_receipt, thread, frame["method"].as_str()) {
+                    if receipt.accept(&daemon, &uid, thread_id, &frame["params"]["item"]).await.unwrap_or(false) {
+                        handoff_receipt = None;
+                    }
                 }
                 heard(&daemon, &uid, &mut sends, &frame).await;
                 let Some(due) =
@@ -2437,6 +2466,20 @@ async fn resumed(
                 unfiled(daemon, uid, &items, seed.take_events()).await,
             )
             .await;
+            if let Some(receipt) = crate::handoff::CodexReceipt::pending(daemon, uid)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                for item in items {
+                    if receipt
+                        .accept(daemon, uid, thread, item)
+                        .await
+                        .map_err(|e| e.to_string())?
+                    {
+                        break;
+                    }
+                }
+            }
             adapter.apply_resume_seed(&seed);
             let settings = adapter.settings_answered(thread, answer);
             (seed.running_turn_ids().to_vec(), settings)
@@ -2598,6 +2641,17 @@ async fn resume_thread(
         )
         .await
         .map_err(|err| format!("Codex did not list the folder's skills: {err}"))?;
+    let handoff = daemon
+        .db
+        .handoff_parent(uid.to_owned())
+        .await
+        .map_err(|e| e.to_string())?
+        .is_some();
+    let kept = if handoff && kept.is_none() {
+        Some(json!({"sandbox":"readOnly","approval_policy":"on-request","mode":"read-only"}))
+    } else {
+        kept
+    };
     // `model` given, the thread is resumed on it; otherwise Codex keeps the thread's own.
     let mut params = thread_params(&run.cwd, model.as_deref());
     if let Some(kept) = &kept {
@@ -2605,12 +2659,13 @@ async fn resume_thread(
     }
     params["threadId"] = json!(run.thread);
     // A run started by another session starts none, resumed too.
-    let starts = !daemon
-        .db
-        .started_sessions()
-        .await
-        .map_err(|err| format!("could not read whether it was started: {err:#}"))?
-        .contains_key(uid);
+    let starts = !handoff
+        && !daemon
+            .db
+            .started_sessions()
+            .await
+            .map_err(|err| format!("could not read whether it was started: {err:#}"))?
+            .contains_key(uid);
     params["config"] = thread_config(
         uid,
         &codeconnect.to_string_lossy(),
@@ -2977,18 +3032,29 @@ async fn launch_again(
             (old.boot, protocol::proc_identity::boot_identity()),
             (Some(then), Some(now)) if then != now
         );
+
         let old = old.host.pid;
         if !restarted && group_has_members(old) {
             return Err(format!("its app-server's group {old} still has a member"));
         }
     }
     let dir = crate::claude_host::run_dir(root, uid);
-    for name in ["as.pid", "as.sock"] {
-        match std::fs::remove_file(dir.join(name)) {
+    let claim = dir.join("as.pid");
+    let socket = dir.join("as.sock");
+    if crate::start_session::HostClaim::Codex
+        .stale_in(&dir, run.host.as_ref().map(|old| old.host.pid))?
+    {
+        match std::fs::remove_file(&socket) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(format!("could not remove its {name}: {err}")),
+            Err(err) => return Err(format!("could not remove its as.sock: {err}")),
         }
+        std::fs::remove_file(claim).map_err(|err| format!("could not remove its as.pid: {err}"))?;
+    } else if socket
+        .try_exists()
+        .map_err(|err| format!("could not inspect its as.sock: {err}"))?
+    {
+        return Err("the existing app-server socket has no verifiable owner".into());
     }
     let environment = crate::start_session::phone_environment();
     let codex = crate::start_session::codex_probe(&environment, daemon.config.codex_bin.as_deref())
@@ -3184,6 +3250,9 @@ async fn send_first(
         .await
         .map_err(|err| format!("Codex did not list the folder's skills: {err}"))?;
     let mut params = thread_params(&send.cwd, send.model.as_deref());
+    if send.handoff {
+        params["sandbox"] = json!("read-only");
+    }
     params["config"] = thread_config(
         &send.uid,
         &send.codeconnect,
@@ -3199,6 +3268,12 @@ async fn send_first(
     let thread = started["thread"]["id"]
         .as_str()
         .ok_or("Codex's thread/start named no thread")?;
+    if send.handoff
+        && (started["model"].as_str() != send.model.as_deref()
+            || started["sandbox"]["type"].as_str() != Some("readOnly"))
+    {
+        return Err("Codex did not acknowledge the reviewed model and read-only sandbox.".into());
+    }
     match daemon
         .db
         .record_hosted_thread(send.uid.clone(), thread.to_string())
@@ -3223,8 +3298,13 @@ async fn send_first(
         }
     }
     if !send.prompt.is_empty() {
-        client
-            .call(
+        let _write = if send.handoff {
+            Some(crate::handoff::start_write(daemon, &send.uid).await?)
+        } else {
+            None
+        };
+        let reply = client
+            .issue(
                 "turn/start",
                 json!({
                     "threadId": thread,
@@ -3234,6 +3314,18 @@ async fn send_first(
             )
             .await
             .map_err(|err| format!("Codex did not take the first message: {err}"))?;
+        drop(_write);
+        let accepted = reply
+            .await
+            .unwrap_or(Err(CallError::Closed))
+            .map_err(|err| format!("Codex did not take the first message: {err}"))?;
+        if send.handoff
+            && !accepted["turn"]["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+        {
+            return Err("Codex did not identify the accepted handoff turn.".into());
+        }
     }
     Ok((thread.to_string(), started))
 }
@@ -3669,7 +3761,23 @@ async fn attach(
         .await
         .map_err(|err| format!("could not record the app-server: {err:#}"))?;
 
+    let claim = dir.join("as.pid");
     let client = loop {
+        if std::fs::read_to_string(&claim)
+            .ok()
+            .and_then(|v| v.trim().parse::<i32>().ok())
+            != Some(pid)
+        {
+            crate::start_session::give_up_if_ended(
+                dir,
+                since,
+                child,
+                deadline,
+                "Codex's app-server did not claim this run",
+            )?;
+            tokio::time::sleep(POLL).await;
+            continue;
+        }
         match tokio::time::timeout_at(deadline, crate::codex_client::connect(&socket)).await {
             Ok(Ok(client)) => break client,
             Ok(Err(err)) if not_listening(&err) => {
@@ -3984,6 +4092,90 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn handoff_claude_to_codex_sends_only_after_acknowledged_settings() {
+        let _env = crate::ProcessEnvRead::take();
+        for accepted in [true, false] {
+            let rig = rig();
+            let codex = stand_in(&rig, "exec sleep 30");
+            let program=std::fs::read_to_string(&codex).unwrap().replace("printf '%s", r#"case "$*" in
+"login status") exit 0 ;;
+app-server) printf '%s\n' '{"id":1,"result":{}}' '{"id":2,"result":{"data":[{"model":"gpt-test","displayName":"Test"}]}}'; cat >/dev/null; exit 0 ;;
+esac
+printf '%s"#);
+            std::fs::write(&codex, program).unwrap();
+            let d = daemon_with(&rig.root, codex.to_str().unwrap());
+            d.relaunch_from
+                .set((rig.root.clone(), Ok("/usr/bin/true".into())))
+                .unwrap();
+            let confirm = crate::handoff::tests::reviewed_confirm(
+                &d,
+                AgentKind::Claude,
+                &rig.project,
+                "gpt-test",
+            )
+            .await;
+            let mut replies = whole_start();
+            replies[2].1["result"]["sandbox"] =
+                json!({"type":if accepted {"readOnly"} else {"workspaceWrite"}});
+            if !accepted {
+                replies.pop();
+            }
+            let (result, seen) = tokio::time::timeout(Duration::from_secs(45), async {
+                let duplicate=confirm.clone();
+                tokio::join!(biased; crate::handoff::answer(&d, confirm, 7), async {
+                    let retried=crate::handoff::answer(&d,duplicate,7).await;
+                    assert!(matches!(retried,protocol::ws::ServerMessage::HandoffResult{
+                        result:protocol::ws::HandoffResult::Refused{detail},..} if detail.contains("already in progress")));
+                    let (mut seen, mut ws) = play_app_server(&rig, replies).await;
+                    if !accepted {
+                        seen.extend(until_closed(ws).await);
+                    } else {
+                        let target=run_folder(&rig).await.file_name().unwrap().to_str().unwrap().to_owned();
+                        row_once(&rig,&target,Lifecycle::Live).await;
+                        assert!(d.handoff_fenced(&target).await, "turn/start alone must not activate the target");
+                        let turn=&seen.iter().find(|v|v["method"]=="turn/start").unwrap()["params"];
+                        let frame=json!({"method":"item/completed","params":{"threadId":"thr-x3","turnId":"turn-1",
+                            "item":{"id":"received","type":"userMessage","clientId":turn["clientUserMessageId"],"content":turn["input"]}}});
+                        ws.send(Message::Text(frame.to_string())).await.unwrap();
+                        while d.handoff_fenced(&target).await {tokio::time::sleep(POLL).await;}
+                    }
+                    seen
+                })
+            })
+            .await
+            .expect("Codex handoff completed");
+            let params = &seen.iter().find(|v| v["method"] == "thread/start").unwrap()["params"];
+            assert_eq!(params["model"], "gpt-test");
+            assert_eq!(params["sandbox"], "read-only");
+            assert!(params["config"]["mcp_servers.codeconnect"]["tools"].is_null());
+            let turn = seen.iter().find(|v| v["method"] == "turn/start");
+            if accepted {
+                assert_eq!(
+                    turn.unwrap()["params"]["input"],
+                    json!([{"type":"text","text":"Edited line one.\nLine two: 42."}])
+                );
+                let protocol::ws::ServerMessage::HandoffResult {
+                    result: protocol::ws::HandoffResult::Started { session_uid },
+                    ..
+                } = result
+                else {
+                    panic!("{result:?}")
+                };
+                end_run(&rig, &session_uid).await;
+            } else {
+                assert!(turn.is_none());
+                assert!(matches!(
+                    result,
+                    protocol::ws::ServerMessage::HandoffResult {
+                        result: protocol::ws::HandoffResult::Refused { .. },
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+
     /// A repository skill and a user skill, as `skills/list` reports them.
     const REPO_SKILL: &str = "/repo/.codex/skills/deploy/SKILL.md";
 
@@ -4057,6 +4249,43 @@ mod tests {
                 Some(Ok(Message::Text(text))) => return Some(serde_json::from_str(&text).unwrap()),
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return None,
                 Some(Ok(_)) => continue,
+            }
+        }
+    }
+
+    #[test]
+    fn codex_claim_is_private_without_changing_the_provider_umask_or_clobbering() {
+        let rig = rig();
+        for (mask, workspace_mode) in [(0o002, 0o664), (0o022, 0o644)] {
+            let dir = rig.root.join(format!("{mask:03o}"));
+            protocol::fsperm::private_dir(&dir).unwrap();
+            let script = format!("umask {mask:03o}; {CLAIM}");
+            let spawn = || {
+                std::process::Command::new("/bin/sh")
+                    .args(["-c", &script, "claim"])
+                    .arg(&dir)
+                    .args(["/bin/sh", "-c", "echo $$ > provider; : > workspace"])
+                    .spawn()
+                    .unwrap()
+            };
+            let mut first = spawn();
+            let pid = first.id().to_string();
+            assert!(first.wait().unwrap().success());
+            assert_eq!(
+                std::fs::read_to_string(dir.join("provider"))
+                    .unwrap()
+                    .trim(),
+                pid
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("as.pid")).unwrap().trim(),
+                pid
+            );
+            assert_eq!(mode(&dir.join("as.pid")), 0o600);
+            assert_eq!(mode(&dir.join("workspace")), workspace_mode);
+            assert!(!spawn().wait().unwrap().success());
+            for file in ["provider", "as.pid"] {
+                assert_eq!(std::fs::read_to_string(dir.join(file)).unwrap().trim(), pid);
             }
         }
     }
@@ -9170,6 +9399,8 @@ mod tests {
         .await;
         let ended = app_server_ended(&rig, &uid, ws).await;
         let dir = crate::claude_host::run_dir(&rig.root, &uid);
+        std::fs::set_permissions(dir.join("as.pid"), std::fs::Permissions::from_mode(0o664))
+            .unwrap();
         let earlier_log = std::fs::read(dir.join("host.log")).unwrap();
         let daemon = relauncher(&rig);
         assert_eq!(
@@ -9242,6 +9473,7 @@ mod tests {
             .unwrap();
         assert_ne!(relaunched, ended);
         assert_eq!(claimed, relaunched, "the new claim is the recorded leader");
+        assert_eq!(mode(&dir.join("as.pid")), 0o600);
         assert!(
             std::fs::read(dir.join("host.log"))
                 .unwrap()
@@ -9268,6 +9500,106 @@ mod tests {
             summary_of(&daemon, &uid).await.codex_link,
             CodexLink::BoundNotStarted
         );
+    }
+
+    #[tokio::test]
+    async fn interrupted_paused_handoff_relaunch_needs_an_explicit_turn() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let capture: Value = serde_json::from_str(FOLLOW_UP).unwrap();
+        let after = &capture["answerAfter"]["result"];
+        let thread = after["thread"]["id"].as_str().unwrap();
+        let turns = &after["thread"]["turns"];
+        let first = turns[0]["id"].as_str().unwrap();
+        let (uid, ws) = engine_run(&rig, "req-interrupted", thread, first).await;
+        let old = app_server_ended(&rig, &uid, ws).await;
+        let claim = crate::claude_host::run_dir(&rig.root, &uid).join("as.pid");
+        std::fs::set_permissions(&claim, std::fs::Permissions::from_mode(0o664)).unwrap();
+        let store = &rig.daemon.store;
+        store
+            .write()
+            .execute("INSERT INTO handoff_pauses VALUES (?1)", [&uid])
+            .unwrap();
+        assert!(store.begin_relaunch(&uid).unwrap().is_some());
+        let daemon = relauncher(&rig);
+        daemon.recover().await;
+        daemon.recover_hosted_runs(&rig.root).await;
+        assert!(daemon.store.relaunchable(&uid).unwrap());
+        assert_eq!(launches(&rig), 1);
+        assert!(daemon.store.begin_relaunch(&uid).unwrap().is_some());
+        let mut app = tokio::process::Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = app.id().unwrap() as i32;
+        let owner = ProcessIdentity {
+            pid,
+            birth: read_birth_identity(pid).unwrap(),
+        };
+        daemon
+            .store
+            .record_host(&uid, &owner, protocol::proc_identity::boot_identity())
+            .unwrap();
+        let daemon = relauncher(&rig);
+        daemon.recover_hosted_runs(&rig.root).await;
+        assert!(!daemon.store.relaunchable(&uid).unwrap());
+        assert!(app.try_wait().unwrap().is_none());
+        app.kill().await.unwrap();
+        daemon.watch_hosted_runs().await;
+        let daemon = relauncher(&rig);
+        daemon.recover_hosted_runs(&rig.root).await;
+        assert!(daemon.store.relaunchable(&uid).unwrap());
+        assert_eq!(launches(&rig), 1);
+        let path = crate::claude_host::run_dir(&rig.root, &uid).join("as.pid");
+        let claim = std::process::id().to_string();
+        std::fs::write(&path, &claim).unwrap();
+        let rejected = said_now(&daemon, &uid, "unsafe").await;
+        assert!(matches!(
+            rejected,
+            protocol::ws::ComposeResult::Rejected { .. }
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), claim);
+        std::fs::write(&path, old.to_string()).unwrap();
+        let text = "are you still there";
+        let request = "interrupted";
+        let sent = saying(&daemon, &uid, request, text);
+        let (mut ws, resumed) = relaunch_served(&rig, 2, after.clone()).await;
+        assert_eq!(resumed["params"]["threadId"], thread);
+        assert_eq!(mode(&path), 0o600);
+        let start = asked(&mut ws, "turn/start").await;
+        let turn = "retried-turn";
+        let uuid = crate::claude_host::send_uuid(&uid, request);
+        assert_eq!(start["params"]["clientUserMessageId"], uuid);
+        answer(&mut ws, &start, json!({"turn":{"id":turn}})).await;
+        assert!(matches!(
+            sent.await.unwrap(),
+            protocol::ws::ComposeResult::Started { .. }
+        ));
+        let item = message_item("retried-item", &uuid, text);
+        tell(&mut ws, &turn_started(thread, turn)).await;
+        for frame in recorded(thread, turn, &item) {
+            tell(&mut ws, &frame).await;
+        }
+        settled_as(
+            &daemon,
+            &uid,
+            request,
+            &crate::store::compose_outcome(crate::store::COMPOSE_ROUTE_START, turn),
+        )
+        .await;
+        assert!(matches!(
+            said_now(&daemon, &uid, request).await,
+            protocol::ws::ComposeResult::Duplicate { .. }
+        ));
+        assert_eq!(words(&daemon, &uid, text).await.len(), 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), next_frame(&mut ws))
+                .await
+                .is_err()
+        );
+        app_server_ended(&rig, &uid, ws).await;
     }
 
     /// **A run relaunched goes on the active account** (306 Slice E). A Codex run starts on account A, B is made

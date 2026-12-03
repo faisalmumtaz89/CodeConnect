@@ -199,6 +199,7 @@ pub struct Daemon {
     /// Held by a start under way until it has kept its sessions and told its session they started, which every
     /// report waits for ([`crate::starts::report`]).
     pub(crate) start_gate: Mutex<()>,
+    pub(crate) handoff_reviews: crate::handoff::Reviews,
     /// The runs' GitHub reads, bounded per branch ([`crate::github::Reads`]).
     github: crate::github::Reads,
     /// One gate per run, held by a person's message to a run with a switch of account from reading the run through
@@ -670,6 +671,7 @@ impl Daemon {
             start_asks: Mutex::new(HashMap::new()),
             report_gates: Mutex::new(HashMap::new()),
             start_gate: Mutex::new(()),
+            handoff_reviews: Default::default(),
             github: crate::github::Reads::default(),
             move_gates: Mutex::new(HashMap::new()),
             session_control_gates: Mutex::new(HashMap::new()),
@@ -1116,7 +1118,7 @@ impl Daemon {
     /// its link says (a resumed turn's items are not filed, so the log cannot) and a Claude
     /// run's as its log says; any other live run, and a Codex run not yet linked, cannot be
     /// told and may be.
-    async fn may_be_working(&self, row: &crate::store::SessionRow) -> bool {
+    pub(crate) async fn may_be_working(&self, row: &crate::store::SessionRow) -> bool {
         let (card, link) = {
             let inner = self.inner.lock().await;
             let card = inner.pending.keys().any(|(uid, _)| *uid == row.session_uid);
@@ -2734,6 +2736,9 @@ impl Daemon {
             .await
             .read_owned()
             .await;
+        if let Some(reason) = self.handoff_write_refusal(&row.session_uid, true).await {
+            return refuse(reason.into());
+        }
         let moving = self.move_guard(&row.session_uid).await;
         // A Claude run CodeConnect started: its lifecycle, for its own branch below.
         let mut hosted = None;
@@ -3051,6 +3056,14 @@ impl Daemon {
         // caller's own hash would make those two spellings different material under one
         // id, which the ledger would call a conflict.
         let claimed_hash = protocol::hash::compose_hash_with(&row.session_uid, &text, attachments);
+        let _control = self
+            .session_control_gate(&session.uid)
+            .await
+            .read_owned()
+            .await;
+        if let Some(reason) = self.handoff_write_refusal(&session.uid, true).await {
+            return refuse(reason.into());
+        }
         // The files are the message's from here, before anything is said. A message the ledger
         // already holds claimed them when it was first sent, and is answered from its record
         // below, after a restart too.
@@ -3082,11 +3095,6 @@ impl Daemon {
         // so. A run due to move to another account and certainly quiet is ended by its switch
         // first and relaunched by the message the same way ([`crate::switch::moves`]), all under
         // the run's move gate.
-        let _control = self
-            .session_control_gate(&session.uid)
-            .await
-            .read_owned()
-            .await;
         let moving = self.move_guard(&session.uid).await;
         // One deadline for a message's relaunch, a move's end of the old app-server included: a move's runs from the
         // message's arrival, within the apps' wait for an answer, so one that cannot start is refused, nothing sent,
@@ -3559,6 +3567,11 @@ impl Daemon {
             .await
             .read_owned()
             .await;
+        if let Some(reason) = self.handoff_write_refusal(&session_uid, true).await {
+            return AnswerResult::Rejected {
+                reason: reason.into(),
+            };
+        }
         // A `sessions_start` card is ccd's own: no agent holds it ([`crate::starts`]).
         if let Some(result) = crate::starts::answer(
             self,
@@ -3784,6 +3797,11 @@ impl Daemon {
             .await
             .read_owned()
             .await;
+        if let Some(reason) = self.handoff_write_refusal(&session_uid, true).await {
+            return SendTextResult::Refused {
+                reason: reason.into(),
+            };
+        }
         let _moving = self.move_guard(&session_uid).await;
         match self.db.hosted_link(session_uid.clone()).await {
             Ok(Some(linked)) => {
@@ -4088,6 +4106,8 @@ impl Daemon {
         let archived = self.db.archived_runs().await?;
         let repos = self.db.run_repos().await?;
         let started = self.db.started_sessions().await?;
+        let edges = self.db.handoff_edges().await?;
+        let aborted = self.db.aborted_handoffs().await?;
         let active_cuts = self.db.all_active_cuts().await?;
         let visible_checkpoint_counts = self.db.all_visible_checkpoint_counts().await?;
         let hosted_rewind_uids = self.db.all_hosted_rewindable_uids().await?;
@@ -4270,6 +4290,21 @@ impl Daemon {
             &active_cuts,
             &rewindable,
         );
+        let by_uid: HashMap<_, _> = sessions
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.session_uid.clone(), i))
+            .collect();
+        for (source, target, accepted) in edges {
+            if let Some(&i) = by_uid.get(&target) {
+                sessions[i].handoff_from = Some(source.clone());
+                sessions[i].handoff_pending |= !accepted;
+            }
+            if let Some(&i) = by_uid.get(&source) {
+                sessions[i].handoff_to = Some(target);
+                sessions[i].handoff_pending |= !accepted;
+            }
+        }
         for session in &mut sessions {
             if let (Some(fact), Some(id)) =
                 (session.model.as_mut(), model_ids.get(&session.session_uid))
@@ -4309,6 +4344,17 @@ impl Daemon {
                     }
                 }
                 None => {}
+            }
+            if session.handoff_to.is_some()
+                || session.handoff_pending
+                || aborted.contains(&session.session_uid)
+            {
+                session.claude_session_id = None;
+                session.relaunchable = false;
+                session.rewind.available = false;
+                session.menus = None;
+                session.switching = None;
+                session.codex_link = protocol::event::CodexLink::None;
             }
         }
         Ok((sessions, switching, whole))
@@ -4425,6 +4471,9 @@ impl Daemon {
             .await
             .read_owned()
             .await;
+        if let Some(reason) = self.handoff_write_refusal(&row.session_uid, false).await {
+            return refuse(reason);
+        }
         self.stop_run_under_control(&row.session_uid).await
     }
 
@@ -4527,6 +4576,9 @@ impl Daemon {
             .await
             .read_owned()
             .await;
+        if let Some(reason) = self.handoff_write_refusal(&row.session_uid, true).await {
+            return refuse(reason);
+        }
         let _moving = self.move_gate(&row.session_uid).await.lock_owned().await;
         if row.agent == protocol::agent::AgentKind::Codex {
             let commands = match self.inner.lock().await.host_links.get(&row.session_uid) {
@@ -4592,6 +4644,10 @@ impl Daemon {
     /// while linked: its leader is the launch's, which can die alone while its app-server
     /// keeps the link. On the liveness tick.
     pub async fn watch_hosted_runs(self: &Arc<Self>) {
+        if let Err(err) = self.recover_paused_relaunches(None, None).await {
+            crate::log_error!("could not reconcile paused relaunches: {err:#}");
+        }
+        crate::handoff::reconcile(self).await;
         let watched = match self.db.watched_hosts().await {
             Ok(watched) => watched,
             Err(err) => {
@@ -4619,6 +4675,31 @@ impl Daemon {
         }
     }
 
+    pub(crate) async fn recover_paused_relaunches(
+        self: &Arc<Self>,
+        startup: Option<&std::path::Path>,
+        uid: Option<String>,
+    ) -> Result<()> {
+        let root = startup
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| self.relaunch_from.get().map(|(root, _)| root.clone()))
+            .unwrap_or_else(protocol::root_dir);
+        let startup = startup.is_some();
+        let overdue = self
+            .db
+            .run(move |store| store.recover_paused_relaunches(&root, startup, uid.as_deref()))
+            .await?;
+        for watch in overdue {
+            if let Some(boot) = watch.boot.filter(|_| {
+                protocol::proc_identity::liveness(&watch.host)
+                    == protocol::proc_identity::Liveness::Alive
+            }) {
+                tokio::spawn(crate::claude_host::stop_group(watch.host, boot));
+            }
+        }
+        Ok(())
+    }
+
     /// H8, once at start, before any socket is open. A `starting` hosted Claude run with no
     /// recorded host becomes `failed`: the ccd that began it never sent its `start`. Every
     /// hosted Claude run whose recorded host is alive, whatever its lifecycle, is attached again
@@ -4629,6 +4710,10 @@ impl Daemon {
     /// that cannot answer is still stopped. A host gone is the liveness watch's
     /// ([`Self::watch_hosted_runs`]). Last, the Codex runs ([`Self::recover_codex_runs`]).
     pub async fn recover_hosted_runs(self: &Arc<Self>, root: &std::path::Path) {
+        if let Err(err) = self.recover_paused_relaunches(Some(root), None).await {
+            crate::log_error!("could not recover interrupted handoff relaunches: {err:#}");
+            return;
+        }
         match self.db.fail_unhosted_starts().await {
             Ok(0) => {}
             Ok(failed) => crate::log_info!(
@@ -4651,6 +4736,17 @@ impl Daemon {
             }
         };
         for watch in recorded {
+            if watch.lifecycle != Lifecycle::Stopping
+                && self
+                    .store
+                    .is_paused_source(&watch.session_uid)
+                    .unwrap_or(true)
+                && (watch.lifecycle != Lifecycle::Starting
+                    || watch.boot.is_none()
+                    || watch.boot != protocol::proc_identity::boot_identity())
+            {
+                continue;
+            }
             if protocol::proc_identity::liveness(&watch.host)
                 != protocol::proc_identity::Liveness::Alive
             {
@@ -4670,6 +4766,7 @@ impl Daemon {
             ));
         }
         self.recover_codex_runs(root, codex_launcher()).await;
+        crate::handoff::reconcile(self).await;
     }
 
     /// The Codex half of [`Self::recover_hosted_runs`], before any socket is open. Every
@@ -4963,7 +5060,7 @@ impl Daemon {
     /// Commit the run's start outcome with its cursor and, when it makes the run live,
     /// `events`, the person's first words, then fan them out
     /// ([`crate::store::Store::commit_outcome`]); a relaunch's start settles the person's
-    /// message `send` with it. `false` when the cursor did not move: nothing was written, and
+    /// message `send` with it. Returns the persisted lifecycle, or `None` when the cursor did not move and
     /// the outcome must not be acknowledged.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn commit_start_outcome(
@@ -4975,11 +5072,11 @@ impl Daemon {
         initialize: Option<String>,
         events: Vec<PendingEvent>,
         send: Option<String>,
-    ) -> Result<bool> {
+    ) -> Result<Option<Lifecycle>> {
         let gate = self.publish_gate(session_uid).await;
-        let events = {
+        let (events, persisted) = {
             let _ordered = gate.lock().await;
-            let Some(events) = self
+            let Some((events, persisted)) = self
                 .db
                 .commit_outcome(
                     session_uid.to_string(),
@@ -4992,15 +5089,15 @@ impl Daemon {
                 )
                 .await?
             else {
-                return Ok(false);
+                return Ok(None);
             };
             for event in &events {
                 let _ = self.events_tx.send(event.clone());
             }
-            events
+            (events, persisted)
         };
         self.published(session_uid, &events).await;
-        Ok(true)
+        Ok(Some(persisted))
     }
 
     /// The hosted Claude run `uid`'s model as its menu marks it chosen
@@ -5842,6 +5939,9 @@ impl Daemon {
                         report_pending: pending_reports.contains(&row.session_uid),
                     }),
                 active_cuts: session_cuts,
+                handoff_from: None,
+                handoff_to: None,
+                handoff_pending: false,
                 rewind_epoch,
                 rewind: protocol::rewind::SessionRewindState {
                     available: rewindable.contains(&row.session_uid),
@@ -6277,6 +6377,14 @@ impl Daemon {
         request_id: &str,
         how: protocol::ws::NotSentSettled,
     ) -> Result<(), String> {
+        let _control = self
+            .session_control_gate(session_uid)
+            .await
+            .read_owned()
+            .await;
+        if let Some(reason) = self.handoff_write_refusal(session_uid, true).await {
+            return Err(reason.into());
+        }
         let Some(row) = self
             .db
             .get_session(session_uid.to_string())
@@ -6401,6 +6509,9 @@ impl Daemon {
                     .await,
             )
         };
+        if let Some(reason) = self.handoff_write_refusal(session_uid, true).await {
+            return refused(code::BAD_REQUEST, Some(reason.into()));
+        }
         let gate = self.git_gate(&row.cwd).await;
         let _one_at_a_time = gate.lock().await;
         let claimed = crate::store::ClaimedMaterial {
@@ -6643,6 +6754,14 @@ impl Daemon {
         head_oid: &str,
     ) -> ActionOutcome {
         use protocol::ws::git_refusal as code;
+        if row.lifecycle == Lifecycle::Failed
+            && self
+                .store
+                .is_paused_source(&row.session_uid)
+                .unwrap_or(true)
+        {
+            return ActionOutcome::Refused(code::STILL_RUNNING, None);
+        }
         let done = |notice| ActionOutcome::Done {
             what: format!("archived {branch}"),
             result: protocol::ws::GitActionResult::Done {
@@ -7796,7 +7915,7 @@ pub(crate) const MAX_LOGGED_CLIENT_ID_BYTES: usize = 128;
 /// carriage return, no control byte and no quote — which is exactly why it cannot forge
 /// a line — and it covers every id form measured on the wire, every session uid (a
 /// ULID) and every ordinary session name.
-fn is_a_plain_client_id(value: &str) -> bool {
+pub(crate) fn is_a_plain_client_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_LOGGED_CLIENT_ID_BYTES
         && value

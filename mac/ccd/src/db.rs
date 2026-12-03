@@ -65,7 +65,7 @@ impl Db {
     ///
     /// The closure takes `&Store` rather than capturing it, so no call site can
     /// accidentally hold a `MutexGuard` past the end of the operation.
-    async fn run<T, F>(&self, operation: F) -> Result<T>
+    pub(crate) async fn run<T, F>(&self, operation: F) -> Result<T>
     where
         F: FnOnce(&Store) -> Result<T> + Send + 'static,
         T: Send + 'static,
@@ -112,6 +112,8 @@ db_ops! {
     fn commits_told(session_uid: String, request_id: String, through: u64) -> ();
     /// Each run's title ([`Store::run_titles`]).
     fn run_titles() -> std::collections::HashMap<String, String>;
+    fn handoff_edges() -> Vec<(String, String, bool)>;
+    fn aborted_handoffs() -> std::collections::HashSet<String>;
     /// The archived runs ([`Store::archived_runs`]).
     fn archived_runs() -> std::collections::HashSet<String>;
     /// Keep a run's repository ([`Store::keep_run_repo`]).
@@ -435,6 +437,7 @@ impl Db {
         self.run(|store| store.list_inflight_rewind_ops()).await
     }
 
+    #[cfg(test)]
     pub async fn set_lifecycle(&self, session_uid: String, lifecycle: Lifecycle) -> Result<()> {
         self.run(move |store| store.set_lifecycle(&session_uid, lifecycle))
             .await
@@ -476,6 +479,7 @@ impl Db {
             .await
     }
 
+    #[cfg(test)]
     pub async fn begin_run(
         &self,
         row: SessionRow,
@@ -485,6 +489,26 @@ impl Db {
     ) -> Result<Option<crate::store::HostedRun>> {
         self.run(move |store| {
             store.begin_run(&row, &request_id, start.as_deref(), account.as_deref())
+        })
+        .await
+    }
+
+    pub(crate) async fn begin_linked_run(
+        &self,
+        row: SessionRow,
+        request_id: String,
+        handoff: Option<crate::handoff::Transfer>,
+        start: Option<String>,
+        account: Option<String>,
+    ) -> Result<Option<crate::store::HostedRun>> {
+        self.run(move |store| {
+            store.begin_linked_run(
+                &row,
+                &request_id,
+                start.as_deref(),
+                account.as_deref(),
+                handoff.as_ref(),
+            )
         })
         .await
     }
@@ -629,7 +653,7 @@ impl Db {
         initialize: Option<String>,
         events: Vec<PendingEvent>,
         send: Option<String>,
-    ) -> Result<Option<Vec<Event>>> {
+    ) -> Result<Option<(Vec<Event>, Lifecycle)>> {
         self.run(move |store| {
             store.commit_outcome(
                 &session_uid,

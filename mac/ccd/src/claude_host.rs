@@ -194,13 +194,27 @@ pub(crate) async fn start(daemon: &Arc<Daemon>, run: Run<'_>) -> StartSessionRes
 /// [`start`], with `timeout` for all of it, from the row to the outcome: the tests'
 /// way to a deadline shorter than START_TIMEOUT.
 async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> StartSessionResult {
+    start_linked(daemon, run, timeout, None).await
+}
+
+pub(crate) async fn start_linked(
+    daemon: &Arc<Daemon>,
+    run: Run<'_>,
+    timeout: Duration,
+    handoff: Option<crate::handoff::Transfer>,
+) -> StartSessionResult {
     // The run and its first message are named together, before the row: the start's
     // uuid is the one claude stamps on that message.
-    let (uid, start_uuid) =
-        match protocol::uid::new().and_then(|uid| Ok((uid, protocol::uid::uuid_v4()?))) {
-            Ok(names) => names,
-            Err(err) => return failed(format!("could not name the session: {err}")),
+    let (uid, start_uuid) = match protocol::uid::new().and_then(|uid| {
+        let first = match &handoff {
+            Some(transfer) => transfer.receipt_uuid.clone(),
+            None => protocol::uid::uuid_v4()?,
         };
+        Ok((uid, first))
+    }) {
+        Ok(names) => names,
+        Err(err) => return failed(format!("could not name the session: {err}")),
+    };
     // The start's uploads become the run's before anything of it is recorded or sent: a start
     // that cannot take them records nothing, and leaves them where they were.
     let prompt = match daemon
@@ -238,9 +252,10 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
     };
     match daemon
         .db
-        .begin_run(
+        .begin_linked_run(
             row,
             run.request_id.to_string(),
+            handoff,
             Some(line),
             run.account.map(|a| a.id().to_string()),
         )
@@ -252,14 +267,24 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
         Err(err) => return failed(format!("could not record the session: {err:#}")),
     }
     let deadline = Instant::now() + timeout;
-    let begun = match bring_up(daemon, &uid, &start_uuid, &start, &run, deadline, false).await {
+    let begun = match bring_up(
+        daemon,
+        &uid,
+        &start_uuid,
+        &start,
+        &run,
+        deadline,
+        LaunchFolder::New,
+    )
+    .await
+    {
         Ok(begun) => begun,
         // Before `start` no claude can exist (the host exits by itself at 30 s), so the
         // run has failed.
         Err(detail) => {
             if let Err(err) = daemon
                 .db
-                .set_lifecycle(uid.clone(), Lifecycle::Failed)
+                .advance_lifecycle(uid.clone(), Lifecycle::Starting, Lifecycle::Failed)
                 .await
             {
                 crate::log_error!("could not mark {uid} failed: {err:#}");
@@ -292,6 +317,11 @@ fn failed(detail: String) -> StartSessionResult {
     }
 }
 
+enum LaunchFolder {
+    New,
+    Relaunch { prior: Option<i32> },
+}
+
 /// The run's folder, its host spawned and admitted, attached, and `start` sent, by
 /// `deadline`: then what the link will commit of the start's outcome. A relaunch launches
 /// into the run's existing folder: the dead host's `host.json` removed, since a host makes
@@ -303,17 +333,14 @@ async fn bring_up(
     start: &ToHost,
     run: &Run<'_>,
     deadline: Instant,
-    relaunch: bool,
+    folder: LaunchFolder,
 ) -> Result<oneshot::Receiver<Begun>, String> {
     let dir = run_dir(run.root, uid);
-    let log = if relaunch {
-        match std::fs::remove_file(dir.join("host.json")) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                return Err(format!(
-                    "could not remove the session's old host.json: {err}"
-                ))
-            }
-            _ => {}
+    let log = if let LaunchFolder::Relaunch { prior } = folder {
+        let path = dir.join("host.json");
+        if crate::start_session::HostClaim::Claude.stale_in(&dir, prior)? {
+            std::fs::remove_file(path)
+                .map_err(|err| format!("could not remove the session's old host.json: {err}"))?;
         }
         std::fs::OpenOptions::new()
             .append(true)
@@ -412,7 +439,10 @@ async fn attach(
             .map_err(|why| format!("could not commit the agent host's state: {why}"))?,
         _ => return Err("the agent host's first message was not its state".into()),
     }
-    send(&mut write, start).await?;
+    {
+        let _write = crate::handoff::start_write(daemon, uid).await?;
+        send(&mut write, start).await?;
+    }
     // The link is a task of its own, so the start's answer timing out never ends it.
     let (begun, outcome) = oneshot::channel();
     tokio::spawn(link(
@@ -511,7 +541,7 @@ pub(crate) async fn attach_run(
             Ok(Some(crate::store::Store::SWITCH_MOVED))
         );
     let resend = match linked.lifecycle {
-        Lifecycle::Starting => start,
+        Lifecycle::Starting if !daemon.store.is_paused_source(&uid).unwrap_or(true) => start,
         _ if linked.lifecycle == Lifecycle::Stopping || moving => match protocol::uid::uuid_v4() {
             Ok(uuid) => Some(ToHost::Stop { uuid }),
             Err(err) => {
@@ -1221,6 +1251,14 @@ async fn link(
                     // A start goes again only while no outcome has come.
                     let due = !matches!(command, ToHost::Start { .. }) || (!live && !refused);
                     if due {
+                        let _write = if matches!(command, ToHost::Start { .. }) {
+                            match crate::handoff::start_write(&daemon, &uid).await {
+                                Ok(guard) => Some(guard),
+                                Err(_) => continue,
+                            }
+                        } else {
+                            None
+                        };
                         if let Err(why) = send(&mut write, &command).await {
                             break why;
                         }
@@ -1246,6 +1284,8 @@ async fn link(
                 if switching || rewind_relaunch {
                     turns.launched = None;
                 }
+                let uncertain = status == OutcomeStatus::Refused
+                    && daemon.store.is_paused_source(&uid).unwrap_or(true);
                 let (lifecycle, said) = match status {
                     OutcomeStatus::Done => (Lifecycle::Live, Ok(())),
                     // claude never took a refused relaunch's message, so the run stays
@@ -1337,8 +1377,8 @@ async fn link(
                     .commit_start_outcome(&uid, host, seq, lifecycle, initialize, words, relaunched)
                     .await
                 {
-                    Ok(true) => {
-                        live = lifecycle == Lifecycle::Live;
+                    Ok(Some(persisted)) => {
+                        live = persisted == Lifecycle::Live;
                         // Live on the account it was launched on, whether or not anyone still waits for the answer;
                         // then due to move unless that is the active one ([`crate::switch::settle`]). One whose
                         // launch account is not known (attached again after a restart) is due when it was moving.
@@ -1361,14 +1401,13 @@ async fn link(
                         if let (true, Err(why)) = (switching, &said) {
                             crate::switch::relaunch_failed(&daemon, &uid, why.clone()).await;
                         }
-                        // From the outcome, not the lifecycle committed: a refused relaunch is
-                        // `exited`, and its host's `exited` is still acknowledged so it ends.
-                        refused = status == OutcomeStatus::Refused;
+                        // A refused or already-ended start still acknowledges the host's exit.
+                        refused = status == OutcomeStatus::Refused || !live;
                         if live {
                             daemon.mail_run_live(&uid).await;
                         }
                     }
-                    Ok(false) => {
+                    Ok(None) => {
                         break format!(
                             "message {seq} is not past the session's cursor for this host"
                         )
@@ -1380,7 +1419,20 @@ async fn link(
                 }
                 // Told once committed, before the ack: a failed ack keeps what is stored.
                 if let Some(begun) = begun.take() {
-                    let _ = begun.send(said.map_err(NotBegun::Refused));
+                    let result = if status == OutcomeStatus::Done && !live {
+                        Err(NotBegun::Ended(
+                            "The run ended before this start was confirmed.".into(),
+                        ))
+                    } else {
+                        said.map_err(|detail| {
+                            if uncertain {
+                                NotBegun::Ended(detail)
+                            } else {
+                                NotBegun::Refused(detail)
+                            }
+                        })
+                    };
+                    let _ = begun.send(result);
                 }
                 if let Err(why) = send(&mut write, &ToHost::Ack { seq }).await {
                     break why;
@@ -1795,6 +1847,16 @@ pub(crate) async fn end_if_host_gone(daemon: &Arc<Daemon>, uid: &str) {
     ) {
         return;
     }
+    if watch.lifecycle == Lifecycle::Starting && daemon.store.is_paused_source(uid).unwrap_or(true)
+    {
+        if let Err(err) = daemon
+            .recover_paused_relaunches(None, Some(uid.to_owned()))
+            .await
+        {
+            crate::log_error!("{uid}: could not reconcile a paused relaunch: {err:#}");
+        }
+        return;
+    }
     if liveness(&watch.host) != Liveness::Gone {
         return;
     }
@@ -1897,7 +1959,7 @@ pub(crate) async fn stop_run(daemon: &Arc<Daemon>, uid: &str) -> StopRunResult {
             }
             return StopRunResult::AlreadyEnded;
         }
-        Lifecycle::Starting => return refuse("It is still starting; end it once it has started."),
+        Lifecycle::Starting => return crate::handoff::stop_pending_start(daemon, uid).await,
         Lifecycle::Unknown => return refuse("This computer does not know whether it is running."),
     }
     match daemon
@@ -2966,8 +3028,9 @@ async fn relaunch(
         }
     };
     // A run started by another session starts none, relaunched too.
+    let handoff = !matches!(daemon.db.handoff_parent(uid.into()).await, Ok(None));
     let starts = match daemon.db.started_sessions().await {
-        Ok(started) => !started.contains_key(uid),
+        Ok(started) => !handoff && !started.contains_key(uid),
         Err(err) => {
             crate::log_error!("{uid}: could not read whether it was started: {err:#}");
             let reason = "This session could not start again (whether another session started it could not be \
@@ -3006,7 +3069,7 @@ async fn relaunch(
         options.resume_session_at = kept.resume_session_at.clone();
         options.fork_session = kept.fork_session;
     }
-    options.permission_mode = mode;
+    options.permission_mode = mode.or_else(|| handoff.then(|| "plan".into()));
     options.effort = effort;
     let start = ToHost::Start {
         uuid: uuid.clone(),
@@ -3049,7 +3112,10 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, &reason).await;
         }
     }
-    let begun = match bring_up(daemon, uid, &uuid, &start, &run, deadline, true).await {
+    let folder = LaunchFolder::Relaunch {
+        prior: old.as_ref().map(|watch| watch.host.pid),
+    };
+    let begun = match bring_up(daemon, uid, &uuid, &start, &run, deadline, folder).await {
         Ok(begun) => begun,
         Err(why) => {
             // Nothing was sent. Any host now recorded is this launch's own.
@@ -3060,6 +3126,8 @@ async fn relaunch(
                 .ok()
                 .flatten()
                 .map(|watch| watch.host);
+            let uncertain =
+                launched.is_some() && daemon.store.is_paused_source(uid).unwrap_or(true);
             if let Err(err) = daemon
                 .db
                 .undo_relaunch(uid.to_string(), old, launched)
@@ -3069,6 +3137,9 @@ async fn relaunch(
             }
             if switching {
                 crate::switch::relaunch_failed(daemon, uid, why.clone()).await;
+            }
+            if uncertain {
+                return SendTextResult::Indeterminate { reason: "The interrupted start may have reached Claude. This message will not be sent again.".into() };
             }
             let reason = format!("This session could not start again ({why}); nothing was sent.");
             return refuse_relaunch(daemon, uid, request_id, &reason).await;
@@ -3282,8 +3353,9 @@ pub(crate) async fn relaunch_for_rewind(
         .effort
         .or(pre_cut_facts.ended_with)
         .map(|fact| fact.value);
+    let handoff = !matches!(daemon.db.handoff_parent(uid.into()).await, Ok(None));
     let starts = match daemon.db.started_sessions().await {
-        Ok(started) => !started.contains_key(uid),
+        Ok(started) => !handoff && !started.contains_key(uid),
         Err(err) => {
             return Err(RelaunchRewindError::Definitive(format!(
                 "could not check started_sessions for rewind launch: {err:#}"
@@ -3313,7 +3385,7 @@ pub(crate) async fn relaunch_for_rewind(
     options.resume = spec.resume;
     options.resume_session_at = spec.resume_session_at;
     options.fork_session = spec.fork_session;
-    options.permission_mode = mode;
+    options.permission_mode = mode.or_else(|| handoff.then(|| "plan".into()));
     options.effort = effort;
     let start = ToHost::Start {
         uuid: spec.start_uuid.clone(),
@@ -3336,7 +3408,20 @@ pub(crate) async fn relaunch_for_rewind(
             "the session state changed before rewind relaunch could begin".into(),
         ));
     }
-    let begun = match bring_up(daemon, uid, &spec.start_uuid, &start, &run, deadline, true).await {
+    let folder = LaunchFolder::Relaunch {
+        prior: old.as_ref().map(|watch| watch.host.pid),
+    };
+    let begun = match bring_up(
+        daemon,
+        uid,
+        &spec.start_uuid,
+        &start,
+        &run,
+        deadline,
+        folder,
+    )
+    .await
+    {
         Ok(begun) => begun,
         Err(why) => {
             let launched_host = daemon
@@ -4372,7 +4457,7 @@ mod tests {
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\necho $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{version},\"host_pid\":%s}}' \
+                "#!/bin/sh\numask 077\necho $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{version},\"host_pid\":%s}}' \
                  \"{pid}\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
         )
@@ -4389,7 +4474,7 @@ mod tests {
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\necho $$ > \"$1/stub.pid\"\n(trap '' TERM; exec sleep 60) &\necho $! > \"$1/child.pid\"\n\
+                "#!/bin/sh\numask 077\necho $$ > \"$1/stub.pid\"\n(trap '' TERM; exec sleep 60) &\necho $! > \"$1/child.pid\"\n\
                  printf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \"$$\" > \
                  \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -4606,6 +4691,63 @@ mod tests {
             StartSessionResult::Started { session_uid, .. } => session_uid.clone(),
             other => panic!("not started: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn handoff_codex_to_claude_delivers_exact_edited_text_in_a_new_plan_session() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+        let (claude, _) = crate::start_session::test_claude(&rig.root);
+        std::fs::write(
+            claude.with_extension("ask"),
+            include_str!("../../../fixtures/claude/initialize-api-key-2.1.319.jsonl"),
+        )
+        .unwrap();
+        let d = daemon_with(
+            &rig.root,
+            Config {
+                claude_bin: Some(claude.display().to_string()),
+                agent_host_bin: Some(host.display().to_string()),
+                ..Default::default()
+            },
+        );
+        d.relaunch_from
+            .set((rig.root.clone(), Ok("/usr/bin/true".into())))
+            .unwrap();
+        let confirm = crate::handoff::tests::reviewed_confirm(
+            &d,
+            AgentKind::Codex,
+            rig.root.to_str().unwrap(),
+            "sonnet",
+        )
+        .await;
+        let (result, played) = tokio::time::timeout(HOST_WAIT,async {tokio::join!(crate::handoff::answer(&d,confirm,7),async {
+            let mut p=play_to_start(&rig).await;
+            let ToHost::Start{options,prompt,..}=&p.start else {panic!("not a start")};
+            assert_eq!(prompt,"Edited line one.\nLine two: 42.");
+            assert_eq!(options.trust, Trust::NotTrusted);
+            assert_eq!(options.permission_mode.as_deref(),Some("plan"));
+            assert_eq!(options.model.as_deref(),Some("sonnet"));
+            assert_eq!(options.resume,None);
+            assert!(!options.mail.args.iter().any(|arg| arg=="--starts"));
+            let uuid=p.start_uuid();
+            say(&mut p.write,serde_json::json!({"type":"outcome","seq":2,"uuid":uuid,"status":"done","initialize":initialize_answer()})).await;
+            assert_eq!(next(&mut p.lines).await,Some(ToHost::Ack{seq:2}));
+            assert!(d.handoff_fenced(&p.uid).await, "initialize alone is not delivery");
+            let echo = |seq,id: &str| serde_json::json!({"type":"sdk","seq":seq,
+                "message":{"type":"user","uuid":id,"isReplay":true,"message":{"role":"user","content":"Edited line one.\nLine two: 42."}}});
+            say(&mut p.write,echo(3,"unrelated-message")).await;
+            assert_eq!(next(&mut p.lines).await,Some(ToHost::Ack{seq:3}));
+            assert!(d.handoff_fenced(&p.uid).await);
+            say(&mut p.write,echo(4,&uuid)).await;
+            assert_eq!(next(&mut p.lines).await,Some(ToHost::Ack{seq:4}));
+            p
+        })}).await.expect("Claude handoff completed");
+        stop(&played.dir);
+        assert!(
+            matches!(result,protocol::ws::ServerMessage::HandoffResult{result:protocol::ws::HandoffResult::Started {session_uid},..} if session_uid==played.uid)
+        );
     }
 
     /// H1: the row is written before the host is spawned, so a ccd that died while its
@@ -4912,7 +5054,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" > \"$1/folder\"\n\
+                "#!/bin/sh\numask 077\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" > \"$1/folder\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -5452,7 +5594,7 @@ mod tests {
         let writer = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1)).await;
             let record = format!(r#"{{"protocol_version":{HOST_PROTOCOL_VERSION},"host_pid":1}}"#);
-            std::fs::write(path, record).unwrap();
+            protocol::fsperm::write_private(&path, record.as_bytes()).unwrap();
         });
         let found = host_record(&dir, 0, &mut child, begun + Duration::from_secs(80)).await;
         writer.await.unwrap();
@@ -15485,6 +15627,238 @@ mod tests {
         stop(&played.dir);
     }
 
+    #[tokio::test]
+    async fn late_handoff_relaunch_outcome_does_not_release_the_uncertain_message() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = relaunch_rig();
+        let ended = ended_on_its_own(&rig).await;
+        let uid = &ended.uid;
+        let store = &rig.daemon.store;
+        store
+            .write()
+            .execute("INSERT INTO handoff_pauses VALUES (?1)", [uid])
+            .unwrap();
+        let request = "resume";
+        let text = "continue the investigation";
+        let uuid = send_uuid(uid, request);
+        let mut start: serde_json::Value =
+            serde_json::from_str(&store.claude_relaunch(uid).unwrap().unwrap().start).unwrap();
+        start["uuid"] = uuid.clone().into();
+        start["prompt"] = text.into();
+        store
+            .claim_text_mutation(
+                uid,
+                request,
+                &protocol::hash::send_text_hash(uid, text, true),
+                Some(text),
+                "2020-01-01T00:00:00Z",
+            )
+            .unwrap();
+        assert!(store
+            .begin_claude_relaunch(uid, &start.to_string(), None)
+            .unwrap());
+        let mut process = tokio::process::Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = process.id().unwrap() as i32;
+        store
+            .record_host(
+                uid,
+                &ProcessIdentity {
+                    pid,
+                    birth: read_birth_identity(pid).unwrap(),
+                },
+                protocol::proc_identity::boot_identity(),
+            )
+            .unwrap();
+        let daemon = relauncher(
+            &rig.root,
+            &rig.root.join("bin/claude"),
+            &rig.root.join("stub-host"),
+        );
+        let (daemon, mut lines, mut write) = restarted_as(&rig, &ended.dir, daemon).await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Attach { after: 0 }));
+        store
+            .write()
+            .execute(
+                "UPDATE sessions SET updated_at='2020-01-01T00:00:00Z' WHERE session_uid=?1",
+                [uid],
+            )
+            .unwrap();
+        daemon.watch_hosted_runs().await;
+        assert_eq!(
+            store.get_session(uid).unwrap().unwrap().lifecycle,
+            Lifecycle::Failed
+        );
+        say(&mut write, serde_json::json!({"type":"outcome","seq":1,"uuid":uuid,"status":"done","initialize":initialize_answer()})).await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 1 }));
+        say(
+            &mut write,
+            serde_json::json!({"type":"state","seq":2,"pending":[]}),
+        )
+        .await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 2 }));
+        let _ = process.kill().await;
+        process.wait().await.unwrap();
+        drop((write, lines));
+        daemon.watch_hosted_runs().await;
+        assert_eq!(
+            store.get_session(uid).unwrap().unwrap().lifecycle,
+            Lifecycle::Exited
+        );
+        assert!(matches!(
+            send_as_app(&daemon, uid, request, text).await,
+            SendTextResult::Indeterminate { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn interrupted_paused_handoff_relaunch_needs_an_explicit_send() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut rig = relaunch_rig();
+        let ended = ended_on_its_own(&rig).await;
+        let uid = &ended.uid;
+        let store = &rig.daemon.store;
+        store
+            .write()
+            .execute("INSERT INTO handoff_pauses VALUES (?1)", [uid])
+            .unwrap();
+        let old = pid_in(&ended.dir, "stub.pid");
+        let saved = store.claude_relaunch(uid).unwrap().unwrap().start;
+        let mut start: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let request = "interrupted";
+        let text = "resume explicitly";
+        let uuid = send_uuid(uid, request);
+        start["uuid"] = uuid.clone().into();
+        start["prompt"] = text.into();
+        store
+            .claim_text_mutation(
+                uid,
+                request,
+                &protocol::hash::send_text_hash(uid, text, true),
+                Some(text),
+                &protocol::time::now_rfc3339(),
+            )
+            .unwrap();
+        assert!(store
+            .begin_claude_relaunch(uid, &start.to_string(), None)
+            .unwrap());
+        rig.daemon = relauncher(
+            &rig.root,
+            &rig.root.join("bin/claude"),
+            &rig.root.join("stub-host"),
+        );
+        rig.daemon.recover().await;
+        rig.daemon.recover_hosted_runs(&rig.root).await;
+        assert_eq!(kept(&rig, uid).0, "exited");
+        assert_eq!(words(&rig, uid), ["fix the tests"]);
+        assert_eq!(pid_in(&ended.dir, "stub.pid"), old);
+        let mut process = tokio::process::Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = process.id().unwrap() as i32;
+        let host = ProcessIdentity {
+            pid,
+            birth: read_birth_identity(pid).unwrap(),
+        };
+        let uncertain = "possibly-delivered";
+        start["uuid"] = send_uuid(uid, uncertain).into();
+        rig.daemon
+            .store
+            .claim_text_mutation(
+                uid,
+                uncertain,
+                &protocol::hash::send_text_hash(uid, text, true),
+                Some(text),
+                &protocol::time::now_rfc3339(),
+            )
+            .unwrap();
+        assert!(rig
+            .daemon
+            .store
+            .begin_claude_relaunch(uid, &start.to_string(), None)
+            .unwrap());
+        rig.daemon
+            .store
+            .record_host(uid, &host, protocol::proc_identity::boot_identity())
+            .unwrap();
+        let d = relauncher(
+            &rig.root,
+            &rig.root.join("bin/claude"),
+            &rig.root.join("stub-host"),
+        );
+        let (d, mut lines, mut write) = restarted_as(&rig, &ended.dir, d).await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Attach { after: 0 }));
+        say(
+            &mut write,
+            serde_json::json!({"type":"state","seq":1,"pending":[]}),
+        )
+        .await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 1 }));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), lines.next_line())
+                .await
+                .is_err()
+        );
+        process.kill().await.unwrap();
+        drop((write, lines));
+        d.watch_hosted_runs().await;
+        rig.daemon = relauncher(
+            &rig.root,
+            &rig.root.join("bin/claude"),
+            &rig.root.join("stub-host"),
+        );
+        rig.daemon.recover_hosted_runs(&rig.root).await;
+        assert_eq!(kept(&rig, uid).0, "exited");
+        assert!(matches!(
+            send_as_app(&rig.daemon, uid, uncertain, text).await,
+            SendTextResult::Indeterminate { .. }
+        ));
+        let path = ended.dir.join("host.json");
+        let live = HostFile {
+            host_pid: std::process::id() as i32,
+            protocol_version: HOST_PROTOCOL_VERSION,
+        };
+        let claim = serde_json::to_vec(&live).unwrap();
+        protocol::fsperm::write_private(&path, &claim).unwrap();
+        assert!(matches!(
+            send_as_app(&rig.daemon, uid, "unsafe", text).await,
+            SendTextResult::Refused { .. }
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), claim);
+        protocol::fsperm::write_private(
+            &path,
+            &serde_json::to_vec(&HostFile {
+                host_pid: old,
+                ..live
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let (result, played) = tokio::join!(send_as_app(&rig.daemon, uid, request, text), async {
+            let mut played = play_relaunched(&ended.dir, old).await;
+            assert!(
+                matches!(&played.start, ToHost::Start {uuid: id, prompt, ..} if id == &uuid && prompt == text)
+            );
+            say(&mut played.write, serde_json::json!({"type":"outcome","seq":2,"uuid":uuid,"status":"done","initialize":initialize_answer()})).await;
+            assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 2 }));
+            played
+        });
+        assert!(matches!(result, SendTextResult::Sent { .. }));
+        assert!(matches!(
+            send_as_app(&rig.daemon, uid, request, text).await,
+            SendTextResult::Duplicate { .. }
+        ));
+        assert_eq!(words(&rig, uid), ["fix the tests", text]);
+        stop(&played.dir);
+    }
+
     /// **A relaunching message leaves the commit's lines for the next**: its prompt is the
     /// person's words alone, as its row is, and the message after it, to the live run, carries
     /// the line.
@@ -15682,7 +16056,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" >> \"$1/account\"\n\
+                "#!/bin/sh\numask 077\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" >> \"$1/account\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -15881,7 +16255,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" >> \"$1/account\"\n\
+                "#!/bin/sh\numask 077\nprintf '%s\\n' \"${{CODECONNECT_GEMINI_DIR-unset}}\" >> \"$1/account\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -16061,7 +16435,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\necho $$ > \"$1/stub.pid\"\necho $$ >> \"$1/hosts\"\n(trap '' TERM; exec sleep 60) &\n\
+                "#!/bin/sh\numask 077\necho $$ > \"$1/stub.pid\"\necho $$ >> \"$1/hosts\"\n(trap '' TERM; exec sleep 60) &\n\
                  echo $! > \"$1/child.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -16500,7 +16874,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CLAUDE_SECURESTORAGE_CONFIG_DIR-unset}}\" >> \"$1/account\"\n\
+                "#!/bin/sh\numask 077\nprintf '%s\\n' \"${{CLAUDE_SECURESTORAGE_CONFIG_DIR-unset}}\" >> \"$1/account\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -16758,7 +17132,7 @@ mod tests {
         std::fs::write(
             &host,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"${{CLAUDE_SECURESTORAGE_CONFIG_DIR-unset}}\" >> \"$1/account\"\n\
+                "#!/bin/sh\numask 077\nprintf '%s\\n' \"${{CLAUDE_SECURESTORAGE_CONFIG_DIR-unset}}\" >> \"$1/account\"\n\
                  echo $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\nexec sleep 20\n"
             ),
@@ -17858,7 +18232,7 @@ mod tests {
         std::fs::write(
             &deaf,
             format!(
-                "#!/bin/sh\necho $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
+                "#!/bin/sh\numask 077\necho $$ > \"$1/stub.pid\"\nprintf '{{\"protocol_version\":{HOST_PROTOCOL_VERSION},\"host_pid\":%s}}' \
                  \"$$\" > \"$1/host.json\"\ntrap '' TERM\nexec sleep 30\n"
             ),
         )

@@ -126,6 +126,17 @@ impl Daemon {
         text: &str,
         reply_to: Option<&str>,
     ) -> MailStatus {
+        let _control = self.session_control_gate(from_uid).await.read_owned().await;
+        if let Some(reason) = self.handoff_write_refusal(from_uid, true).await {
+            return refused(
+                protocol::uid::new().unwrap_or_default(),
+                if reason == crate::handoff::PENDING_DESTINATION {
+                    reason
+                } else {
+                    "This session switched providers and cannot send mail."
+                },
+            );
+        }
         let status = self
             .send_on(tailnet, from_uid, to, text, reply_to, true)
             .await;
@@ -466,6 +477,9 @@ impl Daemon {
             }
         };
         let Some((target, _)) = runs.into_iter().find(|(row, _)| row.session_uid == run) else {
+            if let Some(reason) = self.handoff_write_refusal(run, true).await {
+                return refuse(reason.into());
+            }
             return refuse(format!(
                 "{run} is not a running session: it has ended, or never ran here"
             ));
@@ -510,6 +524,12 @@ impl Daemon {
                 LIMITS.per_pair_per_hour
             )),
             Ok(MailTaken::NoSession) => refuse(format!("{label} is not a running session")),
+            Ok(MailTaken::Handoff) => refuse(
+                self.handoff_write_refusal(run, true)
+                    .await
+                    .unwrap_or("A provider switch closed this mailbox.")
+                    .into(),
+            ),
             Err(err) => {
                 crate::log_error!("agent message to {run}: could not keep it: {err:#}");
                 refuse("CodeConnect could not keep the message".into())
@@ -1088,6 +1108,9 @@ impl Daemon {
     /// ([`Daemon::move_gate`]), so no wake reaches a process a person's message is moving.
     pub(crate) async fn wake_if_due(self: &Arc<Self>, run_uid: &str) {
         let _control = self.session_control_gate(run_uid).await.read_owned().await;
+        if self.handoff_fenced(run_uid).await {
+            return;
+        }
         let gate = self.move_gate(run_uid).await;
         let _moving = gate.lock().await;
         let claude = match self.db.get_session(run_uid.to_string()).await {

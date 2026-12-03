@@ -8,6 +8,12 @@ struct SessionPane: View {
     let model: AppModel
     /// The run's changes panel is open: the window's, which keeps it for each run.
     @Binding var changesOpen: Bool
+    var onOpenHandoff: (String) -> Void = { _ in }
+    @State private var handoffSource: SessionSummary?
+    @State private var handoffTarget: String?
+    @State private var evidenceSource: SessionSummary?
+    @State private var endingSwitch: String?
+    @State private var endSwitchNote: String?
     @State private var size: CGSize = .zero
     /// A request holds the reply box's place.
     @State private var boxTaken = false
@@ -32,7 +38,12 @@ struct SessionPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Band(row: row, model: model, changesOpen: $changesOpen)
+            Band(
+                row: row, model: model, changesOpen: $changesOpen,
+                onHandoff: { handoffSource = row.summary }, onEvidence: { evidenceSource = row.summary })
+            if row.summary.handoffPending {
+                pendingSwitchNotice
+            } else if let uid = row.summary.handoffFrom { handoffLink(uid, forward: false) }
             // The conversation stays mounted under its changes, so neither loses its place when the pane crosses the
             // width that holds them side by side: there the panel stands beside it, narrower it covers it. Covered, its
             // foot goes: no request is read or answered, and no reply typed, where it can't be seen (the reply's words
@@ -40,24 +51,64 @@ struct SessionPane: View {
             VStack(spacing: 0) {
                 // Hidden only while covered, and on the conversation alone: an explicit `accessibilityHidden(false)` on
                 // the stack would stand over the reply box's own hiding while a request has its place.
-                Conversation(model: model, key: row.id, edit: edit)
+                Conversation(model: model, key: row.id, edit: row.summary.handoffReadOnly ? nil : edit)
                     .opacity(inPlace ? 0 : 1)
                     .allowsHitTesting(!inPlace)
                     .disabled(inPlace)
                     .accessibilityHidden(inPlace)
-                if !inPlace { foot }
+                if !inPlace, !row.summary.handoffPending {
+                    if let uid = row.summary.handoffTo { handoffLink(uid, forward: true) } else { foot }
+                }
             }
             .onPreferenceChange(HoldsReplyBox.self) { boxTaken = $0 }
             // Files dropped anywhere on the conversation go with the next message, so a drop can't miss; the plate
             // stands above the box they land in. Not while the changes stand in its place.
             .takesDroppedFiles(
-                model.canUpload(row.id) && !boxTaken && edit.item == nil && !inPlace, held: model.files(for: row.id).count,
+                !row.summary.handoffReadOnly && model.canUpload(row.id) && !boxTaken && edit.item == nil && !inPlace,
+                held: model.files(for: row.id).count,
                 plateBottom: replyHeight
             ) { name, size, read in model.attach(name: name, size: size, to: row.id, read: read) }
             .padding(.trailing, changesOpen && !inPlace ? 1 + Self.panelWidth : 0)
             .overlay(alignment: .trailing) { if changesOpen { changes } }
         }
+        .sheet(item: $handoffSource, onDismiss: {
+            if let uid = handoffTarget {
+                handoffTarget = nil
+                onOpenHandoff(uid)
+            }
+        }) { source in
+            ProviderHandoffSheet(source: source) { uid in
+                handoffTarget = uid
+                handoffSource = nil
+            }
+            .environment(model)
+        }
+        .sheet(item: $evidenceSource) { source in
+            ProviderEvidenceSheet(source: source) { excerpt in
+                guard !excerpt.isEmpty, model.canLookupHandoff(sessionKey: source.sessionKey),
+                    model.shownSummary(for: source.sessionKey)?.handoffReadOnly == false,
+                    let draft = model.drafts(for: source.sessionKey)
+                else { return }
+                draft.reply += (draft.reply.isEmpty ? "" : "\n\n") + excerpt
+            }
+            .environment(model)
+        }
+        .onChange(of: row.summary.handoffReadOnly) { _, readOnly in
+            if readOnly { evidenceSource = nil }
+        }
+        .confirmation($endSwitchNote) { note in
+            Confirmation(
+                title: "Couldn’t end switch attempt", message: note,
+                answers: [.init(title: "OK", kind: .ok, id: "endSwitchAttempt.ok")])
+        }
         #if DEBUG
+            .task {
+                guard model.fixturesActive, UserDefaults.standard.string(forKey: "CC_FIXTURE") == "hostedSettings",
+                    RenderWindow.opened == row.id, row.summary.agent == .claude || row.summary.agent == .codex
+                else { return }
+                if RenderWindow.opensHandoffReview { handoffSource = row.summary }
+                else if RenderWindow.opensHandoffEvidence { evidenceSource = row.summary }
+            }
             .task { if RenderWindow.opensChanges { changesOpen = true } }
             // `-CC_REWIND_EDIT <n>`: the run's nth sent message opens to edit once its timeline is in.
             .onChange(of: model.shown(for: row.id)?.timeline.count ?? 0, initial: true) {
@@ -83,6 +134,64 @@ struct SessionPane: View {
         .onAppear { if agentsShown { model.markReviewed(row.id) } }
         .onDisappear { if agentsShown { model.markReviewed(row.id) } }
         .onChange(of: agentsShown) { _, shown in if shown { model.markReviewed(row.id) } }
+    }
+
+    private var pendingSwitchNotice: some View {
+        HStack(spacing: 8) {
+            Text("Switch pending — target delivery not confirmed. Do not resend the brief.")
+                .font(Theme.ui(12, .medium))
+                .foregroundStyle(Theme.text2)
+                .accessibilityIdentifier("session.handoffPending")
+            Spacer()
+            if row.summary.canEndHandoffAttempt {
+                ActionButton(
+                    title: "End switch attempt", key: nil, prominent: false, destructive: true, small: true,
+                    id: "session.endSwitchAttempt"
+                ) { endingSwitch = row.id }
+                .disabled(!model.canEndRun(row.summary))
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .confirmation($endingSwitch) { uid in
+            Confirmation(
+                title: "End switch attempt · \(row.summary.agent.displayName)",
+                message: "End this destination run? If the brief has already arrived, this ends the new run; it does not undo delivery.",
+                answers: [
+                    .init(title: "Cancel", kind: .cancel, id: "endSwitchAttempt.cancel"),
+                    .init(title: "End switch attempt", kind: .destructive, id: "endSwitchAttempt.confirm") {
+                        Task {
+                            guard let current = model.shownSummary(for: uid),
+                                current.canEndHandoffAttempt, model.canEndRun(current)
+                            else { return }
+                            endSwitchNote = await model.endRun(current)
+                        }
+                    },
+                ])
+        }
+        .onDisappear { endingSwitch = nil }
+    }
+
+    private func handoffLink(_ uid: String, forward: Bool) -> some View {
+        let other = model.shownSummary(for: uid).flatMap { $0.handoffPending ? nil : $0 }
+        let title = other.map { forward ? "Read-only · Continued in \($0.agent.displayName)" : "Continued from \($0.agent.displayName)" }
+            ?? (forward ? "Read-only · Continuation unavailable" : "Earlier run unavailable")
+        return HStack {
+            Button { onOpenHandoff(uid) } label: {
+                HStack(spacing: 5) {
+                    Text(verbatim: title)
+                    if other != nil { Image(systemName: "chevron.right") }
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(other == nil)
+            .accessibilityIdentifier(forward ? "session.handoffTo" : "session.handoffFrom")
+            Spacer()
+        }
+        .font(Theme.ui(12, .medium))
+        .foregroundStyle(Theme.text2)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
     }
 
     /// The limit band, the messages a Stop kept from the agent, what waits on you and the reply box, under the
@@ -112,7 +221,7 @@ struct SessionPane: View {
         // kept. It takes no room, no click, no keyboard (Tab can't reach it) and no reading. Not clipped: its
         // command list opens above it.
         let aside = boxTaken || edit.item != nil
-        ComposerBar(key: row.id) { changesOpen = true }
+        ComposerBar(key: row.id, model: model) { changesOpen = true }
             .frame(height: aside ? 0 : nil, alignment: .top)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { replyHeight = $0 }
             .opacity(aside ? 0 : 1)
@@ -165,6 +274,8 @@ private struct Band: View {
     let row: FleetRow
     let model: AppModel
     @Binding var changesOpen: Bool
+    let onHandoff: () -> Void
+    let onEvidence: () -> Void
     @Environment(\.headerClearance) private var headerClearance
     @Environment(Machines.self) private var machines
     @Environment(\.openSession) private var openSession
@@ -182,6 +293,28 @@ private struct Band: View {
                 place
             }
             Spacer(minLength: 0)
+            let canSwitch = model.canHandoff(sessionKey: row.id)
+            let canFind = !row.summary.handoffReadOnly && row.summary.handoffFrom != nil
+                && model.canLookupHandoff(sessionKey: row.id)
+            if canSwitch || canFind {
+                Menu {
+                    if canSwitch {
+                        Button("Switch provider…", action: onHandoff)
+                            .accessibilityIdentifier("session.handoff")
+                    }
+                    if canFind {
+                        Button("Find earlier context…", action: onEvidence)
+                            .accessibilityIdentifier("session.handoffLookup")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Session actions")
+                .accessibilityLabel("Session actions")
+                .accessibilityIdentifier("session.actions")
+            }
             PanelToggle(diff: row.summary.diffStat, open: $changesOpen)
         }
         .padding(.leading, max(20, headerClearance.leading))

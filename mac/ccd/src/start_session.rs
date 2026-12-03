@@ -2004,6 +2004,172 @@ async fn agent_availability_in(
     }
 }
 
+pub(crate) struct HandoffTarget {
+    pub agent: AgentKind,
+    pub model: String,
+    root: PathBuf,
+    environment: HashMap<OsString, OsString>,
+    account: Option<crate::accounts::AccountEnv>,
+    binary: PathBuf,
+    host: Option<PathBuf>,
+    launcher: PathBuf,
+    menu: Vec<serde_json::Value>,
+}
+
+impl HandoffTarget {
+    pub(crate) async fn prepare(
+        daemon: &Daemon,
+        agent: &AgentKind,
+        model: &str,
+    ) -> Result<Self, String> {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, launcher) = daemon
+            .relaunch_from
+            .get()
+            .ok_or("The launcher is not ready.")?;
+        let launcher = launcher.clone()?;
+        let environment = phone_environment();
+        let account = crate::accounts::AccountEnv::active(&daemon.store, root, agent)
+            .map_err(|_| "The target account could not be checked.")?;
+        let configured = daemon.config.agent_bin(agent);
+        if daemon.config.has_explicit_agent_bin(agent) && configured.is_none() {
+            return Err("The configured provider executable is invalid.".into());
+        }
+        let known = KnownAgents::default();
+        let (binary, host, models, menu) = match agent {
+            AgentKind::Claude => {
+                let ready = claude_probe(&environment, account.as_ref(), configured)
+                    .await
+                    .map_err(|(_, why)| why)?;
+                if ready.signed_in != Some(true) {
+                    return Err("Claude sign-in could not be verified.".into());
+                }
+                let models = claude_models(&known, &environment, account.as_ref(), &ready).await;
+                let host = crate::claude_host::host_binary(&daemon.config)?;
+                (ready.path, Some(host), models, Vec::new())
+            }
+            AgentKind::Codex => {
+                let ready = codex_probe(&environment, configured)
+                    .await
+                    .map_err(|(_, why)| why)?;
+                let offer = offer(
+                    &known,
+                    &environment,
+                    account.as_ref(),
+                    &ready.path,
+                    agent,
+                    &ready.version,
+                )
+                .await
+                .filter(|o| o.signed_in == Some(true))
+                .ok_or("Codex sign-in could not be verified.")?;
+                (ready.path, None, offer.models, offer.menu)
+            }
+            _ => return Err("Only Claude and Codex support handoff.".into()),
+        };
+        for exe in std::iter::once(&launcher).chain(host.as_ref()) {
+            if !exe
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            {
+                return Err("The target launcher is not executable.".into());
+            }
+        }
+        if model == "default" || !models.iter().any(|entry| entry.value == model) {
+            return Err("Choose a specific model currently offered by the target account.".into());
+        }
+        Ok(Self {
+            agent: agent.clone(),
+            model: model.into(),
+            root: root.clone(),
+            environment,
+            account,
+            binary,
+            host,
+            launcher,
+            menu,
+        })
+    }
+
+    pub(crate) fn account(&self) -> Option<&str> {
+        self.account.as_ref().map(|a| a.id())
+    }
+
+    pub(crate) async fn launch(
+        self,
+        daemon: &Arc<Daemon>,
+        cwd: &str,
+        prompt: &str,
+        transfer: crate::handoff::Transfer,
+    ) -> StartSessionResult {
+        let request_id = transfer.launch_id();
+        let attachments = crate::uploads::Pending {
+            connection: 0,
+            ids: &[],
+        };
+        match self.host {
+            Some(host) => {
+                let Some(binary) = self.binary.to_str() else {
+                    return failed(
+                        StartFailure::LaunchFailed,
+                        "Invalid executable path.".into(),
+                    );
+                };
+                crate::claude_host::start_linked(
+                    daemon,
+                    crate::claude_host::Run {
+                        agent: self.agent,
+                        root: &self.root,
+                        request_id: &request_id,
+                        cwd,
+                        prompt,
+                        model: Some(&self.model),
+                        worktree: None,
+                        trust: Trust::NotTrusted,
+                        claude_path: binary,
+                        host_bin: &host,
+                        codeconnect: &self.launcher,
+                        environment: &self.environment,
+                        account: self.account.as_ref(),
+                        attachments,
+                        starts: false,
+                        permission_mode: Some("plan"),
+                        effort: None,
+                    },
+                    START_TIMEOUT,
+                    Some(transfer),
+                )
+                .await
+            }
+            None => {
+                crate::codex_host::start_linked(
+                    daemon,
+                    crate::codex_host::Run {
+                        root: &self.root,
+                        request_id: &request_id,
+                        cwd,
+                        prompt,
+                        model: Some(&self.model),
+                        models: &self.menu,
+                        codex: &self.binary,
+                        codeconnect: &self.launcher,
+                        git_bin: daemon.config.git_bin.as_deref(),
+                        environment: &self.environment,
+                        account: self.account.as_ref(),
+                        trust: Trust::NotTrusted,
+                        attachments,
+                        starts: false,
+                        settings: Vec::new(),
+                    },
+                    START_TIMEOUT,
+                    Some(transfer),
+                )
+                .await
+            }
+        }
+    }
+}
+
 /// The lowest Claude Code a start runs (decision 171).
 const CLAUDE_FLOOR: (u32, u32, u32) = (2, 1, 268);
 
@@ -3176,6 +3342,98 @@ pub(crate) fn spawn_detached(
     crate::spawn::spawn(&mut command)
 }
 
+pub(crate) enum HostClaim {
+    Codex,
+    Claude,
+}
+
+impl HostClaim {
+    fn accepts_file(&self, meta: &std::fs::Metadata, uid: u32) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let legacy = matches!(self, Self::Codex) && meta.mode() & 0o7777 == 0o664;
+        meta.is_file()
+            && meta.uid() == uid
+            && meta.nlink() == 1
+            && meta.len() <= 4096
+            && (meta.mode() & 0o022 == 0 || legacy)
+    }
+
+    pub(crate) fn stale_in(&self, dir: &Path, prior: Option<i32>) -> Result<bool, String> {
+        use std::io::Read;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(dir)
+        {
+            Ok(dir) => dir,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(format!("could not open the run directory: {err}")),
+        };
+        let uid = unsafe { libc::geteuid() };
+        let meta = dir
+            .metadata()
+            .map_err(|err| format!("could not inspect the run directory: {err}"))?;
+        if meta.uid() != uid || meta.mode() & 0o7777 != 0o700 {
+            return Err("the run directory is not private to this user".into());
+        }
+        let name = match self {
+            Self::Codex => c"as.pid",
+            Self::Claude => c"host.json",
+        };
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            let err = std::io::Error::last_os_error();
+            return if err.kind() == std::io::ErrorKind::NotFound {
+                Ok(false)
+            } else {
+                Err(format!("could not open the previous host's claim: {err}"))
+            };
+        }
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let meta = file
+            .metadata()
+            .map_err(|err| format!("could not inspect the previous host's claim: {err}"))?;
+        if !self.accepts_file(&meta, uid) {
+            return Err(
+                "the previous host's claim is not a small file controlled by this user".into(),
+            );
+        }
+        let mut bytes = Vec::new();
+        file.take(4097)
+            .read_to_end(&mut bytes)
+            .map_err(|err| format!("could not read the previous host's claim: {err}"))?;
+        if bytes.len() > 4096 {
+            return Err("the previous host's claim is oversized".into());
+        }
+        let pid = match self {
+            Self::Claude => serde_json::from_slice::<protocol::host::HostFile>(&bytes)
+                .ok()
+                .map(|record| record.host_pid),
+            Self::Codex => std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|v| v.trim().parse().ok()),
+        }
+        .filter(|pid| *pid > 1)
+        .ok_or("the previous host's claim cannot be verified")?;
+        if Some(pid) != prior
+            && (!protocol::proc_identity::exited(pid)
+                || protocol::proc_identity::group_has_members(pid))
+        {
+            return Err("the unrecorded host or its process group may still be running".into());
+        }
+        Ok(true)
+    }
+}
+
 /// Wait for `child` while this daemon lives, so it is never left a zombie; after it,
 /// the system adopts the process.
 pub(crate) fn reap(mut child: tokio::process::Child) {
@@ -3469,6 +3727,70 @@ mod tests {
     /// What the rig's stand-in agent host says as it ends, a start's answer once its
     /// checks have let it through to a Claude run.
     const HOST_SAYS: &str = "the stand-in host ends here";
+
+    #[test]
+    fn a_legacy_codex_claim_requires_a_private_directory_and_an_unaliased_file() {
+        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+        let root = crate::store::TempDb::unique("legacy-codex-claim")
+            .path()
+            .with_extension("run");
+        let dir = root.join("run");
+        protocol::fsperm::private_dir(&dir).unwrap();
+        let file = dir.join("as.pid");
+        let mode = |path: &Path, bits| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap()
+        };
+        let stale = |dir: &Path| HostClaim::Codex.stale_in(dir, Some(i32::MAX));
+        std::fs::write(&file, i32::MAX.to_string()).unwrap();
+        mode(&file, 0o664);
+        assert_eq!(stale(&dir), Ok(true));
+        let metadata = file.metadata().unwrap();
+        assert!(!HostClaim::Codex.accepts_file(&metadata, metadata.uid() ^ 1));
+        std::fs::write(&file, std::process::id().to_string()).unwrap();
+        assert!(HostClaim::Codex.stale_in(&dir, None).is_err());
+        std::fs::write(&file, i32::MAX.to_string()).unwrap();
+        for unsafe_mode in [0o666, 0o662] {
+            mode(&file, unsafe_mode);
+            assert!(stale(&dir).is_err());
+        }
+        mode(&file, 0o664);
+        for exposed in [0o770, 0o755, 0o1700] {
+            mode(&dir, exposed);
+            assert!(stale(&dir).is_err());
+        }
+        mode(&dir, 0o700);
+        let alias = root.join("alias");
+        symlink(&dir, &alias).unwrap();
+        assert!(stale(&alias).is_err());
+        let other = root.join("other");
+        std::fs::hard_link(&file, &other).unwrap();
+        assert!(stale(&dir).is_err());
+        std::fs::remove_file(&file).unwrap();
+        symlink(&other, &file).unwrap();
+        assert!(stale(&dir).is_err());
+        std::fs::remove_file(&file).unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success());
+        assert!(stale(&dir).is_err());
+        let host = dir.join("host.json");
+        std::fs::write(
+            &host,
+            serde_json::to_vec(&protocol::host::HostFile {
+                protocol_version: 1,
+                host_pid: i32::MAX,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        mode(&host, 0o664);
+        assert!(HostClaim::Claude.stale_in(&dir, Some(i32::MAX)).is_err());
+        mode(&host, 0o600);
+        assert_eq!(HostClaim::Claude.stale_in(&dir, Some(i32::MAX)), Ok(true));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     /// What the rig's stand-in codex says as it ends, a start's answer once its checks
     /// have let it through to a Codex run.

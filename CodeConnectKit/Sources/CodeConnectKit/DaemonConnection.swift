@@ -340,6 +340,26 @@ public final class DaemonConnection {
     private var putFileWaiters: [String: [Waiter<PutFileResult>]] = [:]
     private var settingWaiters: [String: [Waiter<SettingResult>]] = [:]
     private var rewindWaiters: [String: [Waiter<RewindResult>]] = [:]
+    private var handoffWaiters: [String: [Waiter<HandoffResult>]] = [:]
+    private struct HandoffReview: Equatable {
+        let session: String
+        let agent: StartAgent
+        let model: String
+        let token: String
+    }
+    private var handoffReviews: [HandoffReview] = []
+    var listedHandoffReadOnly: ((String) -> Bool)?
+    var listedPendingHandoffTarget: ((String) -> Bool)?
+    private var handoffEndRequests: Set<String> = []
+    private var confirmedHandoffSources: Set<String> = []
+
+    func handoffBlocksWrites(to session: String) -> Bool {
+        confirmedHandoffSources.contains(session) || listedHandoffReadOnly?(session) == true
+    }
+    func canEndHandoffAttempt(_ session: String) -> Bool {
+        phase.isConnected && capabilities?.endsRuns == true && !confirmedHandoffSources.contains(session)
+            && listedPendingHandoffTarget?(session) == true
+    }
     /// Which session each in-flight mutation was sent for, so the echoed
     /// `session_id` on its result can be checked rather than trusted.
     private var mutationSessions: [String: String] = [:]
@@ -420,6 +440,7 @@ public final class DaemonConnection {
         ledger.reset()
         closeCurrentSocket()
         failAllWaiters(with: ConnectionError.sentButUnanswered)
+        confirmedHandoffSources.removeAll()
         phase = .idle
         capabilities = nil
         helloAck = nil
@@ -806,6 +827,7 @@ public final class DaemonConnection {
             let message: URLSessionWebSocketTask.Message
             do {
                 message = try await socket.receive()
+                guard self.socket === socket, !Task.isCancelled else { throw CancellationError() }
             } catch {
                 if Task.isCancelled { throw CancellationError() }
                 if Self.isUnresolvableHost(error) { throw ConnectionError.hostUnresolvable }
@@ -952,7 +974,33 @@ public final class DaemonConnection {
 
     // MARK: - Sending
 
+    private func checkBeforeSending(_ message: ClientMessage) throws {
+        if case .stopRun(let uid, let id) = message {
+            if canEndHandoffAttempt(uid) { return }
+            if handoffEndRequests.contains(id) {
+                throw ConnectionError.transport("This handoff attempt is no longer pending on this connection.")
+            }
+        }
+        if let uid = message.writeSession, handoffBlocksWrites(to: uid) {
+            throw ConnectionError.transport("This run is read-only during or after its provider switch.")
+        }
+        switch message {
+        case .previewHandoff(let session, let id, _, _), .handoffLookup(let session, let id, _):
+            try checkHandoffLink(session: session, id: id)
+        case .confirmHandoff(let session, let id, let agent, let model, let token, _):
+            try checkHandoffLink(session: session, id: id)
+            let review = HandoffReview(session: session, agent: agent, model: model, token: token)
+            guard let index = handoffReviews.firstIndex(of: review) else {
+                throw ConnectionError.transport("Review a fresh brief before switching providers.")
+            }
+            handoffReviews.remove(at: index)
+        default:
+            break
+        }
+    }
+
     public func send(_ message: ClientMessage) async throws {
+        try checkBeforeSending(message)
         #if DEBUG
             if let sendStub { return try sendStub(message) }
         #endif
@@ -983,6 +1031,7 @@ public final class DaemonConnection {
     /// never comes, so every position counted after it is wrong; the redial is
     /// a new link, where counting starts again.
     public func sendInOrder(_ message: ClientMessage) -> Bool {
+        guard (try? checkBeforeSending(message)) != nil else { return false }
         #if DEBUG
             if let sendStub { return (try? sendStub(message)) != nil }
         #endif
@@ -1387,12 +1436,14 @@ public final class DaemonConnection {
     /// **End a run CodeConnect started**, Claude's or Codex's (`stop_run`, minor 35). No frame leaves
     /// unless the daemon advertised `stop_run`: an older one cannot answer it.
     /// `session` is the run's `session_uid`.
-    public func stopRun(session: String, requestID: String) async throws -> StopRunResult {
+    public func stopRun(session: String, requestID: String, endingHandoffAttempt: Bool = false) async throws -> StopRunResult {
         guard capabilities?.endsRuns == true else {
             throw ConnectionError.incompatible(
                 "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) has an older CodeConnect that cannot end a session. Update CodeConnect on it, then try again."
             )
         }
+        if endingHandoffAttempt { handoffEndRequests.insert(requestID) }
+        defer { if endingHandoffAttempt { handoffEndRequests.remove(requestID) } }
         mutationSessions[requestID] = session
         defer { mutationSessions.removeValue(forKey: requestID) }
         return try await request(
@@ -1486,6 +1537,64 @@ public final class DaemonConnection {
             expectedSession: session)
     }
 
+    var offersProviderHandoff: Bool {
+        phase.isConnected && helloAck?.deviceID?.isEmpty == false && capabilities?.isPrivateTransport == true
+            && capabilities?.providerHandoff == true
+    }
+
+    private func checkHandoffLink(session: String, id: String) throws {
+        guard offersProviderHandoff, !handoffBlocksWrites(to: session), handoffWaiters[id]?.first?.expectedSession == session else {
+            throw ConnectionError.transport("A provider switch requires the original private, paired connection.")
+        }
+    }
+
+    func handoff(session: String, make: (String) -> ClientMessage) async throws -> HandoffResult {
+        try Task.checkCancellation()
+        guard offersProviderHandoff else {
+            throw ConnectionError.transport("A provider switch requires a private connection to a paired computer that supports it.")
+        }
+        let id = UUID().uuidString
+        let generation = self.generation
+        let message = make(id)
+        defer { handoffWaiters[id] = nil }
+        let timeout: Duration
+        switch message {
+        case .confirmHandoff(_, _, _, _, _, let brief):
+            guard !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, brief.utf8.count <= Wire.maxComposeBytes else {
+                throw ConnectionError.transport("The brief must be between 1 and \(Wire.maxComposeBytes) bytes.")
+            }
+            timeout = .seconds(210)
+        case .handoffLookup(_, _, let query):
+            guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, query.utf8.count <= 256 else {
+                throw ConnectionError.transport("Search text must be between 1 and 256 bytes.")
+            }
+            timeout = Self.requestTimeout
+        case .previewHandoff:
+            timeout = .seconds(60)
+        default:
+            throw ConnectionError.transport("Not a provider switch request.")
+        }
+        let result = try await request(key: id, store: \.handoffWaiters, send: message, timeout: timeout, expectedSession: session)
+        guard generation == self.generation, offersProviderHandoff else { throw ConnectionError.sentButUnanswered }
+        switch (message, result) {
+        case (_, .refused), (.handoffLookup, .evidence):
+            try Task.checkCancellation()
+            return result
+        case (.previewHandoff(_, _, let agent, let model), .preview(let token, let brief, _))
+            where !token.isEmpty && token.utf8.count <= 256 && brief.utf8.count <= Wire.maxComposeBytes:
+            try Task.checkCancellation()
+            if handoffReviews.count >= 32 { handoffReviews.removeFirst() }
+            handoffReviews.removeAll { $0.token == token }
+            handoffReviews.append(HandoffReview(session: session, agent: agent, model: model, token: token))
+            return result
+        case (.confirmHandoff, .started(let uid)) where !uid.isEmpty && uid != session:
+            confirmedHandoffSources.insert(session)
+            return result
+        default:
+            throw ConnectionError.transport("The computer returned an unexpected provider switch result.")
+        }
+    }
+
     private typealias WaiterTable<T> = ReferenceWritableKeyPath<
         DaemonConnection, [String: [Waiter<T>]]
     >
@@ -1518,7 +1627,8 @@ public final class DaemonConnection {
             self[keyPath: store][key, default: []].append(
                 Waiter(ticket: ticket, expectedSession: expectedSession, continuation: continuation))
             Task { [weak self] in
-                guard let self else { return }
+                guard let self, self[keyPath: store][key]?.contains(where: { $0.ticket == ticket && $0.continuation != nil }) == true
+                else { return }
                 do {
                     try await self.send(message)
                 } catch {
@@ -1676,6 +1786,14 @@ public final class DaemonConnection {
         rewindWaiters = [:]
         for queue in rewinds.values { for w in queue { w.continuation?.resume(throwing: error) } }
 
+        failHandoffs(with: error)
+    }
+
+    private func failHandoffs(with error: Error) {
+        handoffReviews.removeAll()
+        let handoffs = handoffWaiters
+        handoffWaiters = [:]
+        for queue in handoffs.values { for w in queue { w.continuation?.resume(throwing: error) } }
     }
 
     /// Why this `hello_ack` cannot be accepted, or `nil` when it can. Pure,
@@ -1700,6 +1818,7 @@ public final class DaemonConnection {
     private func handle(_ message: ServerMessage) {
         switch message {
         case .helloAck(let ack):
+            failHandoffs(with: ConnectionError.sentButUnanswered)
             let caps = ack.capabilities
             helloAck = ack
             capabilities = caps
@@ -1822,6 +1941,8 @@ public final class DaemonConnection {
             deliverChecked(
                 store: \.rewindWaiters, key: requestID, sessionID: sessionID,
                 payloadSessionUID: payloadUID, kind: "rewind", value: result)
+        case .handoffResult(let sessionID, let requestID, let result):
+            deliverChecked(store: \.handoffWaiters, key: requestID, sessionID: sessionID, kind: "handoff", value: result)
         case .error(let code, let message):
             lastErrorMessage = "\(message) (\(code))"
             lastErrorAt = Date()

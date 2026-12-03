@@ -652,6 +652,12 @@ pub struct SessionSummary {
     /// other run, and from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<StartedBy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_to: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff_pending: bool,
     /// Canonical sorted, disjoint inclusive sequence intervals logically excised by committed
     /// rewinds (minor 77). Empty when this run has never been rewound.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1013,6 +1019,9 @@ mod tests {
             started_by: None,
             active_cuts: Vec::new(),
             rewind_epoch: 0,
+            handoff_from: None,
+            handoff_to: None,
+            handoff_pending: false,
             rewind: Default::default(),
         };
         let dead = summary("01K1B3XQ8ZC0DE5FGH7JKMNPQR", Lifecycle::Exited);
