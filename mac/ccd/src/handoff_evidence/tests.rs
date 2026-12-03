@@ -183,7 +183,7 @@ fn public_identifiers_and_hash_searches_survive_but_assignments_are_omitted() {
         "Inputs live under /work/codeconnect/long-project-name/2026/fixture-12/native/command-outputs/test-data.json",
         "The primary key is session_uid. The token limit is unchanged.",
         "Literal issue labels: #0 #000000 #18446744073709551616.",
-        "Open https://github.com/faisalmumtaz89/codeconnect",
+        "Open https://github.com/example-labs89/fictional-project",
         "Read testRelaunchableExitedRunKeepsItsDraftButCannotStartAHandoff.",
         "Inspect ProviderHandoffSheetViewControllerTests.",
         "Run persistent_recovery_2_retries_without_replaying_input.",
