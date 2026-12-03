@@ -101,7 +101,7 @@ struct ChangesPanel: View {
                         if committable { CommitRow(row: row, model: model, ready: commitWait(git) == nil) }
                     }
                 }
-                .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
                 // Above the tabs and the list under it, so a row's menu opens over them.
                 .zIndex(1)
             } else if reply == nil, let branch = row.summary.gitBranch?.displaySafe {
@@ -277,7 +277,7 @@ struct ChangesPanel: View {
                     text: "\(ChangesWords.files(files.count)) changed",
                     delta: (files.reduce(0) { $0 + ($1.added ?? 0) }, files.reduce(0) { $0 + ($1.removed ?? 0) }),
                     read: raw.capturedDate ?? fetchedAt, unreachable: offline ? computer : nil, note: nil)
-                .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
             }
             if banded { Band(count: files.count, cut: raw.truncated || raw.filesTruncated, back: back) }
             Document(
@@ -299,15 +299,15 @@ private struct BranchLine: View {
     let host: String
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "arrow.triangle.branch").font(.system(size: 11)).foregroundStyle(Theme.text3)
+        HStack(spacing: Theme.size(8)) {
+            Image(systemName: "arrow.triangle.branch").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
                 .accessibilityHidden(true)
             // The branch and its base read as one; the pull request's link stands on its own.
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.size(8)) {
                 Text(verbatim: branch ?? "Detached HEAD").font(Theme.mono(12)).foregroundStyle(Theme.text)
                     .lineLimit(1).truncationMode(.middle)
                 if let base, base != branch {
-                    Image(systemName: "arrow.right").font(.system(size: 9)).foregroundStyle(Theme.text3)
+                    Image(systemName: "arrow.right").font(.system(size: Theme.size(9))).foregroundStyle(Theme.text3)
                         .accessibilityLabel("onto")
                     Text(verbatim: base).font(Theme.mono(12)).foregroundStyle(Theme.text3).lineLimit(1)
                 }
@@ -322,8 +322,8 @@ private struct BranchLine: View {
                     .accessibilityIdentifier("changes.pullRequest.link")
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 14)
+        .padding(.horizontal, Theme.size(20))
+        .padding(.top, Theme.size(14))
     }
 }
 
@@ -339,15 +339,15 @@ private struct StateLine: View {
     let note: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: Theme.size(2)) {
+            HStack(spacing: Theme.size(6)) {
                 Text(verbatim: text).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
                 if let delta { LineDelta(added: delta.added, removed: delta.removed) }
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("changes.summary")
             if let unreachable {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Theme.size(2)) {
                     Text(ChangesWords.cantReach(unreachable)).font(Theme.ui(12, .medium)).foregroundStyle(Theme.text2)
                         .lineLimit(1).truncationMode(.tail)
                     AgeText(since: read) { ChangesWords.lastSaid(since: read, now: $0) }
@@ -368,8 +368,8 @@ private struct StateLine: View {
                     .accessibilityIdentifier("changes.age")
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .padding(.horizontal, Theme.size(20))
+        .padding(.vertical, Theme.size(12))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -394,16 +394,16 @@ private struct CommitRow: View {
         let state = model.gitActionState(for: row.id)
         let words = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let enabled = ready && state != .working && !words.isEmpty
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.size(6)) {
+            HStack(spacing: Theme.size(8)) {
                 TextField("", text: $message, prompt: Text("Commit message").foregroundStyle(Theme.text3))
                     .textFieldStyle(.plain)
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text)
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.hairline))
+                    .padding(.horizontal, Theme.size(10))
+                    .frame(height: Theme.size(30))
+                    .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.hairline))
                     .disabled(!ready || state == .working)
                     .onSubmit { if enabled { model.commit(key: row.id, message: words) } }
                     .accessibilityLabel("Commit message")
@@ -422,8 +422,8 @@ private struct CommitRow: View {
                     .accessibilityIdentifier("changes.commit.refused")
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 12)
+        .padding(.horizontal, Theme.size(20))
+        .padding(.bottom, Theme.size(12))
     }
 }
 
@@ -443,14 +443,14 @@ private struct PullRequestRow: View {
     var body: some View {
         let state = model.gitActionState(for: row.id)
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(12)) {
                 line
                 ActionButton(title: "Create PR", key: "⇧⌘P", prominent: true, id: "changes.createPR") {
                     model.createPullRequest(key: row.id)
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .disabled(!ready || state == .working || covered == true)
-                .padding(.trailing, 20)
+                .padding(.trailing, Theme.size(20))
             }
             if case .refused(let why, .pullRequest) = state {
                 Text(why)
@@ -459,8 +459,8 @@ private struct PullRequestRow: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
+                    .padding(.horizontal, Theme.size(20))
+                    .padding(.bottom, Theme.size(12))
                     .accessibilityIdentifier("changes.createPR.refused")
             }
         }
@@ -474,7 +474,7 @@ private struct MergedByRow: View {
     let title: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(12)) {
             line
             HStack(spacing: 0) {
                 Text(verbatim: "“\(title)").lineLimit(1).truncationMode(.tail)
@@ -482,10 +482,10 @@ private struct MergedByRow: View {
             }
             .font(Theme.ui(12))
             .foregroundStyle(Theme.text3)
-            .padding(.trailing, 20)
+            .padding(.trailing, Theme.size(20))
             // Up to 260 pt is the line's before the state line's, which cuts its own note: the title shows to its
             // first few words in a side panel, and the state line keeps room for its count and when it was read.
-            .frame(maxWidth: 260, alignment: .trailing)
+            .frame(maxWidth: Theme.size(260), alignment: .trailing)
             .layoutPriority(1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("“\(title)” \(ChangesWords.mergesThisBranch)")
@@ -511,7 +511,7 @@ private struct SendToRun: View {
 
     var body: some View {
         let blocked = model.sendBlockedReason(for: key, draft: title, files: false)
-        HStack(spacing: 8) {
+        HStack(spacing: Theme.size(8)) {
             ActionButton(title: title, key: nil, prominent: false, small: true, id: id, action: send)
                 .disabled(blocked != nil || sending)
                 .help(blocked ?? "")
@@ -557,10 +557,10 @@ private struct ConflictsList: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: Theme.size(12)) {
                 ConflictBlocks(key: key, model: model, compared: compared)
             }
-            .padding(12)
+            .padding(Theme.size(12))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityIdentifier("changes.conflicts")
@@ -591,10 +591,10 @@ private struct ConflictBlock: View {
 
     var body: some View {
         let reply = model.conflict(for: key, path: path)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.size(8)) {
+            HStack(spacing: Theme.size(8)) {
                 Text(ChangesWords.conflictTitle(path)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
-                Spacer(minLength: 8)
+                Spacer(minLength: Theme.size(8))
                 // Its hunks, once read, are what is sent.
                 if let hunks = reply?.hunks {
                     SendToRun(
@@ -605,7 +605,7 @@ private struct ConflictBlock: View {
                     ) { ChangesWords.sendConflict(nil, path: path, base: base, hunks: hunks) }
                 }
             }
-            .padding(.horizontal, 2)
+            .padding(.horizontal, Theme.size(2))
             VStack(alignment: .leading, spacing: 0) {
                 if let hunks = reply?.hunks {
                     if hunks.isEmpty { quiet(ChangesWords.conflictNoLines) }
@@ -620,10 +620,10 @@ private struct ConflictBlock: View {
                     quiet(ChangesWords.reading)
                 }
             }
-            .padding(.vertical, 8)
+            .padding(.vertical, Theme.size(8))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.code, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.hairline))
+            .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.hairline))
         }
         .task(id: path) { model.loadConflict(key: key, path: path) }
         .accessibilityElement(children: .contain)
@@ -634,27 +634,27 @@ private struct ConflictBlock: View {
     private func side(_ name: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: name).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
-                .padding(.leading, 13)
-                .padding(.top, 3)
-                .padding(.bottom, 1)
+                .padding(.leading, Theme.size(13))
+                .padding(.top, Theme.size(3))
+                .padding(.bottom, Theme.size(1))
             // A side's text ends its last line with a newline, which is not a line of its own.
             let lines = (text.hasSuffix("\n") ? String(text.dropLast()) : text)
                 .split(separator: "\n", omittingEmptySubsequences: false)
             ForEach(Array(lines.enumerated()), id: \.offset) {
                 _, line in
                 HStack(spacing: 0) {
-                    Rectangle().fill(Theme.amber).frame(width: 3)
+                    Rectangle().fill(Theme.amber).frame(width: Theme.size(3))
                     Text(verbatim: String(line).displaySafe).font(Theme.code(11.5)).foregroundStyle(Theme.text)
                         .lineLimit(1)
-                        .padding(.leading, 10)
+                        .padding(.leading, Theme.size(10))
                 }
-                .frame(minHeight: 19)
+                .frame(minHeight: Theme.size(19))
             }
         }
     }
 
     private func quiet(_ text: String) -> some View {
-        Text(text).font(Theme.ui(12)).foregroundStyle(Theme.text3).padding(.horizontal, 13).padding(.vertical, 4)
+        Text(text).font(Theme.ui(12)).foregroundStyle(Theme.text3).padding(.horizontal, Theme.size(13)).padding(.vertical, Theme.size(4))
     }
 }
 
@@ -682,11 +682,11 @@ private struct ArchiveRow: View {
     var body: some View {
         let state = model.gitActionState(for: row.id)
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(12)) {
                 line
                 ActionButton(title: "Archive Session", key: nil, prominent: false, id: "changes.archive", action: ask)
                     .disabled(!quiet || state == .working || covered == true || reading)
-                    .padding(.trailing, 20)
+                    .padding(.trailing, Theme.size(20))
             }
             if case .refused(let why, .archive) = state {
                 Text(why)
@@ -695,8 +695,8 @@ private struct ArchiveRow: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
+                    .padding(.horizontal, Theme.size(20))
+                    .padding(.bottom, Theme.size(12))
                     .accessibilityIdentifier("changes.archive.refused")
             }
         }
@@ -759,23 +759,23 @@ private struct MergeRow: View {
             quiet && ChangesWords.mergeable(pr, conflicts: conflicts) && method != nil && state != .working
             && covered != true
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(12)) {
                 line
-                HStack(spacing: 1) {
+                HStack(spacing: Theme.size(1)) {
                     Button {
                         if let method {
                             model.mergePullRequest(key: row.id, number: pr.number, method: method, headOID: pr.headOID)
                         }
                     } label: {
-                        HStack(spacing: 7) {
+                        HStack(spacing: Theme.size(7)) {
                             Text(method.map(ChangesWords.mergeMethod) ?? ChangesWords.mergeMethod(.squash))
                                 .font(Theme.ui(12.5, .medium))
                             KeyCap("⇧⌘M", onLight: true)
                         }
                         .foregroundStyle(Theme.onProminent)
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
-                        .background(Theme.prominentFill, in: UnevenRoundedRectangle(topLeadingRadius: 6, bottomLeadingRadius: 6))
+                        .padding(.horizontal, Theme.size(10))
+                        .frame(height: Theme.size(26))
+                        .background(Theme.prominentFill, in: UnevenRoundedRectangle(topLeadingRadius: Theme.size(6), bottomLeadingRadius: Theme.size(6)))
                     }
                     // Only the pair's own 0.5 dims it, so both halves read as one button.
                     .buttonStyle(.hover(corners: .init(topLeading: 6, bottomLeading: 6), over: true, fades: false, id: "changes.merge"))
@@ -783,12 +783,12 @@ private struct MergeRow: View {
                     .disabled(!ready)
                     .accessibilityIdentifier("changes.merge")
                     Button { menuOpen.toggle() } label: {
-                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                        Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold))
                             .foregroundStyle(Theme.onProminent)
-                            .padding(.horizontal, 7)
-                            .frame(height: 26)
+                            .padding(.horizontal, Theme.size(7))
+                            .frame(height: Theme.size(26))
                             .background(
-                                Theme.prominentFill, in: UnevenRoundedRectangle(bottomTrailingRadius: 6, topTrailingRadius: 6))
+                                Theme.prominentFill, in: UnevenRoundedRectangle(bottomTrailingRadius: Theme.size(6), topTrailingRadius: Theme.size(6)))
                     }
                     .buttonStyle(.hover(corners: .init(bottomTrailing: 6, topTrailing: 6), over: true, fades: false, id: "changes.merge.methods"))
                     .disabled(allowed.isEmpty || state == .working)
@@ -800,11 +800,11 @@ private struct MergeRow: View {
                     if menuOpen {
                         menu(chosen: method)
                             .openPanel()
-                            .offset(y: 26 + Theme.panelGap)
+                            .offset(y: Theme.size(26) + Theme.panelGap)
                     }
                 }
                 .closesPanel($menuOpen)
-                .padding(.trailing, 20)
+                .padding(.trailing, Theme.size(20))
             }
             if case .refused(let why, .merge) = state {
                 Text(why)
@@ -813,8 +813,8 @@ private struct MergeRow: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
+                    .padding(.horizontal, Theme.size(20))
+                    .padding(.bottom, Theme.size(12))
                     .accessibilityIdentifier("changes.merge.refused")
             }
         }
@@ -842,7 +842,7 @@ private struct MergeRow: View {
                 .accessibilityIdentifier("changes.merge.method.\(option.rawValue)")
                 .accessibilityAddTraits(option == method ? .isSelected : [])
             }
-            if !off.isEmpty && !allowed.isEmpty { MenuDivider().padding(.vertical, 5) }
+            if !off.isEmpty && !allowed.isEmpty { MenuDivider().padding(.vertical, Theme.size(5)) }
             ForEach(off, id: \.self) { option in
                 MenuRow(chosen: false) {
                     Text(ChangesWords.mergeMethodOff(option)).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
@@ -853,7 +853,7 @@ private struct MergeRow: View {
                 .accessibilityIdentifier("changes.merge.method.\(option.rawValue)")
             }
         }
-        .frame(width: 270 - 2 * MenuMetrics.inset)
+        .frame(width: Theme.size(270) - 2 * MenuMetrics.inset)
         .fixedSize(horizontal: false, vertical: true)
         .menuCard()
         // Every click inside the card is its own: one on a dimmed row or a gap does nothing below it.
@@ -879,7 +879,7 @@ private struct PanelTabs: View {
     let back: (() -> Void)?
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Theme.size(8)) {
             SegmentedTrack(
                 options: [PanelTab.changes, .checks], chosen: tab, fill: Theme.window,
                 id: { $0 == .changes ? "changes.tab.changes" : "changes.tab.checks" }, choose: { tab = $0 }
@@ -887,8 +887,8 @@ private struct PanelTabs: View {
                 Text(option == .changes ? "Changes" : ChangesWords.checksTab(checks))
                     .font(Theme.ui(12, chosen ? .medium : .regular))
                     .foregroundStyle(chosen ? Theme.text : Theme.text3)
-                    .padding(.horizontal, 10)
-                    .frame(height: 24)
+                    .padding(.horizontal, Theme.size(10))
+                    .frame(height: Theme.size(24))
             }
             .fixedSize()
             if cut && tab == .changes {
@@ -902,9 +902,9 @@ private struct PanelTabs: View {
                     action: back)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 38)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+        .padding(.horizontal, Theme.size(12))
+        .frame(height: Theme.size(38))
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
     }
 }
 
@@ -925,12 +925,12 @@ private struct ChecksList: View {
                 }
                 if !complete {
                     Text(ChangesWords.checksNotAll).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, Theme.size(14))
+                        .padding(.vertical, Theme.size(8))
                         .accessibilityIdentifier("changes.checks.notAll")
                 }
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, Theme.size(6))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityIdentifier("changes.checks")
@@ -946,32 +946,32 @@ private struct CheckRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 9) {
-                Image(systemName: mark.symbol).font(.system(size: 12)).foregroundStyle(mark.tint)
+            HStack(spacing: Theme.size(9)) {
+                Image(systemName: mark.symbol).font(.system(size: Theme.size(12))).foregroundStyle(mark.tint)
                     .accessibilityLabel(mark.spoken)
                 Text(verbatim: check.name.displaySafe).font(Theme.ui(12)).foregroundStyle(Theme.text)
                     .lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 8)
+                Spacer(minLength: Theme.size(8))
                 let duration: String? =
                     check.state == .pending ? ChangesWords.checkRunning : ChangesWords.checkDuration(check, now: .now)
                 if let duration {
                     Text(verbatim: duration).font(Theme.mono(10.5)).foregroundStyle(Theme.text3)
                 }
             }
-            .padding(.horizontal, 14)
-            .frame(height: 30)
+            .padding(.horizontal, Theme.size(14))
+            .frame(height: Theme.size(30))
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("changes.check.\(check.name)")
             if check.state == .fail {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: Theme.size(8)) {
                     if let line = check.failureLine {
                         Text(verbatim: line.displaySafe).font(Theme.mono(11.5)).foregroundStyle(Theme.text2)
-                            .lineSpacing(4)
+                            .lineSpacing(Theme.size(4))
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("changes.check.failure")
                     }
-                    HStack(spacing: 8) {
+                    HStack(spacing: Theme.size(8)) {
                         SendToRun(
                             model: model, key: key,
                             title: ChangesWords.sendTo(model.shownSummary(for: key)?.agent.displayName ?? "the agent"),
@@ -985,17 +985,17 @@ private struct CheckRow: View {
                         }
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 9)
+                .padding(.horizontal, Theme.size(10))
+                .padding(.vertical, Theme.size(9))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
                     Theme.palette.isDark ? Theme.red.opacity(0.06) : Theme.diffRemoveBg,
-                    in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.red.opacity(Theme.palette.isDark ? 0.18 : 0.28)))
-                .padding(.leading, 35)
-                .padding(.trailing, 14)
-                .padding(.top, 2)
-                .padding(.bottom, 10)
+                    in: RoundedRectangle(cornerRadius: Theme.size(7)))
+                .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.red.opacity(Theme.palette.isDark ? 0.18 : 0.28)))
+                .padding(.leading, Theme.size(35))
+                .padding(.trailing, Theme.size(14))
+                .padding(.top, Theme.size(2))
+                .padding(.bottom, Theme.size(10))
             }
         }
     }
@@ -1022,8 +1022,8 @@ private struct Band: View {
     let back: (() -> Void)?
 
     var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 8) {
+        HStack(spacing: Theme.size(8)) {
+            HStack(spacing: Theme.size(8)) {
                 Text("Changes").font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
                 if let count { Text(ChangesWords.files(count)).font(Theme.ui(12)).foregroundStyle(Theme.text3) }
                 if cut {
@@ -1039,10 +1039,10 @@ private struct Band: View {
                     id: "session.changes.back", action: back)
             }
         }
-        .padding(.leading, 20)
-        .padding(.trailing, back == nil ? 20 : 12)
-        .frame(height: 38)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+        .padding(.leading, Theme.size(20))
+        .padding(.trailing, back == nil ? Theme.size(20) : Theme.size(12))
+        .frame(height: Theme.size(38))
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
     }
 }
 
@@ -1057,8 +1057,8 @@ private struct Message: View {
     var retry: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: 10) {
-            VStack(spacing: 6) {
+        VStack(spacing: Theme.size(10)) {
+            VStack(spacing: Theme.size(6)) {
                 Text(title).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
                 if let sentence { Text(sentence).font(Theme.ui(12.5)).foregroundStyle(Theme.text2) }
             }
@@ -1072,16 +1072,16 @@ private struct Message: View {
                     .foregroundStyle(Theme.text2)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(10)
-                    .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
+                    .padding(Theme.size(10))
+                    .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
                     .accessibilityIdentifier(quote.id)
             }
             if let retry {
                 ActionButton(title: ChangesWords.checkAgain, key: nil, prominent: false, id: "changes.refresh", action: retry)
             }
         }
-        .frame(maxWidth: 460)
-        .padding(28)
+        .frame(maxWidth: Theme.size(460))
+        .padding(Theme.size(28))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -1104,7 +1104,7 @@ private struct Document: View {
                 // One column: the list, its rule, then the conflicts and the diffs. A scroll view's views are not
                 // stacked by it.
                 VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: Theme.size(2)) {
                         ForEach(files) { file in
                             FileRow(file: file) { block in
                                 folded.remove(block)
@@ -1112,10 +1112,10 @@ private struct Document: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 8)
-                    Rectangle().fill(Theme.hairline).frame(height: 1)
-                    LazyVStack(alignment: .leading, spacing: 12) {
+                    .padding(.horizontal, Theme.size(8))
+                    .padding(.vertical, Theme.size(8))
+                    Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
+                    LazyVStack(alignment: .leading, spacing: Theme.size(12)) {
                         if let conflicts { conflicts }
                         if let note = raw.note {
                             Text(verbatim: note)
@@ -1136,13 +1136,13 @@ private struct Document: View {
                         }
                         let extra = raw.files == nil ? (diff.preamble + diff.trailing).filter { !$0.allSatisfy(\.isWhitespace) } : []
                         if !extra.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: Theme.size(4)) {
                                 Text("Also reported").font(Theme.ui(12, .medium)).foregroundStyle(Theme.text2)
                                 // Not selectable: a selectable text is dropped from the combined element, so the names would
                                 // be drawn but never read.
                                 // Each as a file header names its file: the path, then its kind in a word.
                                 ForEach(Array(UnifiedDiff.reported(extra).enumerated()), id: \.offset) { _, reported in
-                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    HStack(alignment: .firstTextBaseline, spacing: Theme.size(6)) {
                                         Text(verbatim: reported.text.displaySafe).font(Theme.mono(11.5)).foregroundStyle(Theme.text2)
                                             .fixedSize(horizontal: false, vertical: true)
                                         if let label = reported.label {
@@ -1155,8 +1155,8 @@ private struct Document: View {
                             .accessibilityIdentifier("changes.extra")
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, Theme.size(12))
+                    .padding(.vertical, Theme.size(12))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -1184,21 +1184,21 @@ private struct FileRow: View {
     }
 
     private var row: some View {
-            HStack(spacing: 8) {
-                Image(systemName: "doc").font(.system(size: 10)).foregroundStyle(Theme.text3).accessibilityHidden(true)
+            HStack(spacing: Theme.size(8)) {
+                Image(systemName: "doc").font(.system(size: Theme.size(10))).foregroundStyle(Theme.text3).accessibilityHidden(true)
                 Text(
                     "\(Text(verbatim: file.folder.displaySafe).foregroundStyle(Theme.text3))\(Text(verbatim: file.name.displaySafe).foregroundStyle(Theme.text))"
                 )
                 .font(Theme.mono(11.5))
                 .lineLimit(1)
                 .truncationMode(.head)
-                Spacer(minLength: 8)
+                Spacer(minLength: Theme.size(8))
                 if let added = file.added, let removed = file.removed {
                     LineDelta(added: added, removed: removed)
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 30)
+            .padding(.horizontal, Theme.size(12))
+            .frame(height: Theme.size(30))
             .contentShape(Rectangle())
     }
 }
@@ -1215,7 +1215,7 @@ private struct FileBlock: View {
 
     var body: some View {
         let total = file.hunks.reduce(0) { $0 + $1.lines.count }
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Theme.size(6)) {
             FileDiffView(file: file, lineLimit: limit, expanded: expanded)
             if expanded.wrappedValue, total > limit {
                 Button(ChangesWords.showMoreLines(min(total - limit, Self.step))) { limit += Self.step }

@@ -25,8 +25,8 @@ struct FoldersPane: View {
             // 18 pt under the last group, as a note on it.
             Text(FolderWords.forgetHelp).font(Theme.ui(13)).foregroundStyle(Theme.text3)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, 2)
-                .padding(.top, -18)
+                .padding(.leading, Theme.size(2))
+                .padding(.top, Theme.size(-18))
             if let refusal {
                 Text(refusal).font(Theme.ui(13)).foregroundStyle(Theme.red).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("folders.refusal")
@@ -70,12 +70,12 @@ struct FoldersPane: View {
     private func row(_ answer: FolderAnswer, _ context: StartContext) -> some View {
         let id = "folders.\(answer.path)"
         let name = URL(fileURLWithPath: answer.path).lastPathComponent
-        return HStack(spacing: 14) {
-            Image(systemName: "folder").font(.system(size: 12.5)).foregroundStyle(Theme.text2).frame(width: 16)
+        return HStack(spacing: Theme.size(14)) {
+            Image(systemName: "folder").font(.system(size: Theme.size(12.5))).foregroundStyle(Theme.text2).frame(width: Theme.size(16))
                 .accessibilityHidden(true)
             Text(context.shown(answer.path)).font(Theme.mono(13)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.head)
             Spacer(minLength: 0)
-            HStack(spacing: 14) {
+            HStack(spacing: Theme.size(14)) {
                 SettingsSegmented(
                     options: [FolderTrust.trusted, .notTrusted], chosen: answer.trust,
                     title: { $0 == .trusted ? FolderWords.trusted : FolderWords.notTrusted },
@@ -90,18 +90,18 @@ struct FoldersPane: View {
                 .accessibilityLabel("\(FolderWords.forget) \(name)")
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .frame(minHeight: 60)
+        .padding(.horizontal, Theme.size(16))
+        .padding(.vertical, Theme.size(11))
+        .frame(minHeight: Theme.size(60))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
     }
 
     private func note(_ text: String) -> some View {
         Text(text).font(Theme.ui(13)).foregroundStyle(Theme.text3).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
-            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .padding(.horizontal, Theme.size(16))
+            .padding(.vertical, Theme.size(11))
+            .frame(maxWidth: .infinity, minHeight: Theme.size(60), alignment: .leading)
     }
 
     /// One request to the computer, a change or else a read; a change that fails is followed by a read.

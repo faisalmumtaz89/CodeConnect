@@ -51,8 +51,8 @@ struct QuestionBlock: View {
                 VStack(spacing: 0) {
                     ScrollView {
                         asked
-                            .padding(.horizontal, 28)
-                            .padding(.vertical, 14)
+                            .padding(.horizontal, Theme.size(28))
+                            .padding(.vertical, Theme.size(14))
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { askedHeight = $0 }
                     }
                     .scrollBounceBehavior(.basedOnSize)
@@ -61,7 +61,7 @@ struct QuestionBlock: View {
                     if status.isAnswerable {
                         Group {
                             if held {
-                                controls(keys: false).padding(.horizontal, 28).padding(.bottom, 14)
+                                controls(keys: false).padding(.horizontal, Theme.size(28)).padding(.bottom, Theme.size(14))
                             } else {
                                 // Its keys answer while they are not elsewhere (`PendingSlot.keysElsewhere`).
                                 let keys = !slot.keysElsewhere
@@ -89,13 +89,13 @@ struct QuestionBlock: View {
     /// What the agent asks: each question with its choices while it can be answered here; once it can't, what was
     /// asked and, when known, what was answered. Then what became of it.
     private var asked: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.size(14)) {
+            HStack(spacing: Theme.size(8)) {
                 if status.isAnswerable { StateIcon(status: .blocked) }
                 Text(QuestionCard.heading(agent: agent, count: questions.questions.count))
                     .font(Theme.ui(12.5, .medium))
                     .foregroundStyle(status.isAnswerable ? Theme.text : Theme.text2)
-                Spacer(minLength: 8)
+                Spacer(minLength: Theme.size(8))
                 MoreWaiting(count: slot?.more ?? 0)
             }
             if status.isAnswerable {
@@ -125,7 +125,7 @@ struct QuestionBlock: View {
 
     private func questionView(_ question: QuestionCard.Question, at index: Int) -> some View {
         let entry = draft.entries[index]
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: Theme.size(6)) {
             if let header = question.header {
                 Text(header.uppercased()).font(Theme.ui(10.5, .semibold)).foregroundStyle(Theme.text3)
             }
@@ -143,9 +143,9 @@ struct QuestionBlock: View {
                 .accessibilityAddTraits(order != nil ? .isSelected : [])
                 if order != nil, let preview = choice.preview {
                     Text(preview).font(Theme.mono(11.5)).foregroundStyle(Theme.text2).textSelection(.enabled)
-                        .padding(10)
+                        .padding(Theme.size(10))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
+                        .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
                 }
             }
             if question.takesOther {
@@ -177,10 +177,10 @@ struct QuestionBlock: View {
             .textFieldStyle(.plain)
             .font(Theme.ui(12.5))
             .foregroundStyle(Theme.text)
-            .padding(.horizontal, 8)
-            .frame(height: 26)
-            .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.hairline))
+            .padding(.horizontal, Theme.size(8))
+            .frame(height: Theme.size(26))
+            .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.hairline))
             .disabled(!editable)
             .accessibilityLabel(prompt)
             .accessibilityIdentifier(id)
@@ -189,9 +189,9 @@ struct QuestionBlock: View {
     /// Decline and Submit, with how many questions are answered (or why the card can't be) beside them, above the reply
     /// box while its field holds the keyboard (no keys).
     private func controls(keys: Bool) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Theme.size(8)) {
             note
-            Spacer(minLength: 8)
+            Spacer(minLength: Theme.size(8))
             answers(keys: keys)
         }
     }
@@ -262,19 +262,19 @@ private struct ChoiceLabel: View {
     let order: Int?
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(8)) {
             Image(systemName: multi ? (chosen ? "checkmark.square.fill" : "square") : (chosen ? "largecircle.fill.circle" : "circle"))
-                .font(.system(size: 12))
+                .font(.system(size: Theme.size(12)))
                 .foregroundStyle(chosen ? Theme.text : Theme.text3)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Theme.size(2)) {
                 Text(label).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
                 if let detail { Text(detail).font(Theme.ui(11.5)).foregroundStyle(Theme.text3) }
             }
             Spacer(minLength: 0)
             if let order { Text(verbatim: "\(order)").font(Theme.mono(11)).foregroundStyle(Theme.text3) }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.horizontal, Theme.size(8))
+        .padding(.vertical, Theme.size(5))
     }
 }

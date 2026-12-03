@@ -74,7 +74,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private static let earlier = "column.earlier", gap = "column.gap", end = "column.tail"
     /// A row's margins: the column's sides and half the gap between rows above and below it.
-    private static let insets = EdgeInsets(top: 7, leading: 28, bottom: 7, trailing: 28)
+    private static let insets = EdgeInsets(top: Theme.size(7), leading: Theme.size(28), bottom: Theme.size(7), trailing: Theme.size(28))
 
     let scroll = NSScrollView()
     private let table = ColumnTableView()
@@ -370,7 +370,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
                         .padding(Self.insets))
             }
             if let working = entry.working { return AnyView(WorkingFoot(line: working).padding(Self.insets)) }
-            return AnyView(Color.clear.frame(height: 1))
+            return AnyView(Color.clear.frame(height: Theme.size(1)))
         }
         let opened = openings[entry.place] ?? RowOpenings()
         openings[entry.place] = opened
@@ -682,9 +682,9 @@ private final class ColumnTableView: NSTableView {
 private final class ColumnRing: NSView {
     // The system ring's measure, read from a button's ring on macOS 26: a solid 4 pt band whose outer corners round by
     // 10 pt. This one stands 2 pt inside the pane, as the pane has no room outside.
-    private static let inset: CGFloat = 2
-    private static let width: CGFloat = 4
-    private static let outerRadius: CGFloat = 10
+    private static var inset: CGFloat { Theme.size(2) }
+    private static var width: CGFloat { Theme.size(4) }
+    private static var outerRadius: CGFloat { Theme.size(10) }
     private var holding = false
     private var observers: [NSObjectProtocol] = []
 

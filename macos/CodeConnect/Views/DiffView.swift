@@ -71,13 +71,13 @@ struct FileDiffView: View {
                 heading(mark: "doc.text")
             }
             if expanded?.wrappedValue != false {
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
                 lines
             }
         }
-        .background(Theme.code, in: RoundedRectangle(cornerRadius: 8))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+        .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(8)))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.size(8)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
         #if DEBUG
             .onAppear {
                 guard RenderWindow.foldsOpen else { return }
@@ -90,16 +90,16 @@ struct FileDiffView: View {
 
     /// The file's path, what became of it and its lines, behind `mark`.
     private func heading(mark: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: mark).font(.system(size: 10)).accessibilityHidden(true)
+        HStack(spacing: Theme.size(6)) {
+            Image(systemName: mark).font(.system(size: Theme.size(10))).accessibilityHidden(true)
             Text((path ?? file.displayPath).displaySafe).font(Theme.mono(11.5)).lineLimit(1).truncationMode(.head)
             Text((status ?? file.status).label).font(Theme.ui(11)).foregroundStyle(Theme.text3)
-            Spacer(minLength: 8)
+            Spacer(minLength: Theme.size(8))
             LineDelta(added: UInt64(file.additions), removed: UInt64(file.deletions))
         }
         .foregroundStyle(Theme.text2)
-        .padding(.horizontal, 12)
-        .frame(height: 30)
+        .padding(.horizontal, Theme.size(12))
+        .frame(height: Theme.size(30))
     }
 
     private var lines: some View {
@@ -113,7 +113,7 @@ struct FileDiffView: View {
                 }
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, Theme.size(6))
         .textSelection(.enabled)
     }
 
@@ -125,8 +125,8 @@ struct FileDiffView: View {
             if actions.commenting == id { HunkCommentField(file: file, hunk: hunk, actions: actions) }
             if actions.sent == id {
                 KitNote(text: ChangesWords.commentSent, tone: .success, id: "changes.comment.sent")
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, Theme.size(12))
+                    .padding(.vertical, Theme.size(3))
             }
         } else {
             quiet(hunk.header, mono: true)
@@ -136,8 +136,8 @@ struct FileDiffView: View {
     private func foldedRow(count: Int, fold: String) -> some View {
         Button { opened.insert(fold) } label: {
             Text(ChangesWords.foldedLines(count)).font(Theme.mono(11)).foregroundStyle(Theme.text3)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 3)
+                .padding(.horizontal, Theme.size(12))
+                .padding(.vertical, Theme.size(3))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
@@ -150,8 +150,8 @@ struct FileDiffView: View {
 
     private func quiet(_ text: String, mono: Bool) -> some View {
         Text(text.displaySafe).font(mono ? Theme.code(11) : Theme.ui(11)).foregroundStyle(Theme.text3)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 3)
+            .padding(.horizontal, Theme.size(12))
+            .padding(.vertical, Theme.size(3))
     }
 }
 
@@ -159,16 +159,16 @@ private struct DiffLine: View {
     let line: UnifiedDiff.Line
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(8)) {
             // A line number is a coordinate to look up, not a fact to read: the dimmest text, a point under the code.
             Text(numbers).font(Theme.code(11).monospacedDigit()).foregroundStyle(Theme.text3).accessibilityHidden(true)
-            Text(mark).foregroundStyle(color).frame(width: 8, alignment: .leading).accessibilityHidden(true)
+            Text(mark).foregroundStyle(color).frame(width: Theme.size(8), alignment: .leading).accessibilityHidden(true)
             Text(shown.isEmpty ? " " : shown).foregroundStyle(color)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .font(Theme.code(12))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 1.5)
+        .padding(.horizontal, Theme.size(12))
+        .padding(.vertical, Theme.size(1.5))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(background, in: Rectangle())
         .accessibilityElement(children: .ignore)

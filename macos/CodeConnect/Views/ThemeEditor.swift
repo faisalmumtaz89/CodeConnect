@@ -107,7 +107,7 @@ struct ThemeEditor: View {
         VStack(spacing: 0) {
             // Pinned top bar + live preview stage (+ compact contrast alert bar when failing):
             // stays visible while scrolling through Core and Advanced color rows.
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: Theme.size(14)) {
                 headerBar(palette: p)
 
                 AppearancePreviewStage(
@@ -124,16 +124,16 @@ struct ThemeEditor: View {
                     contrastWarningBanner(count: failingChecks.count)
                 }
             }
-            .frame(maxWidth: 640, alignment: .leading)
-            .padding(.horizontal, 32)
-            .padding(.top, 60)
-            .padding(.bottom, 16)
+            .frame(maxWidth: Theme.size(640), alignment: .leading)
+            .padding(.horizontal, Theme.size(32))
+            .padding(.top, Theme.size(60))
+            .padding(.bottom, Theme.size(16))
             .frame(maxWidth: .infinity)
 
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: Theme.size(20)) {
                     nameAndPolarityRow
 
                     coreSurfaceGroup(palette: p)
@@ -145,10 +145,10 @@ struct ThemeEditor: View {
                     advancedSection(palette: p, resolved: resolved)
                         .id("advanced-\(polarity.rawValue)")
                 }
-                .frame(maxWidth: 640, alignment: .leading)
-                .padding(.horizontal, 32)
-                .padding(.top, 16)
-                .padding(.bottom, 32)
+                .frame(maxWidth: Theme.size(640), alignment: .leading)
+                .padding(.horizontal, Theme.size(32))
+                .padding(.top, Theme.size(16))
+                .padding(.bottom, Theme.size(32))
                 .frame(maxWidth: .infinity)
             }
         }
@@ -268,17 +268,17 @@ struct ThemeEditor: View {
     // MARK: - Header & Metadata
 
     private func headerBar(palette: ThemePalette) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Theme.size(10)) {
             Button(action: requestClose) {
-                HStack(spacing: 5) {
+                HStack(spacing: Theme.size(5)) {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: Theme.size(10.5), weight: .semibold))
                         .accessibilityHidden(true)
                     Text("Appearance")
                         .font(Theme.ui(13, .medium))
                 }
                 .foregroundStyle(Theme.text2)
-                .frame(height: 26)
+                .frame(height: Theme.size(26))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.hover(bare: true, flush: .leading, id: "settings.appearance.editor.back"))
@@ -308,7 +308,7 @@ struct ThemeEditor: View {
     }
 
     private var nameAndPolarityRow: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Theme.size(12)) {
             TextField("", text: $draft.name, prompt: Text("Theme name").foregroundStyle(Theme.text3))
                 .accessibilityLabel("Theme name")
                 .accessibilityIdentifier("settings.appearance.editor.name")
@@ -316,17 +316,17 @@ struct ThemeEditor: View {
                 .font(Theme.ui(13, .medium))
                 .foregroundStyle(Theme.text)
                 .focused($nameFocused)
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .frame(maxWidth: 240)
-                .background(Theme.code, in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.hairline))
+                .padding(.horizontal, Theme.size(10))
+                .frame(height: Theme.size(30))
+                .frame(maxWidth: Theme.size(240))
+                .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+                .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.hairline))
                 .onExitCommand { nameFocused = false }
 
             Spacer()
 
             if draft.supportsBoth {
-                HStack(spacing: 8) {
+                HStack(spacing: Theme.size(8)) {
                     SegmentedTrack(
                         options: [ThemePolarity.light, .dark],
                         chosen: polarity,
@@ -334,16 +334,16 @@ struct ThemeEditor: View {
                         id: { "settings.appearance.editor.polarity.\($0.rawValue)" },
                         choose: { polarity = $0 }
                     ) { option, chosen in
-                        HStack(spacing: 5) {
+                        HStack(spacing: Theme.size(5)) {
                             Image(systemName: option == .light ? "sun.max" : "moon")
-                                .font(.system(size: 10))
+                                .font(.system(size: Theme.size(10)))
                                 .accessibilityHidden(true)
                             Text(option.label)
                                 .font(Theme.ui(12, chosen ? .medium : .regular))
                         }
                         .foregroundStyle(chosen ? Theme.text : Theme.text3)
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
+                        .padding(.horizontal, Theme.size(10))
+                        .frame(height: Theme.size(24))
                     }
                     .fixedSize()
 
@@ -358,7 +358,7 @@ struct ThemeEditor: View {
                 }
             } else {
                 let missing: ThemePolarity = draft.dark == nil ? .dark : .light
-                HStack(spacing: 8) {
+                HStack(spacing: Theme.size(8)) {
                     Text("\(polarity.label) theme")
                         .font(Theme.ui(12))
                         .foregroundStyle(Theme.text3)
@@ -578,15 +578,15 @@ struct ThemeEditor: View {
 
     private func advancedSection(palette p: ThemePalette, resolved res: ResolvedPalette) -> some View {
         let dark = polarity == .dark
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: Theme.size(10)) {
             Button {
                 showAdvanced.toggle()
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: Theme.size(6)) {
                     Image(systemName: showAdvanced ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: Theme.size(10), weight: .semibold))
                         .foregroundStyle(Theme.text3)
-                        .frame(width: 12)
+                        .frame(width: Theme.size(12))
                         .accessibilityHidden(true)
                     Text("Advanced colors")
                         .font(Theme.ui(12, .semibold))
@@ -597,7 +597,7 @@ struct ThemeEditor: View {
                         .lineLimit(1)
                     Spacer()
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, Theme.size(4))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.hover(bare: true, flush: .leading, id: "settings.appearance.editor.advanced"))
@@ -748,9 +748,9 @@ struct ThemeEditor: View {
 
     private func contrastWarningBanner(count: Int) -> some View {
         let noun = count == 1 ? "color pair is" : "color pairs are"
-        return HStack(spacing: 10) {
+        return HStack(spacing: Theme.size(10)) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 11.5))
+                .font(.system(size: Theme.size(11.5)))
                 .foregroundStyle(Theme.amber)
                 .accessibilityHidden(true)
             Text("\(count) \(noun) hard to read.")
@@ -762,10 +762,10 @@ struct ThemeEditor: View {
                 autoFix(polarity: polarity)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.amber.opacity(0.35)))
+        .padding(.horizontal, Theme.size(12))
+        .padding(.vertical, Theme.size(7))
+        .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: Theme.size(8)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.amber.opacity(0.35)))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.appearance.editor.contrastFooter")
     }
@@ -1011,9 +1011,9 @@ private struct ColorTokenRow: View {
     private var controlID: String { "settings.appearance.editor.color.\(id)" }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
+        HStack(alignment: .center, spacing: Theme.size(10)) {
+            VStack(alignment: .leading, spacing: Theme.size(2)) {
+                HStack(spacing: Theme.size(6)) {
                     Text(title)
                         .font(Theme.ui(13))
                         .foregroundStyle(Theme.text)
@@ -1021,8 +1021,8 @@ private struct ColorTokenRow: View {
                         Text("Auto")
                             .font(Theme.ui(10, .medium))
                             .foregroundStyle(Theme.text3)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
+                            .padding(.horizontal, Theme.size(5))
+                            .padding(.vertical, Theme.size(1))
                             .background(Theme.buttonFill, in: Capsule())
                     }
                 }
@@ -1033,7 +1033,7 @@ private struct ColorTokenRow: View {
                     .truncationMode(.tail)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: Theme.size(8))
 
             contrastIndicator
 
@@ -1044,12 +1044,12 @@ private struct ColorTokenRow: View {
                     onReset()
                 }) {
                     Image(systemName: "arrow.counterclockwise")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: Theme.size(10), weight: .medium))
                         .foregroundStyle(Theme.text3)
-                        .frame(width: 20, height: 20)
+                        .frame(width: Theme.size(20), height: Theme.size(20))
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.hover(radius: 5, id: "\(controlID).reset"))
+                .buttonStyle(.hover(radius: Theme.size(5), id: "\(controlID).reset"))
                 .help(resetTooltip ?? "Reset \(title)")
                 .accessibilityLabel(resetTooltip ?? "Reset \(title)")
                 .accessibilityIdentifier("\(controlID).reset")
@@ -1062,10 +1062,10 @@ private struct ColorTokenRow: View {
                 .font(Theme.mono(11.5))
                 .foregroundStyle(Theme.text)
                 .focused($hexFocused)
-                .padding(.horizontal, 7)
-                .frame(width: 74, height: 26)
-                .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.hairline))
+                .padding(.horizontal, Theme.size(7))
+                .frame(width: Theme.size(74), height: Theme.size(26))
+                .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+                .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.hairline))
                 .onSubmit { commitHex() }
                 .onExitCommand {
                     hexInput = value.hexString
@@ -1103,14 +1103,14 @@ private struct ColorTokenRow: View {
                 hexFocused = false
                 pickerOpen.toggle()
             } label: {
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: Theme.size(6))
                     .fill(value.color)
-                    .frame(width: 26, height: 26)
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.gray.opacity(0.32), lineWidth: 1))
-                    .overlay(RoundedRectangle(cornerRadius: 6).inset(by: -1).strokeBorder(Theme.hairline, lineWidth: 1))
+                    .frame(width: Theme.size(26), height: Theme.size(26))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Color.gray.opacity(0.32), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).inset(by: -1).strokeBorder(Theme.hairline, lineWidth: 1))
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.hover(radius: 6, over: true, id: "\(controlID).swatch"))
+            .buttonStyle(.hover(radius: Theme.size(6), over: true, id: "\(controlID).swatch"))
             .accessibilityLabel("\(title) color")
             .accessibilityValue(value.hexString)
             .accessibilityHint("Opens color picker")
@@ -1138,8 +1138,8 @@ private struct ColorTokenRow: View {
                 .presentationBackground(Theme.sheet)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, Theme.size(14))
+        .padding(.vertical, Theme.size(10))
         .onHover { hovered = $0 }
     }
 
@@ -1149,9 +1149,9 @@ private struct ColorTokenRow: View {
             if ratio < 4.5 {
                 let critical = ratio < 3.0
                 let tone = critical ? Theme.red : Theme.amber
-                HStack(spacing: 4) {
+                HStack(spacing: Theme.size(4)) {
                     Image(systemName: critical ? "exclamationmark.circle" : "exclamationmark.triangle")
-                        .font(.system(size: 10))
+                        .font(.system(size: Theme.size(10)))
                         .accessibilityHidden(true)
                     Text(String(format: "%.1f:1", ratio))
                         .font(Theme.mono(10.5).monospacedDigit())
@@ -1161,12 +1161,12 @@ private struct ColorTokenRow: View {
                     } label: {
                         Text("Fix")
                             .font(Theme.ui(10.5, .semibold))
-                            .padding(.horizontal, 5)
-                            .frame(height: 18)
-                            .background(tone.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                            .padding(.horizontal, Theme.size(5))
+                            .frame(height: Theme.size(18))
+                            .background(tone.opacity(0.14), in: RoundedRectangle(cornerRadius: Theme.size(4)))
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.hover(radius: 4, id: "\(controlID).fix"))
+                    .buttonStyle(.hover(radius: Theme.size(4), id: "\(controlID).fix"))
                     .accessibilityLabel("Fix contrast for \(title)")
                     .accessibilityIdentifier("\(controlID).fix")
                 }
@@ -1223,7 +1223,7 @@ private struct ColorPopover: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Theme.size(10)) {
             HStack {
                 Text(title)
                     .font(Theme.ui(11.5, .semibold))
@@ -1234,12 +1234,12 @@ private struct ColorPopover: View {
                     .foregroundStyle(Theme.text3)
                 Button(action: pickWithEyedropper) {
                     Image(systemName: "eyedropper")
-                        .font(.system(size: 11))
+                        .font(.system(size: Theme.size(11)))
                         .foregroundStyle(Theme.text2)
-                        .frame(width: 22, height: 22)
+                        .frame(width: Theme.size(22), height: Theme.size(22))
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.hover(radius: 5, id: "settings.appearance.popover.eyedropper"))
+                .buttonStyle(.hover(radius: Theme.size(5), id: "settings.appearance.popover.eyedropper"))
                 .help("Sample color from screen")
                 .accessibilityLabel("Sample color from screen")
                 .accessibilityIdentifier("settings.appearance.popover.eyedropper")
@@ -1249,21 +1249,21 @@ private struct ColorPopover: View {
             GeometryReader { geo in
                 let pureHue = ThemeColor(hue: hue, saturation: 1, brightness: 1).color
                 ZStack {
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: Theme.size(6))
                         .fill(LinearGradient(colors: [.white, pureHue], startPoint: .leading, endPoint: .trailing))
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: Theme.size(6))
                         .fill(LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom))
                     Circle()
                         .strokeBorder(.white, lineWidth: 1.5)
                         .background(Circle().fill(color.color))
-                        .frame(width: 12, height: 12)
-                        .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                        .frame(width: Theme.size(12), height: Theme.size(12))
+                        .shadow(color: .black.opacity(0.45), radius: Theme.size(2), y: Theme.size(1))
                         .position(
-                            x: max(6, min(geo.size.width - 6, saturation * geo.size.width)),
-                            y: max(6, min(geo.size.height - 6, (1 - brightness) * geo.size.height))
+                            x: max(Theme.size(6), min(geo.size.width - Theme.size(6), saturation * geo.size.width)),
+                            y: max(Theme.size(6), min(geo.size.height - Theme.size(6), (1 - brightness) * geo.size.height))
                         )
                 }
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.hairline))
+                .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.hairline))
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -1276,7 +1276,7 @@ private struct ColorPopover: View {
                         }
                 )
             }
-            .frame(height: 112)
+            .frame(height: Theme.size(112))
             .accessibilityRepresentation {
                 VStack {
                     Slider(
@@ -1299,20 +1299,20 @@ private struct ColorPopover: View {
             // Hue slider strip (with accessible Slider representation)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 5)
+                    RoundedRectangle(cornerRadius: Theme.size(5))
                         .fill(
                             LinearGradient(
                                 colors: (0...6).map { ThemeColor(hue: Double($0) / 6.0, saturation: 1, brightness: 1).color },
                                 startPoint: .leading, endPoint: .trailing
                             )
                         )
-                        .frame(height: 10)
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.hairline))
+                        .frame(height: Theme.size(10))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.size(5)).strokeBorder(Theme.hairline))
                     Circle()
                         .fill(.white)
-                        .frame(width: 12, height: 12)
+                        .frame(width: Theme.size(12), height: Theme.size(12))
                         .overlay(Circle().strokeBorder(Color.black.opacity(0.3), lineWidth: 0.75))
-                        .position(x: max(6, min(geo.size.width - 6, hue * geo.size.width)), y: geo.size.height / 2)
+                        .position(x: max(Theme.size(6), min(geo.size.width - Theme.size(6), hue * geo.size.width)), y: geo.size.height / 2)
                 }
                 .contentShape(Rectangle())
                 .gesture(
@@ -1323,7 +1323,7 @@ private struct ColorPopover: View {
                         }
                 )
             }
-            .frame(height: 14)
+            .frame(height: Theme.size(14))
             .accessibilityRepresentation {
                 Slider(
                     value: Binding(get: { hue }, set: { hue = $0; emitHSB() }),
@@ -1335,29 +1335,29 @@ private struct ColorPopover: View {
             }
 
             // Quick swatches
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 6), spacing: 5) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Theme.size(5)), count: 6), spacing: Theme.size(5)) {
                 ForEach(Self.quickSwatches, id: \.hex) { swatch in
                     let swatchID = "settings.appearance.popover.swatch.\(swatch.hexString)"
                     Button {
                         applyColor(swatch)
                     } label: {
-                        RoundedRectangle(cornerRadius: 4)
+                        RoundedRectangle(cornerRadius: Theme.size(4))
                             .fill(swatch.color)
-                            .frame(height: 18)
+                            .frame(height: Theme.size(18))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 4)
+                                RoundedRectangle(cornerRadius: Theme.size(4))
                                     .strokeBorder(swatch == color ? Theme.accent : Theme.hairline, lineWidth: swatch == color ? 1.5 : 1)
                             )
                     }
-                    .buttonStyle(.hover(radius: 4, over: true, choosable: swatch != color, id: swatchID))
+                    .buttonStyle(.hover(radius: Theme.size(4), over: true, choosable: swatch != color, id: swatchID))
                     .accessibilityLabel("Color \(swatch.hexString)")
                     .accessibilityAddTraits(swatch == color ? .isSelected : [])
                     .accessibilityIdentifier(swatchID)
                 }
             }
         }
-        .padding(12)
-        .frame(width: 224)
+        .padding(Theme.size(12))
+        .frame(width: Theme.size(224))
         .background(Theme.sheet)
         .onChange(of: color) { _, next in
             let nextHSB = next.hsb

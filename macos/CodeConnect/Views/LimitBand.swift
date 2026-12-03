@@ -11,20 +11,20 @@ struct LimitBand: View {
     var body: some View {
         TimelineView(.everyMinute) { context in
             if let foot = model.limitFoot(for: key, now: context.date) {
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: Theme.size(9)) {
+                    HStack(spacing: Theme.size(8)) {
                         UsageRing(percent: 100, red: true)
                         Text(foot.title).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
-                        Spacer(minLength: 12)
+                        Spacer(minLength: Theme.size(12))
                         if let resets = foot.resets {
                             Text(resets).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineLimit(1)
                         }
                     }
                     if !foot.limits.isEmpty || foot.account != nil {
-                        HStack(spacing: 12) {
+                        HStack(spacing: Theme.size(12)) {
                             ForEach(foot.limits, id: \.caption) { limit in
                                 let full = limit.caption == foot.full
-                                HStack(spacing: 5) {
+                                HStack(spacing: Theme.size(5)) {
                                     UsageRing(percent: limit.usedPercent, red: full)
                                     Text(limit.caption).font(Theme.ui(12)).foregroundStyle(Theme.text2)
                                     Text("\(limit.usedPercent)%").font(Theme.mono(11))
@@ -38,10 +38,10 @@ struct LimitBand: View {
                         }
                     }
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 14)
-                .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
-                .padding(.horizontal, 4)
+                .padding(.horizontal, Theme.size(24))
+                .padding(.vertical, Theme.size(14))
+                .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
+                .padding(.horizontal, Theme.size(4))
                 .onConversationColumn()
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("session.limit")

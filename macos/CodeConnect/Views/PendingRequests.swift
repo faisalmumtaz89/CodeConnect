@@ -25,7 +25,7 @@ struct PendingRequests: View {
             // On the conversation's column, as the card under it. An ask to start sessions is read in the conversation,
             // and its box stands where the reply box does, with no rule over it.
             if !RequestBlock.asksToStart(first) {
-                Rectangle().fill(Theme.hairline).frame(height: 1).onConversationColumn()
+                Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)).onConversationColumn()
             }
             RequestBlock(approval: first, model: model)
                 // A request of its own: the next one starts with its own read gate and an empty reason.
@@ -80,9 +80,9 @@ struct ReplyBoxFrame<Field: View, Note: View, Answers: View>: View {
         }
         // Where the reply box it stands in for stands: on the pane's content column, 20 pt above the pane's foot, and
         // 30 pt from the card's last line to its rim (what the card asks ends 14 pt above this).
-        .padding(.horizontal, 28)
-        .padding(.top, InputBoxLayout.above - 14)
-        .padding(.bottom, 20)
+        .padding(.horizontal, Theme.size(28))
+        .padding(.top, InputBoxLayout.above - Theme.size(14))
+        .padding(.bottom, Theme.size(20))
     }
 }
 
@@ -141,7 +141,7 @@ struct StopTurnButton: View {
     let key: String
     /// Beside a Send that holds the box's one prominent face: a plain circle, its square in the text's colour.
     var quiet = false
-    static let size: CGFloat = 24
+    static var size: CGFloat { Theme.size(24) }
 
     var body: some View {
         if model.stopUnavailable(for: key) == nil {
@@ -153,14 +153,14 @@ struct StopTurnButton: View {
                 guard !NSApp.isSecondClick else { return }
                 Task { await model.stopCodexTurn(sessionKey: key) }
             } label: {
-                RoundedRectangle(cornerRadius: 2)
+                RoundedRectangle(cornerRadius: Theme.size(2))
                     .fill(quiet ? Theme.text : Theme.onProminent)
-                    .frame(width: 8, height: 8)
+                    .frame(width: Theme.size(8), height: Theme.size(8))
                     .frame(width: Self.size, height: Self.size)
                     .background(Circle().fill(quiet ? Theme.buttonFill : Theme.prominentFill))
                     .overlay(Circle().strokeBorder(quiet ? Theme.buttonBorder : .clear, lineWidth: 1))
             }
-            .buttonStyle(.hover(radius: 12, over: !quiet, id: "session.stop"))
+            .buttonStyle(.hover(radius: Theme.size(12), over: !quiet, id: "session.stop"))
             .disabled(stopping || greyed)
             .help(stopping ? SessionWords.stopping : greyed ? SessionWords.tryAgainInAMoment : SessionWords.stopHelp)
             .accessibilityLabel("Stop")

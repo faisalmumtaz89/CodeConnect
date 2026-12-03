@@ -38,7 +38,7 @@ struct StartPane: View {
                 }
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(StartForm.space)) } action: { standing = $0 }
-            .padding(.horizontal, 32)
+            .padding(.horizontal, Theme.size(32))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // The start screen's ground, under the form; the main card (`mainCard`) clips it to its corners.
@@ -64,14 +64,14 @@ struct StartPane: View {
     }
 
     private var noComputer: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Theme.size(10)) {
             Text(FleetWords.startAnAgent).font(Theme.ui(19, .semibold)).foregroundStyle(Theme.text)
             Text(why)
                 .font(Theme.ui(13.5))
                 .foregroundStyle(Theme.text2)
-                .lineSpacing(3)
+                .lineSpacing(Theme.size(3))
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.size(8)) {
                 if let refused {
                     ActionButton(title: "Try Again", key: nil, prominent: true, id: "agent.tryAgain") {
                         refused.connection.retryNow()
@@ -79,7 +79,7 @@ struct StartPane: View {
                 }
                 ActionButton(title: AddKind.computer.title, key: nil, prominent: false, id: "agent.addComputer", action: addComputer)
             }
-            .padding(.top, 6)
+            .padding(.top, Theme.size(6))
         }
         .frame(maxWidth: StartForm.column, alignment: .leading)
     }

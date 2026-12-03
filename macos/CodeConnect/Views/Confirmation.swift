@@ -157,23 +157,23 @@ private struct ConfirmationCard: View {
             Text(confirmation.title).font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             if confirmation.items.isEmpty {
-                Spacer().frame(height: 8)
+                Spacer().frame(height: Theme.size(8))
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(confirmation.items, id: \.self) { item in
-                        HStack(spacing: 10) {
-                            Image(systemName: item.mark).font(.system(size: 12)).foregroundStyle(Theme.text3)
-                                .frame(width: 14).accessibilityHidden(true)
+                        HStack(spacing: Theme.size(10)) {
+                            Image(systemName: item.mark).font(.system(size: Theme.size(12))).foregroundStyle(Theme.text3)
+                                .frame(width: Theme.size(14)).accessibilityHidden(true)
                             Text(item.words).font(Theme.ui(13)).foregroundStyle(Theme.text2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         // One line, 30 pt; wrapped, apart from the next by the same air.
-                        .padding(.vertical, 6)
-                        .frame(minHeight: 30)
+                        .padding(.vertical, Theme.size(6))
+                        .frame(minHeight: Theme.size(30))
                     }
                 }
-                .padding(.top, 12)
-                .padding(.bottom, 4)
+                .padding(.top, Theme.size(12))
+                .padding(.bottom, Theme.size(4))
             }
             Text(unwidowed(confirmation.message)).font(Theme.ui(12)).foregroundStyle(Theme.text3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -189,26 +189,26 @@ private struct ConfirmationCard: View {
                     }
                     .textFieldStyle(.plain)
                     .font(Theme.ui(12.5))
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(Theme.code, in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.hairline))
-                    .padding(.top, 12)
+                    .padding(.horizontal, Theme.size(10))
+                    .frame(height: Theme.size(28))
+                    .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.hairline))
+                    .padding(.top, Theme.size(12))
             }
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.size(8)) {
                 Spacer()
                 ForEach(Array(confirmation.answers.enumerated()), id: \.offset) { _, each in
                     button(each)
                 }
             }
-            .padding(.top, 18)
+            .padding(.top, Theme.size(18))
         }
-        .padding(20)
-        .frame(width: 400, alignment: .leading)
-        .background(Theme.sheet, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardBorder))
-        .shadow(color: Theme.palette.confirmShadowDeep, radius: Theme.palette.isDark ? 32 : 28, y: Theme.palette.isDark ? 24 : 16)
-        .shadow(color: Theme.palette.confirmShadowClose, radius: 4, y: 2)
+        .padding(Theme.size(20))
+        .frame(width: Theme.size(400), alignment: .leading)
+        .background(Theme.sheet, in: RoundedRectangle(cornerRadius: Theme.size(12)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(12)).strokeBorder(Theme.cardBorder))
+        .shadow(color: Theme.palette.confirmShadowDeep, radius: Theme.palette.isDark ? Theme.size(32) : Theme.size(28), y: Theme.palette.isDark ? Theme.size(24) : Theme.size(16))
+        .shadow(color: Theme.palette.confirmShadowClose, radius: Theme.size(4), y: Theme.size(2))
         .focusable(confirmation.field == nil)
         .focusEffectDisabled()
         .focused($holdsKeyboard)

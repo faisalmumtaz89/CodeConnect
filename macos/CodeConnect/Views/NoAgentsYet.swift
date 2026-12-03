@@ -7,15 +7,15 @@ struct NoAgentsYet: View {
     let newAgent: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.size(8)) {
             Text(FleetWords.noRunsYet).font(Theme.ui(14, .medium)).foregroundStyle(Theme.text)
             Text(FleetWords.runsComeFrom)
                 .font(Theme.ui(13))
                 .foregroundStyle(Theme.text3)
-                .lineSpacing(2)
+                .lineSpacing(Theme.size(2))
                 .fixedSize(horizontal: false, vertical: true)
             SettingsButton(title: AddKind.agent.title, id: "noAgents.newAgent", action: newAgent)
-                .padding(.top, 6)
+                .padding(.top, Theme.size(6))
         }
         .accessibilityElement(children: .contain)
     }

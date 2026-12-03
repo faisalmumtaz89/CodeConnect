@@ -66,8 +66,8 @@ struct TailscaleNote: View {
         VStack(alignment: .leading, spacing: 0) {
             if let status {
                 card(status)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 14)
+                    .padding(.horizontal, Theme.size(18))
+                    .padding(.top, Theme.size(14))
             }
         }
         .onChange(of: status, initial: true) { _, status in reports(status) }
@@ -102,10 +102,10 @@ struct TailscaleNote: View {
     }
 
     private func card(_ status: Status) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(10)) {
             // Signed in, the line says it all: no mark.
             if !status.isSignedIn { mark(status) }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Theme.size(2)) {
                 Text(status.line).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
                     .accessibilityIdentifier("tailscale.status")
                 if status.isSignedIn {
@@ -113,16 +113,16 @@ struct TailscaleNote: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
+            Spacer(minLength: Theme.size(8))
             if let action = Self.action(status) {
                 ActionButton(title: action.title, key: nil, prominent: false, id: "tailscale.action") {
                     NSWorkspace.shared.open(action.url)
                 }
             }
         }
-        .padding(.vertical, 10).padding(.horizontal, 12)
-        .background(Theme.cardGround, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.hairline))
+        .padding(.vertical, Theme.size(10)).padding(.horizontal, Theme.size(12))
+        .background(Theme.cardGround, in: RoundedRectangle(cornerRadius: Theme.size(9)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(9)).strokeBorder(Theme.hairline))
     }
 
     /// The one thing to do: get Tailscale, or open its app when this Mac has it (`TailscaleApp`).
@@ -145,8 +145,8 @@ struct TailscaleNote: View {
             case .signedIn, .tagged: Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.text2)
             }
         }
-        .font(.system(size: 12))
-        .frame(width: 14)
+        .font(.system(size: Theme.size(12)))
+        .frame(width: Theme.size(14))
         // The sentence beside it says the same in words.
         .accessibilityHidden(true)
     }

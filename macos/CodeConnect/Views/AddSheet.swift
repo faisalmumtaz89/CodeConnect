@@ -38,11 +38,11 @@ struct AddSheet: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             ComputerForm(address: address, reports: { tailscale = $0 })
-            Rectangle().fill(Theme.hairline).frame(width: 1)
-            IPhoneSide(tailscale: tailscale).frame(width: 330)
+            Rectangle().fill(Theme.hairline).frame(width: Theme.size(1))
+            IPhoneSide(tailscale: tailscale).frame(width: Theme.size(330))
         }
         // As tall as the taller side's content; never taller than the window has room for, where a side gives way.
-        .frame(width: 900)
+        .frame(width: Theme.size(900))
         .frame(maxHeight: room)
         .background(Theme.sheet)
         // A question asked in the sheet, such as New Folder's, is drawn over the sheet, not in the window behind it.
@@ -82,8 +82,8 @@ struct SheetBar<Leading: View>: View {
     var body: some View {
         let asking = asks?.isAsking == true
         VStack(spacing: 0) {
-            Rectangle().fill(Theme.hairline).frame(height: 1)
-            HStack(spacing: 8) {
+            Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
+            HStack(spacing: Theme.size(8)) {
                 leading
                 Spacer()
                 // The secondary answer in the app's one footer style, Set Up's: a bordered
@@ -99,8 +99,8 @@ struct SheetBar<Leading: View>: View {
                         .disabled(blocked)
                 }
             }
-            .padding(.horizontal, 18)
-            .frame(height: 50)
+            .padding(.horizontal, Theme.size(18))
+            .frame(height: Theme.size(50))
         }
     }
 }
@@ -130,13 +130,13 @@ private struct ComputerForm: View {
 
     /// The computers his Tailscale account lists that he removed from this Mac: each added again by one click, no code.
     private var onYourTailscale: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.size(8)) {
             Text(PeerWords.onYourTailscale).font(Theme.ui(12, .medium)).foregroundStyle(Theme.text2)
             VStack(spacing: 0) {
                 ForEach(machines.removedComputers, id: \.host) { computer in
-                    HStack(spacing: 8) {
-                        Image(systemName: "desktopcomputer").font(.system(size: 11)).foregroundStyle(Theme.text2)
-                            .frame(width: 16)
+                    HStack(spacing: Theme.size(8)) {
+                        Image(systemName: "desktopcomputer").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
+                            .frame(width: Theme.size(16))
                             .accessibilityHidden(true)
                         Text(computer.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -147,42 +147,42 @@ private struct ComputerForm: View {
                             dismiss()
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 40)
+                    .padding(.horizontal, Theme.size(12))
+                    .frame(minHeight: Theme.size(40))
                 }
             }
             .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: Theme.boxRadius))
             .overlay(RoundedRectangle(cornerRadius: Theme.boxRadius).strokeBorder(Theme.hairline))
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 14)
+        .padding(.horizontal, Theme.size(18))
+        .padding(.top, Theme.size(14))
     }
     private var problem: String? { refusal ?? machines.pairingError }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: Theme.size(10)) {
                 Text("Add a computer").font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
                 Text(PeerWords.addIntro(removedListed: !machines.removedComputers.isEmpty))
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text2)
-                    .lineSpacing(3)
+                    .lineSpacing(Theme.size(3))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
+            .padding(.horizontal, Theme.size(18))
+            .padding(.top, Theme.size(18))
             if !machines.removedComputers.isEmpty { onYourTailscale }
             TailscaleNote(reports: reports)
 
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: Theme.size(14)) {
                 Text(AttributedString(macMarkdown: "Get CodeConnect for the other computer at [codeconnect.sh](https://codeconnect.sh/#install)."))
                     .font(Theme.ui(12.5))
                     .foregroundStyle(Theme.text)
                 Button {
                     usesCode.toggle()
                 } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: usesCode ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
+                    HStack(spacing: Theme.size(6)) {
+                        Image(systemName: usesCode ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
                         Text("Use the pairing code from the other computer").font(Theme.ui(12.5))
                     }
                     .foregroundStyle(Theme.text2)
@@ -191,31 +191,31 @@ private struct ComputerForm: View {
                 .buttonStyle(.hover(bare: true, flush: .leading, id: "computer.useCode"))
                 .accessibilityIdentifier("computer.useCode")
                 .accessibilityValue(usesCode ? "open" : "closed")
-                .padding(.top, 4)
+                .padding(.top, Theme.size(4))
                 if usesCode {
-                    HStack(alignment: .top, spacing: 12) {
+                    HStack(alignment: .top, spacing: Theme.size(12)) {
                         field(
                             PairingWords.address, id: "computer.address", text: $address, prompt: "The other computer’s address",
                             hint: "Shown with the code on the other computer.")
                         field(PairingWords.code, id: "computer.code", text: $code, prompt: PairingWords.pairingCode)
                     }
-                    .padding(.leading, 15)
+                    .padding(.leading, Theme.size(15))
                     .disabled(exchanging)
                     if let problem {
                         Text(AttributedString(macMarkdown: problem))
                             .font(Theme.ui(12))
                             .foregroundStyle(Theme.red)
-                            .lineSpacing(2)
+                            .lineSpacing(Theme.size(2))
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.leading, 15)
+                            .padding(.leading, Theme.size(15))
                             .accessibilityIdentifier("computer.problem")
                     }
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
+            .padding(.horizontal, Theme.size(18))
+            .padding(.top, Theme.size(18))
 
-            Spacer(minLength: 18)
+            Spacer(minLength: Theme.size(18))
 
             SheetBar(
                 action: usesCode ? (exchanging ? PairingWords.connecting : PairingWords.connect) : nil,
@@ -272,7 +272,7 @@ private struct ComputerForm: View {
     }
 
     private func field(_ label: String, id: String, text: Binding<String>, prompt: String, hint: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Theme.size(6)) {
             Text(label).font(Theme.ui(11, .medium)).foregroundStyle(Theme.text3)
             // A field's title names nothing; its label does.
             TextField("", text: text, prompt: Text(prompt).foregroundStyle(Theme.text3))
@@ -282,10 +282,10 @@ private struct ComputerForm: View {
                 .font(Theme.mono(12.5))
                 .foregroundStyle(Theme.text)
                 .autocorrectionDisabled()
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(Theme.code, in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.hairline))
+                .padding(.horizontal, Theme.size(10))
+                .frame(height: Theme.size(30))
+                .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+                .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.hairline))
             if let hint { Text(hint).font(Theme.ui(11.5)).foregroundStyle(Theme.text3) }
         }
     }
@@ -313,31 +313,31 @@ private struct IPhoneSide: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: Theme.size(10)) {
                 Text("Add an iPhone").font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
                 Text(intro)
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text2)
-                    .lineSpacing(3)
+                    .lineSpacing(Theme.size(3))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
+            .padding(.horizontal, Theme.size(18))
+            .padding(.top, Theme.size(18))
             if case .shown(let payload) = code, let image = Self.qr(payload.link) {
                 Image(nsImage: image)
                     .interpolation(.none)
                     .resizable()
                     .accessibilityLabel("Pairing QR code")
                     .accessibilityIdentifier("iphone.qr")
-                    .frame(width: 138, height: 138)
-                    .padding(12)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline))
+                    .frame(width: Theme.size(138), height: Theme.size(138))
+                    .padding(Theme.size(12))
+                    .background(.white, in: RoundedRectangle(cornerRadius: Theme.size(10)))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(Theme.hairline))
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 28)
+                    .padding(.top, Theme.size(28))
                 // For what can't scan: an iPhone pairing by hand, or a Mac on another Tailscale account.
                 if case .pairingCode(let pairingCode) = payload.endpoint.credential {
-                    VStack(spacing: 4) {
+                    VStack(spacing: Theme.size(4)) {
                         Text("Or enter this address and code:").font(Theme.ui(12)).foregroundStyle(Theme.text2)
                         Text("\(payload.endpoint.typedAddress) · \(pairingCode)").font(Theme.mono(11.5)).foregroundStyle(Theme.text2)
                             .textSelection(.enabled)
@@ -346,11 +346,11 @@ private struct IPhoneSide: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("iphone.code")
                     .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 14)
+                    .padding(.horizontal, Theme.size(18))
+                    .padding(.top, Theme.size(14))
                 }
             }
-            Spacer(minLength: 18)
+            Spacer(minLength: Theme.size(18))
             // Beside the computer's bar, whose Cancel and Esc close the sheet and whose Connect answers Return: Done alone,
             // lit once an iPhone has paired, answering a click.
             SheetBar(

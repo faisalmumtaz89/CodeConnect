@@ -16,9 +16,9 @@ struct SlashPanel: View {
                 let rowID = "session.slash.\(row.command)"
                 Button { run(row) } label: {
                     MenuRow {
-                        Image(systemName: Self.symbol(for: row.command)).font(.system(size: 11))
+                        Image(systemName: Self.symbol(for: row.command)).font(.system(size: Theme.size(11)))
                             .foregroundStyle(Theme.text3)
-                            .frame(width: 14)
+                            .frame(width: Theme.size(14))
                             .accessibilityHidden(true)
                         Text(verbatim: row.title).font(Theme.mono(12)).foregroundStyle(Theme.text).fixedSize()
                         ModelDetail(text: row.subtitle)
@@ -35,9 +35,9 @@ struct SlashPanel: View {
             }
             if let caption = content.caption {
                 Text(caption).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 5)
-                    .padding(.bottom, 2)
+                    .padding(.horizontal, Theme.size(12))
+                    .padding(.top, Theme.size(5))
+                    .padding(.bottom, Theme.size(2))
             }
         }
         .menuCard()

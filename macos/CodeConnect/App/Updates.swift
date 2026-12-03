@@ -367,22 +367,22 @@ struct UpdateCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: mark).font(.system(size: 12.5)).foregroundStyle(markColor)
-                    .frame(width: 13, height: 13)
+            HStack(spacing: Theme.size(8)) {
+                Image(systemName: mark).font(.system(size: Theme.size(12.5))).foregroundStyle(markColor)
+                    .frame(width: Theme.size(13), height: Theme.size(13))
                 Text(title).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).lineLimit(1)
-                Spacer(minLength: 4)
+                Spacer(minLength: Theme.size(4))
                 switch card {
                 case .ready(let version), .restarting(let version):
                     Text(version).font(Theme.ui(12)).foregroundStyle(Theme.text3)
                 case .updated:
                     Button { updates.dismissUpdated() } label: {
-                        Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                        Image(systemName: "xmark").font(.system(size: Theme.size(9), weight: .semibold))
                             .foregroundStyle(Theme.text3)
-                            .frame(width: 18, height: 18)
+                            .frame(width: Theme.size(18), height: Theme.size(18))
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.hover(radius: 5, id: "update.dismiss"))
+                    .buttonStyle(.hover(radius: Theme.size(5), id: "update.dismiss"))
                     .help("Dismiss")
                     .accessibilityLabel("Dismiss")
                     .accessibilityIdentifier("update.dismiss")
@@ -391,18 +391,18 @@ struct UpdateCard: View {
                 }
             }
             if let line {
-                Text(line).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineSpacing(2.5)
+                Text(line).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineSpacing(Theme.size(2.5))
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 4).padding(.leading, 21)
+                    .padding(.top, Theme.size(4)).padding(.leading, Theme.size(21))
                     .accessibilityIdentifier("update.line")
             }
             actions
         }
-        .padding(.vertical, 11).padding(.horizontal, 12)
+        .padding(.vertical, Theme.size(11)).padding(.horizontal, Theme.size(12))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline))
-        .padding(.horizontal, 10).padding(.bottom, 6)
+        .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.size(10)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(Theme.hairline))
+        .padding(.horizontal, Theme.size(10)).padding(.bottom, Theme.size(6))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("update.card")
     }
@@ -410,15 +410,15 @@ struct UpdateCard: View {
     @ViewBuilder private var actions: some View {
         switch card {
         case .ready(let version), .restarting(let version):
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.size(8)) {
                 WhatsNew(version: version, id: "update.whatsNew") {}
-                Spacer(minLength: 4)
+                Spacer(minLength: Theme.size(4))
                 RestartButton(restarting: card == .restarting(version)) { updates.restart() }
             }
-            .padding(.top, 10).padding(.leading, 21)
+            .padding(.top, Theme.size(10)).padding(.leading, Theme.size(21))
         case .updated(let version):
             WhatsNew(version: version, id: "update.whatsNew") { updates.dismissUpdated() }
-                .padding(.top, 10).padding(.leading, 21)
+                .padding(.top, Theme.size(10)).padding(.leading, Theme.size(21))
         case .failed:
             HStack {
                 Spacer(minLength: 0)
@@ -426,7 +426,7 @@ struct UpdateCard: View {
                     updates.tryAgain()
                 }
             }
-            .padding(.top, 10).padding(.leading, 21)
+            .padding(.top, Theme.size(10)).padding(.leading, Theme.size(21))
         case .checking, .upToDate:
             EmptyView()
         }
@@ -495,11 +495,11 @@ private struct RestartButton: View {
     var body: some View {
         Button(action: press) {
             Text(restarting ? "Restarting…" : "Restart").font(Theme.ui(11.5, .medium)).foregroundStyle(Theme.window)
-                .padding(.horizontal, 9)
-                .frame(height: 22)
-                .background(Theme.accent, in: RoundedRectangle(cornerRadius: 6))
+                .padding(.horizontal, Theme.size(9))
+                .frame(height: Theme.size(22))
+                .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.size(6)))
         }
-        .buttonStyle(.hover(radius: 6, over: true, id: "update.restart"))
+        .buttonStyle(.hover(radius: Theme.size(6), over: true, id: "update.restart"))
         .disabled(restarting)
         .help(restarting ? "Installing the update" : "Install the update and open CodeConnect again")
         .accessibilityIdentifier("update.restart")

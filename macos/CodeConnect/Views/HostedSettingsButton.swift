@@ -44,7 +44,7 @@ struct HostedSettingsButton: View {
     private var effort: String? { model.shownSummary(for: key).flatMap(RunSettings.effortName) }
 
     var body: some View {
-        BarLayout(spacing: 2) {
+        BarLayout(spacing: Theme.size(2)) {
             // Short of room, the model's words cut before the mode's.
             modelButton.yields(0)
             if !settings.modes.isEmpty { modeButton.yields(1) }
@@ -73,7 +73,7 @@ struct HostedSettingsButton: View {
             .model, id: "session.composer.commands", label: effort.map { "\(name), \($0) effort" } ?? name,
             help: "Model and effort: " + (effort.map { "\(name) · \($0)" } ?? name)
         ) {
-            HStack(spacing: 5) {
+            HStack(spacing: Theme.size(5)) {
                 AgentMark(agent: agent)
                 // The agent's own report of the model (an id) in code type; a menu row's label in the app's.
                 Text(name).font(settings.modelDisplayReported ? Theme.mono(11.5) : InputBoxChip.font)
@@ -95,7 +95,7 @@ struct HostedSettingsButton: View {
         return control(
             .mode, id: "session.composer.modes", label: label, help: "\(RunSettingWords.permissionMode): \(label)"
         ) {
-            HStack(spacing: 5) {
+            HStack(spacing: Theme.size(5)) {
                 Text(label).foregroundStyle(settings.selectedMode?.confirm == true ? Theme.red : Theme.text)
                     .lineLimit(1).truncationMode(.tail)
                 chevron
@@ -108,13 +108,13 @@ struct HostedSettingsButton: View {
             .more, id: "session.composer.more", label: "More",
             help: agent == .claude ? RunSettingWords.compactOrClear : RunSettingWords.compactOnly
         ) {
-            Image(systemName: "ellipsis").font(.system(size: 11, weight: .semibold))
-                .frame(width: 12)
+            Image(systemName: "ellipsis").font(.system(size: Theme.size(11), weight: .semibold))
+                .frame(width: Theme.size(12))
         }
     }
 
     private var chevron: some View {
-        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+        Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold))
     }
 
     /// One control of the reply box's bar, which opens its panel.
@@ -130,7 +130,7 @@ struct HostedSettingsButton: View {
                 .foregroundStyle(Theme.text2)
                 .inputBoxChip(open: isOpen)
         }
-        .buttonStyle(.hover(radius: 8, id: id))
+        .buttonStyle(.hover(radius: Theme.size(8), id: id))
         .help(blocked ?? help)
         .accessibilityLabel(label)
         .accessibilityIdentifier(id)
@@ -195,12 +195,12 @@ struct HostedSettingsButton: View {
         ) { effort, chosen in
             Text(effort.label).font(Theme.ui(11.5)).lineLimit(1)
                 .foregroundStyle(chosen ? Theme.text : Theme.text2)
-                .frame(maxWidth: .infinity, minHeight: 24)
+                .frame(maxWidth: .infinity, minHeight: Theme.size(24))
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Effort")
-        .padding(.horizontal, 8)
-        .padding(.bottom, 3)
+        .padding(.horizontal, Theme.size(8))
+        .padding(.bottom, Theme.size(3))
     }
 
     private var modeRows: some View {
@@ -245,7 +245,7 @@ struct HostedSettingsButton: View {
     }
 
     private var divider: some View {
-        MenuDivider().padding(.vertical, 5)
+        MenuDivider().padding(.vertical, Theme.size(5))
     }
 
     /// The panel closes and Kit sends the choice, one call at a time; one that asks first answers the draft that
@@ -298,7 +298,7 @@ struct ModelFactLabel: View {
     let effort: String?
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: Theme.size(5)) {
             AgentMark(agent: agent)
             // By its menu's name, or as the run reported it in code type; "Model" while it has reported none.
             Text(fact?.text ?? "Model").font(fact?.reported == true ? Theme.mono(11.5) : InputBoxChip.font)

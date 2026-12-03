@@ -90,15 +90,15 @@ struct MessageMore: ViewModifier {
                 if hovering || open {
                     Button { menu.toggle(frame, owner: id, items: items, trailing: true) } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: Theme.size(11), weight: .semibold))
                             .foregroundStyle(Theme.text2)
-                            .frame(width: 26, height: 18)
-                            .background(Theme.selected, in: RoundedRectangle(cornerRadius: 5))
+                            .frame(width: Theme.size(26), height: Theme.size(18))
+                            .background(Theme.selected, in: RoundedRectangle(cornerRadius: Theme.size(5)))
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.hover(radius: 5, id: id))
+                    .buttonStyle(.hover(radius: Theme.size(5), id: id))
                     .help("More")
-                    .padding(.trailing, 6)
+                    .padding(.trailing, Theme.size(6))
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
                     .accessibilityLabel("Message actions")
                     .accessibilityIdentifier(id)
@@ -167,18 +167,18 @@ struct MessageEditPanel: View {
     var body: some View {
         let agent = model.shownSummary(for: key)?.agent ?? .claude
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Image(systemName: "pencil").font(.system(size: 12)).foregroundStyle(Theme.text2)
+            VStack(alignment: .leading, spacing: Theme.size(6)) {
+                HStack(spacing: Theme.size(8)) {
+                    Image(systemName: "pencil").font(.system(size: Theme.size(12))).foregroundStyle(Theme.text2)
                         .accessibilityHidden(true)
                     Text(RewindWords.editTitle).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
                 }
                 Text(RewindWords.goesBack(agent: agent)).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 16)
-            .padding(.bottom, 14)
+            .padding(.horizontal, Theme.size(24))
+            .padding(.top, Theme.size(16))
+            .padding(.bottom, Theme.size(14))
             InputBox(barHeight: 46) {
                 TextField(
                     "", text: Binding(get: { edit.text }, set: { edit.text = $0 }), selection: $caret, axis: .vertical
@@ -209,10 +209,10 @@ struct MessageEditPanel: View {
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(edit.sending || edit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(.horizontal, 28)
-            .padding(.bottom, 20)
+            .padding(.horizontal, Theme.size(28))
+            .padding(.bottom, Theme.size(20))
         }
-        .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 4) }
+        .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)).padding(.horizontal, Theme.size(4)) }
         .onConversationColumn()
         .onAppear { DispatchQueue.main.async { giveKeyboard($focused, caret: $caret, endOf: edit.text) } }
         // AppKit selects a field's words when it takes the keyboard, which can come after the caret was placed (a window

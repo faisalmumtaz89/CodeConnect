@@ -24,7 +24,7 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
                 leading
                 Group { trailing }.layoutValue(key: BarLayout.Trailing.self, value: true)
             }
-            .frame(height: barHeight)
+            .frame(height: Theme.size(barHeight))
             .padding(.horizontal, metrics.barInset)
         }
         .environment(\.inputBoxMetrics, metrics)
@@ -45,9 +45,9 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
             shape.fill(LinearGradient(
                 colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom))
             shape.strokeBorder(p.inputBorder)
-            Rectangle().fill(p.inputSheen).frame(height: 1)
+            Rectangle().fill(p.inputSheen).frame(height: Theme.size(1))
                 .padding(.horizontal, metrics.radius)
-                .padding(.top, 1)
+                .padding(.top, Theme.size(1))
         }
     }
 
@@ -87,7 +87,7 @@ struct InputBoxSubmit: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "arrow.up")
-                .font(.system(size: metrics.submitGlyph, weight: .bold))
+                .font(.system(size: Theme.size(metrics.submitGlyph), weight: .bold))
                 .foregroundStyle(enabled ? Theme.onSubmit : Theme.text3)
                 .frame(width: metrics.submitSize, height: metrics.submitSize)
                 .background(
@@ -116,8 +116,8 @@ struct BarLayout: Layout {
     /// How late the control's words give way: the lowest first. Nil for a control that keeps its width.
     struct Yields: LayoutValueKey { static let defaultValue: Int? = nil }
 
-    var spacing: CGFloat = 6
-    static let gap: CGFloat = 8
+    var spacing: CGFloat = Theme.size(6)
+    static var gap: CGFloat { Theme.size(8) }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let widths = widths(for: proposal.width, subviews)
@@ -231,16 +231,23 @@ struct InputBoxMetrics: Equatable {
     var submitRadius: CGFloat
     var submitGlyph: CGFloat
 
-    static let reply = InputBoxMetrics(
-        radius: 16, rimGap: 4, fieldTop: 18, fieldSide: 20, fieldBottom: 10, textSize: 15, lineSpacing: 5,
-        barInset: 12, barSpacing: 6, chipHeight: 28, chipRadius: 8, chipSide: 8, submitSize: 30, submitRadius: 9,
-        submitGlyph: 13)
-    static let start = InputBoxMetrics(
-        radius: 10, rimGap: 3, fieldTop: 13, fieldSide: 16, fieldBottom: 0, textSize: 14, lineSpacing: 3,
-        barInset: 8, barSpacing: 4, chipHeight: 26, chipRadius: 7, chipSide: 7, submitSize: 28, submitRadius: 8,
-        submitGlyph: 12)
+    /// The reply box's measures at 100%: `textSize` and `submitGlyph` are type sizes, which `Theme`'s fonts scale.
+    static var reply: InputBoxMetrics {
+        InputBoxMetrics(
+            radius: Theme.size(16), rimGap: Theme.size(4), fieldTop: Theme.size(18), fieldSide: Theme.size(20),
+            fieldBottom: Theme.size(10), textSize: 15, lineSpacing: Theme.size(5), barInset: Theme.size(12),
+            barSpacing: Theme.size(6), chipHeight: Theme.size(28), chipRadius: Theme.size(8), chipSide: Theme.size(8),
+            submitSize: Theme.size(30), submitRadius: Theme.size(9), submitGlyph: 13)
+    }
+    static var start: InputBoxMetrics {
+        InputBoxMetrics(
+            radius: Theme.size(10), rimGap: Theme.size(3), fieldTop: Theme.size(13), fieldSide: Theme.size(16),
+            fieldBottom: 0, textSize: 14, lineSpacing: Theme.size(3), barInset: Theme.size(8),
+            barSpacing: Theme.size(4), chipHeight: Theme.size(26), chipRadius: Theme.size(7), chipSide: Theme.size(7),
+            submitSize: Theme.size(28), submitRadius: Theme.size(8), submitGlyph: 12)
+    }
     /// The start box's least height, its bar included.
-    static let startHeight: CGFloat = 116
+    static var startHeight: CGFloat { Theme.size(116) }
 }
 
 extension EnvironmentValues {
@@ -250,10 +257,10 @@ extension EnvironmentValues {
 /// The box's measures its places share: the bar's side inset, and the message's line spacing (its text at 15 pt
 /// stands 1.55 lines apart).
 enum InputBoxLayout {
-    static let barInset: CGFloat = 12
-    static let lineSpacing: CGFloat = 5
+    static var barInset: CGFloat { Theme.size(12) }
+    static var lineSpacing: CGFloat { Theme.size(5) }
     /// From what stands above the box to the box itself: 30 pt to its lit rim, which is 4 pt outside it.
-    static let above: CGFloat = 30 + 4
+    static var above: CGFloat { Theme.size(30 + 4) }
 }
 
 /// The bar's chips' words, 12.5 pt medium; words cut keep `floor` while the bar has room for every chip's
@@ -261,7 +268,7 @@ enum InputBoxLayout {
 enum InputBoxChip {
     @MainActor static var font: Font { Theme.ui(12.5, .medium) }
     /// About four letters past "…": a chip cut to it still says which it is.
-    static let floor: CGFloat = 40
+    static var floor: CGFloat { Theme.size(40) }
 }
 
 /// The usage tip's card: its fill, its fine border (a file tile's too), and its muted words.
@@ -281,9 +288,9 @@ struct BoxShadow: View {
         let shape = RoundedRectangle(cornerRadius: radius)
         let p = Theme.palette
         ZStack {
-            shape.inset(by: p.isDark ? 16 : 12).fill(p.boxShadowBacking)
+            shape.inset(by: Theme.size(p.isDark ? 16 : 12)).fill(p.boxShadowBacking)
                 .shadow(color: p.boxShadowDeepColor, radius: p.boxShadowDeepRadius, y: p.boxShadowDeepY)
-            shape.inset(by: p.isDark ? 4 : 2).fill(p.boxShadowBacking)
+            shape.inset(by: Theme.size(p.isDark ? 4 : 2)).fill(p.boxShadowBacking)
                 .shadow(color: p.boxShadowCloseColor, radius: p.boxShadowCloseRadius, y: p.boxShadowCloseY)
         }
     }

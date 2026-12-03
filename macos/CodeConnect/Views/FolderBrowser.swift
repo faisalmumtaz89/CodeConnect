@@ -64,8 +64,8 @@ struct FolderBrowser: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.size(6)) {
+            HStack(spacing: Theme.size(8)) {
                 // As a shell prints it, "~/models" (screen 33), under the home the computer listed; else whole.
                 Text(verbatim: shownPath ?? " ")
                     .font(Theme.mono(11))
@@ -73,7 +73,7 @@ struct FolderBrowser: View {
                     .lineLimit(1)
                     .truncationMode(.head)
                     .accessibilityIdentifier("start.browse.path")
-                Spacer(minLength: 8)
+                Spacer(minLength: Theme.size(8))
                 Toggle(StartWords.showHiddenFolders, isOn: $showsHidden)
                     .toggleStyle(.checkbox)
                     .font(Theme.ui(11.5))
@@ -82,8 +82,8 @@ struct FolderBrowser: View {
                     .accessibilityIdentifier("start.browse.hidden")
             }
             // In from the card's side as a menu's header is (`MenuHeader`), with the card's divider under it.
-            .padding(.horizontal, 10)
-            .padding(.top, 6)
+            .padding(.horizontal, Theme.size(10))
+            .padding(.top, Theme.size(6))
             MenuDivider()
             ScrollViewReader { list in
                 ScrollView {
@@ -152,19 +152,19 @@ struct FolderBrowser: View {
             if let note = note(listing) {
                 Text(note).font(Theme.ui(12)).foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, Theme.size(10))
+                    .padding(.vertical, Theme.size(6))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("start.browse.note")
             }
         } else {
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.size(8)) {
                 ProgressView().controlSize(.small)
                 Text(StartWords.readingFolder(path, on: context.machineName)).font(Theme.ui(12))
                     .foregroundStyle(Theme.text2)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, Theme.size(10))
+            .padding(.vertical, Theme.size(6))
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("start.browse.reading")
         }
@@ -181,7 +181,7 @@ struct FolderBrowser: View {
         } label: {
             MenuRow {
                 if name != ".." {
-                    Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(Theme.text2)
+                    Image(systemName: "folder").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
                         .accessibilityHidden(true)
                 }
                 Text(verbatim: name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
@@ -204,13 +204,13 @@ struct FolderBrowser: View {
     /// trailing edge, back to the recent folders or into the folder shown. Show hidden folders sits by the path above.
     private var bar: some View {
         let readable = listing.map { $0.error == nil } ?? false
-        return HStack(spacing: 8) {
+        return HStack(spacing: Theme.size(8)) {
             ActionButton(title: StartWords.newFolderAction, key: nil, prominent: false, id: "start.browse.new") {
                 folderName = ""
                 naming = true
             }
             .disabled(!readable)
-            Spacer(minLength: 8)
+            Spacer(minLength: Theme.size(8))
             ActionButton(title: "Recent Folders", key: nil, prominent: false, id: "start.browse.recent", action: recent)
             ActionButton(title: StartWords.useThisFolder, key: nil, prominent: true, id: "start.browse.use") {
                 if let listing { use(listing.path) }

@@ -39,7 +39,7 @@ struct BranchRow: View {
                     button(StartWords.newWorktree, branch: false)
                 }
             } else {
-                HStack(spacing: 8) {
+                HStack(spacing: Theme.size(8)) {
                     ProgressView().controlSize(.small)
                     Text(StartWords.readingBranches(folder.name)).font(Theme.ui(12)).foregroundStyle(Theme.text2)
                         .lineLimit(1).truncationMode(.tail)
@@ -63,7 +63,7 @@ struct BranchRow: View {
     }
 
     /// The least a menu keeps from the form's edges.
-    private static let margin: CGFloat = 8
+    private static var margin: CGFloat { Theme.size(8) }
 
     /// The menu, as tall as its rows up to `BranchMenu.mostRows`, above its chip as every menu of the box's bar opens
     /// (screen 34), the panels' one gap from it: as many whole rows as fit between the chip and `top`, the rest scrolled
@@ -112,12 +112,12 @@ struct BranchRow: View {
         Button {
             open.toggle()
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: 11)).accessibilityHidden(true)
+            HStack(spacing: Theme.size(5)) {
+                Image(systemName: "arrow.triangle.branch").font(.system(size: Theme.size(11))).accessibilityHidden(true)
                 // A branch keeps meaning at both ends ("feature/oauth-device-flow"): cut in its middle.
                 Text(verbatim: title).font(branch ? Theme.mono(12) : InputBoxChip.font).lineLimit(1)
                     .truncationMode(branch ? .middle : .tail)
-                Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .semibold))
+                Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
             }
             .foregroundStyle(Theme.text)
             .inputBoxChip(open: open)
@@ -144,7 +144,7 @@ struct BranchNaming: View {
         let trimmed = (newName ?? "").trimmingCharacters(in: .whitespaces)
         let valid = StartPlace.isValidName(trimmed)
         let here = git.checkout(at: folder.path)
-        return VStack(alignment: .leading, spacing: 5) {
+        return VStack(alignment: .leading, spacing: Theme.size(5)) {
             TextField(
                 "", text: Binding(get: { newName ?? "" }, set: { newName = $0 }),
                 prompt: Text(StartWords.worktreeNameExample).foregroundStyle(Theme.text3)
@@ -154,7 +154,7 @@ struct BranchNaming: View {
             .textFieldStyle(.plain)
             .font(Theme.mono(12))
             .menuField()
-            .overlay { if !(trimmed.isEmpty || valid) { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.red) } }
+            .overlay { if !(trimmed.isEmpty || valid) { RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.red) } }
             .onSubmit(done)
             .onExitCommand { newName = nil }
             // It appears because "New branch…" was just chosen: what is typed next is its name.
@@ -167,7 +167,7 @@ struct BranchNaming: View {
                 .accessibilityIdentifier("start.branch.rule")
             if let agent {
                 // Each on a line of its own, as Changes is: the menu is narrower than the box.
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: Theme.size(5)) {
                     fact(StartWords.branch) {
                         // As the computer will make it: the next free name where the one typed is taken.
                         Text(
@@ -193,7 +193,7 @@ struct BranchNaming: View {
 /// One fact about the new worktree, on one line: its label whole, then its value, cut in the middle where too long.
 @MainActor
 private func fact(_ label: String, @ViewBuilder value: () -> some View) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 5) {
+    HStack(alignment: .firstTextBaseline, spacing: Theme.size(5)) {
         Text(label).foregroundStyle(Theme.text3).fixedSize()
         value().foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
     }
@@ -233,7 +233,7 @@ struct BranchMenu: View {
 
     @FocusState private var backKeys: Bool
 
-    static let width: CGFloat = 360
+    static var width: CGFloat { Theme.size(360) }
     /// A line: a menu row and its gap (`MenuRow`).
     static let rowHeight: CGFloat = MenuMetrics.rowHeight + MenuMetrics.rowGap
     static let mostRows = 12
@@ -270,7 +270,7 @@ struct BranchMenu: View {
             if listing {
                 if git.branchesTruncated {
                     Text(StartWords.olderBranches).font(Theme.ui(12)).foregroundStyle(Theme.text3)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, Theme.size(12))
                         .frame(height: Self.rowHeight)
                 }
             } else {
@@ -285,8 +285,8 @@ struct BranchMenu: View {
                     }
                     if let naming {
                         naming
-                            .padding(.horizontal, 10)
-                            .padding(.bottom, 6)
+                            .padding(.horizontal, Theme.size(10))
+                            .padding(.bottom, Theme.size(6))
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { namingHeight = $0 }
                     }
                 }
@@ -339,7 +339,7 @@ struct BranchMenu: View {
         Text(verbatim: StartWords.fromABranch.trimmingCharacters(in: CharacterSet(charactersIn: "…")))
             .font(Theme.mono(11))
             .foregroundStyle(Theme.text2)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, Theme.size(12))
             .frame(maxWidth: .infinity, minHeight: Self.rowHeight, maxHeight: Self.rowHeight, alignment: .leading)
             .accessibilityIdentifier("start.branch.list")
         VStack(alignment: .leading, spacing: 0) {
@@ -376,7 +376,7 @@ struct BranchMenu: View {
         MenuHeader(text: text)
             .frame(maxWidth: .infinity, minHeight: Self.rowHeight, maxHeight: Self.rowHeight, alignment: .bottomLeading)
             .overlay(alignment: .top) {
-                if divided { MenuDivider().padding(.top, 3) }
+                if divided { MenuDivider().padding(.top, Theme.size(3)) }
             }
     }
 

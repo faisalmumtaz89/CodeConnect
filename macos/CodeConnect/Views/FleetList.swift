@@ -118,27 +118,27 @@ struct FleetList: View {
             HStack(spacing: 0) {
                 // The computer's name has the row's room before the spacer does.
                 ComputerFilter(filter: $filter, hidden: $layout.hidden, addComputer: addComputer).layoutPriority(1)
-                Spacer(minLength: 4)
+                Spacer(minLength: Theme.size(4))
                 tool("magnifyingglass", id: "fleet.search", help: "\(RunListWords.search) (⌘F)", label: RunListWords.search,
                     on: layout.search != nil, action: openSearch)
                     .keyboardShortcut("f", modifiers: .command)
                 tool("square.and.pencil", id: "fleet.newRun", help: "New Session (⌘N)", label: "New Session", action: newRun)
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 13.5)
-            .frame(width: 256, height: 40)
+            .padding(.leading, Theme.size(14))
+            .padding(.trailing, Theme.size(13.5))
+            .frame(width: Theme.size(256), height: Theme.size(40))
             .frame(maxWidth: .infinity, alignment: .leading)
             // Its dropdown opens over the rows below it.
             .zIndex(1)
             // What the last batch did not remove, and why, under the head.
             if let note = batchNote(machines.fleet) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Theme.size(2)) {
                     Text(note.title).font(Theme.ui(12, .medium)).foregroundStyle(Theme.amber)
                     Text(note.reasons).font(Theme.ui(12)).foregroundStyle(Theme.text2).lineLimit(2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 8)
+                .padding(.horizontal, Theme.size(18))
+                .padding(.vertical, Theme.size(8))
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("fleet.batchNote")
             }
@@ -148,9 +148,9 @@ struct FleetList: View {
             if machines.fleet.allSatisfy(\.summary.archived) {
                 // The list's text edge, 20 in, and 24 below the tools row, as the empty list's board draws it.
                 NoAgentsYet(newAgent: newRun)
-                    .padding(.leading, 20)
-                    .padding(.trailing, 20.5)
-                    .padding(.top, 24)
+                    .padding(.leading, Theme.size(20))
+                    .padding(.trailing, Theme.size(20.5))
+                    .padding(.top, Theme.size(24))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 // The list stays beneath what search found, as it was left, scrolled where it was, for Esc to bring back.
@@ -167,7 +167,7 @@ struct FleetList: View {
                                 }
                                 if !folded { earlier(project) }
                                 // 20 pt above the next header.
-                                Color.clear.frame(height: 20)
+                                Color.clear.frame(height: Theme.size(20))
                             } header: {
                                 ProjectHeader(
                                     project: project, folded: folded, keyed: listFocused && keyed == project.id,
@@ -184,17 +184,17 @@ struct FleetList: View {
                         }
                         if list.projects.isEmpty, let narrowedName {
                             Text(RunListWords.noneOn(narrowedName)).font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
-                                .padding(.horizontal, 20)
-                                .frame(height: 30)
+                                .padding(.horizontal, Theme.size(20))
+                                .frame(height: Theme.size(30))
                                 .accessibilityIdentifier("fleet.none")
                         }
                     }
                     // 20 above the first header, as above every other one; room below the last row.
-                    .padding(.top, 20)
-                    .padding(.bottom, 4)
+                    .padding(.top, Theme.size(20))
+                    .padding(.bottom, Theme.size(4))
                 }
                 // The list's own 10 pt under the tools, where a stuck header stops too.
-                .contentMargins(.top, 10, for: .scrollContent)
+                .contentMargins(.top, Theme.size(10), for: .scrollContent)
                 #if DEBUG
                     .defaultScrollAnchor(RenderWindow.listAtEnd ? .bottom : nil)
                 #endif
@@ -253,7 +253,7 @@ struct FleetList: View {
             // While choosing: how many are chosen and Done; every removable session at once, and what is chosen
             // removed together.
             if selecting {
-                HStack(spacing: 8) {
+                HStack(spacing: Theme.size(8)) {
                     Text("\(picked.count) selected").font(Theme.ui(12, .medium)).foregroundStyle(Theme.text3)
                         .accessibilityIdentifier("fleet.selected")
                     Spacer(minLength: 0)
@@ -264,10 +264,10 @@ struct FleetList: View {
                             .keyboardShortcut(removingMany == nil ? .cancelAction : nil)
                     }
                 }
-                .padding(.leading, 18)
-                .padding(.trailing, 14)
-                .frame(height: 30)
-                HStack(spacing: 8) {
+                .padding(.leading, Theme.size(18))
+                .padding(.trailing, Theme.size(14))
+                .frame(height: Theme.size(30))
+                HStack(spacing: Theme.size(8)) {
                     let all = !selectable.isEmpty && chosen.isSuperset(of: selectable)
                     ActionButton(title: all ? "Deselect All" : "Select All", key: nil, prominent: false, id: "fleet.selectAll") {
                         chosen = all ? [] : Set(selectable)
@@ -281,8 +281,8 @@ struct FleetList: View {
                     ) { removingMany = picked }
                     .disabled(picked.isEmpty || batchRunning)
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 40)
+                .padding(.horizontal, Theme.size(12))
+                .frame(height: Theme.size(40))
             }
             ListFoot(openSettings: openSettings)
         }
@@ -389,7 +389,7 @@ struct FleetList: View {
         // Show fewer while it has something to fold: an ended session revealed in the list.
         let fewer = revealed > 0 && project.rows.contains { $0.status == .ended && !$0.summary.atLimit }
         if project.earlier > 0 || fewer {
-            HStack(spacing: 12) {
+            HStack(spacing: Theme.size(12)) {
                 if project.earlier > 0 {
                     quietButton(
                         "\(project.earlier) earlier", chevron: true, flush: .leading,
@@ -408,9 +408,9 @@ struct FleetList: View {
                     }
                 }
             }
-            .padding(.leading, 12)
-            .padding(.horizontal, 8)
-            .frame(height: 30)
+            .padding(.leading, Theme.size(12))
+            .padding(.horizontal, Theme.size(8))
+            .frame(height: Theme.size(30))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -421,10 +421,10 @@ struct FleetList: View {
         _ title: String, chevron: Bool = false, flush: Edge.Set = [], id: String, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: Theme.size(4)) {
                 Text(title).font(Theme.ui(12)).foregroundStyle(Theme.text3)
                 if chevron {
-                    Image(systemName: "chevron.right").font(.system(size: 7, weight: .semibold)).foregroundStyle(Theme.faint)
+                    Image(systemName: "chevron.right").font(.system(size: Theme.size(7), weight: .semibold)).foregroundStyle(Theme.faint)
                 }
             }
         }
@@ -439,14 +439,14 @@ struct FleetList: View {
         _ symbol: String, id: String, help: String, label: String, on: Bool = false, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 11))
+            Image(systemName: symbol).font(.system(size: Theme.size(11)))
                 .foregroundStyle(on ? Theme.text : Theme.text2)
-                .frame(width: 13, height: 13)
-                .frame(width: 28, height: 28)
-                .background(on ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .frame(width: Theme.size(13), height: Theme.size(13))
+                .frame(width: Theme.size(28), height: Theme.size(28))
+                .background(on ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 7, id: id))
+        .buttonStyle(.hover(radius: Theme.size(7), id: id))
         .focusable(false)
         .help(help)
         .accessibilityLabel(label)
@@ -529,7 +529,7 @@ struct FleetList: View {
                 highlight: highlight, guide: FleetLine.Guide(row, in: drawn),
                 greyed: project.greyed.contains(row.id))
         }
-        .buttonStyle(.hover(radius: 7, choosable: !selecting || (choosable && !batchRunning), id: "fleet.row.\(row.id)"))
+        .buttonStyle(.hover(radius: Theme.size(7), choosable: !selecting || (choosable && !batchRunning), id: "fleet.row.\(row.id)"))
         .focusable(false)
         .accessibilityElement(children: .contain)
         .accessibilityAction { activate() }
@@ -561,8 +561,8 @@ struct FleetList: View {
                     id: "fleet.row.\(row.id).more", action: endable ? .endRun : removable ? .remove : nil,
                     copies: row.summary.cwd, branch: row.summary.gitBranch
                 ) { if endable { ending = row } else { removing = row } }
-                .padding(.trailing, 10)
-                .padding(.top, FleetLine.firstLineMiddle - 11)
+                .padding(.trailing, Theme.size(10))
+                .padding(.top, FleetLine.firstLineMiddle - Theme.size(11))
             }
         }
         // The same menu, at the pointer; none while choosing.
@@ -575,7 +575,7 @@ struct FleetList: View {
             ) { if endable { ending = row } else { removing = row } }
         }
         .onHover { hovered = $0 ? row.id : (hovered == row.id ? nil : hovered) }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, Theme.size(8))
     }
 
     /// What search found, in the list's place: each project with its matches, the matched words lit. A header's + and
@@ -593,7 +593,7 @@ struct FleetList: View {
                                 row, in: project, drawn: drawn, choosable: selectable.contains(row.id),
                                 highlight: layout.search)
                         }
-                        Color.clear.frame(height: 20)
+                        Color.clear.frame(height: Theme.size(20))
                     } header: {
                         ProjectHeader(
                             project: project, folded: folded, keyed: listFocused && keyed == project.id, counts: true,
@@ -608,14 +608,14 @@ struct FleetList: View {
                             })
                     }
                 }
-                Text(RunListWords.searchCovers).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineSpacing(2.5)
-                    .padding(.leading, 20)
-                    .padding(.trailing, 20.5)
-                    .padding(.top, -6)
+                Text(RunListWords.searchCovers).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineSpacing(Theme.size(2.5))
+                    .padding(.leading, Theme.size(20))
+                    .padding(.trailing, Theme.size(20.5))
+                    .padding(.top, Theme.size(-6))
                     .accessibilityIdentifier("fleet.search.covers")
             }
-            .padding(.top, 22)
-            .padding(.bottom, 4)
+            .padding(.top, Theme.size(22))
+            .padding(.bottom, Theme.size(4))
         }
     }
 
@@ -627,8 +627,8 @@ struct FleetList: View {
         }.map(\.id)
         // Esc is search's while its field has the keyboard, or while nothing else in the window would take it.
         let escapes = covered != true && (searchFocused || opened == nil && !selecting)
-        return HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").font(.system(size: 12.5)).foregroundStyle(Theme.text3)
+        return HStack(spacing: Theme.size(8)) {
+            Image(systemName: "magnifyingglass").font(.system(size: Theme.size(12.5))).foregroundStyle(Theme.text3)
             TextField(
                 // Its last words, written as it leaves the keyboard, never open search again once it is closed.
                 "", text: Binding(get: { layout.search ?? "" }, set: { if layout.search != nil { layout.search = $0 } }),
@@ -658,26 +658,26 @@ struct FleetList: View {
                 Text("Esc")
                     .font(Theme.ui(10.5, .medium))
                     .foregroundStyle(Theme.text2)
-                    .padding(.horizontal, 4)
-                    .frame(minWidth: 16, minHeight: 16)
-                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: 3.5))
-                    .overlay(RoundedRectangle(cornerRadius: 3.5).strokeBorder(Theme.hairline))
+                    .padding(.horizontal, Theme.size(4))
+                    .frame(minWidth: Theme.size(16), minHeight: Theme.size(16))
+                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.size(3.5)))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.size(3.5)).strokeBorder(Theme.hairline))
             }
-            .buttonStyle(.hover(radius: 3.5, over: true, id: "fleet.search.clear"))
+            .buttonStyle(.hover(radius: Theme.size(3.5), over: true, id: "fleet.search.clear"))
             .keyboardShortcut(escapes ? .cancelAction : nil)
             .focusable(false)
             .help("Clear Search")
             .accessibilityLabel("Clear Search")
             .accessibilityIdentifier("fleet.search.clear")
         }
-        .padding(.leading, 9)
-        .padding(.trailing, 6)
-        .frame(height: 32)
-        .background(Theme.hover, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
-        .padding(.leading, 14)
-        .padding(.trailing, 14.5)
-        .padding(.top, 14)
+        .padding(.leading, Theme.size(9))
+        .padding(.trailing, Theme.size(6))
+        .frame(height: Theme.size(32))
+        .background(Theme.hover, in: RoundedRectangle(cornerRadius: Theme.size(8)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
+        .padding(.leading, Theme.size(14))
+        .padding(.trailing, Theme.size(14.5))
+        .padding(.top, Theme.size(14))
     }
 
     private func openSearch() {
@@ -906,33 +906,33 @@ private struct ProjectHeader: View {
                 Text(project.name).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).lineLimit(1)
                     .truncationMode(.middle)
                 if folded {
-                    Image(systemName: "chevron.right").font(.system(size: 7, weight: .semibold))
+                    Image(systemName: "chevron.right").font(.system(size: Theme.size(7), weight: .semibold))
                         .foregroundStyle(Theme.faint)
-                        .padding(.leading, 6)
+                        .padding(.leading, Theme.size(6))
                 }
-                Spacer(minLength: 4)
+                Spacer(minLength: Theme.size(4))
                 if counts {
                     Text("\(project.sessions)").font(Theme.ui(12.5)).foregroundStyle(Theme.text3).monospacedDigit()
                         .fixedSize()
-                        .padding(.trailing, 5)
+                        .padding(.trailing, Theme.size(5))
                 } else {
                     // Room for + and "…", drawn over the header so their clicks are their own.
-                    Color.clear.frame(width: 48, height: 24)
+                    Color.clear.frame(width: Theme.size(48), height: Theme.size(24))
                 }
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 7.5)
-            .frame(height: 30)
-            .background(keyed ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .padding(.leading, Theme.size(12))
+            .padding(.trailing, Theme.size(7.5))
+            .frame(height: Theme.size(30))
+            .background(keyed ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
             // Stuck at the list's top over sessions scrolling under it: a hairline under it, read from where it is
             // drawn, frame by frame.
             .overlay(alignment: .bottom) {
-                Rectangle().fill(Theme.hairline).frame(height: 1).offset(y: 1)
+                Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)).offset(y: Theme.size(1))
                     .visualEffect { content, proxy in content.opacity(proxy.frame(in: .scrollView).minY <= 31 ? 1 : 0) }
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 7, id: "fleet.project.\(project.name)"))
+        .buttonStyle(.hover(radius: Theme.size(7), id: "fleet.project.\(project.name)"))
         .focusable(false)
         .help(project.folder)
         .accessibilityLabel(project.name)
@@ -955,7 +955,7 @@ private struct ProjectHeader: View {
                     act("ellipsis", size: 13, id: moreID, help: "More") { more(moreFrame) }
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { moreFrame = $0 }
                 }
-                .padding(.trailing, 7.5)
+                .padding(.trailing, Theme.size(7.5))
             }
         }
         .onRightClick { point in more(CGRect(origin: point, size: .zero)) }
@@ -967,8 +967,8 @@ private struct ProjectHeader: View {
                 more(moreFrame)
             }
         #endif
-        .padding(.horizontal, 8)
-        .padding(.bottom, 4)
+        .padding(.horizontal, Theme.size(8))
+        .padding(.bottom, Theme.size(4))
         // Opaque, so the sessions it is stuck over do not show through it.
         .background(Theme.sidebar)
     }
@@ -977,12 +977,12 @@ private struct ProjectHeader: View {
     private func act(_ symbol: String, size: CGFloat, id: String, help: String, action: @escaping () -> Void) -> some View {
         let open = menu.shown?.owner == id
         return Button(action: action) {
-            Image(systemName: symbol).font(.system(size: size)).foregroundStyle(open ? Theme.text : Theme.text3)
-                .frame(width: 24, height: 24)
-                .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 6))
+            Image(systemName: symbol).font(.system(size: Theme.size(size))).foregroundStyle(open ? Theme.text : Theme.text3)
+                .frame(width: Theme.size(24), height: Theme.size(24))
+                .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(6)))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 6, id: id))
+        .buttonStyle(.hover(radius: Theme.size(6), id: id))
         .focusable(false)
         .help(help)
         .accessibilityLabel(help)
@@ -1011,19 +1011,19 @@ private struct ComputerFilter: View {
 
     var body: some View {
         Button { open.toggle() } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: Theme.size(6)) {
                 ComputerMark(os: chosen?.machineOS, size: 12).foregroundStyle(Theme.text2)
                 // The name cut at its end.
                 Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
                     .lineLimit(1).truncationMode(.tail)
-                Image(systemName: "chevron.down").font(.system(size: 7, weight: .semibold)).foregroundStyle(Theme.faint)
+                Image(systemName: "chevron.down").font(.system(size: Theme.size(7), weight: .semibold)).foregroundStyle(Theme.faint)
             }
-            .padding(.horizontal, 6)
-            .frame(height: 28)
-            .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, Theme.size(6))
+            .frame(height: Theme.size(28))
+            .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 7, id: "fleet.computers"))
+        .buttonStyle(.hover(radius: Theme.size(7), id: "fleet.computers"))
         .focusable(false)
         .help(chosen?.machineName ?? RunListWords.allTitle)
         .accessibilityIdentifier("fleet.computers")
@@ -1056,7 +1056,7 @@ private struct ComputerFilter: View {
                     Text(RunListWords.runs(all)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
                 }
             }
-            MenuDivider().padding(.vertical, 4)
+            MenuDivider().padding(.vertical, Theme.size(4))
             ForEach(Array(computers.enumerated()), id: \.element.machineID) { index, computer in
                 let id = computer.machineID ?? ""
                 choice(index + 1, id: "fleet.computers.\(id)", chosen: filter == .computer(id), to: .computer(id)) {
@@ -1065,10 +1065,10 @@ private struct ComputerFilter: View {
                         count: RunList.activeCount(fleet, on: id))
                 }
             }
-            MenuDivider().padding(.vertical, 4)
+            MenuDivider().padding(.vertical, Theme.size(4))
             Button(action: chooseAdd) {
                 MenuRow(chosen: false) {
-                    Image(systemName: "plus").font(.system(size: 11)).foregroundStyle(Theme.text2)
+                    Image(systemName: "plus").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
                     Text("Add Computer…").font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
                 }
             }
@@ -1076,7 +1076,7 @@ private struct ComputerFilter: View {
             .panelRow(computers.count + 1, id: "fleet.computers.addComputer", choose: chooseAdd)
             .accessibilityIdentifier("fleet.computers.addComputer")
             if !hidden.isEmpty {
-                MenuDivider().padding(.vertical, 4)
+                MenuDivider().padding(.vertical, Theme.size(4))
                 MenuHeader(text: RunListWords.hiddenProjects)
                 ForEach(Array(hidden.sorted { ($0.value, $0.key) < ($1.value, $1.key) }.enumerated()), id: \.element.key) {
                     index, project in
@@ -1086,7 +1086,7 @@ private struct ComputerFilter: View {
                     }
                     Button(action: unhide) {
                         MenuRow(chosen: false) {
-                            Image(systemName: "eye.slash").font(.system(size: 11)).foregroundStyle(Theme.text2)
+                            Image(systemName: "eye.slash").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
                             Text(project.value).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
                                 .truncationMode(.middle)
                         }
@@ -1098,7 +1098,7 @@ private struct ComputerFilter: View {
                 }
             }
         }
-        .frame(minWidth: 280)
+        .frame(minWidth: Theme.size(280))
         .fixedSize()
         .menuCard()
         // Every click inside the card is its own: one on a header or a gap does nothing below it.
@@ -1188,12 +1188,12 @@ private struct ComputerChoice: View {
         if !live {
             Text(computer.linkHealth.word).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fixedSize()
         } else if let load {
-            HStack(spacing: 10) {
+            HStack(spacing: Theme.size(10)) {
                 if let cpu = load.cpu { LoadMeter(label: "CPU", used: cpu) }
                 if let memory = load.memory { LoadMeter(label: "RAM", used: memory) }
                 if let disk = load.disk { LoadMeter(label: "Disk", used: disk) }
             }
-            .padding(.leading, 16)
+            .padding(.leading, Theme.size(16))
         }
     }
 }
@@ -1206,8 +1206,8 @@ private struct LoadMeter: View {
 
     var body: some View {
         let high = used >= 0.9
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 3) {
+        VStack(alignment: .leading, spacing: Theme.size(3)) {
+            HStack(spacing: Theme.size(3)) {
                 Text(label).foregroundStyle(Theme.text3)
                 Text(MachineLoad.percent(used)).foregroundStyle(high ? Theme.amber : Theme.text2)
             }
@@ -1215,9 +1215,9 @@ private struct LoadMeter: View {
             .fixedSize()
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.palette.usageTrack)
-                Capsule().fill(high ? Theme.amber : Theme.text3).frame(width: 44 * min(max(used, 0), 1))
+                Capsule().fill(high ? Theme.amber : Theme.text3).frame(width: Theme.size(44) * min(max(used, 0), 1))
             }
-            .frame(width: 44, height: 2.5)
+            .frame(width: Theme.size(44), height: Theme.size(2.5))
         }
     }
 }
@@ -1247,7 +1247,7 @@ struct ListFoot: View {
         let status = directory.map { TailscaleNote.Status($0, onLoopback: TailscaleNote.onLoopback(address)) }
         VStack(spacing: 0) {
             if let updates, let card = updates.card { UpdateCard(card: card, updates: updates) }
-            HStack(spacing: 7) {
+            HStack(spacing: Theme.size(7)) {
                 if let status {
                     Text(status.footWords).font(Theme.ui(12)).foregroundStyle(Theme.text3)
                         .lineLimit(1)
@@ -1256,20 +1256,20 @@ struct ListFoot: View {
                         .accessibilityLabel(status.spokenFoot)
                         .accessibilityIdentifier("fleet.tailscale")
                 }
-                Spacer(minLength: 4)
+                Spacer(minLength: Theme.size(4))
                 Button { openSettings() } label: {
-                    Image(systemName: "gearshape").font(.system(size: 14)).foregroundStyle(Theme.text3)
-                        .frame(width: 28, height: 28)
+                    Image(systemName: "gearshape").font(.system(size: Theme.size(14))).foregroundStyle(Theme.text3)
+                        .frame(width: Theme.size(28), height: Theme.size(28))
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.hover(radius: 7, id: "fleet.settings"))
+                .buttonStyle(.hover(radius: Theme.size(7), id: "fleet.settings"))
                 .help("Settings")
                 .accessibilityLabel("Settings")
                 .accessibilityIdentifier("fleet.settings")
             }
-            .padding(.leading, 20)
-            .padding(.trailing, 13.5)
-            .frame(height: 44)
+            .padding(.leading, Theme.size(20))
+            .padding(.trailing, Theme.size(13.5))
+            .frame(height: Theme.size(44))
         }
         .accessibilityElement(children: .contain)
         .task {
@@ -1331,11 +1331,11 @@ private struct FleetLine: View {
     var greyed = false
     @State private var lastTick = Date()
 
-    static let height: CGFloat = 46
+    static var height: CGFloat { Theme.size(46) }
     /// How far in a session another one started sits.
-    static let nestIndent: CGFloat = 22
+    static var nestIndent: CGFloat { Theme.size(22) }
     /// The first line's middle, down from the row's top: where the guide's tick and the "…" stand.
-    static let firstLineMiddle: CGFloat = 15
+    static var firstLineMiddle: CGFloat { Theme.size(15) }
 
     /// Where a started session sits on its main's guide line: whether the line goes on below it.
     struct Guide {
@@ -1367,18 +1367,18 @@ private struct FleetLine: View {
     private var moving: Bool { row.status == .running && !offline }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.size(3)) {
+            HStack(spacing: Theme.size(8)) {
                 Group {
                     if let chosen {
                         ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
                     } else {
-                        AgentIcon(row.summary.agent, size: 13)
+                        AgentIcon(row.summary.agent, size: Theme.size(13))
                             .foregroundStyle(offline ? Theme.text3 : selected ? Theme.text : Theme.text2)
                             .help(row.summary.agent.productName)
                     }
                 }
-                .frame(width: 14)
+                .frame(width: Theme.size(14))
                 // The name fills the row up to its age: no spacer of its own, which would cost the row's gap twice.
                 Shimmer(on: moving) {
                     Text(lit).font(Theme.ui(13)).lineLimit(1).truncationMode(.tail)
@@ -1392,7 +1392,7 @@ private struct FleetLine: View {
                     .frame(minWidth: RunMore.width, alignment: .trailing)
                     .opacity(roomForMore ? 0 : 1)
             }
-            HStack(spacing: 5) {
+            HStack(spacing: Theme.size(5)) {
                 if let refusal {
                     Text(refusal).foregroundStyle(Theme.amber)
                 } else {
@@ -1400,32 +1400,32 @@ private struct FleetLine: View {
                     Text(row.machineName ?? "")
                     if offline { Text(RunListWords.rowOffline).fixedSize() }
                 }
-                Spacer(minLength: 4)
+                Spacer(minLength: Theme.size(4))
                 RowMark(status: row.status, limited: row.summary.atLimit)
                     .accessibilityIdentifier("fleet.row.\(row.id).status")
             }
             .font(Theme.ui(11))
             .foregroundStyle(Theme.text3)
             .lineLimit(1)
-            .padding(.leading, 22)
+            .padding(.leading, Theme.size(22))
         }
         .opacity(greyed ? 0.45 : 1)
-        .padding(.leading, 12)
-        .padding(.trailing, 12.5)
+        .padding(.leading, Theme.size(12))
+        .padding(.trailing, Theme.size(12.5))
         .frame(height: Self.height)
-        .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(selected ? Theme.selectedBorder : .clear))
+        .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(selected ? Theme.selectedBorder : .clear))
         // Started by the session above: 22 pt in, on the guide line 8 pt before it, which runs on to the next started
         // session or ends at the tick that goes to this row's middle.
         .padding(.leading, guide == nil ? 0 : Self.nestIndent)
         .overlay(alignment: .topLeading) {
             if let guide {
                 Path { path in
-                    let x = Self.nestIndent - 7.5
-                    path.move(to: CGPoint(x: x, y: -2))
-                    path.addLine(to: CGPoint(x: x, y: guide.more ? Self.height + 2 : Self.height - 23))
-                    path.move(to: CGPoint(x: x - 0.5, y: 22.5))
-                    path.addLine(to: CGPoint(x: x + 6.5, y: 22.5))
+                    let x = Self.nestIndent - Theme.size(7.5)
+                    path.move(to: CGPoint(x: x, y: Theme.size(-2)))
+                    path.addLine(to: CGPoint(x: x, y: guide.more ? Self.height + Theme.size(2) : Self.height - Theme.size(23)))
+                    path.move(to: CGPoint(x: x - 0.5, y: Theme.size(22.5)))
+                    path.addLine(to: CGPoint(x: x + Theme.size(6.5), y: Theme.size(22.5)))
                 }
                 .stroke(Theme.palette.guideLine, lineWidth: 1)
             }
@@ -1452,25 +1452,26 @@ struct RowMark: View {
     var body: some View {
         ZStack {
             if limited {
-                Circle().strokeBorder(Theme.red, lineWidth: 1.25).frame(width: 6, height: 6)
+                Circle().strokeBorder(Theme.red, lineWidth: 1.25).frame(width: Theme.size(6), height: Theme.size(6))
             } else {
                 switch status {
-                case .blocked: Circle().fill(Theme.amber).frame(width: 6, height: 6)
-                case .idle: Circle().strokeBorder(Theme.amber, lineWidth: 1.25).frame(width: 6, height: 6)
+                case .blocked: Circle().fill(Theme.amber).frame(width: Theme.size(6), height: Theme.size(6))
+                case .idle: Circle().strokeBorder(Theme.amber, lineWidth: 1.25).frame(width: Theme.size(6), height: Theme.size(6))
                 case .failed:
                     Path { path in
-                        path.move(to: CGPoint(x: 1, y: 1))
-                        path.addLine(to: CGPoint(x: 6, y: 6))
-                        path.move(to: CGPoint(x: 6, y: 1))
-                        path.addLine(to: CGPoint(x: 1, y: 6))
+                        let (a, b) = (Theme.size(1), Theme.size(6))
+                        path.move(to: CGPoint(x: a, y: a))
+                        path.addLine(to: CGPoint(x: b, y: b))
+                        path.move(to: CGPoint(x: b, y: a))
+                        path.addLine(to: CGPoint(x: a, y: b))
                     }
                     .stroke(Theme.red, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                    .frame(width: 7, height: 7)
+                    .frame(width: Theme.size(7), height: Theme.size(7))
                 default: EmptyView()
                 }
             }
         }
-        .frame(width: 11, height: 11)
+        .frame(width: Theme.size(11), height: Theme.size(11))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(limited ? "Usage limit reached" : status == .idle ? "Your turn" : status.label)
     }
@@ -1592,7 +1593,7 @@ struct RunMore: View {
         var symbol: String { self == .endRun ? PanelSymbol.endRun : PanelSymbol.remove }
     }
 
-    static let width: CGFloat = 26
+    static var width: CGFloat { Theme.size(26) }
     let id: String
     /// What the menu does to the row's subject after any copy: none for a run that can be neither ended nor removed
     /// from here (its computer's link is down, or its ccd cannot stop it), whose menu only copies its folder.
@@ -1616,13 +1617,13 @@ struct RunMore: View {
         Button { Self.show(menu, at: frame, id: id, action: action, copies: copies, branch: branch, perform: perform)
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: Theme.size(12), weight: .semibold))
                 .foregroundStyle(Theme.text2)
-                .frame(width: Self.width, height: 22)
-                .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+                .frame(width: Self.width, height: Theme.size(22))
+                .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(5)))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 5, id: id))
+        .buttonStyle(.hover(radius: Theme.size(5), id: id))
         // Inside a list that is one stop for the keyboard: reached by the pointer and by VoiceOver's action.
         .focusable(false)
         .help("More")
@@ -1670,13 +1671,13 @@ private struct ChooseBox: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 3.5).fill(on ? Theme.text : .clear)
-            RoundedRectangle(cornerRadius: 3.5).strokeBorder(on ? Theme.text : Theme.text3, lineWidth: 1.5)
+            RoundedRectangle(cornerRadius: Theme.size(3.5)).fill(on ? Theme.text : .clear)
+            RoundedRectangle(cornerRadius: Theme.size(3.5)).strokeBorder(on ? Theme.text : Theme.text3, lineWidth: 1.5)
             if on {
-                Image(systemName: "checkmark").font(.system(size: 7.5, weight: .heavy)).foregroundStyle(Theme.window)
+                Image(systemName: "checkmark").font(.system(size: Theme.size(7.5), weight: .heavy)).foregroundStyle(Theme.window)
             }
         }
-        .frame(width: 13, height: 13)
+        .frame(width: Theme.size(13), height: Theme.size(13))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(on ? "Chosen" : "Not chosen")
     }
@@ -1701,7 +1702,7 @@ struct StateIcon: View {
                 mark
             }
         }
-        .frame(width: 13, height: 13)
+        .frame(width: Theme.size(13), height: Theme.size(13))
         .help(label)
         // One element, read as the word it stands for: its marks alone read as symbol names ("Selected").
         .accessibilityElement(children: .ignore)
@@ -1716,7 +1717,7 @@ struct StateIcon: View {
         if showsStop {
             ZStack {
                 Circle().strokeBorder(Theme.text3, lineWidth: 1.5)
-                RoundedRectangle(cornerRadius: 1).fill(Theme.text3).frame(width: 4.5, height: 4.5)
+                RoundedRectangle(cornerRadius: Theme.size(1)).fill(Theme.text3).frame(width: Theme.size(4.5), height: Theme.size(4.5))
             }
         } else {
             statusMark
@@ -1728,27 +1729,27 @@ struct StateIcon: View {
             switch offline && status != .ended ? .stopping : status {
             case .blocked:
                 Circle().strokeBorder(Theme.amber, lineWidth: 1.5)
-                Circle().fill(Theme.amber).frame(width: 5, height: 5)
+                Circle().fill(Theme.amber).frame(width: Theme.size(5), height: Theme.size(5))
             case .running:
                 Circle().strokeBorder(Theme.text3.opacity(0.5), lineWidth: 1.5)
                 Circle().trim(from: 0, to: 0.62).stroke(Theme.text, lineWidth: 1.5).rotationEffect(.degrees(-90))
-                    .padding(0.75)
+                    .padding(Theme.size(0.75))
             case .stopping:
                 Circle().strokeBorder(Theme.text3.opacity(0.5), lineWidth: 1.5)
             case .failed:
                 Circle().fill(Theme.red)
-                Image(systemName: "xmark").font(.system(size: 6.5, weight: .heavy)).foregroundStyle(Theme.window)
+                Image(systemName: "xmark").font(.system(size: Theme.size(6.5), weight: .heavy)).foregroundStyle(Theme.window)
             case .doneUnreviewed:
                 Circle().fill(Theme.text2)
-                Image(systemName: "checkmark").font(.system(size: 6.5, weight: .heavy)).foregroundStyle(Theme.window)
+                Image(systemName: "checkmark").font(.system(size: Theme.size(6.5), weight: .heavy)).foregroundStyle(Theme.window)
             case .done:
                 Circle().strokeBorder(Theme.text3, lineWidth: 1.5)
-                Image(systemName: "checkmark").font(.system(size: 6.5, weight: .heavy)).foregroundStyle(Theme.text3)
+                Image(systemName: "checkmark").font(.system(size: Theme.size(6.5), weight: .heavy)).foregroundStyle(Theme.text3)
             case .idle:
                 Circle().strokeBorder(Theme.text3, style: StrokeStyle(lineWidth: 1.5, dash: [2, 2]))
             case .ended:
                 Circle().fill(Theme.text3)
-                Image(systemName: "checkmark").font(.system(size: 6.5, weight: .heavy)).foregroundStyle(Theme.window)
+                Image(systemName: "checkmark").font(.system(size: Theme.size(6.5), weight: .heavy)).foregroundStyle(Theme.window)
             }
         }
     }
@@ -1760,9 +1761,9 @@ struct AgentMark: View {
     let agent: AgentKind
 
     var body: some View {
-        AgentIcon(agent, size: AgentIcon.markSize)
+        AgentIcon(agent, size: Theme.size(AgentIcon.markSize))
             .foregroundStyle(Theme.text2)
-            .frame(width: 18, height: 18)
+            .frame(width: Theme.size(18), height: Theme.size(18))
             .background(Circle().fill(Theme.buttonFill))
             .help(agent.productName)
             .accessibilityElement(children: .ignore)

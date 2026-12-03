@@ -19,6 +19,12 @@ public struct AppearancePreferences: Codable, Hashable, Sendable {
     public var increaseContrast: Bool
     /// The start screen's background: its own choice, not part of any theme.
     public var startScreen: StartAnimationConfig
+    /// Interface size: one factor on every size in the window (type, icons, rows, spacing, radii), one of
+    /// `interfaceScales`. Reading text, code and terminal sizes multiply on top of it.
+    public var interfaceScale: Double
+
+    /// The steps Settings offers, 80% to 125%.
+    public static let interfaceScales: [Double] = [0.8, 0.9, 1.0, 1.1, 1.25]
 
     public init(
         schemaVersion: Int = currentSchemaVersion,
@@ -29,7 +35,8 @@ public struct AppearancePreferences: Codable, Hashable, Sendable {
         customThemes: [AppTheme] = [],
         typography: TypographyPreferences = .default,
         increaseContrast: Bool = false,
-        startScreen: StartAnimationConfig = .default
+        startScreen: StartAnimationConfig = .default,
+        interfaceScale: Double = 1
     ) {
         self.schemaVersion = schemaVersion
         self.mode = mode
@@ -40,13 +47,14 @@ public struct AppearancePreferences: Codable, Hashable, Sendable {
         self.typography = typography
         self.increaseContrast = increaseContrast
         self.startScreen = startScreen
+        self.interfaceScale = Self.interfaceScales.contains(interfaceScale) ? interfaceScale : 1
     }
 
     public static let `default` = AppearancePreferences()
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, mode, separateLightDark, darkThemeID, lightThemeID
-        case customThemes, typography, increaseContrast, startScreen
+        case customThemes, typography, increaseContrast, startScreen, interfaceScale
     }
 
     /// Defensive, element-wise lossy decoding: one corrupted custom theme entry never wipes valid themes
@@ -60,6 +68,8 @@ public struct AppearancePreferences: Codable, Hashable, Sendable {
         lightThemeID = (try? c.decodeIfPresent(String.self, forKey: .lightThemeID)) ?? AppTheme.defaultID
         typography = (try? c.decodeIfPresent(TypographyPreferences.self, forKey: .typography)) ?? .default
         increaseContrast = (try? c.decodeIfPresent(Bool.self, forKey: .increaseContrast)) ?? false
+        let scale = (try? c.decodeIfPresent(Double.self, forKey: .interfaceScale)) ?? 1
+        interfaceScale = Self.interfaceScales.contains(scale) ? scale : 1
         if let saved = try? c.decodeIfPresent(StartAnimationConfig.self, forKey: .startScreen) {
             startScreen = saved
         } else {
@@ -161,6 +171,8 @@ public final class AppearanceStore {
     public private(set) var preferredColorScheme: ColorScheme?
     public private(set) var keepsAppAppearanceSystem: Bool
     public private(set) var activeTypography: TypographyPreferences
+    /// `preferences.interfaceScale`, observed on its own so only sizes, not colors, follow it.
+    public private(set) var interfaceScale: Double
     public private(set) var metricsVersion: UInt64 = 0
 
     @ObservationIgnored private var defaults: UserDefaults?
@@ -177,6 +189,7 @@ public final class AppearanceStore {
         let loaded = initial ?? Self.load(from: defaults)
         self.preferences = loaded
         self.activeTypography = loaded.typography
+        self.interfaceScale = loaded.interfaceScale
         let resolved = Self.resolve(
             preferences: loaded,
             systemIsDark: systemIsDark,
@@ -207,6 +220,7 @@ public final class AppearanceStore {
         let loaded = override ?? Self.load(from: defaults)
         self.preferences = loaded
         applyTypography(loaded.typography)
+        applyInterfaceScale(loaded.interfaceScale)
         recomputePalette()
     }
 
@@ -361,6 +375,13 @@ public final class AppearanceStore {
         persist()
     }
 
+    public func setInterfaceScale(_ scale: Double) {
+        guard AppearancePreferences.interfaceScales.contains(scale), preferences.interfaceScale != scale else { return }
+        preferences.interfaceScale = scale
+        applyInterfaceScale(scale)
+        persist()
+    }
+
     public func updateTypography(_ mutate: (inout TypographyPreferences) -> Void) {
         var next = preferences.typography
         mutate(&next)
@@ -472,6 +493,12 @@ public final class AppearanceStore {
     private func applyTypography(_ next: TypographyPreferences) {
         guard next != activeTypography else { return }
         activeTypography = next
+        metricsVersion &+= 1
+    }
+
+    private func applyInterfaceScale(_ next: Double) {
+        guard next != interfaceScale else { return }
+        interfaceScale = next
         metricsVersion &+= 1
     }
 

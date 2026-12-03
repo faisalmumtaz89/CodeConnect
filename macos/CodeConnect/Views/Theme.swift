@@ -13,6 +13,15 @@ enum Theme {
     static var palette: ResolvedPalette { AppearanceStore.shared.activePalette }
     static var typography: TypographyPreferences { AppearanceStore.shared.activeTypography }
 
+    /// Interface size: every size in the window is its Release 7 value at 100% times this. Read on the main thread,
+    /// where every view and its environment's defaults are made.
+    nonisolated static var scale: CGFloat {
+        MainActor.assumeIsolated { CGFloat(AppearanceStore.shared.interfaceScale) }
+    }
+
+    /// A size at the chosen interface size: `x` at 100%.
+    nonisolated static func size(_ x: CGFloat) -> CGFloat { x * scale }
+
     // MARK: Surfaces
     static var window: Color { palette.window }
     static var sidebar: Color { palette.sidebar }
@@ -57,17 +66,17 @@ enum Theme {
     static var diffRemoveBg: Color { palette.diffRemoveBg }
 
     // MARK: Geometry Constants (nonisolated)
-    nonisolated static let boxRadius: CGFloat = 7
-    nonisolated static let rowInset: CGFloat = 10
+    nonisolated static var boxRadius: CGFloat { Theme.size(7) }
+    nonisolated static var rowInset: CGFloat { Theme.size(10) }
     nonisolated static let hoverLift = 0.04
     nonisolated static let segmentLift = 0.15
-    nonisolated static let panelGap: CGFloat = 6
+    nonisolated static var panelGap: CGFloat { Theme.size(6) }
     /// The main area's one card: inset on every side from the window's edge, its corners, over the pane's strip.
-    nonisolated static let mainCardInset: CGFloat = 10
-    nonisolated static let mainCardRadius: CGFloat = 12
+    nonisolated static var mainCardInset: CGFloat { Theme.size(10) }
+    nonisolated static var mainCardRadius: CGFloat { Theme.size(12) }
     /// The list's and Settings' title row: the window's buttons and, at its end, the list's toggle.
-    nonisolated static let titleRowHeight: CGFloat = 52
-    nonisolated static let conversationColumn: CGFloat = 640 + 2 * 28
+    nonisolated static var titleRowHeight: CGFloat { Theme.size(52) }
+    nonisolated static var conversationColumn: CGFloat { Theme.size(640 + 2 * 28) }
 
     /// The words' face: Inter Variable, bundled in Resources/Fonts.
     nonisolated static let wordsFace = "InterVariable"
@@ -92,7 +101,8 @@ enum Theme {
 
     /// Regular stays unweighted so `.bold().italic()` resolves Inter Variable 700 italic cleanly.
     static func ui(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        weight == .regular ? .custom(wordsFace, fixedSize: size) : .custom(wordsFace, fixedSize: size).weight(weight)
+        let size = Self.size(size)
+        return weight == .regular ? .custom(wordsFace, fixedSize: size) : .custom(wordsFace, fixedSize: size).weight(weight)
     }
 
     /// Conversation reading prose face, offset by the user's Reading text size preference.
@@ -107,7 +117,7 @@ enum Theme {
 
     /// Fixed Menlo font for pixel-grid decorative surfaces (`NumericGround`).
     static func fixedMenlo(_ size: CGFloat) -> Font {
-        .custom(codeFace, fixedSize: size)
+        .custom(codeFace, fixedSize: Self.size(size))
     }
 
     /// Scaled monospace font for code blocks, diffs, inline code, and commands.
@@ -116,6 +126,7 @@ enum Theme {
     }
 
     static func mono(_ size: CGFloat, family: CodeFont) -> Font {
+        let size = Self.size(size)
         switch family {
         case .menlo:
             return .custom(codeFace, fixedSize: size)
@@ -131,6 +142,7 @@ enum Theme {
 
     /// AppKit measurement face matching `Theme.ui`.
     static func uiFont(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
+        let size = Self.size(size)
         let key = UIFontKey(size: size, weight: weight.rawValue)
         if let cached = uiFontCache[key] { return cached }
         let descriptor = NSFont(name: wordsFace, size: size)?.familyName.map {
@@ -144,6 +156,7 @@ enum Theme {
 
     /// AppKit monospace face matching `Theme.mono` 1:1 (for `TableBlock.width`, `ShellView`, `checkFaces`).
     static func monoFont(_ size: CGFloat, family: CodeFont? = nil) -> NSFont {
+        let size = Self.size(size)
         let chosen = family ?? typography.codeFont
         let key = MonoFontKey(font: chosen, size: size)
         if let cached = monoFontCache[key] { return cached }
@@ -391,10 +404,10 @@ struct KeyCap: View {
         Text(key)
             .font(Theme.ui(10.5, .medium))
             .foregroundStyle(onLight ? p.keyCapOnProminentText : Theme.text2)
-            .padding(.horizontal, 4)
-            .frame(minWidth: 16, minHeight: 16)
-            .background(onLight ? p.keyCapOnProminentFill : p.keyCapRestFill, in: RoundedRectangle(cornerRadius: 3.5))
-            .overlay(RoundedRectangle(cornerRadius: 3.5).strokeBorder(onLight ? p.keyCapOnProminentBorder : p.keyCapRestBorder))
+            .padding(.horizontal, Theme.size(4))
+            .frame(minWidth: Theme.size(16), minHeight: Theme.size(16))
+            .background(onLight ? p.keyCapOnProminentFill : p.keyCapRestFill, in: RoundedRectangle(cornerRadius: Theme.size(3.5)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(3.5)).strokeBorder(onLight ? p.keyCapOnProminentBorder : p.keyCapRestBorder))
     }
 }
 

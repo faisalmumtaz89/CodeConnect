@@ -12,8 +12,8 @@ struct TerminalFoot: View {
     let model: AppModel
     @State private var shells = Shells.shared
 
-    static let barHeight: CGFloat = 28
-    static let openHeight: CGFloat = 300
+    static var barHeight: CGFloat { Theme.size(28) }
+    static var openHeight: CGFloat { Theme.size(300) }
 
     var body: some View {
         if shown {
@@ -35,7 +35,7 @@ struct TerminalFoot: View {
             }
             .frame(height: open ? Self.openHeight : Self.barHeight)
             .background(Theme.window)
-            .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+            .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("terminal.foot")
             #if DEBUG
@@ -76,15 +76,15 @@ private struct Bar: View {
 
     var body: some View {
         Button(action: toggle) {
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.size(8)) {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(.system(size: Theme.size(8), weight: .semibold))
                     .rotationEffect(.degrees(open ? 0 : -90))
                     .foregroundStyle(Theme.text3)
                 Text("Terminal").font(Theme.ui(11.5, .medium)).foregroundStyle(Theme.text)
                 Text("·").font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
                 Image(systemName: model.connection.helloAck?.machineOS == "linux" ? "server.rack" : "desktopcomputer")
-                    .font(.system(size: 10))
+                    .font(.system(size: Theme.size(10)))
                     .foregroundStyle(offline ? Theme.text3 : Theme.text2)
                 Text(row.machineName ?? "This computer")
                     .font(Theme.ui(11.5, offline ? .regular : .medium))
@@ -102,7 +102,7 @@ private struct Bar: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, Theme.size(12))
             .frame(height: TerminalFoot.barHeight)
             .contentShape(Rectangle())
         }
@@ -131,11 +131,11 @@ private struct Offline: View {
     let retry: () -> Void
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: Theme.size(8)) {
             Text("\(computer) is offline").font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
             Text("The shell opens again when it’s back.").font(Theme.ui(12)).foregroundStyle(Theme.text3)
             ActionButton(title: "Try Again", key: nil, prominent: false, id: "terminal.retry", action: retry)
-                .padding(.top, 4)
+                .padding(.top, Theme.size(4))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.terminal)

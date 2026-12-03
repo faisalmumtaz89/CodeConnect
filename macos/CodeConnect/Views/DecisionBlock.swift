@@ -100,8 +100,8 @@ struct DecisionBlock: View {
                 VStack(spacing: 0) {
                     ScrollView {
                         asked
-                            .padding(.horizontal, 28)
-                            .padding(.vertical, 14)
+                            .padding(.horizontal, Theme.size(28))
+                            .padding(.vertical, Theme.size(14))
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { askedHeight = $0 }
                     }
                     .scrollBounceBehavior(.basedOnSize)
@@ -111,12 +111,12 @@ struct DecisionBlock: View {
                         Group {
                             if held {
                                 // One block, so the foot measures all of the answers, the session grant's rule too.
-                                VStack(alignment: .leading, spacing: 10) { controls }
-                                    .padding(.horizontal, 28).padding(.bottom, 14)
+                                VStack(alignment: .leading, spacing: Theme.size(10)) { controls }
+                                    .padding(.horizontal, Theme.size(28)).padding(.bottom, Theme.size(14))
                             } else {
                                 ReplyBoxFrame(model: model, key: approval.sessionKey) {
                                     if hasUpper {
-                                        VStack(alignment: .leading, spacing: 10) {
+                                        VStack(alignment: .leading, spacing: Theme.size(10)) {
                                             outcomeLine
                                             upper
                                         }
@@ -146,7 +146,7 @@ struct DecisionBlock: View {
     /// where its outcome must be read.
     @ViewBuilder private var outcomeLine: some View {
         if let note = model.outcomeNote(for: approval.sessionKey, lastSend: nil) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(6)) {
                 if let symbol = note.tone.symbol {
                     Image(systemName: symbol).foregroundStyle(note.tone.color).accessibilityHidden(true)
                 }
@@ -183,7 +183,7 @@ struct DecisionBlock: View {
             Text(MessageWords.noNewMessages).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                 .accessibilityIdentifier("\(id).noMessages")
         } else {
-            VStack(spacing: 8) {
+            VStack(spacing: Theme.size(8)) {
                 ForEach(Array(mail.enumerated()), id: \.offset) { index, fact in
                     let from = machines.fleet.first { $0.summary.sessionUID == fact.fromUID }
                     // A sender the app doesn't list: its project and computer, from the mail.
@@ -203,18 +203,18 @@ struct DecisionBlock: View {
     private func computer(_ address: String) -> String { addressComputer(address, here: model.machineName) }
 
     private var asked: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Theme.size(10)) {
             if let record {
                 recordLine(record)
             } else {
-                HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .center, spacing: Theme.size(8)) {
                     if actionable { StateIcon(status: .blocked) }
                     Text(CardWords.asks(agentName, card: approval.card, kind: summary?.agent))
                         .font(Theme.ui(12.5, .medium))
                         .foregroundStyle(actionable ? Theme.text : Theme.text2)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Spacer(minLength: 8)
+                    Spacer(minLength: Theme.size(8))
                     if let cwd = CodexCard.cwd(in: approval.card.toolInput) {
                         Text(FleetGroup.shellPath(cwd)).font(Theme.mono(11)).foregroundStyle(Theme.text3).lineLimit(1)
                             .truncationMode(.head)
@@ -251,8 +251,8 @@ struct DecisionBlock: View {
     /// command), how long ago, and `›` to open what was asked.
     private func recordLine(_ record: DecisionCard.Record) -> some View {
         Button(action: toggleRecord) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: record.icon).font(.system(size: 11)).foregroundStyle(Theme.text3)
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(6)) {
+                Image(systemName: record.icon).font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
                     .accessibilityHidden(true)
                 Text(record.text).font(Theme.ui(12)).foregroundStyle(Theme.text2).layoutPriority(1)
                 Text("·").font(Theme.ui(12)).foregroundStyle(Theme.text3)
@@ -263,7 +263,7 @@ struct DecisionBlock: View {
                     Text(age).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize()
                 }
                 Spacer(minLength: 0)
-                Image(systemName: showRecord ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
+                Image(systemName: showRecord ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
                     .foregroundStyle(Theme.text3).accessibilityHidden(true)
             }
             .contentShape(Rectangle())
@@ -291,20 +291,20 @@ struct DecisionBlock: View {
                     .foregroundStyle(Theme.text)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 10)
+                    .padding(.leading, Theme.size(10))
                     .padding(.trailing, CopyButton.slot)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, Theme.size(8))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
+                    .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
                 // The command block's bottom edge: on screen once, and the command has been.
-                Color.clear.frame(height: 1)
+                Color.clear.frame(height: Theme.size(1))
                     .onScrollVisibilityChange(threshold: 1) { if $0 { gate.hasSeenCommand = true } }
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("\(id).command")
             // Outside the command's one spoken element, so Copy is a control of its own.
             .overlay(alignment: .trailing) {
-                CopyButton(text: command, id: "\(id).command.copy").padding(.bottom, 1)
+                CopyButton(text: command, id: "\(id).command.copy").padding(.bottom, Theme.size(1))
             }
         }
         if inputShown != nil { fullInput }
@@ -317,7 +317,7 @@ struct DecisionBlock: View {
     /// What a Codex question ended with, as far as the record proves it.
     @ViewBuilder private var chosen: some View {
         if let codexEnding {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: Theme.size(3)) {
                 Text("What was chosen").font(Theme.ui(12, .semibold)).foregroundStyle(Theme.text)
                 Text(CodexProse.whatWasChosen(codexEnding, card: approval.card)).font(Theme.ui(12))
                     .foregroundStyle(Theme.text2)
@@ -373,8 +373,8 @@ struct DecisionBlock: View {
     /// is checked against. Display-safe: JSON leaves direction marks as they are.
     @ViewBuilder private var fullInput: some View {
         Button { toggleInput() } label: {
-            HStack(spacing: 6) {
-                Image(systemName: showInput ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
+            HStack(spacing: Theme.size(6)) {
+                Image(systemName: showInput ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
                     .accessibilityHidden(true)
                 Text("Full tool input").font(Theme.ui(12))
             }
@@ -387,14 +387,14 @@ struct DecisionBlock: View {
             .onAppear { if RenderWindow.opensToolInput, !showInput { toggleInput() } }
         #endif
         if showInput {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: Theme.size(6)) {
                 Text(inputShown ?? "")
                     .font(Theme.code(11.5))
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                 // The ids the answer is checked against, and what the computer said of the call, as the iPhone lists
                 // them: one line each, a long value cut in its middle; selecting copies it whole.
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 2) {
+                Grid(alignment: .leading, horizontalSpacing: Theme.size(10), verticalSpacing: Theme.size(2)) {
                     evidence("request_id", approval.card.requestID)
                     evidence("payload_hash", approval.card.payloadHash)
                     if let mode = approval.card.permissionMode { evidence("permission_mode", mode) }
@@ -404,11 +404,11 @@ struct DecisionBlock: View {
                 .foregroundStyle(Theme.text3)
             }
             .textSelection(.enabled)
-            .padding(.leading, 10)
+            .padding(.leading, Theme.size(10))
             .padding(.trailing, CopyButton.slot)
-            .padding(.vertical, 10)
+            .padding(.vertical, Theme.size(10))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
+            .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
             .accessibilityIdentifier("\(id).input.text")
             .overlay(alignment: .trailing) {
                 CopyButton(text: inputShown ?? "", id: "\(id).input.copy")
@@ -456,7 +456,7 @@ struct DecisionBlock: View {
         if !all.isEmpty {
             let shown = showAllChanges ? all : Array(all.prefix(Self.foldedChanges))
             let plan = CodexCard.diffPlan(for: shown)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: Theme.size(8)) {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { index, change in
                     if index < plan.allowances.count, plan.allowances[index] > 0,
                         let file = CodexCard.parsedDiff(for: change)
@@ -509,9 +509,9 @@ struct DecisionBlock: View {
     @ViewBuilder private var controls: some View {
         upper
         if case .allowDeny = surface {
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.size(8)) {
                 note
-                Spacer(minLength: 8)
+                Spacer(minLength: Theme.size(8))
                 answers
             }
         }
@@ -537,24 +537,24 @@ struct DecisionBlock: View {
                     .accessibilityIdentifier("\(id).sessionRule")
             }
         case .codexOptions(let options):
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: Theme.size(4)) {
                 Text(CardWords.chooseOne).font(Theme.ui(11.5, .medium)).foregroundStyle(Theme.text2)
                 ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
                     let refusal = DecisionCard.isRefusal(.optionId(option.id))
                     let blocked = refusal ? refusalBlocked : assentBlocked
                     let number = keyed && index < 9 ? Character(String(index + 1)) : nil
                     Button { send(.optionId(option.id), from: option.id) } label: {
-                        HStack(spacing: 8) {
+                        HStack(spacing: Theme.size(8)) {
                             // Numbered as the iPhone numbers them, never marked: a check on a row means the chosen one.
                             Text(verbatim: "\(index + 1)").font(Theme.mono(12)).foregroundStyle(Theme.text)
-                                .frame(width: 18, alignment: .leading).accessibilityHidden(true)
+                                .frame(width: Theme.size(18), alignment: .leading).accessibilityHidden(true)
                             Text(option.label).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
                             if let number { KeyCap("⌘\(number)") }
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, Theme.size(8))
+                        .padding(.vertical, Theme.size(6))
                     }
                     .buttonStyle(.hover(id: "\(id).option.\(option.id)"))
                     .disabled(blocked != nil)
@@ -671,9 +671,9 @@ struct BannerLine: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
             Image(systemName: tone.symbol).foregroundStyle(tone.color).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: Theme.size(3)) {
                 Text(title).font(Theme.ui(12, .semibold)).foregroundStyle(Theme.text)
                 Text(message).font(Theme.ui(12)).foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)

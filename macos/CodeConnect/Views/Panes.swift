@@ -53,17 +53,17 @@ struct ListToggle: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "sidebar.left").font(.system(size: 11)).foregroundStyle(Theme.text3)
-                .frame(width: 13, height: 13)
-                .frame(width: 28, height: 28)
+            Image(systemName: "sidebar.left").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+                .frame(width: Theme.size(13), height: Theme.size(13))
+                .frame(width: Theme.size(28), height: Theme.size(28))
                 .overlay(alignment: .topTrailing) {
                     if dot {
-                        Circle().fill(Theme.accent).frame(width: 6, height: 6).padding(.top, 5).padding(.trailing, 5)
+                        Circle().fill(Theme.accent).frame(width: Theme.size(6), height: Theme.size(6)).padding(.top, Theme.size(5)).padding(.trailing, Theme.size(5))
                     }
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 7, id: "pane.toggle.list"))
+        .buttonStyle(.hover(radius: Theme.size(7), id: "pane.toggle.list"))
         // The window's controls, as a toolbar's: reached by the pointer, the View menu and VoiceOver, not by Tab.
         .focusable(false)
         .help(title)

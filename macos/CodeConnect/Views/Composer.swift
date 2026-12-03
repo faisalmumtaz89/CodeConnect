@@ -32,16 +32,16 @@ struct ComposerBar: View {
 private struct EndedLine: View {
     var body: some View {
         VStack(spacing: 0) {
-            Rectangle().fill(Theme.hairline).frame(height: 1)
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Image(systemName: "checkmark.circle").font(.system(size: 11)).foregroundStyle(Theme.text3)
-                    .frame(width: 14)
+            Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
+                Image(systemName: "checkmark.circle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+                    .frame(width: Theme.size(14))
                     .accessibilityHidden(true)
                 Text(SessionWords.runEnded).font(Theme.ui(12)).foregroundStyle(Theme.text3)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, Theme.size(8))
             }
-            .padding(.horizontal, 28)
-            .frame(minHeight: 34)
+            .padding(.horizontal, Theme.size(28))
+            .frame(minHeight: Theme.size(34))
             .onConversationColumn()
         }
         .accessibilityElement(children: .combine)
@@ -55,22 +55,22 @@ private struct ResumeCommand: View {
     let command: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Theme.size(6)) {
             Text(SessionWords.pickUpAtComputer).font(Theme.ui(12)).foregroundStyle(Theme.text3)
             // Whole, wrapping where it must: a cut would hide what runs.
             Text(command).font(Theme.code(12)).foregroundStyle(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-                .padding(.leading, 10)
+                .padding(.leading, Theme.size(10))
                 .padding(.trailing, CopyButton.slot)
-                .padding(.vertical, 6)
+                .padding(.vertical, Theme.size(6))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
+                .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
                 .accessibilityIdentifier("session.resume.command")
                 .overlay(alignment: .trailing) { CopyButton(text: command, id: "session.resume.copy") }
         }
-        .padding(.horizontal, 28)
-        .padding(.bottom, 12)
+        .padding(.horizontal, Theme.size(28))
+        .padding(.bottom, Theme.size(12))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session.resume")
     }
@@ -166,18 +166,18 @@ private struct Composer: View {
     private var canSend: Bool { blocked == nil && !sending && hasMessage }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.size(8)) {
             if compacting {
                 // A card in the reply box's place, as a request is: the conversation column's hairline over it, its
                 // words 16 pt under that.
-                Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, -28)
+                Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)).padding(.horizontal, Theme.size(-28))
                 CompactCard(instructions: $instructions, agent: summary?.agent ?? .claude) {
                     compacting = false
                     run(.compact(instructions: instructions))
                 } cancel: {
                     compacting = false
                 }
-                .padding(.top, 16 - 8)
+                .padding(.top, Theme.size(16) - Theme.size(8))
             } else {
                 if let line { note(line) }
                 box
@@ -186,9 +186,9 @@ private struct Composer: View {
         // Docked under the conversation, on its column's 28 pt sides and 20 pt above the pane's foot; 30 pt from the
         // conversation's last line at its end to the box's rim (its row's 7 pt inset and the column's 1 pt end, then
         // the rest).
-        .padding(.horizontal, 28)
-        .padding(.top, compacting ? 0 : InputBoxLayout.above - 8)
-        .padding(.bottom, 20)
+        .padding(.horizontal, Theme.size(28))
+        .padding(.top, compacting ? 0 : InputBoxLayout.above - Theme.size(8))
+        .padding(.bottom, Theme.size(20))
         .onChange(of: kept.reply) { old, new in
             // If the draft has moved off the words it held — the same normalisation the send's mutation key uses, so a
             // whitespace-only edit is not a move — the send kept under those words is no longer this draft's retry: drop
@@ -293,7 +293,7 @@ private struct Composer: View {
         let agent = summary?.agent.displayName ?? "the agent"
         return InputBox(barHeight: 46) {
             // The files going with the message stand above its words.
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: Theme.size(12)) {
                 if !model.files(for: key).isEmpty {
                     FileTray(
                         files: model.files(for: key), reason: model.filesBlockedReason(for: key),
@@ -391,7 +391,7 @@ private struct Composer: View {
             if let slash {
                 SlashPanel(
                     content: slash, lit: min(slashLit, slash.rows.count - 1), light: { slashLit = $0 }, run: runSlash)
-                    .frame(width: 420)
+                    .frame(width: Theme.size(420))
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { slashHeight = $0 }
                     .openPanel()
                     .offset(y: -(slashHeight + Theme.panelGap))
@@ -412,7 +412,7 @@ private struct Composer: View {
     @ViewBuilder private var sendButton: some View {
         if model.stopUnavailable(for: key) == nil {
             if hasMessage {
-                HStack(spacing: 6) {
+                HStack(spacing: Theme.size(6)) {
                     StopTurnButton(model: model, key: key, quiet: true)
                     plainSendButton
                 }
@@ -685,9 +685,9 @@ private struct CompactCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: InputBoxLayout.above) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Image(systemName: PanelSymbol.compact).font(.system(size: 12)).foregroundStyle(Theme.text2)
+            VStack(alignment: .leading, spacing: Theme.size(6)) {
+                HStack(spacing: Theme.size(8)) {
+                    Image(systemName: PanelSymbol.compact).font(.system(size: Theme.size(12))).foregroundStyle(Theme.text2)
                         .accessibilityHidden(true)
                     Text(CompactPrompt.title).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
                 }
@@ -696,7 +696,7 @@ private struct CompactCard: View {
                     .foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, Theme.size(4))
             InputBox(barHeight: 46) {
                 TextField(
                     "", text: $instructions,

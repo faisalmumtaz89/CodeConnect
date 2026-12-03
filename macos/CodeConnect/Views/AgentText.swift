@@ -12,11 +12,11 @@ struct Prose: View {
 
     /// The longest a line of prose runs (about 85 characters), so a wide pane still reads as a column. Tables and code
     /// take the pane.
-    static let measure: CGFloat = 680
+    static var measure: CGFloat { Theme.size(680) }
     static let size: CGFloat = 13.5
-    static let leading: CGFloat = 5
+    static var leading: CGFloat { Theme.size(5) }
     /// Between blocks: paragraphs, a heading and what follows it, a list, a table, a code block.
-    static let gap: CGFloat = 14
+    static var gap: CGFloat { Theme.size(14) }
 
     /// What a reply is drawn as: the words between code blocks and tables as one text, and each of those.
     enum Flow {
@@ -101,7 +101,7 @@ struct Prose: View {
                     })
             case .list(let list):
                 for (number, item) in list.items.enumerated() {
-                    let indent = CGFloat(item.depth) * 20, words = indent + 22
+                    let indent = CGFloat(item.depth) * Theme.size(20), words = indent + Theme.size(22)
                     let marker = item.glyph ?? (item.marker == .task(done: true) ? "☑" : "☐")
                     let line = NSMutableAttributedString(
                         string: marker + "\t",
@@ -189,14 +189,14 @@ struct CodeBlock: View {
         Text(text.displaySafe)
             .font(Theme.code(12))
             .foregroundStyle(Theme.text)
-            .lineSpacing(2)
+            .lineSpacing(Theme.size(2))
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
-            .padding([.vertical, .leading], 12)
+            .padding([.vertical, .leading], Theme.size(12))
             .padding(.trailing, CopyButton.slot)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.code, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+            .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(8)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
             .overlay(alignment: .trailing) { CopyButton(text: text, id: "conversation.code.copy") }
     }
 }
@@ -212,10 +212,10 @@ private struct TableBlock: View {
     /// A column whose longest cell is this many characters or fewer is set at its own width.
     static let short = 24
     /// The least a long column needs before the table pans instead: about 25 characters a line.
-    static let longMinimum: CGFloat = 160
+    static var longMinimum: CGFloat { Theme.size(160) }
     /// The widest a long cell grows in a table that pans.
-    static let cellCap: CGFloat = 360
-    static let padding: CGFloat = 12
+    static var cellCap: CGFloat { Theme.size(360) }
+    static var padding: CGFloat { Theme.size(12) }
 
     var body: some View {
         // The first that fits: short columns at their own widths, the long ones sharing the pane; else the table at
@@ -291,7 +291,7 @@ private struct TableBlock: View {
     }
 
     private func rule(strong: Bool) -> some View {
-        Rectangle().fill(strong ? Theme.strongRule : Theme.hairline).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+        Rectangle().fill(strong ? Theme.strongRule : Theme.hairline).frame(height: Theme.size(1)).gridCellUnsizedAxes(.horizontal)
     }
 
     @ViewBuilder private func cell(
@@ -300,7 +300,7 @@ private struct TableBlock: View {
         let text = Text(Prose.inline(words, size: Self.size))
             .font(Theme.reading(Self.size, header ? .semibold : .regular))
             .foregroundStyle(Theme.text)
-            .lineSpacing(3.5)
+            .lineSpacing(Theme.size(3.5))
             .multilineTextAlignment(Self.textAlignment(table.alignments[column]))
         Group {
             if short.contains(column) {
@@ -312,7 +312,7 @@ private struct TableBlock: View {
                 WidthCap(cap: Self.cellCap) { text.fixedSize(horizontal: false, vertical: true) }
             }
         }
-        .padding(.vertical, 7)
+        .padding(.vertical, Theme.size(7))
         .padding(.leading, column == 0 ? 0 : Self.padding)
         .padding(.trailing, Self.padding)
     }

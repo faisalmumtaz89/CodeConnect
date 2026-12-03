@@ -15,7 +15,7 @@ struct AttachButton: View {
             Image(systemName: "paperclip")
                 .font(InputBoxChip.font)
                 .foregroundStyle(Theme.text2)
-                .frame(width: 12)
+                .frame(width: Theme.size(12))
                 .inputBoxChip(open: false)
         }
         .buttonStyle(.hover(radius: metrics.chipRadius, id: id))
@@ -177,7 +177,7 @@ private struct DroppedFiles: ViewModifier {
             .overlay {
                 if let over {
                     DropPlate(names: over, held: held)
-                        .padding(12)
+                        .padding(Theme.size(12))
                         .padding(.bottom, plateBottom)
                         .allowsHitTesting(false)
                 }
@@ -253,23 +253,23 @@ private struct DropPlate: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 14) {
+            HStack(spacing: Theme.size(14)) {
                 // Fanned, as a stack of papers: at most three.
                 let angles: [Double] = names.count == 1 ? [0] : names.count == 2 ? [-8, 8] : [-8, 0, 8]
                 ForEach(Array(names.prefix(3).enumerated()), id: \.offset) { index, name in
-                    FileTypeMark(name: name, height: 32).rotationEffect(.degrees(angles[index]))
+                    FileTypeMark(name: name, height: Theme.size(32)).rotationEffect(.degrees(angles[index]))
                 }
             }
-            .padding(.bottom, 16)
+            .padding(.bottom, Theme.size(16))
             Text("Drop to attach").font(Theme.ui(14, .semibold)).foregroundStyle(Theme.text)
-                .padding(.bottom, 8)
+                .padding(.bottom, Theme.size(8))
             Text(Attachment.dropLine(dragged: names.count, held: held)).font(Theme.ui(13)).foregroundStyle(Theme.text2)
-                .padding(.bottom, 8)
+                .padding(.bottom, Theme.size(8))
             Text(Attachment.dropLimits).font(Theme.ui(12)).foregroundStyle(Theme.text3)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.window.opacity(0.86), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.palette.dropDashBorder, style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
+        .background(Theme.window.opacity(0.86), in: RoundedRectangle(cornerRadius: Theme.size(12)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(12)).strokeBorder(Theme.palette.dropDashBorder, style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("session.drop.plate")
     }
@@ -279,7 +279,7 @@ private struct DropPlate: View {
 /// plate at its foot; any other file is the plain page. Neutral, as colour is kept for state.
 struct FileTypeMark: View {
     let name: String
-    var height: CGFloat = 24
+    var height: CGFloat = Theme.size(24)
 
     var body: some View {
         Image(systemName: "doc")
@@ -295,9 +295,9 @@ struct FileTypeMark: View {
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                         .fixedSize()
-                        .padding(.horizontal, 2)
-                        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 2))
-                        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Theme.palette.badgeBorder, lineWidth: 0.5))
+                        .padding(.horizontal, Theme.size(2))
+                        .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.size(2)))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.size(2)).strokeBorder(Theme.palette.badgeBorder, lineWidth: 0.5))
                         .padding(.bottom, height / 8)
                 }
             }
@@ -316,17 +316,17 @@ struct FileTray: View {
     @State private var cut = (leading: false, trailing: false)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.size(8)) {
             ScrollViewReader { reader in
                 ScrollView(.horizontal) {
-                    HStack(spacing: 10) {
+                    HStack(spacing: Theme.size(10)) {
                         ForEach(files) { file in
                             FileTile(file: file) { remove(file.id) } retry: { retry(file.id) }.id(file.id)
                         }
                     }
                     // Room for each tile's ×, which stands half outside it.
-                    .padding(.top, 6)
-                    .padding(.trailing, 6)
+                    .padding(.top, Theme.size(6))
+                    .padding(.trailing, Theme.size(6))
                 }
                 .scrollIndicators(.never)
                 .onScrollGeometryChange(for: [Bool].self) { geometry in
@@ -338,10 +338,10 @@ struct FileTray: View {
                 .mask {
                     HStack(spacing: 0) {
                         LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: cut.leading ? 28 : 0)
+                            .frame(width: cut.leading ? Theme.size(28) : 0)
                         Rectangle()
                         LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: cut.trailing ? 28 : 0)
+                            .frame(width: cut.trailing ? Theme.size(28) : 0)
                     }
                 }
                 .onChange(of: files.last?.id, initial: true) { _, newest in
@@ -350,7 +350,7 @@ struct FileTray: View {
                 }
             }
             if let reason {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.size(6)) {
                     Image(systemName: "exclamationmark.circle").foregroundStyle(Theme.amber).accessibilityHidden(true)
                     Text(reason).foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
                 }
@@ -369,7 +369,7 @@ private struct FileTile: View {
     let remove: () -> Void
     let retry: () -> Void
 
-    static let side: CGFloat = 64
+    static var side: CGFloat { Theme.size(64) }
 
     var body: some View {
         face
@@ -378,8 +378,8 @@ private struct FileTile: View {
             .overlay(alignment: .bottom) {
                 if case .uploading(let sent) = file.state { Progress(fraction: Double(sent) / Double(max(file.size, 1))) }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(trouble ? Theme.red.opacity(0.5) : Card.border))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.size(10)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(trouble ? Theme.red.opacity(0.5) : Card.border))
             .overlay(alignment: .topTrailing) {
                 CornerButton(symbol: "xmark", id: "session.composer.file.\(file.id).remove", label: "Remove \(file.name)",
                     action: remove)
@@ -395,15 +395,15 @@ private struct FileTile: View {
             Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
                 .frame(width: Self.side, height: Self.side)
         } else {
-            HStack(spacing: 10) {
+            HStack(spacing: Theme.size(10)) {
                 mark
-                VStack(alignment: .leading, spacing: 2) {
-                    FileName(name: file.name).frame(height: 15)
-                    Text(sizeLine).font(Theme.ui(11)).foregroundStyle(Theme.text3).lineLimit(1).frame(height: 14)
+                VStack(alignment: .leading, spacing: Theme.size(2)) {
+                    FileName(name: file.name).frame(height: Theme.size(15))
+                    Text(sizeLine).font(Theme.ui(11)).foregroundStyle(Theme.text3).lineLimit(1).frame(height: Theme.size(14))
                 }
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 16)
+            .padding(.leading, Theme.size(14))
+            .padding(.trailing, Theme.size(16))
         }
     }
 
@@ -416,21 +416,21 @@ private struct FileTile: View {
                 switch file.state {
                 case .failed:
                     Button(action: retry) {
-                        Image(systemName: "arrow.clockwise").font(.system(size: 7.5, weight: .bold)).foregroundStyle(Theme.text)
-                            .frame(width: 14, height: 14)
+                        Image(systemName: "arrow.clockwise").font(.system(size: Theme.size(7.5), weight: .bold)).foregroundStyle(Theme.text)
+                            .frame(width: Theme.size(14), height: Theme.size(14))
                             .background(Theme.sheet, in: Circle())
                             .overlay(Circle().strokeBorder(Theme.palette.badgeBorder))
-                            .contentShape(Circle().inset(by: -4))
+                            .contentShape(Circle().inset(by: Theme.size(-4)))
                     }
-                    .buttonStyle(.hover(radius: 7, over: true, id: "session.composer.file.\(file.id).retry"))
-                    .offset(x: 5, y: -4)
+                    .buttonStyle(.hover(radius: Theme.size(7), over: true, id: "session.composer.file.\(file.id).retry"))
+                    .offset(x: Theme.size(5), y: Theme.size(-4))
                     .help("Send it again")
                     .accessibilityLabel("Retry \(file.name)")
                     .accessibilityIdentifier("session.composer.file.\(file.id).retry")
                 case .refused:
-                    Image(systemName: "exclamationmark.circle.fill").font(.system(size: 12))
+                    Image(systemName: "exclamationmark.circle.fill").font(.system(size: Theme.size(12)))
                         .foregroundStyle(Theme.red, Theme.sheet)
-                        .offset(x: 5, y: -4)
+                        .offset(x: Theme.size(5), y: Theme.size(-4))
                         .accessibilityHidden(true)
                 default:
                     EmptyView()
@@ -476,14 +476,14 @@ private struct Progress: View {
                 Rectangle().fill(Theme.text).frame(width: space.size.width * min(1, max(0, fraction)))
             }
         }
-        .frame(height: 3)
+        .frame(height: Theme.size(3))
     }
 }
 
 /// A file's name as wide as it needs, up to `widest`; a longer one is cut in its middle, so its extension stays.
 private struct FileName: View {
     let name: String
-    static let widest: CGFloat = 160
+    static var widest: CGFloat { Theme.size(160) }
 
     var body: some View {
         let needs = (name as NSString).size(withAttributes: [.font: Theme.uiFont(12, .medium)]).width.rounded(.up) + 1
@@ -502,14 +502,14 @@ private struct CornerButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 7.5, weight: .bold)).foregroundStyle(Theme.text)
-                .frame(width: 16, height: 16)
+            Image(systemName: symbol).font(.system(size: Theme.size(7.5), weight: .bold)).foregroundStyle(Theme.text)
+                .frame(width: Theme.size(16), height: Theme.size(16))
                 .background(Theme.sheet, in: Circle())
                 .overlay(Circle().strokeBorder(Theme.menuBorder))
                 .contentShape(Circle())
         }
-        .buttonStyle(.hover(radius: 8, over: true, id: id))
-        .offset(x: 5, y: -5)
+        .buttonStyle(.hover(radius: Theme.size(8), over: true, id: id))
+        .offset(x: Theme.size(5), y: Theme.size(-5))
         .help(label)
         .accessibilityLabel(label)
         .accessibilityIdentifier(id)
@@ -530,17 +530,17 @@ struct SentFiles: View {
     }
 
     private var row: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Theme.size(8)) {
             ForEach(paths, id: \.self) { path in
                 let name = (path as NSString).lastPathComponent
-                HStack(spacing: 10) {
-                    FileTypeMark(name: name, height: 20)
+                HStack(spacing: Theme.size(10)) {
+                    FileTypeMark(name: name, height: Theme.size(20))
                     Text(name).font(Theme.ui(12, .medium)).foregroundStyle(Theme.text).lineLimit(1)
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 40)
-                .background(Theme.raised, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Card.border))
+                .padding(.horizontal, Theme.size(12))
+                .frame(height: Theme.size(40))
+                .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.size(10)))
+                .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(Card.border))
                 .help(path)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(name)

@@ -279,7 +279,7 @@ struct StartForm: View {
     /// Start. What is still missing shows where it is chosen (a folder not chosen is the bar's lit chip, the message
     /// its placeholder), and why Start can't be pressed is Start's tooltip.
     private var form: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Theme.size(10)) {
             // The folder question, above the box it asks about (screen 35), 30 pt over its rim: the start's own, whatever
             // the box shows meanwhile, and the folder its computer asked about (a link's target, as it keeps the answer).
             if let sentStart, case .trust(let path) = phase {
@@ -289,7 +289,7 @@ struct StartForm: View {
                     start: { answer(sentStart.start, $0, in: StartContext(model: sentStart.owner)) },
                     cancel: { backToForm(from: sentStart.start) }
                 )
-                .padding(.bottom, 20)
+                .padding(.bottom, Theme.size(20))
             }
             if let context {
                 AgentNotice(context: context, elsewhere: !isThisMac(context))
@@ -306,7 +306,7 @@ struct StartForm: View {
                 Text(whyNone)
                     .font(Theme.ui(13.5))
                     .foregroundStyle(Theme.text2)
-                    .lineSpacing(3)
+                    .lineSpacing(Theme.size(3))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -333,7 +333,7 @@ struct StartForm: View {
     nonisolated static let space = "start.form"
 
     /// The column the form stands in, as wide as a run's reply box reads.
-    static let column: CGFloat = 720
+    static var column: CGFloat { Theme.size(720) }
 
     /// Start: the withdrawn start again under its own id when the form asks exactly what it asked, else a new start
     /// (`StartDraft.send`), so one ask never runs twice.
@@ -387,10 +387,10 @@ struct StartForm: View {
         Button {
             folderOpen.toggle()
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "folder").font(.system(size: 11)).accessibilityHidden(true)
+            HStack(spacing: Theme.size(5)) {
+                Image(systemName: "folder").font(.system(size: Theme.size(11))).accessibilityHidden(true)
                 Text(folder?.name ?? Self.chooseFolder).font(InputBoxChip.font).lineLimit(1).truncationMode(.tail)
-                Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .semibold))
+                Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
             }
             // While none is chosen, the folder is the piece still missing: the bar's one lit, bordered chip.
             .foregroundStyle(Theme.text)
@@ -417,7 +417,7 @@ struct StartForm: View {
     /// The most the folder list stands: 260 pt, or less where the pane's top comes sooner, so the whole panel, its foot
     /// row included, stays inside the pane above the chip; at least one folder's row. Before the panel is measured, 260.
     private var listMost: CGFloat {
-        guard folderPanelHeight > 0 else { return 260 }
+        guard folderPanelHeight > 0 else { return Theme.size(260) }
         let others = folderPanelHeight - listShown
         let room = folderChip.minY - Theme.panelGap - PanelPlace.margin - others
         return min(260, max(room, 44))
@@ -431,7 +431,7 @@ struct StartForm: View {
     }
 
     @ViewBuilder private func folderRows(_ context: StartContext) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Theme.size(6)) {
             if browsing {
                 FolderBrowser(
                     context: context,
@@ -440,11 +440,11 @@ struct StartForm: View {
                         browsing = false
                     },
                     recent: { browsing = false },
-                    listHeight: min(170, listMost), listShown: $listShown
+                    listHeight: min(Theme.size(170), listMost), listShown: $listShown
                 )
                 .id(context.id)
             } else if context.starter.projects == nil {
-                HStack(spacing: 8) {
+                HStack(spacing: Theme.size(8)) {
                     ProgressView().controlSize(.small)
                     Text("Reading \(context.machineName)’s recent folders…").font(Theme.ui(12)).foregroundStyle(Theme.text2)
                 }
@@ -484,7 +484,7 @@ struct StartForm: View {
             // A folder from elsewhere, whatever the list holds: this Mac's from the standard folder panel, another
             // computer's by browsing it.
             if !browsing && (isThisMac(context) || context.browses) {
-                MenuDivider().padding(.vertical, 5)
+                MenuDivider().padding(.vertical, Theme.size(5))
                 chooseRow(context)
             }
         }
@@ -497,7 +497,7 @@ struct StartForm: View {
         let choose = { self.choose(project.path) }
         return Button(action: choose) {
             MenuRow {
-                Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(Theme.text2).accessibilityHidden(true)
+                Image(systemName: "folder").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2).accessibilityHidden(true)
                 Text(project.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1).fixedSize()
                 Text(project.shownPath).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineLimit(1)
                     .truncationMode(.head)
@@ -572,7 +572,7 @@ struct StartForm: View {
     private func composer(_ context: StartContext) -> some View {
         InputBox(barHeight: 44, metrics: .start) {
             // The files going with the first message stand above its words.
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: Theme.size(12)) {
                 if !draft.files.isEmpty {
                     FileTray(files: draft.files, reason: draft.filesBlockedReason, remove: draft.removeFile, retry: { _ in })
                 }
@@ -592,7 +592,7 @@ struct StartForm: View {
                     .sendsOnReturn(start)
                     // The box stands at least `InputBoxMetrics.startHeight`, its bar and the field's top inset included.
                     .frame(
-                        minHeight: short ? nil : InputBoxMetrics.startHeight - 44 - InputBoxMetrics.start.fieldTop,
+                        minHeight: short ? nil : InputBoxMetrics.startHeight - Theme.size(44) - InputBoxMetrics.start.fieldTop,
                         alignment: .topLeading)
             }
         } leading: {
@@ -673,11 +673,11 @@ private struct StartProgress: View {
 
     private var starting: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: Theme.size(14)) {
                 Text(StartWords.starting(start.agent.displayName)).font(Theme.ui(19, .semibold)).foregroundStyle(Theme.text)
                 TimelineView(.periodic(from: start.sentAt, by: 1)) { clock in
                     let answered = start.outcome != nil
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: Theme.size(8)) {
                         step(
                             answered ? .done : .running, answered ? StartWords.started(start.machineName) : StartWords.asking(start.machineName),
                             id: "start.step.asking")
@@ -689,7 +689,7 @@ private struct StartProgress: View {
                     }
                 }
                 if let prompt = start.prompt {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: Theme.size(4)) {
                         Text("Your first message").font(Theme.ui(11.5, .medium)).foregroundStyle(Theme.text3)
                         Text(prompt).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
                     }
@@ -698,7 +698,7 @@ private struct StartProgress: View {
                 // away is not left resending with no way out, nor the one the form keeps opening on. It says only
                 // what it did: the computer may already have started it.
                 if start.outcome == nil, !start.retryStopped {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: Theme.size(4)) {
                         Button(StartWords.stopRetrying, action: stopRetrying)
                             .buttonStyle(.hover(bare: true, flush: .leading, id: "start.stopRetrying"))
                             .font(Theme.ui(12.5))
@@ -713,8 +713,8 @@ private struct StartProgress: View {
             // No Close while it is being sent, and no bar: the start stays on screen until it is answered or withdrawn
             // (Stop retrying), so it is never forgotten while it may still run. Equal room above and below what is
             // drawn, so the page stands at the area's middle.
-            .padding(.horizontal, 18)
-            .padding(.vertical, 18)
+            .padding(.horizontal, Theme.size(18))
+            .padding(.vertical, Theme.size(18))
         }
     }
 
@@ -723,9 +723,9 @@ private struct StartProgress: View {
     /// A step's mark, as the iPhone's three: done, under way, not begun. Still marks: the clock beside the last
     /// step is what moves.
     private func step(_ state: Step, _ text: String, id: String) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Theme.size(8)) {
             Image(systemName: state == .done ? "checkmark.circle.fill" : state == .running ? "circle.dotted" : "circle.dashed")
-                .font(.system(size: 12))
+                .font(.system(size: Theme.size(12)))
                 .foregroundStyle(state == .waiting ? Theme.text3 : Theme.text2)
                 .accessibilityLabel(state == .done ? "Done" : state == .running ? "Under way" : "Not begun")
                 // A checkmark symbol reads as selected; the label says what it means.
@@ -744,9 +744,9 @@ private struct StartProgress: View {
             .textSelection(.enabled)
             .accessibilityIdentifier("start.failed.text")
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 10)
+            .padding(.leading, Theme.size(10))
             .padding(.trailing, CopyButton.slot)
-            .padding(.vertical, 10)
+            .padding(.vertical, Theme.size(10))
     }
 
     /// Kit's words: its title, and its sentence where it has one. A launch that failed has none;
@@ -754,7 +754,7 @@ private struct StartProgress: View {
     private func failed(_ reason: StartFailure, _ detail: String) -> some View {
         let words = reason.words(for: start)
         return VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: Theme.size(10)) {
                 Text(words.title)
                     .font(Theme.ui(19, .semibold))
                     .foregroundStyle(Theme.text)
@@ -766,8 +766,8 @@ private struct StartProgress: View {
                     Button {
                         details.toggle()
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: details ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
+                        HStack(spacing: Theme.size(6)) {
+                            Image(systemName: details ? "chevron.down" : "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
                             Text("Details").font(Theme.ui(12.5))
                         }
                         .foregroundStyle(Theme.text2)
@@ -782,17 +782,17 @@ private struct StartProgress: View {
                             said(detail)
                             ScrollView { said(detail) }
                         }
-                        .frame(maxHeight: 180, alignment: .top)
+                        .frame(maxHeight: Theme.size(180), alignment: .top)
                         .fixedSize(horizontal: false, vertical: true)
-                        .background(Theme.code, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.hairline))
+                        .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.size(7)).strokeBorder(Theme.hairline))
                         .overlay(alignment: .trailing) { CopyButton(text: detail, id: "start.failed.copy") }
                     }
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 9)  // as much room above as the bar keeps under its buttons
-            Color.clear.frame(height: 18)
+            .padding(.horizontal, Theme.size(18))
+            .padding(.top, Theme.size(9))  // as much room above as the bar keeps under its buttons
+            Color.clear.frame(height: Theme.size(18))
             SheetBar(
                 action: words.action, actionID: "start.failed.again", blocked: false, perform: again, cancel: close,
                 cancelID: "start.close", cancelTitle: "Close"
@@ -820,30 +820,30 @@ private struct TrustCard: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(FolderWords.question(folder)).font(Theme.ui(14, .semibold)).foregroundStyle(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(FolderWords.body(computer)).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).lineSpacing(3)
+            Text(FolderWords.body(computer)).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).lineSpacing(Theme.size(3))
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 8)
-            VStack(alignment: .leading, spacing: 2) {
+                .padding(.top, Theme.size(8))
+            VStack(alignment: .leading, spacing: Theme.size(2)) {
                 choice(.trusted)
                 choice(.notTrusted)
             }
-            .padding(.top, 10)
-            HStack(spacing: 8) {
+            .padding(.top, Theme.size(10))
+            HStack(spacing: Theme.size(8)) {
                 Text(FolderWords.footnote).font(Theme.ui(12)).foregroundStyle(Theme.text3)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 12)
+                Spacer(minLength: Theme.size(12))
                 ActionButton(title: "Cancel", key: "Esc", prominent: false, id: "start.folder.back", action: cancel)
                     .keyboardShortcut(keys ? .cancelAction : nil)
                 ActionButton(title: "Start", key: "\u{21A9}", prominent: true, id: "folder.start") { start(trust) }
                     .keyboardShortcut(keys ? .defaultAction : nil)
             }
-            .padding(.top, 12)
+            .padding(.top, Theme.size(12))
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
+        .padding(.horizontal, Theme.size(18))
+        .padding(.vertical, Theme.size(16))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.sheet, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.hairline))
+        .background(Theme.sheet, in: RoundedRectangle(cornerRadius: Theme.size(14)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(14)).strokeBorder(Theme.hairline))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("folder.question")
     }
@@ -855,23 +855,23 @@ private struct TrustCard: View {
         return Button {
             trust = answer
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: Theme.size(10)) {
                 ZStack {
                     Circle().strokeBorder(chosen ? Theme.text : Theme.text3, lineWidth: 1.2)
-                    if chosen { Circle().fill(Theme.text).padding(3.5) }
+                    if chosen { Circle().fill(Theme.text).padding(Theme.size(3.5)) }
                 }
-                .frame(width: 13, height: 13)
+                .frame(width: Theme.size(13), height: Theme.size(13))
                 .accessibilityHidden(true)
                 Text(trusts ? FolderWords.trust : FolderWords.distrust).font(Theme.ui(12.5, .medium))
                     .foregroundStyle(Theme.text)
                 Text(trusts ? FolderWords.trustDetail : FolderWords.distrustDetail).font(Theme.ui(12))
                     .foregroundStyle(Theme.text3).lineLimit(1)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, Theme.size(8))
+            .padding(.vertical, Theme.size(6))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 7, choosable: !chosen, id: "folder.\(trusts ? "trust" : "distrust")"))
+        .buttonStyle(.hover(radius: Theme.size(7), choosable: !chosen, id: "folder.\(trusts ? "trust" : "distrust")"))
         .accessibilityIdentifier("folder.\(trusts ? "trust" : "distrust")")
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
@@ -890,16 +890,16 @@ private struct ComputerButton: View {
     @Environment(\.startBox) private var startBox
     /// The chip's leading edge in `StartForm.space`, where its panel starts when it fits.
     @State private var minX: CGFloat = 0
-    private var placed: (x: CGFloat, width: CGFloat) { PanelPlace.place(widest: 260, leading: minX, box: startBox) }
+    private var placed: (x: CGFloat, width: CGFloat) { PanelPlace.place(widest: Theme.size(260), leading: minX, box: startBox) }
 
     var body: some View {
         Button {
             open.toggle()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: Theme.size(5)) {
                 ComputerMark(os: chosen.machineOS)
                 Text(chosen.machineName).font(InputBoxChip.font).lineLimit(1).truncationMode(.tail)
-                Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .semibold))
+                Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
             }
             .foregroundStyle(Theme.text2)
             .inputBoxChip(open: open)
@@ -938,10 +938,10 @@ private struct ComputerButton: View {
                 open = false
                 add()
             }
-            MenuDivider().padding(.vertical, 5)
+            MenuDivider().padding(.vertical, Theme.size(5))
             Button(action: adding) {
                 MenuRow {
-                    Image(systemName: "plus").font(.system(size: 9.5, weight: .bold)).frame(width: 12)
+                    Image(systemName: "plus").font(.system(size: Theme.size(9.5), weight: .bold)).frame(width: Theme.size(12))
                         .accessibilityHidden(true)
                     Text(AddKind.computer.title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
                 }

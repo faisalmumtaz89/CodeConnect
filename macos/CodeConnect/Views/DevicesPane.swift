@@ -53,7 +53,7 @@ struct ReachingDevices: View {
     private var knowsThisDevice: Bool { thisDevice != nil || setup.thisMac(at: address) == nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 36) {
+        VStack(alignment: .leading, spacing: Theme.size(36)) {
             if let devices {
                 let (allowed, blocked) = DeviceGroup.groups(devices)
                 let others = allowed.filter { group in !group.devices.contains { $0.deviceID == thisDevice } }
@@ -97,12 +97,12 @@ struct ReachingDevices: View {
     private func row(_ group: DeviceGroup) -> some View {
         // By the device Block and Allow Again act on.
         let id = "settings.device.\(group.devices[0].deviceID)"
-        return HStack(alignment: .center, spacing: 14) {
+        return HStack(alignment: .center, spacing: Theme.size(14)) {
             Image(systemName: group.kind == .iphone ? "iphone" : "display")
-                .font(.system(size: 12.5)).foregroundStyle(Theme.text2).frame(width: 16)
+                .font(.system(size: Theme.size(12.5))).foregroundStyle(Theme.text2).frame(width: Theme.size(16))
                 .opacity(group.kind == nil ? 0 : 1)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: Theme.size(3)) {
                 Text(group.name).font(Theme.ui(14)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
                 AgeText(since: group.isBlocked ? group.blockedAt : group.lastSeen) { now in group.line(now: now) }
                     .font(Theme.ui(13)).foregroundStyle(Theme.text3)
@@ -115,9 +115,9 @@ struct ReachingDevices: View {
                 SettingsButton(title: DeviceGroup.blockAction, id: "\(id).block") { asking = .block(group) }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .frame(minHeight: 60)
+        .padding(.horizontal, Theme.size(16))
+        .padding(.vertical, Theme.size(11))
+        .frame(minHeight: Theme.size(60))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
     }

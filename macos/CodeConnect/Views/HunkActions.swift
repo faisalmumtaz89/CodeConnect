@@ -68,13 +68,13 @@ struct HunkHeader: View {
 
     var body: some View {
         Text(hunk.header.displaySafe).font(Theme.code(11)).foregroundStyle(Theme.text3)
-            .padding(.leading, 12)
-            .padding(.trailing, 12 + RunMore.width)
-            .padding(.vertical, 3)
+            .padding(.leading, Theme.size(12))
+            .padding(.trailing, Theme.size(12) + RunMore.width)
+            .padding(.vertical, Theme.size(3))
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .trailing) {
                 // The dots' ink ends on the file header's +N −M above (12 pt in); their plate stands 6 pt in.
-                if hovered || open || HoverButtonStyle.forced(id) { more.padding(.trailing, 6) }
+                if hovered || open || HoverButtonStyle.forced(id) { more.padding(.trailing, Theme.size(6)) }
             }
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
@@ -104,13 +104,13 @@ struct HunkHeader: View {
     private var more: some View {
         Button { show(at: frame) } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: Theme.size(12), weight: .semibold))
                 .foregroundStyle(Theme.text2)
-                .frame(width: RunMore.width, height: 18)
-                .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+                .frame(width: RunMore.width, height: Theme.size(18))
+                .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(5)))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 5, id: "\(id).more"))
+        .buttonStyle(.hover(radius: Theme.size(5), id: "\(id).more"))
         .help("More")
         .accessibilityLabel("Hunk actions")
         .accessibilityIdentifier("\(id).more")
@@ -146,7 +146,7 @@ struct HunkCommentField: View {
     private var blocked: String? { model.sendBlockedReason(for: key, draft: draft, files: false) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Theme.size(6)) {
             Text(ChangesWords.commentPlace(file: file, hunk: hunk).displaySafe)
                 .font(Theme.mono(11)).foregroundStyle(Theme.text3)
                 .lineLimit(1).truncationMode(.middle)
@@ -175,8 +175,8 @@ struct HunkCommentField: View {
             }
             if let note { KitNote(text: note.text, tone: note.tone, id: "changes.comment.note") }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.horizontal, Theme.size(12))
+        .padding(.vertical, Theme.size(6))
         .focusedValue(\.composerHoldsEscape, focused ? true : nil)
         .focusedValue(\.changesFieldFocused, focused ? true : nil)
         #if DEBUG
@@ -240,7 +240,7 @@ struct KitNote: View {
     let id: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(6)) {
             if let symbol = tone.symbol {
                 Image(systemName: symbol).foregroundStyle(tone.color).accessibilityHidden(true)
             }

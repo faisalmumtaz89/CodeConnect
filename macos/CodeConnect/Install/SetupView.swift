@@ -11,14 +11,14 @@ struct SetupView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: Theme.size(6)) {
                 Text("Set up CodeConnect").font(Theme.ui(17, .semibold)).foregroundStyle(Theme.text)
                 Text("Everything this Mac needs to run agents you can follow from anywhere.")
                     .font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 22)
-            .padding(.bottom, 16)
+            .padding(.horizontal, Theme.size(24))
+            .padding(.top, Theme.size(22))
+            .padding(.bottom, Theme.size(16))
             VStack(spacing: 0) {
                 row("Background service", setup.service, id: "setup.service")
                 row("Claude Code", setup.agent(.claude, in: machines), id: "setup.claude", agent: true)
@@ -28,11 +28,11 @@ struct SetupView: View {
             }
             .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: Theme.boxRadius))
             .overlay(RoundedRectangle(cornerRadius: Theme.boxRadius).strokeBorder(Theme.hairline))
-            .padding(.horizontal, 24)
-            .padding(.bottom, 24)
+            .padding(.horizontal, Theme.size(24))
+            .padding(.bottom, Theme.size(24))
             VStack(spacing: 0) {
-                Rectangle().fill(Theme.hairline).frame(height: 1)
-                HStack(spacing: 8) {
+                Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
+                HStack(spacing: Theme.size(8)) {
                     Spacer()
                     if setup.settled, setup.needsAttention(machines) {
                         ActionButton(title: "Try Again", key: nil, prominent: false, id: "setup.tryAgain") {
@@ -43,11 +43,11 @@ struct SetupView: View {
                         .keyboardShortcut(.defaultAction)
                 }
                 // Its buttons end on the content's edge.
-                .padding(.horizontal, 24)
-                .frame(height: 52)
+                .padding(.horizontal, Theme.size(24))
+                .frame(height: Theme.size(52))
             }
         }
-        .frame(width: 560)
+        .frame(width: Theme.size(560))
         .background(Theme.sheet)
         // The agents' rows are this Mac's service's answer: asked for once its link is up, while the checklist is open.
         .task(id: machines.startContexts.map(\.id)) { setup.thisMacContext(in: machines)?.load() }
@@ -56,8 +56,8 @@ struct SetupView: View {
     /// A row's answer: a word beside its name, or, for a row that isn't ready, its sentence under it. An agent's
     /// missing row is amber only while no agent can start (`SetupAttention.agentLacking`); one agent is enough.
     private func row(_ title: String, _ state: Setup.Row, id: String, agent: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+        VStack(alignment: .leading, spacing: Theme.size(5)) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(10)) {
                 mark(
                     state, id: id,
                     lacking: !agent
@@ -65,7 +65,7 @@ struct SetupView: View {
                             missing: state.isMissing, serviceMissing: setup.service.isMissing,
                             agentsMissing: StartAgent.allCases.map { setup.agent($0, in: machines).isMissing }))
                 Text(title).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
-                Spacer(minLength: 12)
+                Spacer(minLength: Theme.size(12))
                 if !state.isMissing {
                     Text(detail(state)).font(Theme.ui(12)).foregroundStyle(Theme.text2).lineLimit(1)
                 }
@@ -75,23 +75,23 @@ struct SetupView: View {
                     .font(Theme.ui(11.5))
                     .foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 24)
+                    .padding(.leading, Theme.size(24))
             }
         }
         .padding(.horizontal, Theme.rowInset)
-        .padding(.vertical, 11)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+        .padding(.vertical, Theme.size(11))
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
     }
 
     /// CodeConnect in a new Terminal window: set up only when the person chooses Set up.
     @ViewBuilder private var commandLine: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+        VStack(alignment: .leading, spacing: Theme.size(5)) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(10)) {
                 mark(setup.commandLine, id: "setup.commandLine")
                 Text("Use CodeConnect from Terminal").font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
-                Spacer(minLength: 12)
+                Spacer(minLength: Theme.size(12))
                 if !setup.commandLine.isMissing {
                     Text(detail(setup.commandLine)).font(Theme.ui(12)).foregroundStyle(Theme.text2)
                 }
@@ -102,10 +102,10 @@ struct SetupView: View {
                     .font(Theme.ui(11.5))
                     .foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 24)
+                    .padding(.leading, Theme.size(24))
             }
             if case .missing = setup.commandLine, let installer = setup.installer {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.size(10)) {
                     Text("Set up puts the codeconnect command on the PATH of new Terminal windows.")
                         .font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
                         .fixedSize(horizontal: false, vertical: true)
@@ -113,11 +113,11 @@ struct SetupView: View {
                     ActionButton(title: "Set up", key: nil, prominent: false, id: "setup.setUp") { setup.addPathBlock() }
                         .help("Adds to ~/.zprofile: \(PathBlock.line(home: installer.home, bin: installer.bin))")
                 }
-                .padding(.leading, 24)
+                .padding(.leading, Theme.size(24))
             }
         }
         .padding(.horizontal, Theme.rowInset)
-        .padding(.vertical, 11)
+        .padding(.vertical, Theme.size(11))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("setup.commandLine")
     }
@@ -132,8 +132,8 @@ struct SetupView: View {
             case .missing: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Theme.amber)
             }
         }
-        .font(.system(size: 12))
-        .frame(width: 14)
+        .font(.system(size: Theme.size(12)))
+        .frame(width: Theme.size(14))
         // The row's state, in the same words on every row.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(word(state))

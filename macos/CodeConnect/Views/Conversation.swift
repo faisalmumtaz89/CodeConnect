@@ -90,20 +90,20 @@ private struct LatestPill: View {
     var body: some View {
         if latest.away {
             Button { latest.jump() } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: Theme.size(6)) {
                     Text(SessionWords.latest(new: latest.count)).font(Theme.ui(12.5, .medium))
-                    Image(systemName: "arrow.down").font(.system(size: 10, weight: .semibold)).accessibilityHidden(true)
+                    Image(systemName: "arrow.down").font(.system(size: Theme.size(10), weight: .semibold)).accessibilityHidden(true)
                 }
                 .foregroundStyle(Theme.text)
-                .padding(.horizontal, 12)
-                .frame(height: 24)
+                .padding(.horizontal, Theme.size(12))
+                .frame(height: Theme.size(24))
                 .background(Theme.palette.latestPillFill, in: Capsule())
                 .overlay(Capsule().strokeBorder(Theme.cardBorder))
-                .shadow(color: Theme.palette.latestPillShadow, radius: Theme.palette.isDark ? 12 : 10, y: Theme.palette.isDark ? 8 : 4)
+                .shadow(color: Theme.palette.latestPillShadow, radius: Theme.palette.isDark ? Theme.size(12) : Theme.size(10), y: Theme.palette.isDark ? Theme.size(8) : Theme.size(4))
                 .contentShape(Capsule())
             }
-            .buttonStyle(.hover(radius: 12, over: true, id: "session.latest"))
-            .padding(.bottom, 12)
+            .buttonStyle(.hover(radius: Theme.size(12), over: true, id: "session.latest"))
+            .padding(.bottom, Theme.size(12))
             .accessibilityLabel(SessionWords.jumpToLatest)
             .accessibilityValue(SessionWords.latest(new: latest.count))
             .accessibilityIdentifier("session.latest")
@@ -118,11 +118,11 @@ private struct NothingRecorded: View {
     let key: String
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: Theme.size(12)) {
             Image(systemName: "clock")
-                .font(.system(size: 26, weight: .light))
+                .font(.system(size: Theme.size(26), weight: .light))
                 .foregroundStyle(Theme.text3)
-                .padding(.bottom, 4)
+                .padding(.bottom, Theme.size(4))
                 .accessibilityHidden(true)
             let ended = model.shownSummary(for: key)?.takesNoReply == true
             Text(SessionWords.nothingRecorded(endedRun: ended)).font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
@@ -131,7 +131,7 @@ private struct NothingRecorded: View {
             }
         }
         .multilineTextAlignment(.center)
-        .padding(.horizontal, 28)
+        .padding(.horizontal, Theme.size(28))
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("session.nothingRecorded")
@@ -228,8 +228,8 @@ struct ConversationRow: View {
 /// request itself is read and answered.
 private struct WaitingLine: View {
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "arrow.down.circle").font(.system(size: 11)).foregroundStyle(Theme.amber)
+        HStack(spacing: Theme.size(8)) {
+            Image(systemName: "arrow.down.circle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.amber)
                 .accessibilityHidden(true)
             Text("Waiting for you below").font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
         }
@@ -248,11 +248,11 @@ private struct Prompt: View {
 
     var body: some View {
         let sent = AttachedFiles.split(text)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Theme.size(6)) {
             if !sent.words.isEmpty { block(sent.words) }
             if !sent.paths.isEmpty { SentFiles(paths: sent.paths) }
             if notSent {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.size(6)) {
                     Image(systemName: "exclamationmark.circle").foregroundStyle(Theme.amber).accessibilityHidden(true)
                     Text("Not sent: stopped").foregroundStyle(Theme.text2)
                 }
@@ -265,13 +265,13 @@ private struct Prompt: View {
         Text(text)
             .font(isCommand ? Theme.code(12.5) : Theme.reading(13))
             .foregroundStyle(Theme.text)
-            .lineSpacing(3)
+            .lineSpacing(Theme.size(3))
             .textSelection(.enabled)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.horizontal, Theme.size(12))
+            .padding(.vertical, Theme.size(9))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+            .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.size(8)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
     }
 }
 
@@ -290,7 +290,7 @@ private struct ToolLine: View {
     private var opens: Bool { tool.input?.isNull == false || tool.output?.isEmpty == false || tool.isTruncated }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.size(8)) {
             if opens {
                 Button { toggle() } label: { line(opens: true) }
                     // The row spans the column: its fill ends on both of its edges.
@@ -330,11 +330,11 @@ private struct ToolLine: View {
     }
 
     private func line(opens: Bool) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: Theme.size(7)) {
             Image(systemName: Self.symbol(tool.status))
-                .font(.system(size: 11))
+                .font(.system(size: Theme.size(11)))
                 .foregroundStyle(tool.status == .failed ? Theme.red : Theme.text3)
-                .frame(width: 14)
+                .frame(width: Theme.size(14))
                 // Hidden: a checkmark symbol in a button's label marks the button selected; the name carries the word.
                 .accessibilityHidden(true)
             Text(tool.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
@@ -346,7 +346,7 @@ private struct ToolLine: View {
             }
             if opens {
                 Image(systemName: open ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 8.5, weight: .semibold))
+                    .font(.system(size: Theme.size(8.5), weight: .semibold))
                     .foregroundStyle(Theme.text3)
                     .accessibilityHidden(true)
             }
@@ -378,16 +378,16 @@ struct ToolRunLine: View {
     let toolRun: ConversationRows.ToolRun
     let toggle: () -> Void
     /// How far a run's calls are set in under it: their marks stand under its words.
-    static let inset: CGFloat = 21
+    static var inset: CGFloat { Theme.size(21) }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dim = false
 
     var body: some View {
         let words = toolRun.words
         Button(action: toggle) {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Image(systemName: Self.mark(toolRun.tools)).font(.system(size: 11)).foregroundStyle(Theme.text3)
-                    .frame(width: 14).accessibilityHidden(true)
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
+                Image(systemName: Self.mark(toolRun.tools)).font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+                    .frame(width: Theme.size(14)).accessibilityHidden(true)
                 Text(words).font(Theme.ui(12.5)).foregroundStyle(toolRun.isLive ? Theme.text : Theme.text3).lineLimit(2)
                     .opacity(toolRun.isLive && dim ? 0.5 : 1)
                     .layoutPriority(1)
@@ -395,14 +395,14 @@ struct ToolRunLine: View {
                     Text("· " + marks).font(Theme.ui(11)).monospacedDigit().foregroundStyle(Theme.text3).fixedSize()
                 }
                 if !toolRun.isLive, toolRun.succeeded {
-                    Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.text3)
+                    Image(systemName: "checkmark").font(.system(size: Theme.size(9), weight: .semibold)).foregroundStyle(Theme.text3)
                         .accessibilityHidden(true)
                 }
                 if toolRun.isLive, let latest {
                     Text(latest).font(Theme.ui(11)).foregroundStyle(Theme.text3).lineLimit(1).truncationMode(.tail)
                 }
                 Image(systemName: toolRun.isOpen ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 8.5, weight: .semibold)).foregroundStyle(Theme.text3).accessibilityHidden(true)
+                    .font(.system(size: Theme.size(8.5), weight: .semibold)).foregroundStyle(Theme.text3).accessibilityHidden(true)
                 Spacer(minLength: 0)
             }
         }
@@ -461,14 +461,14 @@ struct WorkingFoot: View {
     let line: WorkingLine
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
             // The fleet's running mark (`FleetList`'s status ring), not a tool's waiting one: the run is at work.
             ZStack {
                 Circle().strokeBorder(Theme.text3.opacity(0.5), lineWidth: 1.5)
                 Circle().trim(from: 0, to: 0.62).stroke(Theme.text, lineWidth: 1.5).rotationEffect(.degrees(-90))
-                    .padding(0.75)
+                    .padding(Theme.size(0.75))
             }
-            .frame(width: 11, height: 11).frame(width: 14)
+            .frame(width: Theme.size(11), height: Theme.size(11)).frame(width: Theme.size(14))
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 Text(SessionWords.working(since: line.since, now: context.date))
                     .font(Theme.ui(12.5)).foregroundStyle(Theme.text2).monospacedDigit()
@@ -514,24 +514,24 @@ struct NoticeLine: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
             Group {
                 if let agent {
-                    AgentIcon(agent, size: 11)
+                    AgentIcon(agent, size: Theme.size(11))
                 } else {
                     Image(
                         systemName: stopped
                             ? "stop.circle"
                             : severity == .failure || severity == .warning ? "exclamationmark.circle" : "info.circle"
                     )
-                    .font(.system(size: 11))
+                    .font(.system(size: Theme.size(11)))
                 }
             }
             .foregroundStyle(severity == .failure ? Theme.red : severity == .warning ? Theme.amber : Theme.text3)
             // The tool line's mark width: a notice's words and a tool's name start on one edge.
-            .frame(width: 14)
+            .frame(width: Theme.size(14))
             .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: Theme.size(3)) {
                 Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
                 if let detail, !detail.isEmpty {
@@ -539,7 +539,7 @@ struct NoticeLine: View {
                 }
             }
             if let dismiss {
-                Spacer(minLength: 12)
+                Spacer(minLength: Theme.size(12))
                 ActionButton(title: "Dismiss", key: nil, prominent: false, id: "conversation.gap.dismiss", action: dismiss)
                     // Its word whole: the sentence wraps first.
                     .fixedSize()

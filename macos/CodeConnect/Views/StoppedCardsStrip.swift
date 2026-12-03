@@ -22,7 +22,7 @@ struct StoppedCardsStrip: View {
     /// Why a card's send did not go, by request id, in the reply box's own words.
     @State private var notes: [String: String] = [:]
 
-    private static let rowHeight: CGFloat = 32
+    private static var rowHeight: CGFloat { Theme.size(32) }
 
     /// The edit open on a card still shown: one another device sent or deleted is gone, and its edit with it.
     private var openEdit: String? {
@@ -32,7 +32,7 @@ struct StoppedCardsStrip: View {
     private func rows(_ cards: [StoppedCards.Card]) -> some View {
         VStack(spacing: 0) {
             ForEach(cards, id: \.requestID) { card in
-                Rectangle().fill(Theme.hairline).frame(height: 1)
+                Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
                 row(card)
             }
         }
@@ -46,14 +46,14 @@ struct StoppedCardsStrip: View {
                 if cards.count <= shownRows {
                     rows(cards)
                 } else {
-                    ScrollView { rows(cards) }.frame(height: CGFloat(shownRows) * (Self.rowHeight + 1))
+                    ScrollView { rows(cards) }.frame(height: CGFloat(shownRows) * (Self.rowHeight + Theme.size(1)))
                 }
             }
             // While catching up, a card may be one another device already settled: nothing on it acts until then.
             .disabled(model.isCatchingUp)
-            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.cardBorder, lineWidth: 1))
-            .padding(.horizontal, 28)
+            .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.size(8)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.cardBorder, lineWidth: 1))
+            .padding(.horizontal, Theme.size(28))
             .padding(.bottom, Theme.panelGap)
             .onConversationColumn()
             .accessibilityElement(children: .contain)
@@ -63,11 +63,11 @@ struct StoppedCardsStrip: View {
 
     private func heading(_ cards: [StoppedCards.Card]) -> some View {
         let title = cards.count > 1 ? "Not sent: stopped · \(cards.count)" : "Not sent: stopped"
-        return HStack(spacing: 7) {
-            Image(systemName: "exclamationmark.circle").font(.system(size: 11)).foregroundStyle(Theme.amber)
-                .frame(width: 14).accessibilityHidden(true)
+        return HStack(spacing: Theme.size(7)) {
+            Image(systemName: "exclamationmark.circle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.amber)
+                .frame(width: Theme.size(14)).accessibilityHidden(true)
             Text(title).font(Theme.ui(12, .medium)).foregroundStyle(Theme.text2)
-            Spacer(minLength: 8)
+            Spacer(minLength: Theme.size(8))
             if cards.count > 1 {
                 ActionButton(title: "Send all", key: nil, prominent: false, small: true, id: "session.stopped.sendAll") {
                     sendAll(cards)
@@ -76,7 +76,7 @@ struct StoppedCardsStrip: View {
             }
         }
         .padding(.horizontal, Theme.rowInset)
-        .frame(height: 28)
+        .frame(height: Theme.size(28))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
         .accessibilityIdentifier("session.stopped.heading")
@@ -87,8 +87,8 @@ struct StoppedCardsStrip: View {
         if editing == id {
             editor(card)
         } else {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: Theme.size(2)) {
+                HStack(spacing: Theme.size(6)) {
                     Text(card.text).font(Theme.reading(13)).foregroundStyle(Theme.text)
                         .lineLimit(1).truncationMode(.tail).help(card.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -109,7 +109,7 @@ struct StoppedCardsStrip: View {
                     Text(note).font(Theme.ui(11.5)).foregroundStyle(Theme.amber)
                 }
             }
-            .padding(.leading, Theme.rowInset + 21)
+            .padding(.leading, Theme.rowInset + Theme.size(21))
             .padding(.trailing, Theme.rowInset)
             .frame(minHeight: Self.rowHeight)
             .accessibilityElement(children: .contain)
@@ -122,7 +122,7 @@ struct StoppedCardsStrip: View {
     /// as the reply box), Esc puts the card back as it was.
     private func editor(_ card: StoppedCards.Card) -> some View {
         let id = card.requestID
-        return VStack(alignment: .trailing, spacing: 6) {
+        return VStack(alignment: .trailing, spacing: Theme.size(6)) {
             TextField("", text: $words, selection: $caret, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(Theme.reading(13))
@@ -130,12 +130,12 @@ struct StoppedCardsStrip: View {
                 .focused($fieldFocused)
                 .sendsOnReturn { send(card, words: words) }
                 .onExitCommand { editing = nil }
-                .padding(6)
-                .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.cardBorder, lineWidth: 1))
+                .padding(Theme.size(6))
+                .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+                .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.cardBorder, lineWidth: 1))
                 .accessibilityLabel("Edit message")
                 .accessibilityIdentifier("session.stopped.field.\(id)")
-            HStack(spacing: 6) {
+            HStack(spacing: Theme.size(6)) {
                 ActionButton(title: "Cancel", key: nil, prominent: false, small: true, id: "session.stopped.cancel.\(id)") {
                     editing = nil
                 }
@@ -150,14 +150,14 @@ struct StoppedCardsStrip: View {
         }
         .disabled(busy.contains(id))
         .padding(.horizontal, Theme.rowInset)
-        .padding(.vertical, 8)
+        .padding(.vertical, Theme.size(8))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session.stopped.card.\(id)")
     }
 
     private func icon(_ name: String, help: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: name).font(.system(size: 11)).foregroundStyle(Theme.text3).frame(width: 22, height: 22)
+            Image(systemName: name).font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3).frame(width: Theme.size(22), height: Theme.size(22))
         }
         .buttonStyle(.hover(id: id))
         .help(help)

@@ -16,7 +16,7 @@ struct ModelButton: View {
     @State private var chip: CGRect = .zero
     /// The menu, 340 pt or the box's width, its trailing edge on the button's and inside the box.
     private var placed: (x: CGFloat, width: CGFloat) {
-        let width = startBox.width > 0 ? min(340, startBox.width) : 340
+        let width = startBox.width > 0 ? min(Theme.size(340), startBox.width) : Theme.size(340)
         return (max(startBox.minX, chip.maxX - width), width)
     }
 
@@ -26,10 +26,10 @@ struct ModelButton: View {
         Button {
             open.toggle()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: Theme.size(5)) {
                 if let pick { AgentMark(agent: AgentKind(pick.agent)) }
                 Text(label).font(InputBoxChip.font).lineLimit(1).truncationMode(.tail)
-                Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .semibold))
+                Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
             }
             .foregroundStyle(pick == nil ? Theme.text3 : Theme.text2)
             .inputBoxChip(open: open, bordered: true)
@@ -68,7 +68,7 @@ struct ModelButton: View {
         // The card's own inset each side within its width, as every panel's.
         .frame(width: placed.width - 2 * MenuMetrics.inset)
         // Its top 8 pt inside the pane (before the button is measured, its tallest).
-        .frame(maxHeight: chip.minY > 0 ? min(360, chip.minY - Theme.panelGap - PanelPlace.margin) : 360)
+        .frame(maxHeight: chip.minY > 0 ? min(Theme.size(360), chip.minY - Theme.panelGap - PanelPlace.margin) : Theme.size(360))
         .fixedSize(horizontal: false, vertical: true)
         .menuCard()
     }
@@ -108,7 +108,7 @@ struct StartModelSections: View {
             // An agent that can't start here is left out (screen 31); the form says why under the folder where it
             // concerns the person (`AgentNotice`).
             ForEach(Array(shownAgents.enumerated()), id: \.element) { index, agent in
-                if index > 0 { MenuDivider().padding(.vertical, 5) }
+                if index > 0 { MenuDivider().padding(.vertical, Theme.size(5)) }
                 MenuHeader(text: agent.displayName, agent: AgentKind(agent))
                 if let warning = agent.runsWithoutAsking { warn(warning) }
                 if context.models(agent) == .checking {
@@ -124,20 +124,20 @@ struct StartModelSections: View {
 
     /// Under the agent's header, for an agent that runs commands without asking.
     private func warn(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Image(systemName: "exclamationmark.triangle").font(.system(size: 10.5)).foregroundStyle(Theme.amber)
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(5)) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: Theme.size(10.5))).foregroundStyle(Theme.amber)
                 .accessibilityHidden(true)
             Text(text).font(Theme.ui(12)).foregroundStyle(Theme.text2)
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 3)
+        .padding(.horizontal, Theme.size(12))
+        .padding(.bottom, Theme.size(3))
         .accessibilityIdentifier("model.menu.no-ask")
     }
 
     private func note(_ text: String) -> some View {
         Text(text).font(Theme.ui(12)).foregroundStyle(Theme.text3)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
+            .padding(.horizontal, Theme.size(12))
+            .padding(.vertical, Theme.size(4))
             .fixedSize(horizontal: false, vertical: true)
     }
 

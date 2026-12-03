@@ -29,7 +29,7 @@ struct MessageBox: View {
     private var folded: Bool { folds && !open && lines.count > FoldWords.lineLimit }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Theme.size(6)) {
             headerRow
             // Read as one line, as the session header's is.
             if let place { place.accessibilityElement(children: .combine) }
@@ -37,7 +37,7 @@ struct MessageBox: View {
                 Text(verbatim: folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe)
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text)
-                    .lineSpacing(3)
+                    .lineSpacing(Theme.size(3))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.trailing, CopyButton.slot)
@@ -50,13 +50,13 @@ struct MessageBox: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.horizontal, Theme.size(12))
+        .padding(.vertical, Theme.size(9))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
         // Outside the text, so Copy is a control of its own.
         .overlay(alignment: .bottomTrailing) {
-            if !text.isEmpty { CopyButton(text: text, id: "\(id).copy").padding(4) }
+            if !text.isEmpty { CopyButton(text: text, id: "\(id).copy").padding(Theme.size(4)) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
@@ -77,16 +77,16 @@ struct MessageBox: View {
     private var said: String { header + (after ?? "") }
 
     @ViewBuilder private var headerRow: some View {
-        let label = HStack(spacing: 6) {
+        let label = HStack(spacing: Theme.size(6)) {
             // A long title shortens; how it ended and when stay whole.
             HStack(spacing: 0) {
                 Text(verbatim: header).lineLimit(1).truncationMode(.tail)
                 if let after { Text(verbatim: after).fixedSize() }
             }
             .font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
-            Spacer(minLength: 8)
+            Spacer(minLength: Theme.size(8))
             if opens != nil {
-                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                Image(systemName: "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
                     .foregroundStyle(Theme.text3).accessibilityHidden(true)
             }
         }
@@ -126,10 +126,10 @@ struct SentRow: View {
             to?.title, project: mail.toProject?.displaySafe, computer: addressComputer(mail.toComputer, here: here))
         let state = " · " + MessageWords.state(mail.state, at: mail.at)
         let line = recipient + state
-        let label = VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 7) {
-                Image(systemName: "arrow.up.right").font(.system(size: 11)).foregroundStyle(Theme.text3)
-                    .frame(width: 14).accessibilityHidden(true)
+        let label = VStack(alignment: .leading, spacing: Theme.size(3)) {
+            HStack(spacing: Theme.size(7)) {
+                Image(systemName: "arrow.up.right").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+                    .frame(width: Theme.size(14)).accessibilityHidden(true)
                 // A long title shortens; the state stays whole.
                 HStack(spacing: 0) {
                     Text(verbatim: recipient).lineLimit(1).truncationMode(.tail)
@@ -137,14 +137,14 @@ struct SentRow: View {
                 }
                 .font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                 if to != nil {
-                    Image(systemName: "chevron.right").font(.system(size: 8.5, weight: .semibold))
+                    Image(systemName: "chevron.right").font(.system(size: Theme.size(8.5), weight: .semibold))
                         .foregroundStyle(Theme.text3).accessibilityHidden(true)
                 }
                 Spacer(minLength: 0)
             }
             if !mail.text.isEmpty {
                 Text(verbatim: mail.text.displaySafe).font(Theme.ui(12)).foregroundStyle(Theme.text3)
-                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 21)
+                    .fixedSize(horizontal: false, vertical: true).padding(.leading, Theme.size(21))
             }
         }
         if let to {

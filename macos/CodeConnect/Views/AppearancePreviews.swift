@@ -6,58 +6,58 @@ import SwiftUI
 struct MiniWindow: View {
     let palette: ResolvedPalette
 
-    static let size = CGSize(width: 98, height: 64)
+    static var size: CGSize { CGSize(width: Theme.size(98), height: Theme.size(64)) }
 
     var body: some View {
         let p = palette
         ZStack(alignment: .topLeading) {
             p.sidebar
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: Theme.size(5)) {
                 bar(0.70, p.text, 0.85)
                 bar(0.85, p.text2, 0.55)
                 bar(0.60, p.text2, 0.55)
                 bar(0.75, p.text2, 0.55)
             }
-            .frame(width: 18, alignment: .leading)
-            .offset(x: 7, y: 11)
+            .frame(width: Theme.size(18), alignment: .leading)
+            .offset(x: Theme.size(7), y: Theme.size(11))
             card(p)
-                .frame(width: Self.size.width - 33, height: Self.size.height - 8)
-                .offset(x: 29, y: 4)
+                .frame(width: Self.size.width - Theme.size(33), height: Self.size.height - Theme.size(8))
+                .offset(x: Theme.size(29), y: Theme.size(4))
         }
         .frame(width: Self.size.width, height: Self.size.height)
     }
 
     private func card(_ p: ResolvedPalette) -> some View {
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 4).fill(p.raised)
-            RoundedRectangle(cornerRadius: 4).strokeBorder(p.hairline)
-            VStack(alignment: .leading, spacing: 5) {
+            RoundedRectangle(cornerRadius: Theme.size(4)).fill(p.raised)
+            RoundedRectangle(cornerRadius: Theme.size(4)).strokeBorder(p.hairline)
+            VStack(alignment: .leading, spacing: Theme.size(5)) {
                 bar(0.72, p.text, 0.9)
                 bar(0.50, p.text2, 0.6)
             }
-            .frame(width: Self.size.width - 33 - 17, alignment: .leading)
-            .offset(x: 8, y: 8)
+            .frame(width: Self.size.width - Theme.size(33) - Theme.size(17), alignment: .leading)
+            .offset(x: Theme.size(8), y: Theme.size(8))
             VStack {
                 Spacer()
                 ZStack(alignment: .topTrailing) {
-                    RoundedRectangle(cornerRadius: 3).fill(p.sidebar)
-                    RoundedRectangle(cornerRadius: 3).strokeBorder(p.hairline)
-                    RoundedRectangle(cornerRadius: 2).fill(p.submitFill)
-                        .frame(width: 8, height: 8)
-                        .padding(2)
+                    RoundedRectangle(cornerRadius: Theme.size(3)).fill(p.sidebar)
+                    RoundedRectangle(cornerRadius: Theme.size(3)).strokeBorder(p.hairline)
+                    RoundedRectangle(cornerRadius: Theme.size(2)).fill(p.submitFill)
+                        .frame(width: Theme.size(8), height: Theme.size(8))
+                        .padding(Theme.size(2))
                 }
-                .frame(height: 12)
+                .frame(height: Theme.size(12))
             }
-            .padding(7)
+            .padding(Theme.size(7))
         }
     }
 
     private func bar(_ fraction: CGFloat, _ color: Color, _ opacity: Double) -> some View {
         GeometryReader { geo in
-            RoundedRectangle(cornerRadius: 2).fill(color).opacity(opacity)
+            RoundedRectangle(cornerRadius: Theme.size(2)).fill(color).opacity(opacity)
                 .frame(width: geo.size.width * fraction)
         }
-        .frame(height: 2.4)
+        .frame(height: Theme.size(2.4))
     }
 }
 
@@ -74,12 +74,12 @@ struct PreviewRing<Content: View>: View {
         content
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Theme.hairline))
-            .padding(2.5)
-            .background(Theme.window, in: RoundedRectangle(cornerRadius: radius + 2.5, style: .continuous))
-            .padding(1)
+            .padding(Theme.size(2.5))
+            .background(Theme.window, in: RoundedRectangle(cornerRadius: radius + Theme.size(2.5), style: .continuous))
+            .padding(Theme.size(1))
             .background {
                 if chosen {
-                    RoundedRectangle(cornerRadius: radius + 3.5, style: .continuous)
+                    RoundedRectangle(cornerRadius: radius + Theme.size(3.5), style: .continuous)
                         .fill(
                             LinearGradient(
                                 stops: [
@@ -89,7 +89,7 @@ struct PreviewRing<Content: View>: View {
                                 ],
                                 startPoint: .top, endPoint: .bottom)
                         )
-                        .shadow(color: .black.opacity(0.6), radius: 9, y: 6)
+                        .shadow(color: .black.opacity(0.6), radius: Theme.size(9), y: Theme.size(6))
                 }
             }
     }
@@ -101,7 +101,7 @@ struct ModePreview: View {
     let dark: ResolvedPalette
     let mode: AppearanceMode
 
-    static let size = CGSize(width: 36, height: 24)
+    static var size: CGSize { CGSize(width: Theme.size(36), height: Theme.size(24)) }
 
     var body: some View {
         ZStack {
@@ -114,8 +114,8 @@ struct ModePreview: View {
             }
         }
         .frame(width: Self.size.width, height: Self.size.height)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.hairline))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.size(4)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(4)).strokeBorder(Theme.hairline))
     }
 
     private func window(_ p: ResolvedPalette) -> some View {
@@ -146,7 +146,7 @@ struct StartPreview: View {
     let palette: ResolvedPalette
     let start: StartAnimationConfig
 
-    static let size = CGSize(width: 124, height: 78)
+    static var size: CGSize { CGSize(width: Theme.size(124), height: Theme.size(78)) }
 
     var body: some View {
         ZStack {
@@ -160,5 +160,7 @@ struct StartPreview: View {
     }
 
     /// Where the input field would stand, in the preview's own points: a quiet patch at its centre.
-    private static let clear = CGRect(x: 43.4, y: 32.2, width: 37.2, height: 13.6)
+    private static var clear: CGRect {
+        CGRect(x: Theme.size(43.4), y: Theme.size(32.2), width: Theme.size(37.2), height: Theme.size(13.6))
+    }
 }

@@ -175,9 +175,9 @@ struct AppearanceSettings: View {
                     id: { "settings.appearance.mode.\($0.rawValue)" },
                     choose: { mode in applyInstant { store.setMode(mode) } },
                     // The board draws Mode's taller track at 9 with segments at 7.
-                    radius: 9
+                    radius: Theme.size(9)
                 ) { mode, chosen in
-                    HStack(spacing: 9) {
+                    HStack(spacing: Theme.size(9)) {
                         ModePreview(
                             light: store.activeTheme(for: .light).resolvedPalette(
                                 preferring: .light, increasedContrast: store.effectiveIncreasedContrast),
@@ -190,9 +190,9 @@ struct AppearanceSettings: View {
                             .font(Theme.ui(13))
                             .foregroundStyle(chosen ? Theme.text : Theme.text2)
                     }
-                    .padding(.leading, 6)
-                    .padding(.trailing, 12)
-                    .frame(height: 36)
+                    .padding(.leading, Theme.size(6))
+                    .padding(.trailing, Theme.size(12))
+                    .frame(height: Theme.size(36))
                 }
                 .fixedSize()
             }
@@ -227,7 +227,7 @@ struct AppearanceSettings: View {
             title: "Theme",
             line: "Colours for the whole app. Each has a light and a dark version; Mode picks which."
         ) {
-            HStack(spacing: 14) {
+            HStack(spacing: Theme.size(14)) {
                 if isBrowsingSeparateSlots {
                     polaritySlotSwitcher
                 }
@@ -247,9 +247,9 @@ struct AppearanceSettings: View {
                     Button {
                         openCustomizer(for: previewTheme)
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: Theme.size(6)) {
                             Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .regular))
+                                .font(.system(size: Theme.size(11), weight: .regular))
                                 .foregroundStyle(Theme.text3)
                                 .accessibilityHidden(true)
                             Text("New Custom Theme…")
@@ -263,7 +263,7 @@ struct AppearanceSettings: View {
             }
         } rows: {
             // Six to a row at the page's full width; fewer when the window is narrower, so no ring overlaps another.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: MiniWindow.size.width + 7), spacing: 0)], spacing: 16) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: MiniWindow.size.width + Theme.size(7)), spacing: 0)], spacing: Theme.size(16)) {
                 ForEach(themes) { theme in
                     let compatible = !isBrowsingSeparateSlots || theme.hasPalette(for: previewPolarity)
                     ThemeTile(
@@ -284,9 +284,9 @@ struct AppearanceSettings: View {
                     )
                 }
             }
-            .padding(.horizontal, 13.5)
-            .padding(.top, 20)
-            .padding(.bottom, 16)
+            .padding(.horizontal, Theme.size(13.5))
+            .padding(.top, Theme.size(20))
+            .padding(.bottom, Theme.size(16))
         }
     }
 
@@ -314,8 +314,8 @@ struct AppearanceSettings: View {
         ) {
             // Five to a row at the page's full width; fewer when the window is narrower, so none spills off the card.
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: StartPreview.size.width + 7), spacing: 8, alignment: .leading)],
-                alignment: .leading, spacing: 16
+                columns: [GridItem(.adaptive(minimum: StartPreview.size.width + Theme.size(7)), spacing: Theme.size(8), alignment: .leading)],
+                alignment: .leading, spacing: Theme.size(16)
             ) {
                 ForEach(StartAnimationStyle.allCases) { style in
                     let chosen = start.style == style
@@ -325,24 +325,24 @@ struct AppearanceSettings: View {
                         next.style = style
                         applyInstant { store.setStartScreen(next) }
                     } label: {
-                        VStack(alignment: .leading, spacing: 9) {
-                            PreviewRing(chosen: chosen, radius: 9) {
+                        VStack(alignment: .leading, spacing: Theme.size(9)) {
+                            PreviewRing(chosen: chosen, radius: Theme.size(9)) {
                                 StartPreview(palette: palette, start: StartAnimationConfig(
                                     style: style, motion: .still, intensity: start.intensity))
                             }
-                            HStack(spacing: 6) {
+                            HStack(spacing: Theme.size(6)) {
                                 Text(style.label)
                                     .font(Theme.ui(13))
                                     .foregroundStyle(chosen ? Theme.text : Theme.text2)
                                 Spacer(minLength: 0)
                                 if chosen {
                                     Image(systemName: "checkmark")
-                                        .font(.system(size: 10, weight: .semibold))
+                                        .font(.system(size: Theme.size(10), weight: .semibold))
                                         .foregroundStyle(Theme.text2)
                                         .accessibilityHidden(true)
                                 }
                             }
-                            .padding(.horizontal, 2)
+                            .padding(.horizontal, Theme.size(2))
                         }
                         .contentShape(Rectangle())
                     }
@@ -353,9 +353,9 @@ struct AppearanceSettings: View {
                     .accessibilityIdentifier(id)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 18)
-            .padding(.bottom, 20)
+            .padding(.horizontal, Theme.size(16))
+            .padding(.top, Theme.size(18))
+            .padding(.bottom, Theme.size(20))
 
             SettingsRow(
                 title: "Motion",
@@ -392,12 +392,22 @@ struct AppearanceSettings: View {
         }
     }
 
-    // MARK: - Typography
+    // MARK: - Size and type
 
     private var typographyGroup: some View {
         let typo = store.activeTypography
         let systemContrast = store.systemIncreasedContrast
-        return SettingsGroup(title: "Typography") {
+        return SettingsGroup(title: "Size and type") {
+            SettingsRow(title: "Interface size", line: "The whole window: sidebar, icons, text and spacing together.") {
+                SettingsSegmented(
+                    options: AppearancePreferences.interfaceScales,
+                    chosen: store.interfaceScale,
+                    title: { "\(Int(($0 * 100).rounded()))%" },
+                    id: { "settings.appearance.interfaceSize.\(Int(($0 * 100).rounded()))" },
+                    choose: { scale in store.setInterfaceScale(scale) }
+                )
+            }
+
             SettingsRow(
                 title: "Reading text",
                 line: "Prose, lists and tables. ⌘+ and ⌘− scale code too; ⌘0 resets."
@@ -470,22 +480,22 @@ struct AppearanceSettings: View {
             fonts.loadIfNeeded()
             fontMenuOpen.toggle()
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: Theme.size(6)) {
                 Text(current.displayName)
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(.system(size: Theme.size(8), weight: .semibold))
                     .foregroundStyle(Theme.text3)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 11)
-            .frame(height: 28)
-            .background(fontMenuOpen ? Theme.buttonFillActive : Theme.selected, in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, Theme.size(11))
+            .frame(height: Theme.size(28))
+            .background(fontMenuOpen ? Theme.buttonFillActive : Theme.selected, in: RoundedRectangle(cornerRadius: Theme.size(7)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 7, id: "settings.appearance.codeFont"))
+        .buttonStyle(.hover(radius: Theme.size(7), id: "settings.appearance.codeFont"))
         .accessibilityLabel("Code font, \(current.displayName)")
         .accessibilityValue(fontMenuOpen ? "open" : "closed")
         .accessibilityIdentifier("settings.appearance.codeFont")
@@ -527,8 +537,8 @@ struct AppearanceSettings: View {
             }
             .padding(MenuMetrics.inset)
         }
-        .frame(width: 224)
-        .frame(maxHeight: 260)
+        .frame(width: Theme.size(224))
+        .frame(maxHeight: Theme.size(260))
         .background(Theme.sheet)
     }
 
@@ -545,19 +555,19 @@ struct AppearanceSettings: View {
         let formatted = value.truncatingRemainder(dividingBy: 1) == 0
             ? "\(Int(value)) pt"
             : String(format: "%.1f pt", value)
-        return HStack(spacing: 4) {
+        return HStack(spacing: Theme.size(4)) {
             Button {
                 update(max(range.lowerBound, value - step))
             } label: {
                 Image(systemName: "minus")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: Theme.size(10), weight: .semibold))
                     .foregroundStyle(Theme.text)
-                    .frame(width: 24, height: 24)
-                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.buttonBorder))
+                    .frame(width: Theme.size(24), height: Theme.size(24))
+                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.buttonBorder))
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.hover(radius: 6, id: "\(idPrefix).decrease"))
+            .buttonStyle(.hover(radius: Theme.size(6), id: "\(idPrefix).decrease"))
             .disabled(!canDec)
             .accessibilityLabel("Decrease \(label)")
             .accessibilityIdentifier("\(idPrefix).decrease")
@@ -566,21 +576,21 @@ struct AppearanceSettings: View {
                 .font(Theme.mono(12).monospacedDigit())
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
-                .frame(width: 62, alignment: .center)
+                .frame(width: Theme.size(62), alignment: .center)
                 .accessibilityIdentifier("\(idPrefix).value")
 
             Button {
                 update(min(range.upperBound, value + step))
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: Theme.size(10), weight: .semibold))
                     .foregroundStyle(Theme.text)
-                    .frame(width: 24, height: 24)
-                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.buttonBorder))
+                    .frame(width: Theme.size(24), height: Theme.size(24))
+                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.buttonBorder))
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.hover(radius: 6, id: "\(idPrefix).increase"))
+            .buttonStyle(.hover(radius: Theme.size(6), id: "\(idPrefix).increase"))
             .disabled(!canInc)
             .accessibilityLabel("Increase \(label)")
             .accessibilityIdentifier("\(idPrefix).increase")
@@ -661,16 +671,16 @@ struct PreviewModePicker: View {
             id: { "\(idPrefix).\($0.rawValue)" },
             choose: { mode = $0 }
         ) { option, chosen in
-            HStack(spacing: 4.5) {
+            HStack(spacing: Theme.size(4.5)) {
                 Image(systemName: option.symbol)
-                    .font(.system(size: 9.5))
+                    .font(.system(size: Theme.size(9.5)))
                     .accessibilityHidden(true)
                 Text(option.label)
                     .font(Theme.ui(11.5, chosen ? .medium : .regular))
             }
             .foregroundStyle(chosen ? Theme.text : Theme.text3)
-            .padding(.horizontal, 8)
-            .frame(height: 22)
+            .padding(.horizontal, Theme.size(8))
+            .frame(height: Theme.size(22))
         }
         .fixedSize()
     }
@@ -700,7 +710,7 @@ struct AppearancePreviewStage: View {
             // Zone 1: Mini Sidebar (140 pt)
             miniSidebar(p: p)
 
-            Rectangle().fill(p.hairline).frame(width: 1)
+            Rectangle().fill(p.hairline).frame(width: Theme.size(1))
 
             if mode == .startScreen {
                 miniStartScreen(p: p)
@@ -708,10 +718,10 @@ struct AppearancePreviewStage: View {
                 miniWorkspace(p: p, proseSize: proseSize, codeSize: codeSize, termSize: termSize)
             }
         }
-        .frame(height: 176)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .frame(height: Theme.size(176))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.size(10), style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.size(10), style: .continuous)
                 .strokeBorder(Theme.cardBorder)
         )
         .accessibilityElement(children: .ignore)
@@ -726,11 +736,11 @@ struct AppearancePreviewStage: View {
     private func miniStartScreen(p: ResolvedPalette) -> some View {
         let styleCaption = start.style == .off ? "No background" : "\(start.style.label) · \(start.motion.label)"
         return GeometryReader { geo in
-            let inset: CGFloat = 5
-            let panelW = max(120, geo.size.width - inset * 2)
-            let panelH = max(80, geo.size.height - inset * 2)
+            let inset = Theme.size(5)
+            let panelW = max(Theme.size(120), geo.size.width - inset * 2)
+            let panelH = max(Theme.size(80), geo.size.height - inset * 2)
             let boxW = min(236, max(168, panelW * 0.49))
-            let boxH: CGFloat = 54
+            let boxH = Theme.size(54)
             let clearRect = CGRect(
                 x: (panelW - boxW) * 0.5,
                 y: (panelH - boxH) * 0.5,
@@ -739,61 +749,61 @@ struct AppearancePreviewStage: View {
             )
 
             ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.size(8), style: .continuous)
                     .fill(p.window)
 
                 NumericGround(clear: clearRect, previewPalette: p, previewStart: start, scale: 0.62)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.size(8), style: .continuous))
 
                 // Centered miniature StartForm composer box
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: Theme.size(8)) {
                     Text("What do you want to work on?")
                         .font(Theme.ui(10.5))
                         .foregroundStyle(p.text3)
                         .lineLimit(1)
-                    HStack(spacing: 5) {
-                        HStack(spacing: 3) {
+                    HStack(spacing: Theme.size(5)) {
+                        HStack(spacing: Theme.size(3)) {
                             Image(systemName: "desktopcomputer")
-                                .font(.system(size: 7.5))
+                                .font(.system(size: Theme.size(7.5)))
                                 .foregroundStyle(p.text2)
                             Text("Mac Studio")
                                 .font(Theme.ui(8.5, .medium))
                                 .foregroundStyle(p.text2)
                         }
-                        .padding(.horizontal, 5)
-                        .frame(height: 16)
-                        .background(p.selected, in: RoundedRectangle(cornerRadius: 4))
+                        .padding(.horizontal, Theme.size(5))
+                        .frame(height: Theme.size(16))
+                        .background(p.selected, in: RoundedRectangle(cornerRadius: Theme.size(4)))
 
-                        HStack(spacing: 3) {
+                        HStack(spacing: Theme.size(3)) {
                             Image(systemName: "folder")
-                                .font(.system(size: 7.5))
+                                .font(.system(size: Theme.size(7.5)))
                                 .foregroundStyle(p.text2)
                             Text("codeconnect")
                                 .font(Theme.ui(8.5, .medium))
                                 .foregroundStyle(p.text2)
                         }
-                        .padding(.horizontal, 5)
-                        .frame(height: 16)
-                        .background(p.buttonFill, in: RoundedRectangle(cornerRadius: 4))
-                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(p.hairline))
+                        .padding(.horizontal, Theme.size(5))
+                        .frame(height: Theme.size(16))
+                        .background(p.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(4)))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.size(4)).strokeBorder(p.hairline))
 
-                        Spacer(minLength: 4)
+                        Spacer(minLength: Theme.size(4))
 
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 8, weight: .bold))
+                            .font(.system(size: Theme.size(8), weight: .bold))
                             .foregroundStyle(p.onSubmit)
-                            .frame(width: 17, height: 17)
-                            .background(p.submitFill, in: RoundedRectangle(cornerRadius: 4.5))
+                            .frame(width: Theme.size(17), height: Theme.size(17))
+                            .background(p.submitFill, in: RoundedRectangle(cornerRadius: Theme.size(4.5)))
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.horizontal, Theme.size(10))
+                .padding(.vertical, Theme.size(8))
                 .frame(width: boxW, height: boxH)
                 .background(
                     LinearGradient(colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom),
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: Theme.size(9), style: .continuous)
                 )
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.inputBorder))
+                .overlay(RoundedRectangle(cornerRadius: Theme.size(9), style: .continuous).strokeBorder(p.inputBorder))
 
                 // Quiet animation style caption in bottom-right corner
                 VStack {
@@ -803,16 +813,16 @@ struct AppearancePreviewStage: View {
                         Text(styleCaption)
                             .font(Theme.ui(9.5, .medium))
                             .foregroundStyle(p.text2)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
+                            .padding(.horizontal, Theme.size(7))
+                            .padding(.vertical, Theme.size(2.5))
                             .background(p.sheet.opacity(0.88), in: Capsule())
                             .overlay(Capsule().strokeBorder(p.hairline))
-                            .padding(7)
+                            .padding(Theme.size(7))
                     }
                 }
                 .allowsHitTesting(false)
             }
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.hairline))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(8), style: .continuous).strokeBorder(p.hairline))
             .padding(inset)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -821,78 +831,78 @@ struct AppearancePreviewStage: View {
 
     private func miniSidebar(p: ResolvedPalette) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 4) {
+                HStack(spacing: Theme.size(4)) {
                     ForEach(0..<3, id: \.self) { _ in
-                        Circle().fill(p.text3.opacity(0.35)).frame(width: 6, height: 6)
+                        Circle().fill(p.text3.opacity(0.35)).frame(width: Theme.size(6), height: Theme.size(6))
                     }
                     Spacer()
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 24)
+                .padding(.horizontal, Theme.size(10))
+                .frame(height: Theme.size(24))
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Theme.size(2)) {
                     Text("codeconnect")
                         .font(Theme.ui(9.5, .semibold))
                         .foregroundStyle(p.text3)
-                        .padding(.horizontal, 6)
-                        .padding(.bottom, 2)
+                        .padding(.horizontal, Theme.size(6))
+                        .padding(.bottom, Theme.size(2))
 
                     // Active selected row
-                    HStack(spacing: 5) {
+                    HStack(spacing: Theme.size(5)) {
                         ZStack {
                             Circle().strokeBorder(p.amber, lineWidth: 1.2)
-                            Circle().fill(p.amber).frame(width: 3.5, height: 3.5)
+                            Circle().fill(p.amber).frame(width: Theme.size(3.5), height: Theme.size(3.5))
                         }
-                        .frame(width: 9, height: 9)
+                        .frame(width: Theme.size(9), height: Theme.size(9))
                         Text("fix/auth-token")
                             .font(Theme.ui(10.5, .medium))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
-                        Spacer(minLength: 2)
+                        Spacer(minLength: Theme.size(2))
                         Text("1m")
                             .font(Theme.ui(9.5))
                             .foregroundStyle(p.text3)
                     }
-                    .padding(.horizontal, 6)
-                    .frame(height: 22)
-                    .background(p.selected, in: RoundedRectangle(cornerRadius: 4.5))
-                    .overlay(RoundedRectangle(cornerRadius: 4.5).strokeBorder(p.selectedBorder))
+                    .padding(.horizontal, Theme.size(6))
+                    .frame(height: Theme.size(22))
+                    .background(p.selected, in: RoundedRectangle(cornerRadius: Theme.size(4.5)))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.size(4.5)).strokeBorder(p.selectedBorder))
 
                     // Running row
-                    HStack(spacing: 5) {
-                        Circle().strokeBorder(p.text3.opacity(0.6), lineWidth: 1.2).frame(width: 9, height: 9)
+                    HStack(spacing: Theme.size(5)) {
+                        Circle().strokeBorder(p.text3.opacity(0.6), lineWidth: 1.2).frame(width: Theme.size(9), height: Theme.size(9))
                         Text("review-diff")
                             .font(Theme.ui(10.5))
                             .foregroundStyle(p.text2)
                             .lineLimit(1)
-                        Spacer(minLength: 2)
+                        Spacer(minLength: Theme.size(2))
                         Text("3m")
                             .font(Theme.ui(9.5))
                             .foregroundStyle(p.text3)
                     }
-                    .padding(.horizontal, 6)
-                    .frame(height: 22)
+                    .padding(.horizontal, Theme.size(6))
+                    .frame(height: Theme.size(22))
 
                     // Done row
-                    HStack(spacing: 5) {
-                        Circle().fill(p.text3).frame(width: 9, height: 9)
+                    HStack(spacing: Theme.size(5)) {
+                        Circle().fill(p.text3).frame(width: Theme.size(9), height: Theme.size(9))
                         Text("docs-sync")
                             .font(Theme.ui(10.5))
                             .foregroundStyle(p.text2)
                             .lineLimit(1)
-                        Spacer(minLength: 2)
+                        Spacer(minLength: Theme.size(2))
                         Text("12m")
                             .font(Theme.ui(9.5))
                             .foregroundStyle(p.text3)
                     }
-                    .padding(.horizontal, 6)
-                    .frame(height: 22)
+                    .padding(.horizontal, Theme.size(6))
+                    .frame(height: Theme.size(22))
                 }
-                .padding(.horizontal, 6)
+                .padding(.horizontal, Theme.size(6))
 
                 Spacer(minLength: 0)
 
-                Rectangle().fill(p.hairline).frame(height: 1)
+                Rectangle().fill(p.hairline).frame(height: Theme.size(1))
                 HStack {
                     Text(themeName.displaySafe)
                         .font(Theme.ui(9.5))
@@ -900,63 +910,63 @@ struct AppearancePreviewStage: View {
                         .lineLimit(1)
                     Spacer()
                     Image(systemName: "gearshape.fill")
-                        .font(.system(size: 9))
+                        .font(.system(size: Theme.size(9)))
                         .foregroundStyle(p.text3)
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 22)
+                .padding(.horizontal, Theme.size(10))
+                .frame(height: Theme.size(22))
             }
-            .frame(width: 140)
+            .frame(width: Theme.size(140))
             .background(p.sidebar)
     }
 
     @ViewBuilder
     private func miniWorkspace(p: ResolvedPalette, proseSize: CGFloat, codeSize: CGFloat, termSize: CGFloat) -> some View {
             // Zone 2: Mini Conversation + InputBox (300 pt)
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: Theme.size(7)) {
                 // Header
-                HStack(spacing: 6) {
+                HStack(spacing: Theme.size(6)) {
                     Text("fix/auth-token")
                         .font(Theme.ui(10.5, .semibold))
                         .foregroundStyle(p.text)
                     Spacer()
-                    HStack(spacing: 4) {
+                    HStack(spacing: Theme.size(4)) {
                         Text("+12").foregroundStyle(p.green)
                         Text("−3").foregroundStyle(p.red)
                     }
                     .font(Theme.mono(9, family: typography.codeFont))
-                    .padding(.horizontal, 5)
-                    .frame(height: 16)
-                    .background(p.buttonFill, in: RoundedRectangle(cornerRadius: 4))
-                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(p.buttonBorder))
+                    .padding(.horizontal, Theme.size(5))
+                    .frame(height: Theme.size(16))
+                    .background(p.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(4)))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.size(4)).strokeBorder(p.buttonBorder))
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 26)
-                .overlay(alignment: .bottom) { Rectangle().fill(p.hairline).frame(height: 1) }
+                .padding(.horizontal, Theme.size(12))
+                .frame(height: Theme.size(26))
+                .overlay(alignment: .bottom) { Rectangle().fill(p.hairline).frame(height: Theme.size(1)) }
 
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: Theme.size(6)) {
                     // User prompt bubble
                     Text("Refresh expired tokens before retrying.")
                         .font(Theme.ui(proseSize))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, Theme.size(8))
+                        .padding(.vertical, Theme.size(5))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(p.raised, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(p.hairline))
+                        .background(p.raised, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(p.hairline))
 
                     // Agent prose with inline code and link
-                    HStack(spacing: 4) {
+                    HStack(spacing: Theme.size(4)) {
                         Text("Updated")
                             .font(Theme.ui(proseSize))
                             .foregroundStyle(p.text)
                         Text("AuthClient.swift")
                             .font(Theme.mono(codeSize, family: typography.codeFont))
                             .foregroundStyle(p.text)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(p.codeGround, in: RoundedRectangle(cornerRadius: 3))
+                            .padding(.horizontal, Theme.size(4))
+                            .padding(.vertical, Theme.size(1))
+                            .background(p.codeGround, in: RoundedRectangle(cornerRadius: Theme.size(3)))
                         Text("see details")
                             .font(Theme.ui(proseSize))
                             .foregroundStyle(p.link)
@@ -969,16 +979,16 @@ struct AppearancePreviewStage: View {
                         .font(Theme.mono(codeSize, family: typography.codeFont))
                         .foregroundStyle(p.text)
                         .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, Theme.size(8))
+                        .padding(.vertical, Theme.size(5))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(p.code, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(p.hairline))
+                        .background(p.code, in: RoundedRectangle(cornerRadius: Theme.size(5)))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.size(5)).strokeBorder(p.hairline))
 
                     Spacer(minLength: 0)
 
                     // Mini InputBox + Actions
-                    HStack(spacing: 6) {
+                    HStack(spacing: Theme.size(6)) {
                         Text("Reply to Claude…")
                             .font(Theme.ui(10))
                             .foregroundStyle(p.text3)
@@ -986,37 +996,37 @@ struct AppearancePreviewStage: View {
                         Text("Deny")
                             .font(Theme.ui(9.5, .medium))
                             .foregroundStyle(p.text)
-                            .padding(.horizontal, 7)
-                            .frame(height: 18)
-                            .background(p.buttonFill, in: RoundedRectangle(cornerRadius: 4.5))
-                            .overlay(RoundedRectangle(cornerRadius: 4.5).strokeBorder(p.buttonBorder))
+                            .padding(.horizontal, Theme.size(7))
+                            .frame(height: Theme.size(18))
+                            .background(p.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(4.5)))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.size(4.5)).strokeBorder(p.buttonBorder))
                         Text("Allow")
                             .font(Theme.ui(9.5, .medium))
                             .foregroundStyle(p.onProminent)
-                            .padding(.horizontal, 7)
-                            .frame(height: 18)
-                            .background(p.prominentFill, in: RoundedRectangle(cornerRadius: 4.5))
+                            .padding(.horizontal, Theme.size(7))
+                            .frame(height: Theme.size(18))
+                            .background(p.prominentFill, in: RoundedRectangle(cornerRadius: Theme.size(4.5)))
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 8.5, weight: .bold))
+                            .font(.system(size: Theme.size(8.5), weight: .bold))
                             .foregroundStyle(p.onSubmit)
-                            .frame(width: 18, height: 18)
-                            .background(p.submitFill, in: RoundedRectangle(cornerRadius: 5))
+                            .frame(width: Theme.size(18), height: Theme.size(18))
+                            .background(p.submitFill, in: RoundedRectangle(cornerRadius: Theme.size(5)))
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
+                    .padding(.horizontal, Theme.size(8))
+                    .frame(height: Theme.size(28))
                     .background(
                         LinearGradient(colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom),
-                        in: RoundedRectangle(cornerRadius: 8)
+                        in: RoundedRectangle(cornerRadius: Theme.size(8))
                     )
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.inputBorder))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(p.inputBorder))
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
+                .padding(.horizontal, Theme.size(12))
+                .padding(.bottom, Theme.size(10))
             }
             .frame(maxWidth: .infinity)
             .background(p.window)
 
-            Rectangle().fill(p.hairline).frame(width: 1)
+            Rectangle().fill(p.hairline).frame(width: Theme.size(1))
 
             // Zone 3: Mini Diff + Embedded Terminal (198 pt)
             VStack(alignment: .leading, spacing: 0) {
@@ -1031,25 +1041,25 @@ struct AppearancePreviewStage: View {
                             .font(Theme.mono(9, family: typography.codeFont))
                             .foregroundStyle(p.text3)
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 22)
-                    .overlay(alignment: .bottom) { Rectangle().fill(p.hairline).frame(height: 1) }
+                    .padding(.horizontal, Theme.size(8))
+                    .frame(height: Theme.size(22))
+                    .overlay(alignment: .bottom) { Rectangle().fill(p.hairline).frame(height: Theme.size(1)) }
 
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: Theme.size(1)) {
                         previewDiffRow("14", " ", "func send() async {", color: p.text2, bg: .clear, size: codeSize)
                         previewDiffRow("15", "−", "  return token", color: p.red, bg: p.diffRemoveBg, size: codeSize)
                         previewDiffRow("15", "+", "  return refresh()", color: p.green, bg: p.diffAddBg, size: codeSize)
                         previewDiffRow("16", " ", "}", color: p.text2, bg: .clear, size: codeSize)
                     }
-                    .padding(.vertical, 5)
+                    .padding(.vertical, Theme.size(5))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(p.code)
 
-                Rectangle().fill(p.hairline).frame(height: 1)
+                Rectangle().fill(p.hairline).frame(height: Theme.size(1))
 
                 // Terminal bar + output
-                HStack(spacing: 4) {
+                HStack(spacing: Theme.size(4)) {
                     Text("Terminal")
                         .font(Theme.ui(9.5, .medium))
                         .foregroundStyle(p.text)
@@ -1058,41 +1068,41 @@ struct AppearancePreviewStage: View {
                         .foregroundStyle(p.text3)
                     Spacer()
                 }
-                .padding(.horizontal, 8)
-                .frame(height: 20)
+                .padding(.horizontal, Theme.size(8))
+                .frame(height: Theme.size(20))
                 .background(p.window)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: Theme.size(2)) {
+                    HStack(spacing: Theme.size(4)) {
                         Text("$").foregroundStyle(p.ansi16[4].color)
                         Text("swift test").foregroundStyle(p.terminalText)
                     }
-                    HStack(spacing: 4) {
+                    HStack(spacing: Theme.size(4)) {
                         Text("PASS").foregroundStyle(p.ansi16[2].color)
                         Text("9 tests in 0.04s").foregroundStyle(p.terminalText)
                     }
                 }
                 .font(Theme.mono(termSize, family: typography.codeFont))
                 .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
+                .padding(.horizontal, Theme.size(8))
+                .padding(.vertical, Theme.size(6))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(p.terminal)
             }
-            .frame(width: 198)
+            .frame(width: Theme.size(198))
     }
 
     private func previewDiffRow(
         _ num: String, _ mark: String, _ text: String, color: Color, bg: Color, size: CGFloat
     ) -> some View {
-        HStack(spacing: 4) {
-            Text(num).foregroundStyle(palette.text3).frame(width: 14, alignment: .trailing)
-            Text(mark).foregroundStyle(color).frame(width: 7, alignment: .leading)
+        HStack(spacing: Theme.size(4)) {
+            Text(num).foregroundStyle(palette.text3).frame(width: Theme.size(14), alignment: .trailing)
+            Text(mark).foregroundStyle(color).frame(width: Theme.size(7), alignment: .leading)
             Text(text).foregroundStyle(color).lineLimit(1)
         }
         .font(Theme.mono(size, family: typography.codeFont))
-        .padding(.horizontal, 6)
-        .padding(.vertical, 1)
+        .padding(.horizontal, Theme.size(6))
+        .padding(.vertical, Theme.size(1))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(bg)
     }
@@ -1125,8 +1135,8 @@ struct ThemeTile: View {
 
     var body: some View {
         Button(action: onSelect) {
-            VStack(spacing: 7) {
-                PreviewRing(chosen: chosen, radius: 7) {
+            VStack(spacing: Theme.size(7)) {
+                PreviewRing(chosen: chosen, radius: Theme.size(7)) {
                     MiniWindow(palette: palette)
                 }
                 Text(theme.name.displaySafe)
@@ -1134,7 +1144,7 @@ struct ThemeTile: View {
                     .foregroundStyle(chosen ? Theme.text : Theme.text2)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: MiniWindow.size.width + 7)
+                    .frame(maxWidth: MiniWindow.size.width + Theme.size(7))
             }
             .opacity(compatible ? 1 : Theme.disabledOpacity)
             .contentShape(Rectangle())

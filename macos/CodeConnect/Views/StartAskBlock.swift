@@ -83,7 +83,7 @@ struct StartAskBlock: View {
     private var foot: some View {
         Group {
             if held {
-                HStack(spacing: 8) {
+                HStack(spacing: Theme.size(8)) {
                     if answerable, let blocked {
                         Text(blocked).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
                             .accessibilityIdentifier("\(id).blocked")
@@ -91,7 +91,7 @@ struct StartAskBlock: View {
                     Spacer(minLength: 0)
                     if answerable { answers }
                 }
-                .padding(.horizontal, 28).padding(.vertical, 14)
+                .padding(.horizontal, Theme.size(28)).padding(.vertical, Theme.size(14))
             } else {
                 box.preference(key: HoldsReplyBox.self, value: true)
             }
@@ -104,24 +104,24 @@ struct StartAskBlock: View {
     // MARK: The ask
 
     private var asked: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.size(4)) {
+            HStack(spacing: Theme.size(8)) {
                 StateIcon(status: .blocked)
                 Text(StartAskWords.heading(ask.rows.count)).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
-                Spacer(minLength: 8)
+                Spacer(minLength: Theme.size(8))
                 Text(StartAskWords.trail(ask.trail)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineLimit(1)
                     .accessibilityIdentifier("\(id).trail")
                 MoreWaiting(count: max(0, (model.shown(for: key)?.pendingApprovals.count ?? 1) - 1))
             }
-            .padding(.horizontal, 4)
-            .padding(.bottom, 6)
-            HStack(spacing: 9) {
+            .padding(.horizontal, Theme.size(4))
+            .padding(.bottom, Theme.size(6))
+            HStack(spacing: Theme.size(9)) {
                 StateIcon(status: thisSession?.status ?? .running)
                 Text(thisSession?.title ?? "").font(Theme.ui(12.5)).foregroundStyle(Theme.text2).lineLimit(1)
                 Text(StartAskWords.thisSession).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
             }
-            .padding(.horizontal, 10)
-            .frame(height: 30)
+            .padding(.horizontal, Theme.size(10))
+            .frame(height: Theme.size(30))
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(ask.rows.indices), id: \.self) { index in
                     row(index, last: index == ask.rows.count - 1)
@@ -152,7 +152,7 @@ struct StartAskBlock: View {
         }
         let modes = row.agent == session?.agent ? session?.menus?.modes ?? [] : []
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 9) {
+            HStack(spacing: Theme.size(9)) {
                 StateIcon(status: .idle).opacity(0.6)
                 TextField("", text: Binding { ask.rows[index].title } set: { ask.rows[index].title = $0 })
                     .textFieldStyle(.plain)
@@ -178,30 +178,31 @@ struct StartAskBlock: View {
                     }
                 }
             }
-            .frame(height: 30)
+            .frame(height: Theme.size(30))
             TextField("", text: Binding { ask.rows[index].brief } set: { ask.rows[index].brief = $0 }, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(Theme.ui(12))
-                .lineSpacing(3)
+                .lineSpacing(Theme.size(3))
                 .foregroundStyle(Theme.text3)
                 .disabled(!editable)
                 .focused($editing, equals: "\(index).brief")
                 .onExitCommand { editing = nil }
-                .padding(.leading, 23)
-                .padding(.bottom, 8)
+                .padding(.leading, Theme.size(23))
+                .padding(.bottom, Theme.size(8))
                 .accessibilityLabel(StartAskWords.brief)
                 .accessibilityIdentifier("\(id).row.\(index).brief")
         }
-        .padding(.leading, 28)
-        .padding(.trailing, 10)
+        .padding(.leading, Theme.size(28))
+        .padding(.trailing, Theme.size(10))
         .overlay(alignment: .topLeading) {
             // This session's guide line, as the list draws it: on to the next row, or ending at this one's tick.
             GeometryReader { frame in
                 Path { path in
-                    path.move(to: CGPoint(x: 17.5, y: 0))
-                    path.addLine(to: CGPoint(x: 17.5, y: last ? 15 : frame.size.height))
-                    path.move(to: CGPoint(x: 17.5, y: 14.5))
-                    path.addLine(to: CGPoint(x: 25, y: 14.5))
+                    let x = Theme.size(17.5), tick = Theme.size(14.5)
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: last ? Theme.size(15) : frame.size.height))
+                    path.move(to: CGPoint(x: x, y: tick))
+                    path.addLine(to: CGPoint(x: Theme.size(25), y: tick))
                 }
                 .stroke(Theme.palette.guideLine, lineWidth: 1)
             }
@@ -214,20 +215,20 @@ struct StartAskBlock: View {
         agent: AgentKind?, _ text: String?, after: String?, changed: Bool, afterChanged: Bool, danger: Bool,
         opens: Chip?, disabled: Bool, id: String
     ) -> some View {
-        let label = HStack(spacing: 5) {
+        let label = HStack(spacing: Theme.size(5)) {
             if let agent { AgentMark(agent: agent) }
             if let text { Text(text).font(Theme.ui(12, .medium)) }
             if let after {
                 Text(text == nil ? after : "· \(after)").font(Theme.ui(12))
                     .foregroundStyle(afterChanged ? Theme.text : Theme.text3)
             }
-            if opens != nil { Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)) }
+            if opens != nil { Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold)) }
         }
         .foregroundStyle(danger ? Theme.red : changed ? Theme.text : Theme.text2)
         .lineLimit(1)
         .fixedSize()
-        .padding(.horizontal, 6)
-        .frame(height: 24)
+        .padding(.horizontal, Theme.size(6))
+        .frame(height: Theme.size(24))
         if let opens {
             let words = [text, after].compactMap { $0 }.joined(separator: " · ")
             Button {
@@ -237,7 +238,7 @@ struct StartAskBlock: View {
             } label: {
                 label
             }
-            .buttonStyle(.hover(radius: 6, id: id))
+            .buttonStyle(.hover(radius: Theme.size(6), id: id))
             .disabled(!editable || disabled)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { chipFrames[opens] = $0 }
             .accessibilityLabel(words)
@@ -289,7 +290,7 @@ struct StartAskBlock: View {
             VStack(alignment: .leading, spacing: 0) {
                 sections
                 if let efforts = StartAsk.efforts(row, raised: asRaised, session: session) {
-                    MenuDivider().padding(.vertical, 5)
+                    MenuDivider().padding(.vertical, Theme.size(5))
                     MenuHeader(text: "Effort")
                     SegmentedTrack(
                         options: efforts.efforts, chosen: efforts.inForce, fill: Theme.window.opacity(0.6),
@@ -301,12 +302,12 @@ struct StartAskBlock: View {
                     ) { effort, chosen in
                         Text(effort.label).font(Theme.ui(11.5)).lineLimit(1)
                             .foregroundStyle(chosen ? Theme.text : Theme.text2)
-                            .frame(maxWidth: .infinity, minHeight: 24)
+                            .frame(maxWidth: .infinity, minHeight: Theme.size(24))
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Effort")
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 3)
+                    .padding(.horizontal, Theme.size(8))
+                    .padding(.bottom, Theme.size(3))
                 }
             }
         }
@@ -344,7 +345,7 @@ struct StartAskBlock: View {
     @ViewBuilder private var outcomes: some View {
         if let banner { banner.accessibilityIdentifier("\(id).banner") }
         if let note = model.outcomeNote(for: key, lastSend: nil) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(6)) {
                 if let symbol = note.tone.symbol {
                     Image(systemName: symbol).foregroundStyle(note.tone.color).accessibilityHidden(true)
                 }
@@ -360,7 +361,7 @@ struct StartAskBlock: View {
 
     private var box: some View {
         InputBox(barHeight: 46) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: Theme.size(10)) {
                 outcomes
                 TextField(
                     "", text: Binding { words } set: { words = $0 },
@@ -389,10 +390,10 @@ struct StartAskBlock: View {
             // Stop, last: it ends the turn without answering.
             StopTurnButton(model: model, key: key)
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, Theme.size(28))
         // Where the reply box it stands in for stands.
-        .padding(.top, InputBoxLayout.above - 8)
-        .padding(.bottom, 20)
+        .padding(.top, InputBoxLayout.above - Theme.size(8))
+        .padding(.bottom, Theme.size(20))
     }
 
     /// Keep in This Session (⌘D), or with words typed Send Instead (↩); Start (⌘↩ while no words are typed).
@@ -439,14 +440,14 @@ struct StartAskBlock: View {
 
     /// An ask that started nothing, in the conversation: its title, greyed, and why where its trail was.
     private func closed(_ line: String) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Theme.size(8)) {
             Text(StartAskWords.heading(raised.rows.count)).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text2)
-            Spacer(minLength: 8)
+            Spacer(minLength: Theme.size(8))
             // Whole: with no call row beside it, a refusal's reason (git's, a hook's) is read here alone.
             Text(line).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).multilineTextAlignment(.trailing)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("\(id).closed")
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, Theme.size(4))
     }
 }

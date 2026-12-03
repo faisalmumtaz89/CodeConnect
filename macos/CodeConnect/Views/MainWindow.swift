@@ -81,7 +81,7 @@ struct MainWindow: View {
                     runList(besideAPane: showsRun || showsStart).zIndex(1)
                 }
                 if let open, let model, showsRun {
-                    if showsList { Rectangle().fill(Theme.hairline).frame(width: 1) }
+                    if showsList { Rectangle().fill(Theme.hairline).frame(width: Theme.size(1)) }
                     SessionPane(row: open, model: model, changesOpen: changesOpen(of: open.id))
                         .id(open.id)
                         .environment(\.replyFocusRequest, replyFocus)
@@ -89,7 +89,7 @@ struct MainWindow: View {
                         .environment(\.headerClearance, clearance(first: !showsList, inset: Theme.mainCardInset))
                         .mainCard()
                 } else if showsStart {
-                    if showsList { Rectangle().fill(Theme.hairline).frame(width: 1) }
+                    if showsList { Rectangle().fill(Theme.hairline).frame(width: Theme.size(1)) }
                     StartPane(draft: startDraft, addComputer: { adding = .computer }, started: started)
                 }
             } else {
@@ -124,8 +124,8 @@ struct MainWindow: View {
                             settings = nil
                         }
                     }
-                    .frame(width: 256)
-                    Rectangle().fill(Theme.hairline).frame(width: 1)
+                    .frame(width: Theme.size(256))
+                    Rectangle().fill(Theme.hairline).frame(width: Theme.size(1))
                     SettingsPage(
                         section: section,
                         add: { adding = .computer },
@@ -155,8 +155,8 @@ struct MainWindow: View {
                 if listHidden { runHidden = false }
             }
             .disabled(!runIsOpen || settings != nil)
-            .padding(.leading, hidden ? 84 : 256 - 13.5 - 28)
-            .padding(.top, (Theme.titleRowHeight - 28) / 2)
+            .padding(.leading, hidden ? Theme.size(84) : Theme.size(256) - Theme.size(13.5) - Theme.size(28))
+            .padding(.top, (Theme.titleRowHeight - Theme.size(28)) / 2)
         }
         .focusedSceneValue(\.runIsOpen, runIsOpen)
         .focusedSceneValue(\.settingsShown, settings != nil)
@@ -303,7 +303,7 @@ struct MainWindow: View {
                 .preferredColorScheme(AppearanceStore.shared.preferredColorScheme)
                 // A sheet stands in the middle of the window: clear of the 52-point header above it, so as far from the
                 // bottom edge.
-                .environment(\.sheetRoom, height - 2 * 52)
+                .environment(\.sheetRoom, height - 2 * Theme.titleRowHeight)
                 #if DEBUG
                     .renderLook()
                 #endif
@@ -340,7 +340,7 @@ struct MainWindow: View {
             },
             addComputer: { adding = .computer }, openSettings: { settings = .general }
         )
-        .frame(width: besideAPane ? 256 : nil)
+        .frame(width: besideAPane ? Theme.size(256) : nil)
         .environment(\.headerClearance, clearance(first: true))
         .onKeyPress(keys: [.return]) { press in
             // Not while a field in the list has the keyboard (search's): its Return is its own.
@@ -370,7 +370,7 @@ extension MainWindow {
     /// moves; the pane's content keeps its own inset, under the hairline that closes the band. `inset`: how far in from
     /// the window the pane's own edge stands (the main card's).
     fileprivate func clearance(first: Bool, inset: CGFloat = 0) -> EdgeInsets {
-        EdgeInsets(top: 0, leading: first ? 128 - inset : 0, bottom: 0, trailing: 0)
+        EdgeInsets(top: 0, leading: first ? Theme.size(128) - inset : 0, bottom: 0, trailing: 0)
     }
 }
 
@@ -419,14 +419,14 @@ private struct EmptyFleet: View {
     var body: some View {
         VStack(spacing: 0) {
             // The header band, empty: the window's buttons and the list's toggle stand in it.
-            Color.clear.frame(height: 52)
-            Rectangle().fill(Theme.hairline).frame(height: 1)
+            Color.clear.frame(height: Theme.size(52))
+            Rectangle().fill(Theme.hairline).frame(height: Theme.size(1))
 
-            VStack(spacing: 12) {
+            VStack(spacing: Theme.size(12)) {
                 Image(systemName: "desktopcomputer")
-                    .font(.system(size: 30, weight: .light))
+                    .font(.system(size: Theme.size(30), weight: .light))
                     .foregroundStyle(Theme.text3)
-                    .padding(.bottom, 4)
+                    .padding(.bottom, Theme.size(4))
                     .accessibilityHidden(true)
                 Text(FleetWords.noComputersYet).font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
                 Text(
@@ -435,12 +435,12 @@ private struct EmptyFleet: View {
                 .font(Theme.ui(12.5))
                 .foregroundStyle(Theme.text2)
                 .multilineTextAlignment(.center)
-                .lineSpacing(3)
-                .frame(maxWidth: 380)
+                .lineSpacing(Theme.size(3))
+                .frame(maxWidth: Theme.size(380))
                 ActionButton(title: AddKind.computer.title, key: AddKind.computer.shortcut, prominent: true, id: "empty.addComputer") {
                     adding = .computer
                 }
-                .padding(.top, 6)
+                .padding(.top, Theme.size(6))
             }
             // A container: flat under the window, the hidden image above was still read by VoiceOver.
             .accessibilityElement(children: .contain)
@@ -469,7 +469,7 @@ struct ActionButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 7) {
+            HStack(spacing: Theme.size(7)) {
                 ZStack {
                     if let sizedFor { Text(sizedFor.titleStyle).font(Theme.ui(small ? 11.5 : 12.5, .medium)).hidden() }
                     Text(title.titleStyle).font(Theme.ui(small ? 11.5 : 12.5, .medium))
@@ -477,10 +477,10 @@ struct ActionButton: View {
                 if let key { KeyCap(key, onLight: prominent) }
             }
             .foregroundStyle(prominent ? Theme.onProminent : destructive ? Theme.red : Theme.text)
-            .padding(.horizontal, small ? 8 : 10)
-            .frame(height: small ? 22 : 26)
-            .background(prominent ? Theme.prominentFill : Theme.buttonFill, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(prominent ? Color.clear : Theme.buttonBorder))
+            .padding(.horizontal, small ? Theme.size(8) : Theme.size(10))
+            .frame(height: small ? Theme.size(22) : Theme.size(26))
+            .background(prominent ? Theme.prominentFill : Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(prominent ? Color.clear : Theme.buttonBorder))
         }
         // The faint face shows the hover's fill through it; the white one, opaque, lightens instead.
         .buttonStyle(.hover(over: prominent, id: id))

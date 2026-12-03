@@ -76,7 +76,7 @@ struct LaunchSurface: View {
             if !exiting, t >= LaunchMark.lineAfter, let line {
                 Text(line).font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
                     // Under the 160 pt mark, 18 pt clear of it.
-                    .offset(y: 80 + 18 + 8)
+                    .offset(y: Theme.size(80) + Theme.size(18) + Theme.size(8))
             }
         }
     }

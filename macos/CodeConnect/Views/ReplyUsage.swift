@@ -34,19 +34,19 @@ struct ReplyUsage: View {
                     .accessibilityIdentifier("session.composer.usage")
                     // As far from Send as the bar's chips stand from each other, label to label: 8 + 2 + 8 pt, of
                     // which the bar's own spacing gives 6.
-                    .padding(.trailing, 12)
+                    .padding(.trailing, Theme.size(12))
             }
         }
     }
 
     private func figures(_ bar: ReplyBar) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Theme.size(8)) {
             if let context = bar.context {
                 let window = Text(" / \(context.window)").foregroundStyle(Theme.text3)
                 Text("\(Text(context.used).foregroundStyle(Theme.text2))\(window)").font(Theme.mono(11))
             }
             if bar.context != nil && bar.ring != nil {
-                Rectangle().fill(Theme.menuBorder).frame(width: 1, height: 14)
+                Rectangle().fill(Theme.menuBorder).frame(width: Theme.size(1), height: Theme.size(14))
             }
             if let ring = bar.ring {
                 UsageRing(percent: ring.usedPercent, red: ring.usedPercent >= 100)
@@ -57,7 +57,7 @@ struct ReplyUsage: View {
         .frame(height: Self.figuresHeight)
     }
 
-    private static let figuresHeight: CGFloat = 30
+    private static var figuresHeight: CGFloat { Theme.size(30) }
 
     /// Context, each window with its share and reset, then the account: the rows the Kit holds, in that order.
     private func card(_ bar: ReplyBar) -> some View {
@@ -70,25 +70,25 @@ struct ReplyUsage: View {
             if let account = bar.account { row("Account", rest: account) }
         }
         // A tip, not a menu: as wide as its rows, its own fill, border, corners and room, under the box's shadows.
-        .padding(.vertical, 9)
-        .padding(.horizontal, 13)
+        .padding(.vertical, Theme.size(9))
+        .padding(.horizontal, Theme.size(13))
         .background {
-            BoxShadow(radius: 12)
-            RoundedRectangle(cornerRadius: 12).fill(Card.fill)
+            BoxShadow(radius: Theme.size(12))
+            RoundedRectangle(cornerRadius: Theme.size(12)).fill(Card.fill)
         }
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Card.border))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(12)).strokeBorder(Card.border))
     }
 
     /// A card row: its label muted in a 62 pt column, its value bright in Menlo beside it, then the rest muted at the
     /// trailing side.
     private func row(_ label: String, value: String? = nil, rest: String? = nil) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(label).font(Theme.ui(12)).foregroundStyle(Card.muted).frame(width: 62, alignment: .leading)
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(8)) {
+            Text(label).font(Theme.ui(12)).foregroundStyle(Card.muted).frame(width: Theme.size(62), alignment: .leading)
             if let value { Text(value).font(Theme.mono(11.5)).foregroundStyle(Theme.text) }
-            Spacer(minLength: 8)
+            Spacer(minLength: Theme.size(8))
             if let rest { Text(rest).font(Theme.ui(11.5)).foregroundStyle(Card.muted).lineLimit(1) }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, Theme.size(4))
     }
 }
 
@@ -101,10 +101,10 @@ struct UsageRing: View {
         ZStack {
             // Inside its frame: the track's border and the share's arc stand within the 14 pt, never across its edge.
             Circle().strokeBorder(Theme.palette.usageTrack, lineWidth: 2.4)
-            Circle().inset(by: 1.2).trim(from: 0, to: CGFloat(percent) / 100)
+            Circle().inset(by: Theme.size(1.2)).trim(from: 0, to: CGFloat(percent) / 100)
                 .stroke(red ? Theme.red : Theme.palette.usageFill, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-        .frame(width: 14, height: 14)
+        .frame(width: Theme.size(14), height: Theme.size(14))
     }
 }

@@ -50,35 +50,35 @@ struct SettingsList: View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: Theme.titleRowHeight)
             Button(action: close) {
-                HStack(spacing: 7) {
-                    Image(systemName: "chevron.left").font(.system(size: 10.5, weight: .medium)).foregroundStyle(Theme.text2)
+                HStack(spacing: Theme.size(7)) {
+                    Image(systemName: "chevron.left").font(.system(size: Theme.size(10.5), weight: .medium)).foregroundStyle(Theme.text2)
                     Text("Settings").font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
                 }
-                .padding(.horizontal, 6)
-                .frame(height: 28)
+                .padding(.horizontal, Theme.size(6))
+                .frame(height: Theme.size(28))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.hover(radius: 7, id: "settings.back"))
+            .buttonStyle(.hover(radius: Theme.size(7), id: "settings.back"))
             .help("Back to your agents")
             .accessibilityLabel("Back to your agents")
             .accessibilityIdentifier("settings.back")
-            .padding(.leading, 14)
-            .frame(height: 40)
+            .padding(.leading, Theme.size(14))
+            .frame(height: Theme.size(40))
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(SettingsSection.allCases) { each in
                     if let group = each.group, group != previous(each)?.group {
                         Text(group).font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
-                            .padding(.leading, 12)
-                            .padding(.bottom, 6)
-                            .frame(height: 30, alignment: .bottomLeading)
-                            .padding(.top, 14)
+                            .padding(.leading, Theme.size(12))
+                            .padding(.bottom, Theme.size(6))
+                            .frame(height: Theme.size(30), alignment: .bottomLeading)
+                            .padding(.top, Theme.size(14))
                             .accessibilityAddTraits(.isHeader)
                     }
                     row(each)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 16)
+            .padding(.horizontal, Theme.size(8))
+            .padding(.top, Theme.size(16))
             .focusable()
             .focused($focused)
             .focusEffectDisabled()
@@ -112,20 +112,20 @@ struct SettingsList: View {
             section = each
             focused = true
         } label: {
-            HStack(spacing: 12) {
-                Image(systemName: each.symbol).font(.system(size: 11)).foregroundStyle(selected ? Theme.text : Theme.text3)
-                    .frame(width: 13, height: 13)
+            HStack(spacing: Theme.size(12)) {
+                Image(systemName: each.symbol).font(.system(size: Theme.size(11))).foregroundStyle(selected ? Theme.text : Theme.text3)
+                    .frame(width: Theme.size(13), height: Theme.size(13))
                     .accessibilityHidden(true)
                 Text(each.title).font(Theme.ui(13)).foregroundStyle(selected ? Theme.text : Theme.text2)
                 Spacer()
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 12.5)
-            .frame(height: 29)
-            .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .padding(.leading, Theme.size(12))
+            .padding(.trailing, Theme.size(12.5))
+            .frame(height: Theme.size(29))
+            .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 7, id: each.id))
+        .buttonStyle(.hover(radius: Theme.size(7), id: each.id))
         .focusable(false)
         .accessibilityIdentifier(each.id)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -179,12 +179,12 @@ struct SettingsColumn<Content: View>: View {
     var intro: String? = nil
     @ViewBuilder let content: Content
 
-    static var width: CGFloat { 720 }
+    static var width: CGFloat { Theme.size(720) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 36) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(Theme.ui(22, .medium)).tracking(-0.22).foregroundStyle(Theme.text)
+        VStack(alignment: .leading, spacing: Theme.size(36)) {
+            VStack(alignment: .leading, spacing: Theme.size(8)) {
+                Text(title).font(Theme.ui(22, .medium)).tracking(Theme.size(-0.22)).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
                 if let intro {
                     Text(intro).font(Theme.ui(14)).foregroundStyle(Theme.text3).fixedSize(horizontal: false, vertical: true)
@@ -193,9 +193,9 @@ struct SettingsColumn<Content: View>: View {
             content
         }
         .frame(maxWidth: Self.width, alignment: .leading)
-        .padding(.horizontal, 32)
-        .padding(.top, 64)
-        .padding(.bottom, 60)
+        .padding(.horizontal, Theme.size(32))
+        .padding(.top, Theme.size(64))
+        .padding(.bottom, Theme.size(60))
         .frame(maxWidth: .infinity)
     }
 }
@@ -210,10 +210,10 @@ struct SettingsGroup<Accessory: View, Rows: View>: View {
     @ViewBuilder let rows: Rows
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Theme.size(12)) {
             if title != nil || line != nil {
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: Theme.size(10)) {
+                    VStack(alignment: .leading, spacing: Theme.size(4)) {
                         if let title {
                             Text(title).font(Theme.ui(14, .medium)).foregroundStyle(Theme.text)
                                 .accessibilityAddTraits(.isHeader)
@@ -226,8 +226,8 @@ struct SettingsGroup<Accessory: View, Rows: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     accessory
                 }
-                .padding(.leading, 2)
-                .padding(.trailing, 16)
+                .padding(.leading, Theme.size(2))
+                .padding(.trailing, Theme.size(16))
             }
             SettingsCard { rows }
         }
@@ -248,13 +248,13 @@ struct SettingsCard<Rows: View>: View {
         VStack(spacing: 0) {
             Group(subviews: rows) { subviews in
                 ForEach(Array(subviews.enumerated()), id: \.offset) { index, subview in
-                    if index > 0 { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 16) }
+                    if index > 0 { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)).padding(.horizontal, Theme.size(16)) }
                     subview
                 }
             }
         }
-        .background(Theme.cardGround, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline))
+        .background(Theme.cardGround, in: RoundedRectangle(cornerRadius: Theme.size(10)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(Theme.hairline))
     }
 }
 
@@ -267,18 +267,18 @@ struct SettingsRow<Lead: View, Control: View>: View {
     @ViewBuilder let control: Control
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: Theme.size(14)) {
             lead
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: Theme.size(3)) {
                 title.lineLimit(1).truncationMode(.middle)
-                if let line { line.lineSpacing(2).fixedSize(horizontal: false, vertical: true) }
+                if let line { line.lineSpacing(Theme.size(2)).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 0)
             control
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .frame(minHeight: 60)
+        .padding(.horizontal, Theme.size(16))
+        .padding(.vertical, Theme.size(11))
+        .frame(minHeight: Theme.size(60))
     }
 }
 
@@ -309,12 +309,12 @@ struct SettingsButton: View {
     var body: some View {
         Button(action: action) {
             Text(title).font(Theme.ui(13)).foregroundStyle(destructive ? Theme.red : Theme.text)
-                .padding(.horizontal, 11)
-                .frame(height: 28)
-                .background(Theme.selected, in: RoundedRectangle(cornerRadius: 7))
+                .padding(.horizontal, Theme.size(11))
+                .frame(height: Theme.size(28))
+                .background(Theme.selected, in: RoundedRectangle(cornerRadius: Theme.size(7)))
                 .fixedSize()
         }
-        .buttonStyle(.hover(radius: 7, id: id))
+        .buttonStyle(.hover(radius: Theme.size(7), id: id))
         .accessibilityIdentifier(id)
     }
 }
@@ -323,7 +323,7 @@ struct SettingsButton: View {
 /// chosen one on the selection fill (radius 6) in t1, the rest t2.
 struct SettingsSegmented<Option: Equatable>: View {
     /// The track's corners (its segments' are 6), as the boards draw every Settings segmented control.
-    static var radius: CGFloat { 8 }
+    static var radius: CGFloat { Theme.size(8) }
     let options: [Option]
     let chosen: Option?
     let title: (Option) -> String
@@ -336,8 +336,8 @@ struct SettingsSegmented<Option: Equatable>: View {
         SegmentedTrack(options: options, chosen: chosen, fill: Theme.hover, id: id, choose: choose, radius: Self.radius) {
             option, isChosen in
             Text(title(option)).font(Theme.ui(13)).foregroundStyle(isChosen ? Theme.text : Theme.text2)
-                .padding(.horizontal, 11)
-                .frame(height: 26)
+                .padding(.horizontal, Theme.size(11))
+                .frame(height: Theme.size(26))
                 .accessibilityLabel(spoken?(option) ?? title(option))
         }
         .fixedSize()
@@ -360,17 +360,17 @@ struct SettingsSwitch: View {
                     .overlay(Capsule().strokeBorder(isOn ? Color.clear : Theme.buttonBorder))
                 Circle()
                     .fill(isOn ? Theme.onProminent : Theme.text2)
-                    .frame(width: 14, height: 14)
-                    .padding(2)
+                    .frame(width: Theme.size(14), height: Theme.size(14))
+                    .padding(Theme.size(2))
             }
-            .frame(width: 30, height: 18)
+            .frame(width: Theme.size(30), height: Theme.size(18))
             .contentShape(Capsule())
         }
         .accessibilityLabel(label)
         .accessibilityValue(isOn ? "On" : "Off")
         .accessibilityAddTraits(.isToggle)
         .accessibilityIdentifier(id)
-        .buttonStyle(.hover(radius: 9, over: isOn, id: id))
+        .buttonStyle(.hover(radius: Theme.size(9), over: isOn, id: id))
     }
 }
 
@@ -458,7 +458,7 @@ private struct GeneralSettings: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 36) {
+        VStack(alignment: .leading, spacing: Theme.size(36)) {
             // This Mac's Tailscale, its version and its service: one card.
             SettingsGroup(title: "This Mac") {
                 if let status {
@@ -540,7 +540,7 @@ private struct ComputerSettings: View {
         let computers = machines.models.filter(\.showsFleet)
         let unjoined = machines.unjoinedComputers
         let thisMac = setup.thisMac(at: address)
-        VStack(alignment: .leading, spacing: 36) {
+        VStack(alignment: .leading, spacing: Theme.size(36)) {
             SettingsGroup(
                 title: "Runs your sessions", line: "Your agents run on these. Each one you add is paired with this Mac.",
                 accessory: { addButton }
@@ -566,7 +566,7 @@ private struct ComputerSettings: View {
                                 ($0.title, "settings.computer.\(id).\($0.name)", $0.run)
                             }
                     ) {
-                        HStack(spacing: 14) {
+                        HStack(spacing: Theme.size(14)) {
                             SettingsState(words: state, dim: !connected)
                             if id != thisMac {
                                 ComputerMore(computer: computer, id: id, removing: $removing)
@@ -608,15 +608,15 @@ private struct ComputerSettings: View {
     /// + Add, quiet, by the group's name: today's Add Computer sheet (⇧⌘N).
     private var addButton: some View {
         Button(action: add) {
-            HStack(spacing: 6) {
-                Image(systemName: "plus").font(.system(size: 11)).foregroundStyle(Theme.text3)
+            HStack(spacing: Theme.size(6)) {
+                Image(systemName: "plus").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
                 Text("Add").font(Theme.ui(13)).foregroundStyle(Theme.text2)
             }
-            .padding(.horizontal, 4)
-            .frame(height: 24)
+            .padding(.horizontal, Theme.size(4))
+            .frame(height: Theme.size(24))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 6, id: "settings.computers.add"))
+        .buttonStyle(.hover(radius: Theme.size(6), id: "settings.computers.add"))
         .help("Add Computer… ⇧⌘N")
         .accessibilityLabel("Add Computer")
         .accessibilityIdentifier("settings.computers.add")
@@ -632,19 +632,19 @@ private struct ComputerMore: View {
     @Binding var removing: AppModel?
     @State private var frame: CGRect = .zero
 
-    static let side: CGFloat = 28
+    static var side: CGFloat { Theme.size(28) }
     private var owner: String { "settings.computer.\(id).more" }
     private var pressed: Bool { menu.shown?.owner == owner || removing === computer }
 
     var body: some View {
         Button(action: show) {
-            Image(systemName: "ellipsis").font(.system(size: 12, weight: .semibold))
+            Image(systemName: "ellipsis").font(.system(size: Theme.size(12), weight: .semibold))
                 .foregroundStyle(pressed ? Theme.text : Theme.text2)
                 .frame(width: Self.side, height: Self.side)
-                .background(pressed ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .background(pressed ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 7, id: owner))
+        .buttonStyle(.hover(radius: Theme.size(7), id: owner))
         .focusable(false)
         .help("More")
         .accessibilityLabel("More")
@@ -684,27 +684,27 @@ private struct SettingsComputerRow<Control: View>: View {
     @ViewBuilder let control: Control
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: Theme.size(14)) {
             ComputerMark(os: os, size: 12.5).foregroundStyle(connected ? Theme.text2 : Theme.text3)
-                .frame(width: 16)
-            VStack(alignment: .leading, spacing: 3) {
+                .frame(width: Theme.size(16))
+            VStack(alignment: .leading, spacing: Theme.size(3)) {
                 Text(name).font(Theme.ui(13)).foregroundStyle(connected ? Theme.text : Theme.text3)
                     .lineLimit(1).truncationMode(.middle)
                 if let line { Text(line).font(Theme.ui(13)).foregroundStyle(Theme.text3) }
                 if why != nil || action != nil { notice }
             }
-            Spacer(minLength: 12)
+            Spacer(minLength: Theme.size(12))
             control
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .frame(minHeight: 60)
+        .padding(.horizontal, Theme.size(16))
+        .padding(.vertical, Theme.size(11))
+        .frame(minHeight: Theme.size(60))
     }
 
     /// Why, quiet, and the one thing to do beside it; where why says what the action says, the action alone.
     private var notice: some View {
         let words = why.flatMap { LinkNotice.words($0, beside: action?.title) }
-        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+        return HStack(alignment: .firstTextBaseline, spacing: Theme.size(8)) {
             if let words {
                 Text(words).font(Theme.ui(13)).foregroundStyle(Theme.text3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -811,16 +811,16 @@ private struct AgentSignInGroup: View {
         let signIn = book?.agentSignIn(for: agent)
         let facts = book?.defaultFacts(for: agent)
         let columns = AccountRow.columns([facts].compactMap { $0 })
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Theme.size(12)) {
             HStack(alignment: .center, spacing: 0) {
                 Text(agent.displayName).font(Theme.ui(14, .medium)).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 AccountRow.headings(columns)
-                Color.clear.frame(width: AccountRow.trailing, height: 1)
+                Color.clear.frame(width: AccountRow.trailing, height: Theme.size(1))
             }
-            .padding(.leading, 2)
-            .padding(.trailing, 16)
+            .padding(.leading, Theme.size(2))
+            .padding(.trailing, Theme.size(16))
             SettingsCard {
                 if book != nil {
                     AccountRow(
@@ -831,7 +831,7 @@ private struct AgentSignInGroup: View {
                         signOut: { signingOut = true })
                 } else {
                     Text("Asking this Mac…").font(Theme.ui(13)).foregroundStyle(Theme.text3)
-                        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading).padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity, minHeight: Theme.size(60), alignment: .leading).padding(.horizontal, Theme.size(16))
                 }
             }
         }
@@ -874,16 +874,16 @@ private struct AgentAccounts: View {
         let book = model.accountBook
         let active = book?.activeID(for: agent)
         let columns = book.map(columns) ?? []
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Theme.size(12)) {
             HStack(alignment: .center, spacing: 0) {
                 Text(agent.displayName).font(Theme.ui(14, .medium)).foregroundStyle(Theme.text)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 AccountRow.headings(columns)
-                Color.clear.frame(width: AccountRow.trailing, height: 1)
+                Color.clear.frame(width: AccountRow.trailing, height: Theme.size(1))
             }
-            .padding(.leading, 2)
-            .padding(.trailing, 16)
+            .padding(.leading, Theme.size(2))
+            .padding(.trailing, Theme.size(16))
             SettingsCard {
                 if let book {
                     let signIn = book.agentSignIn(for: agent)
@@ -904,23 +904,23 @@ private struct AgentAccounts: View {
                             remove: { removing = account })
                     }
                     Button { Task { await model.addAndSignIn(agent: agent) } } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: "plus").font(.system(size: 11)).foregroundStyle(Theme.text3)
+                        HStack(spacing: Theme.size(14)) {
+                            Image(systemName: "plus").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
                                 .frame(width: AccountRow.lead)
                             Text("Add Account…").font(Theme.ui(13)).foregroundStyle(Theme.text2)
                             Spacer()
                         }
-                        .padding(.horizontal, 16)
-                        .frame(height: 48)
+                        .padding(.horizontal, Theme.size(16))
+                        .frame(height: Theme.size(48))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.hover(radius: 6, id: "settings.accounts.\(agent.rawValue).add"))
+                    .buttonStyle(.hover(radius: Theme.size(6), id: "settings.accounts.\(agent.rawValue).add"))
                     .disabled(!model.canAddAccount(agent: agent))
                     .accessibilityIdentifier("settings.accounts.\(agent.rawValue).add")
                 } else {
                     // Not yet answered: no account is shown as in use before the computer says which.
                     Text("Asking this Mac…").font(Theme.ui(13)).foregroundStyle(Theme.text3)
-                        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading).padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity, minHeight: Theme.size(60), alignment: .leading).padding(.horizontal, Theme.size(16))
                 }
             }
             if let move = switchInProgress {
@@ -968,7 +968,7 @@ private struct AgentAccounts: View {
 
     private func line(_ text: String, _ color: Color, id: String) -> some View {
         Text(text).font(Theme.ui(13)).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, 2)
+            .padding(.leading, Theme.size(2))
             .accessibilityIdentifier("settings.accounts.\(agent.rawValue).\(id)")
     }
 }
@@ -1024,14 +1024,14 @@ private struct AccountRow: View {
     @State private var hovered = false
     @State private var moreFrame: CGRect = .zero
 
-    static let lead: CGFloat = 14
+    static var lead: CGFloat { Theme.size(14) }
     /// A figure's column, as the board draws it: its longest countdown line ("resets in 47h 59m" at 12.5 pt) fits.
-    static let column: CGFloat = 104
+    static var column: CGFloat { Theme.size(104) }
     /// The "…"'s slot and its gap, kept on every row so nothing moves.
-    static let trailing: CGFloat = 8 + slot
+    static var trailing: CGFloat { Theme.size(8) + slot }
     /// The "…"'s slot in the row, which its button stands centred over: as wide as the one it replaced, so the figures
     /// keep their places under the captions.
-    private static let slot: CGFloat = 22
+    private static var slot: CGFloat { Theme.size(22) }
 
     private var rowID: String { "settings.accounts.\(agent.rawValue).\(id ?? "default")" }
     private var moreID: String { "\(rowID).more" }
@@ -1045,28 +1045,28 @@ private struct AccountRow: View {
             guard !inUse else { return }
             Task { await choose() }
         } label: {
-            HStack(spacing: 8) {
-                HStack(spacing: 14) {
+            HStack(spacing: Theme.size(8)) {
+                HStack(spacing: Theme.size(14)) {
                     ZStack {
                         Color.clear
                         if signingIn {
                             ProgressView().controlSize(.mini)
                         } else if inUse {
-                            Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
+                            Image(systemName: "checkmark").font(.system(size: Theme.size(12), weight: .semibold)).foregroundStyle(Theme.text)
                                 .accessibilityLabel("In use")
                                 .accessibilityIdentifier("\(rowID).inUse")
                         }
                     }
-                    .frame(width: Self.lead, height: 16)
+                    .frame(width: Self.lead, height: Theme.size(16))
                     // Every row stands two lines tall; one with no second line centres its name on the row, as
                     // its figures are.
                     ZStack(alignment: .leading) {
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: Theme.size(3)) {
                             Text(" ").font(Theme.ui(13))
                             Text(" ").font(Theme.ui(13))
                         }
                         .hidden()
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: Theme.size(3)) {
                             Text(id == nil ? label : facts?.email ?? label).font(Theme.ui(13)).foregroundStyle(Theme.text)
                                 .lineLimit(1).truncationMode(.middle)
                                 .accessibilityIdentifier("\(rowID).email")
@@ -1077,17 +1077,17 @@ private struct AccountRow: View {
                             }
                         }
                     }
-                    Spacer(minLength: 12)
+                    Spacer(minLength: Theme.size(12))
                     figures
                 }
-                Color.clear.frame(width: Self.slot, height: 1)
+                Color.clear.frame(width: Self.slot, height: Theme.size(1))
             }
-            .padding(.horizontal, 16).padding(.vertical, 11)
-            .frame(minHeight: 60)
+            .padding(.horizontal, Theme.size(16)).padding(.vertical, Theme.size(11))
+            .frame(minHeight: Theme.size(60))
             .contentShape(Rectangle())
         }
         .accessibilityIdentifier(rowID)
-        .buttonStyle(.hover(radius: 6, choosable: canChoose, id: rowID))
+        .buttonStyle(.hover(radius: Theme.size(6), choosable: canChoose, id: rowID))
         .disabled(model.accountsBusy)
         // For VoiceOver, which does not hover: the "…"'s acts as the row's own.
         .accessibilityActions {
@@ -1097,7 +1097,7 @@ private struct AccountRow: View {
         }
         .overlay(alignment: .trailing) {
             if !acts.isEmpty, lit || menuOpen || HoverButtonStyle.forced(moreID) {
-                more.padding(.trailing, 16 + (Self.slot - RunMore.width) / 2)
+                more.padding(.trailing, Theme.size(16) + (Self.slot - RunMore.width) / 2)
             }
         }
         .onRightClick { point in
@@ -1123,7 +1123,7 @@ private struct AccountRow: View {
                     ForEach(columns, id: \.self) { caption in
                         let window = limits.first { $0.caption == caption }
                         let used = window?.usedPercent ?? 0
-                        VStack(alignment: .trailing, spacing: 3) {
+                        VStack(alignment: .trailing, spacing: Theme.size(3)) {
                             // Red once the window is spent, amber from 90%.
                             Text(window.map { "\($0.usedPercent)%" } ?? " ").font(Theme.ui(13.5)).monospacedDigit()
                                 .foregroundStyle(used >= 100 ? Theme.red : used >= 90 ? Theme.amber : Theme.text)
@@ -1158,13 +1158,13 @@ private struct AccountRow: View {
     private var more: some View {
         Button { show(at: moreFrame) } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: Theme.size(12), weight: .semibold))
                 .foregroundStyle(Theme.text2)
-                .frame(width: RunMore.width, height: 22)
-                .background(menuOpen ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
+                .frame(width: RunMore.width, height: Theme.size(22))
+                .background(menuOpen ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(5)))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 5, id: moreID))
+        .buttonStyle(.hover(radius: Theme.size(5), id: moreID))
         .focusable(false)
         .disabled(model.accountsBusy)
         .help("More")

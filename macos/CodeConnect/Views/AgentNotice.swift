@@ -11,7 +11,7 @@ struct AgentNotice: View {
     let elsewhere: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Theme.size(8)) {
             ForEach(context.agentNotices, id: \.agent) { notice in
                 self.notice(notice.sentence, signIn: elsewhere && notice.agent == .claude && claudeSignedOut)
             }
@@ -24,9 +24,9 @@ struct AgentNotice: View {
     }
 
     private func notice(_ sentence: String, signIn: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 9) {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(9)) {
             Image(systemName: "exclamationmark.circle").foregroundStyle(Theme.amber).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: Theme.size(8)) {
                 Text(sentence).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("agent.notice.sentence")
@@ -38,11 +38,11 @@ struct AgentNotice: View {
                         .task(id: context.id) { await context.watchSignIn() }
                     Text(StartContext.claudeSignIn).font(Theme.code(12)).foregroundStyle(Theme.text)
                         .textSelection(.enabled)
-                        .padding(.leading, 10)
+                        .padding(.leading, Theme.size(10))
                         .padding(.trailing, CopyButton.slot)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, Theme.size(6))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.code, in: RoundedRectangle(cornerRadius: 6))
+                        .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
                         .accessibilityIdentifier("agent.notice.command")
                         .overlay(alignment: .trailing) {
                             CopyButton(text: StartContext.claudeSignIn, id: "agent.notice.copy")
@@ -51,10 +51,10 @@ struct AgentNotice: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
+        .padding(Theme.size(12))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+        .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: Theme.size(8)))
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent.notice")
     }
@@ -66,14 +66,14 @@ struct NoAskNotice: View {
     let sentence: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(Theme.amber)
+        HStack(alignment: .firstTextBaseline, spacing: Theme.size(6)) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.amber)
                 .accessibilityHidden(true)
             Text(sentence).font(Theme.ui(12)).foregroundStyle(Theme.text2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(.leading, 20)
+        .padding(.leading, Theme.size(20))
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("start.no-ask")

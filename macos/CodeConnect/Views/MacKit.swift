@@ -48,7 +48,7 @@ struct AgeText: View {
 /// what a click takes. The fill goes behind the label, so a label that marks itself selected keeps its own fill on top.
 /// `id` is the button's accessibility identifier, which a test launch names to draw it hovered.
 struct HoverButtonStyle: ButtonStyle {
-    var radius: CGFloat = 6
+    var radius: CGFloat = Theme.size(6)
     /// Asymmetric corner radii (a split button's rounded outer corners, a diff card's top header): overrides `radius`.
     var corners: RectangleCornerRadii? = nil
     /// Lightens instead of taking a fill: a label with an opaque face of its own (a raised chip, a filled button), a tab,
@@ -89,7 +89,7 @@ struct HoverButtonStyle: ButtonStyle {
     }
 
     /// How far a bare label's fill stands off it: sideways, and above and below.
-    static let bareBleed = CGSize(width: 8, height: 4)
+    static var bareBleed: CGSize { CGSize(width: Theme.size(8), height: Theme.size(4)) }
 
     func makeBody(configuration: Configuration) -> some View {
         Hovered(
@@ -176,7 +176,7 @@ private struct Plate: Shape {
 extension ButtonStyle where Self == HoverButtonStyle {
     /// `HoverButtonStyle`.
     static func hover(
-        radius: CGFloat = 6, corners: RectangleCornerRadii? = nil, over: Bool = false, lift: Double = Theme.hoverLift,
+        radius: CGFloat = Theme.size(6), corners: RectangleCornerRadii? = nil, over: Bool = false, lift: Double = Theme.hoverLift,
         bare: Bool = false, flush: Edge.Set = [], fades: Bool = true, choosable: Bool = true, id: String? = nil
     ) -> HoverButtonStyle {
         HoverButtonStyle(
@@ -260,8 +260,8 @@ private struct SegmentLight: ViewModifier {
     }
 }
 
-private let trackRadius: CGFloat = 7
-private let trackInset: CGFloat = 2
+private var trackRadius: CGFloat { Theme.size(7) }
+private var trackInset: CGFloat { Theme.size(2) }
 
 extension EnvironmentValues {
     /// Raised each time Return in the run list asks for the open run's reply box.
@@ -284,7 +284,7 @@ extension FocusedValues {
 /// stay inside.
 enum PanelPlace {
     /// The least a panel keeps from the pane's top and bottom.
-    static let margin: CGFloat = 8
+    static var margin: CGFloat { Theme.size(8) }
 
     /// A panel `widest` wide that would start at `leading`: as wide as the bounds allow, at `leading` where it fits,
     /// else moved toward their leading side just enough to end at their trailing side.
@@ -603,7 +603,7 @@ struct ComputerMark: View {
 
     var body: some View {
         Image(systemName: os == "linux" ? "server.rack" : "display")
-            .font(.system(size: size))
+            .font(.system(size: Theme.size(size)))
             .accessibilityHidden(true)
     }
 }
@@ -611,14 +611,14 @@ struct ComputerMark: View {
 /// The one menu's measures: its card's inset and corners, and its rows' heights, gap and lit corners.
 enum MenuMetrics {
     /// The card's padding round its rows.
-    static let inset: CGFloat = 5
-    static let cardRadius: CGFloat = 9
+    static var inset: CGFloat { Theme.size(5) }
+    static var cardRadius: CGFloat { Theme.size(9) }
     /// A row of one line; one with a second line under it.
-    static let rowHeight: CGFloat = 28
-    static let twoLineHeight: CGFloat = 40
+    static var rowHeight: CGFloat { Theme.size(28) }
+    static var twoLineHeight: CGFloat { Theme.size(40) }
     /// Between a row and the one above it, so two lit rows never touch.
-    static let rowGap: CGFloat = 2
-    static let rowRadius: CGFloat = 5
+    static var rowGap: CGFloat { Theme.size(2) }
+    static var rowRadius: CGFloat { Theme.size(5) }
 }
 
 extension View {
@@ -643,30 +643,30 @@ struct MenuHeader: View {
     var agent: AgentKind? = nil
 
     var body: some View {
-        HStack(spacing: 6) {
-            if let agent { AgentIcon(agent, size: 12) }
+        HStack(spacing: Theme.size(6)) {
+            if let agent { AgentIcon(agent, size: Theme.size(12)) }
             Text(text).font(Theme.ui(11, .medium))
         }
         .foregroundStyle(Theme.text3)
-        .padding(.top, 8)
-        .padding(.horizontal, 10)
-        .padding(.bottom, 4)
+        .padding(.top, Theme.size(8))
+        .padding(.horizontal, Theme.size(10))
+        .padding(.bottom, Theme.size(4))
     }
 }
 
 /// A menu card's divider: a fine white line, 4 pt in from the card's sides.
 struct MenuDivider: View {
-    var body: some View { Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 4) }
+    var body: some View { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)).padding(.horizontal, Theme.size(4)) }
 }
 
 extension View {
     /// A field in a menu card, to filter or name: 32 pt tall, 10 pt in, a faint fill and border, corners of 8.
     @MainActor
     func menuField() -> some View {
-        padding(.horizontal, 10)
-            .frame(height: 32)
-            .background(Theme.palette.menuFieldFill, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.hairline))
+        padding(.horizontal, Theme.size(10))
+            .frame(height: Theme.size(32))
+            .background(Theme.palette.menuFieldFill, in: RoundedRectangle(cornerRadius: Theme.size(8)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
     }
 }
 
@@ -700,21 +700,21 @@ struct MenuRow<Content: View, Second: View, Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Theme.size(8)) {
             if let chosen {
-                Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold)).foregroundStyle(Theme.text)
-                    .frame(width: 12)
+                Image(systemName: "checkmark").font(.system(size: Theme.size(9.5), weight: .bold)).foregroundStyle(Theme.text)
+                    .frame(width: Theme.size(12))
                     .opacity(chosen ? 1 : 0)
                     .accessibilityHidden(true)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) { content }
+            VStack(alignment: .leading, spacing: Theme.size(2)) {
+                HStack(spacing: Theme.size(8)) { content }
                 if twoLines { second.font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineLimit(1) }
             }
             Spacer(minLength: 0)
             trailing
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Theme.size(10))
         .frame(minHeight: twoLines ? MenuMetrics.twoLineHeight : MenuMetrics.rowHeight)
         .background(lit ? PanelLight.fill : .clear, in: RoundedRectangle(cornerRadius: MenuMetrics.rowRadius))
         .contentShape(Rectangle())
@@ -878,9 +878,9 @@ struct PanelItem: View {
     var body: some View {
         Button(action: perform) {
             MenuRow {
-                Image(systemName: symbol).font(.system(size: 11))
+                Image(systemName: symbol).font(.system(size: Theme.size(11)))
                     .foregroundStyle(destructive ? Theme.red : Theme.text3)
-                    .frame(width: 14)
+                    .frame(width: Theme.size(14))
                     .accessibilityHidden(true)
                 Text(title).font(Theme.ui(12.5)).foregroundStyle(destructive ? Theme.red : Theme.text).lineLimit(1)
             }
@@ -997,7 +997,7 @@ extension View {
 private struct RowMenuHost: ViewModifier {
     let menu: RowMenu
     /// At least this wide, and as wide as its longest item, so no item's words are cut.
-    static let minWidth: CGFloat = 180
+    static var minWidth: CGFloat { Theme.size(180) }
     @State private var size: CGSize = CGSize(width: minWidth, height: 0)
     /// The open panel's own height, its content's uncut by its room (`PanelContentHeight`); 0 until it has measured.
     @State private var natural: CGFloat = 0
@@ -1021,7 +1021,7 @@ private struct RowMenuHost: ViewModifier {
                                         if index > 0,
                                             item.apart || item.destructive && !shown.items[index - 1].destructive
                                         {
-                                            MenuDivider().padding(.vertical, 4)
+                                            MenuDivider().padding(.vertical, Theme.size(4))
                                         }
                                         PanelItem(
                                             index: index, title: item.title, symbol: item.symbol,
@@ -1133,19 +1133,19 @@ struct CopyButton: View {
     @State private var reset: Task<Void, Never>?
 
     /// The text's trailing room: the button, its inset from the block's edge, and a gap before the text.
-    static let slot: CGFloat = size + inset + 8
-    private static let size: CGFloat = 24
-    private static let inset: CGFloat = 4
+    static var slot: CGFloat { size + inset + Theme.size(8) }
+    private static var size: CGFloat { Theme.size(24) }
+    private static var inset: CGFloat { Theme.size(4) }
 
     var body: some View {
         Button(action: copy) {
             Image(systemName: copied ? "checkmark" : PanelSymbol.copy)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: Theme.size(11), weight: .semibold))
                 .foregroundStyle(copied ? Theme.green : Theme.text3)
                 .frame(width: Self.size, height: Self.size)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 5, id: id))
+        .buttonStyle(.hover(radius: Theme.size(5), id: id))
         .padding(.trailing, Self.inset)
         .help("Copy")
         .accessibilityLabel("Copy")

@@ -54,7 +54,7 @@ struct SessionPane: View {
                 model.canUpload(row.id) && !boxTaken && edit.item == nil && !inPlace, held: model.files(for: row.id).count,
                 plateBottom: replyHeight
             ) { name, size, read in model.attach(name: name, size: size, to: row.id, read: read) }
-            .padding(.trailing, changesOpen && !inPlace ? 1 + Self.panelWidth : 0)
+            .padding(.trailing, changesOpen && !inPlace ? Theme.size(1) + Self.panelWidth : 0)
             .overlay(alignment: .trailing) { if changesOpen { changes } }
         }
         #if DEBUG
@@ -124,7 +124,7 @@ struct SessionPane: View {
     /// The run's changes: beside the conversation, behind a hairline, or in its place.
     private var changes: some View {
         HStack(spacing: 0) {
-            if !inPlace { Rectangle().fill(Theme.hairline).frame(width: 1) }
+            if !inPlace { Rectangle().fill(Theme.hairline).frame(width: Theme.size(1)) }
             // The panel ends with the run's shell at its foot, sized by itself: its bar closed, its screen open. In the
             // conversation's place, its tabs row gives the conversation back.
             ChangesPanel(row: row, model: model, back: inPlace ? { changesOpen = false } : nil)
@@ -135,7 +135,7 @@ struct SessionPane: View {
     }
 
     /// The changes panel's width, beside the conversation.
-    static let panelWidth: CGFloat = 480
+    static var panelWidth: CGFloat { Theme.size(480) }
 
     /// The changes stand in the conversation's place: the pane can't hold the conversation's column and the panel side
     /// by side. Before the pane has a width, they stand beside it: its first frame on a wide window draws both.
@@ -170,8 +170,8 @@ private struct Band: View {
     @Environment(\.openSession) private var openSession
 
     var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: Theme.size(10)) {
+            VStack(alignment: .leading, spacing: Theme.size(3)) {
                 Text(row.title)
                     .font(Theme.ui(13, .semibold))
                     .foregroundStyle(Theme.text)
@@ -184,10 +184,10 @@ private struct Band: View {
             Spacer(minLength: 0)
             PanelToggle(diff: row.summary.diffStat, open: $changesOpen)
         }
-        .padding(.leading, max(20, headerClearance.leading))
-        .padding(.trailing, max(14, headerClearance.trailing))
-        .frame(height: 52)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+        .padding(.leading, max(Theme.size(20), headerClearance.leading))
+        .padding(.trailing, max(Theme.size(14), headerClearance.trailing))
+        .frame(height: Theme.size(52))
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: Theme.size(1)) }
     }
 
     /// Where the run is. The computer and its link's word give way last, so a long project or branch is what shortens;
@@ -199,7 +199,7 @@ private struct Band: View {
         let computer = row.machineName ?? "Unknown computer"
         let word = link.machineWord.map { live ? "· \($0)" : RunListWords.offline }
         let starter = row.summary.startedBy.flatMap { machines.title(ofSession: $0.sessionUID) }
-        return HStack(spacing: 5) {
+        return HStack(spacing: Theme.size(5)) {
             if let starter, let main = row.summary.startedBy?.sessionUID {
                 // Its title in the short form the brief and the End card use (`shortTitle`), whole; where the session
                 // runs has the rest. A click opens the session it names. A control of its own, beside the line read as
@@ -252,14 +252,14 @@ struct PlaceLine: View {
     var branchID: String? = nil
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: Theme.size(5)) {
             Text(project)
             if let branch {
-                Image(systemName: "chevron.right").font(.system(size: 7, weight: .semibold)).accessibilityHidden(true)
+                Image(systemName: "chevron.right").font(.system(size: Theme.size(7), weight: .semibold)).accessibilityHidden(true)
                 Text(branch).font(Theme.mono(11)).accessibilityIdentifier(branchID ?? "")
             }
             Text(verbatim: "·").accessibilityHidden(true)
-            HStack(spacing: 4) {
+            HStack(spacing: Theme.size(4)) {
                 ComputerMark(os: os)
                 Text(computer)
                 if let word { Text(word).foregroundStyle(Theme.text3) }
@@ -283,15 +283,15 @@ private struct PanelToggle: View {
     var body: some View {
         let changed = diff.flatMap { $0.added + $0.removed > 0 ? $0 : nil }
         Button { open.toggle() } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "sidebar.right").font(.system(size: 12))
+            HStack(spacing: Theme.size(6)) {
+                Image(systemName: "sidebar.right").font(.system(size: Theme.size(12)))
                 if let changed { LineDelta(added: changed.added, removed: changed.removed) }
             }
             .foregroundStyle(Theme.text)
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(open ? Theme.buttonFillActive : Theme.buttonFill, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.buttonBorder))
+            .padding(.horizontal, Theme.size(8))
+            .frame(height: Theme.size(22))
+            .background(open ? Theme.buttonFillActive : Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.buttonBorder))
         }
         .buttonStyle(.hover(id: "session.changes.toggle"))
         .help(open ? "Hide Changes" : "Show Changes")
@@ -308,7 +308,7 @@ struct LineDelta: View {
     let removed: UInt64
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: Theme.size(5)) {
             Text(verbatim: "+\(added)").foregroundStyle(Theme.green)
             Text(verbatim: "−\(removed)").foregroundStyle(Theme.red)
         }
