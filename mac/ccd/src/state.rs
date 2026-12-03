@@ -2736,8 +2736,8 @@ impl Daemon {
             .await
             .read_owned()
             .await;
-        if self.handoff_fenced(&row.session_uid).await {
-            return refuse(crate::handoff::READ_ONLY.into());
+        if let Some(reason) = self.handoff_write_refusal(&row.session_uid, true).await {
+            return refuse(reason.into());
         }
         let moving = self.move_guard(&row.session_uid).await;
         // A Claude run CodeConnect started: its lifecycle, for its own branch below.
@@ -3567,9 +3567,9 @@ impl Daemon {
             .await
             .read_owned()
             .await;
-        if self.handoff_fenced(&session_uid).await {
+        if let Some(reason) = self.handoff_write_refusal(&session_uid, true).await {
             return AnswerResult::Rejected {
-                reason: crate::handoff::READ_ONLY.into(),
+                reason: reason.into(),
             };
         }
         // A `sessions_start` card is ccd's own: no agent holds it ([`crate::starts`]).
@@ -4576,8 +4576,8 @@ impl Daemon {
             .await
             .read_owned()
             .await;
-        if self.handoff_fenced(&row.session_uid).await {
-            return refuse(crate::handoff::READ_ONLY);
+        if let Some(reason) = self.handoff_write_refusal(&row.session_uid, true).await {
+            return refuse(reason);
         }
         let _moving = self.move_gate(&row.session_uid).await.lock_owned().await;
         if row.agent == protocol::agent::AgentKind::Codex {
@@ -4682,6 +4682,14 @@ impl Daemon {
     /// that cannot answer is still stopped. A host gone is the liveness watch's
     /// ([`Self::watch_hosted_runs`]). Last, the Codex runs ([`Self::recover_codex_runs`]).
     pub async fn recover_hosted_runs(self: &Arc<Self>, root: &std::path::Path) {
+        if let Err(err) = self
+            .db
+            .run(|store| store.recover_unhosted_handoff_relaunches())
+            .await
+        {
+            crate::log_error!("could not recover interrupted handoff relaunches: {err:#}");
+            return;
+        }
         match self.db.fail_unhosted_starts().await {
             Ok(0) => {}
             Ok(failed) => crate::log_info!(
@@ -6339,8 +6347,8 @@ impl Daemon {
             .await
             .read_owned()
             .await;
-        if self.handoff_fenced(session_uid).await {
-            return Err(crate::handoff::READ_ONLY.into());
+        if let Some(reason) = self.handoff_write_refusal(session_uid, true).await {
+            return Err(reason.into());
         }
         let Some(row) = self
             .db
@@ -6466,8 +6474,8 @@ impl Daemon {
                     .await,
             )
         };
-        if self.handoff_fenced(session_uid).await {
-            return refused(code::BAD_REQUEST, Some(crate::handoff::READ_ONLY.into()));
+        if let Some(reason) = self.handoff_write_refusal(session_uid, true).await {
+            return refused(code::BAD_REQUEST, Some(reason.into()));
         }
         let gate = self.git_gate(&row.cwd).await;
         let _one_at_a_time = gate.lock().await;

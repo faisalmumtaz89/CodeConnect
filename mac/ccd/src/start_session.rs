@@ -3342,6 +3342,28 @@ pub(crate) fn spawn_detached(
     crate::spawn::spawn(&mut command)
 }
 
+pub(crate) fn stale_host_claim(
+    path: &Path,
+    prior: Option<i32>,
+    read_pid: impl FnOnce(&[u8]) -> Option<i32>,
+) -> Result<bool, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(format!("could not read the previous host's claim: {err}")),
+    };
+    let pid = read_pid(&bytes)
+        .filter(|pid| *pid > 1)
+        .ok_or("the previous host's claim cannot be verified")?;
+    if Some(pid) != prior
+        && (!protocol::proc_identity::exited(pid)
+            || protocol::proc_identity::group_has_members(pid))
+    {
+        return Err("the unrecorded host or its process group may still be running".into());
+    }
+    Ok(true)
+}
+
 /// Wait for `child` while this daemon lives, so it is never left a zombie; after it,
 /// the system adopts the process.
 pub(crate) fn reap(mut child: tokio::process::Child) {

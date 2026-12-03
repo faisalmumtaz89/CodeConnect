@@ -119,7 +119,7 @@ fn reopening_indexes_a_clear_written_before_the_boundary_index_existed() {
     let s = Store::open_temp("handoff-old-clears");
     let path = s.temp_db();
     let k = run(&s, AgentKind::Claude);
-    s.write().execute_batch("DROP INDEX handoff_boundaries_v2;
+    s.write().execute_batch("DROP INDEX handoff_boundaries_v3;
         CREATE INDEX handoff_boundaries ON events(session_uid,seq) WHERE kind IN ('notification','session_start','user_message')
         AND CASE WHEN octet_length(payload)>65536 THEN 1 WHEN NOT json_valid(payload) THEN 1
             WHEN kind='notification' THEN json_extract(payload,'$.notification_type')='conversation_cleared'
@@ -181,6 +181,8 @@ fn public_identifiers_and_hash_searches_survive_but_assignments_are_omitted() {
         "Review the C# change in PR #42 before increasing the token limit.",
         "Use commit e321ec1d5e025a65b5f54231fe033d023b0fba01 and UUID 6ba7b810-9dad-11d1-80b4-00c04fd430c8.",
         "Inputs live under /work/codeconnect/long-project-name/2026/fixture-12/native/command-outputs/test-data.json",
+        "The primary key is session_uid. The token limit is unchanged.",
+        "Literal issue labels: #0 #000000 #18446744073709551616.",
     ];
     for line in public {
         say(line);
@@ -192,6 +194,9 @@ fn public_identifiers_and_hash_searches_survive_but_assignments_are_omitted() {
             .unwrap()
             .brief
             .contains(public[0]));
+    }
+    for q in ["#0", "#000000", "#18446744073709551616"] {
+        assert!(evidence(&s, &k, q).contains("Literal issue labels"));
     }
     for t in [
         "DB_PWD=canary",
@@ -213,6 +218,10 @@ fn public_identifiers_and_hash_searches_survive_but_assignments_are_omitted() {
         .unwrap()
         .brief
         .contains(&stored_lower.uid));
+    assert!(read(&s, &stored_lower.uid.to_ascii_uppercase(), None)
+        .unwrap()
+        .brief
+        .contains(&stored_lower.uid));
     assert!(read(&s, "not-a-run-id", None).is_err());
     let brief = read(&s, &k.uid, None).unwrap();
     assert!(
@@ -221,6 +230,142 @@ fn public_identifiers_and_hash_searches_survive_but_assignments_are_omitted() {
             && !brief.brief.contains("canary")
             && !brief.brief.contains("sk_live_")
     );
+}
+
+#[test]
+fn credentials_are_omitted_before_compaction_exact_lookup_and_search() {
+    use base64::Engine;
+    let s = Store::open_temp("handoff-credential-shapes");
+    let k = run(&s, AgentKind::Codex);
+    let data: Vec<u8> = (0..32).map(|i| ((i * 73 + 187) % 256) as u8).collect();
+    let key64 = base64::engine::general_purpose::STANDARD.encode(&data);
+    let url64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&data);
+    let basic = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("sample:canary")
+    );
+    let jwt = format!(
+        "{}.{}.{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256"}"#),
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"sub":"example"}"#),
+        url64
+    );
+    let aws_like = ["hY7JFke9O", "iTfM5Kc", "wrQUNm02N", "CLr3AN4kd"].join("/");
+    for t in [
+        "DB_PASSWORD_LOCAL=canary",
+        "PGPASSWORD=canary",
+        "SECRET_KEY_BASE=canary",
+        r#"{"clientSecret":"canary"}"#,
+        r#"{"accessToken":"canary"}"#,
+        "env['refreshToken'] = canary",
+        "**ACCESS_TOKEN**: canary",
+        "`apiKey` is canary",
+        "curl -sSu demo:canary https://example.invalid",
+        "mysql -pcanary",
+        "mysqldump --password=canary",
+        "Bearer\tcanary",
+        "--auth-token canary",
+        "API_KEY_V2=canary",
+        "STRIPE_SECRET_PROD=canary",
+        "AUTH_TOKEN_1=canary",
+        r#"{"dbPassword":"canary"}"#,
+        r#"{"privateKey":"canary"}"#,
+        r#"env["API_KEY"] = "canary""#,
+        "hf_publictestingvalue",
+        "xapp-example",
+        "glpat-example",
+        "ghu_example",
+        &basic,
+        &jwt,
+        &key64,
+        &url64,
+        &aws_like,
+    ] {
+        let line = format!("Confidential test sentinel: {t}");
+        let seq = event(
+            &s,
+            &k,
+            K::UserMessage,
+            S::Codex,
+            json!({"interrupted":false,"text":line}),
+        );
+        let default = read(&s, &k.uid, None).unwrap();
+        assert!(
+            default.omitted
+                && default.brief.contains(OMISSIONS)
+                && !default.brief.contains("test sentinel"),
+            "{t}"
+        );
+        let exact = read(&s, &k.uid, Some(&format!("#{seq}"))).unwrap();
+        assert!(exact.brief.is_empty() && exact.omitted, "{t}");
+        let output = event(
+            &s,
+            &k,
+            K::ToolResult,
+            S::Codex,
+            json!({"tool":"command_execution",
+            "interrupted":false,"status":"completed","aggregated_output":line,"exit_code":0}),
+        );
+        let hit = read(&s, &k.uid, Some(&format!("#{output}"))).unwrap();
+        assert!(
+            hit.brief.contains("exit code: 0")
+                && hit.omitted
+                && !hit.brief.contains("test sentinel"),
+            "{t}"
+        );
+    }
+    assert!(evidence(&s, &k, "sentinel").is_empty());
+}
+
+#[test]
+fn reopening_the_v2_index_respects_clear_aliases_and_unreadable_reset_stubs() {
+    let s = Store::open_temp("handoff-alias-index");
+    let k = run(&s, AgentKind::Claude);
+    let path = s.temp_db();
+    s.write().execute_batch("DROP INDEX handoff_boundaries_v3;
+        CREATE INDEX handoff_boundaries_v2 ON events(session_uid,seq) WHERE
+        kind IN ('notification','session_start','user_message') AND CASE
+        WHEN NOT json_valid(payload) THEN 1 WHEN json_type(payload)!='object' OR json_type(payload,'$._preview') IS NOT NULL THEN 1
+        WHEN kind='notification' THEN json_type(payload,'$.notification_type') NOT IN ('null','text') OR json_extract(payload,'$.notification_type')='conversation_cleared'
+        WHEN kind='session_start' THEN json_type(payload,'$.source') NOT IN ('null','text') OR json_extract(payload,'$.source')='clear'
+        ELSE json_type(payload,'$.command') NOT IN ('null','text') OR json_extract(payload,'$.command')='clear' END").unwrap();
+    let reply = |s: &Store| {
+        event(
+            s,
+            &k,
+            K::AgentMessage,
+            S::Sdk,
+            json!({"message":{"content":[{"type":"text","text":"calibration"}]}}),
+        )
+    };
+    let clear = |s: &Store, name| {
+        s.append_event(&crate::claude_host::person_row(
+            &k.uid,
+            name,
+            &format!("/{name}"),
+            None,
+            Some(name),
+        ))
+        .unwrap();
+    };
+    let first = reply(&s);
+    clear(&s, "reset");
+    drop(s);
+    let reopened = Store::open(path.path()).unwrap();
+    assert!(evidence(&reopened, &k, &format!("#{first}")).is_empty());
+    let later = reply(&reopened);
+    assert!(evidence(&reopened, &k, &format!("#{later}")).contains("calibration"));
+    clear(&reopened, "new");
+    assert!(evidence(&reopened, &k, &format!("#{later}")).is_empty());
+    let last = reply(&reopened);
+    event(
+        &reopened,
+        &k,
+        K::UserMessage,
+        S::Daemon,
+        json!({"_codeconnect_truncated":true,"_original_bytes":900000,"_preview":"incomplete"}),
+    );
+    assert!(evidence(&reopened, &k, &format!("#{last}")).is_empty());
 }
 
 #[test]
