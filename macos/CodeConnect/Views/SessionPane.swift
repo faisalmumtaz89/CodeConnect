@@ -138,7 +138,7 @@ struct SessionPane: View {
 
     private var pendingSwitchNotice: some View {
         HStack(spacing: 8) {
-            Text("Switch pending — target delivery not confirmed")
+            Text("Switch pending — target delivery not confirmed. Do not resend the brief.")
                 .font(Theme.ui(12, .medium))
                 .foregroundStyle(Theme.text2)
                 .accessibilityIdentifier("session.handoffPending")

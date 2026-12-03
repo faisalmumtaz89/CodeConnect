@@ -4644,6 +4644,9 @@ impl Daemon {
     /// while linked: its leader is the launch's, which can die alone while its app-server
     /// keeps the link. On the liveness tick.
     pub async fn watch_hosted_runs(self: &Arc<Self>) {
+        if let Err(err) = self.recover_paused_relaunches(None, None).await {
+            crate::log_error!("could not reconcile paused relaunches: {err:#}");
+        }
         crate::handoff::reconcile(self).await;
         let watched = match self.db.watched_hosts().await {
             Ok(watched) => watched,
@@ -4672,6 +4675,31 @@ impl Daemon {
         }
     }
 
+    pub(crate) async fn recover_paused_relaunches(
+        self: &Arc<Self>,
+        startup: Option<&std::path::Path>,
+        uid: Option<String>,
+    ) -> Result<()> {
+        let root = startup
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| self.relaunch_from.get().map(|(root, _)| root.clone()))
+            .unwrap_or_else(protocol::root_dir);
+        let startup = startup.is_some();
+        let overdue = self
+            .db
+            .run(move |store| store.recover_paused_relaunches(&root, startup, uid.as_deref()))
+            .await?;
+        for watch in overdue {
+            if let Some(boot) = watch.boot.filter(|_| {
+                protocol::proc_identity::liveness(&watch.host)
+                    == protocol::proc_identity::Liveness::Alive
+            }) {
+                tokio::spawn(crate::claude_host::stop_group(watch.host, boot));
+            }
+        }
+        Ok(())
+    }
+
     /// H8, once at start, before any socket is open. A `starting` hosted Claude run with no
     /// recorded host becomes `failed`: the ccd that began it never sent its `start`. Every
     /// hosted Claude run whose recorded host is alive, whatever its lifecycle, is attached again
@@ -4682,11 +4710,7 @@ impl Daemon {
     /// that cannot answer is still stopped. A host gone is the liveness watch's
     /// ([`Self::watch_hosted_runs`]). Last, the Codex runs ([`Self::recover_codex_runs`]).
     pub async fn recover_hosted_runs(self: &Arc<Self>, root: &std::path::Path) {
-        if let Err(err) = self
-            .db
-            .run(|store| store.recover_unhosted_handoff_relaunches())
-            .await
-        {
+        if let Err(err) = self.recover_paused_relaunches(Some(root), None).await {
             crate::log_error!("could not recover interrupted handoff relaunches: {err:#}");
             return;
         }
@@ -4712,6 +4736,17 @@ impl Daemon {
             }
         };
         for watch in recorded {
+            if watch.lifecycle != Lifecycle::Stopping
+                && self
+                    .store
+                    .is_paused_source(&watch.session_uid)
+                    .unwrap_or(true)
+                && (watch.lifecycle != Lifecycle::Starting
+                    || watch.boot.is_none()
+                    || watch.boot != protocol::proc_identity::boot_identity())
+            {
+                continue;
+            }
             if protocol::proc_identity::liveness(&watch.host)
                 != protocol::proc_identity::Liveness::Alive
             {
@@ -6719,6 +6754,14 @@ impl Daemon {
         head_oid: &str,
     ) -> ActionOutcome {
         use protocol::ws::git_refusal as code;
+        if row.lifecycle == Lifecycle::Failed
+            && self
+                .store
+                .is_paused_source(&row.session_uid)
+                .unwrap_or(true)
+        {
+            return ActionOutcome::Refused(code::STILL_RUNNING, None);
+        }
         let done = |notice| ActionOutcome::Done {
             what: format!("archived {branch}"),
             result: protocol::ws::GitActionResult::Done {

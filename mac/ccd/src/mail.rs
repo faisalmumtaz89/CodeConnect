@@ -473,6 +473,9 @@ impl Daemon {
             }
         };
         let Some((target, _)) = runs.into_iter().find(|(row, _)| row.session_uid == run) else {
+            if let Some(reason) = self.handoff_write_refusal(run, true).await {
+                return refuse(reason.into());
+            }
             return refuse(format!(
                 "{run} is not a running session: it has ended, or never ran here"
             ));
@@ -517,7 +520,12 @@ impl Daemon {
                 LIMITS.per_pair_per_hour
             )),
             Ok(MailTaken::NoSession) => refuse(format!("{label} is not a running session")),
-            Ok(MailTaken::Handoff) => refuse("A provider switch closed this mailbox.".into()),
+            Ok(MailTaken::Handoff) => refuse(
+                self.handoff_write_refusal(run, true)
+                    .await
+                    .unwrap_or("A provider switch closed this mailbox.")
+                    .into(),
+            ),
             Err(err) => {
                 crate::log_error!("agent message to {run}: could not keep it: {err:#}");
                 refuse("CodeConnect could not keep the message".into())
