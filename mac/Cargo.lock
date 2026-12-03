@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "cc-agent-host"
-version = "0.19.48"
+version = "0.19.49"
 dependencies = [
  "libc",
  "protocol",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "ccd"
-version = "0.19.48"
+version = "0.19.49"
 dependencies = [
  "anyhow",
  "base64",
@@ -244,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "codeconnect"
-version = "0.19.48"
+version = "0.19.49"
 dependencies = [
  "anyhow",
  "libc",
@@ -305,7 +305,7 @@ checksum = "a4ae5f15dda3c708c0ade84bfee31ccab44a3da4f88015ed22f63732abe300c8"
 
 [[package]]
 name = "demo-daemon"
-version = "0.19.48"
+version = "0.19.49"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.19.48"
+version = "0.19.49"
 dependencies = [
  "base64",
  "libc",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "push-core"
-version = "0.19.48"
+version = "0.19.49"
 dependencies = [
  "anyhow",
  "http",
@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "push-relay"
-version = "0.19.48"
+version = "0.19.49"
 dependencies = [
  "anyhow",
  "axum",
