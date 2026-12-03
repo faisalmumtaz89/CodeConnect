@@ -123,6 +123,58 @@ final class DiffAndPairingTests: XCTestCase {
         XCTAssertTrue(diff.files[1].displayPath.contains("→"))
     }
 
+    /// Git quotes a path outside printable ASCII, or holding a quote, a backslash, or a control character, and writes
+    /// a tab after an unquoted name holding a space. Each header names the file itself.
+    func testQuotedAndSpacedPathsNameTheFile() {
+        let diff = UnifiedDiff.parse(
+            [
+                #"diff --git "a/caf\303\251.txt" "b/caf\303\251.txt""#,
+                "index 1111111..2222222 100644",
+                #"--- "a/caf\303\251.txt""#,
+                #"+++ "b/caf\303\251.txt""#,
+                "@@ -1 +1 @@",
+                "-a",
+                "+b",
+                #"diff --git "a/\346\227\245\346\234\254.png" "b/\346\227\245\346\234\254.png""#,
+                "index aaa..bbb 100644",
+                #"Binary files "a/\346\227\245\346\234\254.png" and "b/\346\227\245\346\234\254.png" differ"#,
+                #"diff --git a/plain.txt "b/na\303\257ve \"q\"\\\t.txt""#,
+                "similarity index 100%",
+                "rename from plain.txt",
+                #"rename to "na\303\257ve \"q\"\\\t.txt""#,
+                #"diff --git "a/old\tname.txt" "b/new\tname.txt""#,
+                "similarity index 100%",
+                #"rename from "old\tname.txt""#,
+                #"rename to "new\tname.txt""#,
+                #"diff --git "a/\303\251 \303\274.bin" b/plain.bin"#,
+                "similarity index 100%",
+                #"rename from "\303\251 \303\274.bin""#,
+                "rename to plain.bin",
+                #"diff --git "a/\314\201lead.txt" "b/\314\201lead.txt""#,
+                "index 1111111..2222222 100644",
+                #"--- "a/\314\201lead.txt""#,
+                #"+++ "b/\314\201lead.txt""#,
+                "@@ -1 +1 @@",
+                "-a",
+                "+b",
+                "diff --git a/end  b/end ",
+                "index 1111111..2222222 100644",
+                "--- a/end \t",
+                "+++ b/end \t",
+                "@@ -1 +1 @@",
+                "-a",
+                "+b",
+            ].joined(separator: "\n"))
+        XCTAssertEqual(
+            diff.files.map(\.newPath),
+            ["café.txt", "日本.png", "naïve \"q\"\\\t.txt", "new\tname.txt", "plain.bin", "\u{301}lead.txt", "end "])
+        XCTAssertEqual(
+            diff.files.map(\.oldPath),
+            ["café.txt", "日本.png", "plain.txt", "old\tname.txt", "é ü.bin", "\u{301}lead.txt", "end "])
+        XCTAssertEqual(
+            diff.files.map(\.status), [.modified, .binary, .renamed, .renamed, .renamed, .modified, .modified])
+    }
+
     // MARK: Folding
 
     func testLongContextRunsFoldWithThreeLinesEachSide() {

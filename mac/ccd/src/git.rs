@@ -2202,6 +2202,10 @@ async fn collect_inner(
 /// `-c core.fsmonitor=false` for the same reason: fsmonitor is a configured
 /// hook program too. `--no-color` because a phone renders the text itself, and
 /// colour would arrive as escape sequences inside the payload.
+///
+/// `--src-prefix=a/ --dst-prefix=b/` because `diff.noprefix` and
+/// `diff.mnemonicPrefix` change the prefixes git writes, and the phone strips
+/// exactly `a/` and `b/` to name the file a header is about.
 fn diff_args(against: Option<&str>) -> Vec<&str> {
     let mut args = vec![
         "-c",
@@ -2210,6 +2214,8 @@ fn diff_args(against: Option<&str>) -> Vec<&str> {
         "--no-ext-diff",
         "--no-textconv",
         "--no-color",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
     ];
     args.extend(against);
     args
@@ -3067,6 +3073,34 @@ mod tests {
             .collect();
         assert_eq!(paths, ["sub/x.txt", "top.txt"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **The diff's prefixes are `a/` and `b/` whatever the repository configures**:
+    /// `diff.noprefix` and `diff.mnemonicPrefix` would otherwise write `x.txt` or
+    /// `w/x.txt`, and the phone, stripping `a/` and `b/`, would name a file the
+    /// list does not.
+    #[tokio::test]
+    async fn the_diff_prefixes_ignore_the_repositorys_prefix_config() {
+        for (key, tag) in [
+            ("diff.noprefix", "prefix-none"),
+            ("diff.mnemonicPrefix", "prefix-mnemonic"),
+        ] {
+            let dir = temp_dir(tag);
+            git_sync(&dir, &["init", "-q", "-b", "main"]);
+            std::fs::write(dir.join("x.txt"), "1\n").unwrap();
+            git_sync(&dir, &["add", "."]);
+            git_sync(&dir, &["commit", "-qm", "base"]);
+            git_sync(&dir, &["config", key, "true"]);
+            std::fs::write(dir.join("x.txt"), "2\n").unwrap();
+            let diff = diff_of(&dir, 512 * 1024).await;
+            assert!(
+                diff.unified.contains("diff --git a/x.txt b/x.txt\n")
+                    && diff.unified.contains("--- a/x.txt\n+++ b/x.txt\n"),
+                "{key}: {}",
+                diff.unified
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     async fn run_git_of(dir: &Path) -> Result<protocol::ws::RunGit, String> {

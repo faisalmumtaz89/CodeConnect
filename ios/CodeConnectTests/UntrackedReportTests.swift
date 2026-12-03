@@ -26,6 +26,13 @@ final class UntrackedReportTests: XCTestCase {
             ["notes.txt [untracked]", "docs/plan.md [untracked]", "a b.txt [untracked]"])
     }
 
+    /// Git quotes a name outside printable ASCII, and the row reads the name it stands for.
+    func testAQuotedNameReadsAsTheFile() {
+        XCTAssertEqual(
+            shown([#"# 2 untracked file(s), not shown as a diff:"#, #"#   "caf\303\251 \"new\".txt""#, "#   plain.txt"]),
+            ["café \"new\".txt [untracked]", "plain.txt [untracked]"])
+    }
+
     /// A diff cut short says so after the names, and that line stays as it is.
     func testTheLineAfterTheNamesIsNotAName() {
         XCTAssertEqual(

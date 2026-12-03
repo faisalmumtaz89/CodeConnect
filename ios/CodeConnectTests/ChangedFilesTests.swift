@@ -62,9 +62,9 @@ final class ChangedFilesTests: XCTestCase {
         XCTAssertNil(byPath["assets/logo.png"]?.diff)
     }
 
-    /// A file git prints with a quoted path (its default for a name outside ASCII) is in the computer's list but joins
-    /// no parsed file: its row has no diff to open, and its diff is still drawn among the blocks.
-    func testEveryParsedFileIsABlockEvenWhenItsRowCannotJoinIt() throws {
+    /// A file git prints with a quoted path (its default for a name outside ASCII) joins the computer's list by the name
+    /// the quoting stands for.
+    func testAQuotedPathJoinsTheComputersListByItsName() throws {
         let quoted = #"""
             diff --git "a/caf\303\251.txt" "b/caf\303\251.txt"
             index 1111111..2222222 100644
@@ -76,9 +76,30 @@ final class ChangedFilesTests: XCTestCase {
 
             """#
         let raw = try diff(files: #"[{"path":"café.txt","status":"modified","added":1,"removed":1}]"#)
-        let parsed = UnifiedDiff.parse(quoted)
+        let rows = ChangedFile.rows(raw, UnifiedDiff.parse(quoted))
 
-        XCTAssertNil(ChangedFile.rows(raw, parsed).first?.diff, "the quoted header names no file the list names")
+        XCTAssertEqual(rows.map(\.path), ["café.txt"])
+        XCTAssertEqual(rows.first?.diff?.newPath, "café.txt")
+        XCTAssertEqual(rows.first?.diff?.additions, 1)
+    }
+
+    /// A file the computer's list names differently from the diff (a path printed relative to a subfolder) joins no
+    /// parsed file: its row has no diff to open, and its diff is still drawn among the blocks.
+    func testEveryParsedFileIsABlockEvenWhenItsRowCannotJoinIt() throws {
+        let relative = """
+            diff --git a/x.txt b/x.txt
+            index 1111111..2222222 100644
+            --- a/x.txt
+            +++ b/x.txt
+            @@ -1 +1 @@
+            -a
+            +b
+
+            """
+        let raw = try diff(files: #"[{"path":"sub/x.txt","status":"modified","added":1,"removed":1}]"#)
+        let parsed = UnifiedDiff.parse(relative)
+
+        XCTAssertNil(ChangedFile.rows(raw, parsed).first?.diff, "the relative header names no file the list names")
         XCTAssertEqual(ChangedFile.blocks(parsed).count, 1, "its diff is still a block")
         XCTAssertNotNil(ChangedFile.blocks(parsed).first?.diff)
     }

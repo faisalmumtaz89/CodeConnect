@@ -32,7 +32,8 @@ public struct UnifiedDiff: Sendable, Hashable {
     /// The lines of `preamble` and `trailing` as a person reads them. ccd appends the untracked files after the diff
     /// as a header, `# 2 untracked file(s), not shown as a diff:`, then one `#   <path>` line per file
     /// (`mac/ccd/src/git.rs`). The header is not drawn, since the rows it announces say it; each name under it is its
-    /// path with the word a file header gives its kind. Any other line stays as it is, with no word.
+    /// path with the word a file header gives its kind, read back from git's quoting when git quoted it. Any other line
+    /// stays as it is, with no word.
     public static func reported(_ lines: [String]) -> [(text: String, label: String?)] {
         var underHeader = false
         var rows: [(text: String, label: String?)] = []
@@ -40,7 +41,8 @@ public struct UnifiedDiff: Sendable, Hashable {
             if isUntrackedHeader(line) {
                 underHeader = true
             } else if underHeader, line.hasPrefix(untrackedIndent) {
-                rows.append((String(line.dropFirst(untrackedIndent.count)), "untracked"))
+                let name = line.dropFirst(untrackedIndent.count)
+                rows.append((quotedPath(name)?.path ?? String(name), "untracked"))
             } else {
                 underHeader = false
                 rows.append((line, nil))
@@ -351,27 +353,81 @@ public struct UnifiedDiff: Sendable, Hashable {
     }
 
     /// `--- a/path` / `+++ b/path`; `/dev/null` means the file did not exist on
-    /// that side.
+    /// that side. A path git quoted is read back to the name it stands for; an
+    /// unquoted one ends at the tab git writes after a name holding a space.
     private static func strippedPath(_ value: String) -> String? {
-        var path = value
-        if let tab = path.firstIndex(of: "\t") { path = String(path[..<tab]) }
-        path = path.trimmingCharacters(in: .whitespaces)
-        if path == "/dev/null" { return nil }
-        if path.hasPrefix("a/") || path.hasPrefix("b/") { path = String(path.dropFirst(2)) }
-        return path.isEmpty ? nil : path
+        if let quoted = quotedPath(value[...]) { return withoutPrefix(quoted.path) }
+        return withoutPrefix(String(value.prefix { $0 != "\t" }))
     }
 
-    /// Best-effort split of `diff --git a/x b/y`. Only used until the `---`/`+++`
-    /// lines arrive with the authoritative answer, so a path containing " b/" is
-    /// a cosmetic risk for one line rather than a correctness one.
+    /// A header path without the `a/` or `b/` git puts before it, compared as bytes so
+    /// a name that opens with a combining mark is not read as one character with the
+    /// slash; nil for `/dev/null` or nothing.
+    private static func withoutPrefix(_ path: String) -> String? {
+        if path == "/dev/null" { return nil }
+        let bytes = path.utf8
+        let name = bytes.starts(with: "a/".utf8) || bytes.starts(with: "b/".utf8)
+            ? String(decoding: bytes.dropFirst(2), as: UTF8.self) : path
+        return name.isEmpty ? nil : name
+    }
+
+    /// Split of `diff --git a/x b/y`, either side of which git may have quoted.
+    /// An unquoted path containing " b/" splits at its first one; the `---`/`+++`
+    /// lines correct that when git writes them.
     private static func gitHeaderPaths(_ raw: String) -> (old: String?, new: String?) {
-        let body = String(raw.dropFirst("diff --git ".count))
-        guard let separator = body.range(of: " b/") else {
-            return (strippedPath(body), strippedPath(body))
+        let body = raw.dropFirst("diff --git ".count)
+        if let old = quotedPath(body), old.rest.first == " " {
+            return (withoutPrefix(old.path), strippedPath(String(old.rest.dropFirst())))
+        }
+        guard let separator = body.range(of: " \"b/", options: .backwards) ?? body.range(of: " b/") else {
+            return (strippedPath(String(body)), strippedPath(String(body)))
         }
         let old = String(body[body.startIndex..<separator.lowerBound])
         let new = String(body[separator.lowerBound...].dropFirst())
         return (strippedPath(old), strippedPath(new))
+    }
+
+    /// A path in git's C-style quoting (`core.quotePath`, on by default): wrapped
+    /// in double quotes, with `\"`, `\\`, the C control escapes, and each byte
+    /// outside printable ASCII as three octal digits. Returns the decoded path and
+    /// whatever follows the closing quote, or nil when `value` is not quoted.
+    static func quotedPath(_ value: Substring) -> (path: String, rest: Substring)? {
+        guard value.first == "\"" else { return nil }
+        let utf8 = value.utf8
+        var bytes: [UInt8] = []
+        var index = utf8.index(after: utf8.startIndex)
+        func octal(_ byte: UInt8) -> UInt8? { (0x30...0x37).contains(byte) ? byte - 0x30 : nil }
+        while index < utf8.endIndex {
+            let byte = utf8[index]
+            index = utf8.index(after: index)
+            switch byte {
+            case UInt8(ascii: "\""):
+                return (String(decoding: bytes, as: UTF8.self), value[index...])
+            case UInt8(ascii: "\\"):
+                guard index < utf8.endIndex else { return nil }
+                let escaped = utf8[index]
+                index = utf8.index(after: index)
+                switch escaped {
+                case UInt8(ascii: "a"): bytes.append(0x07)
+                case UInt8(ascii: "b"): bytes.append(0x08)
+                case UInt8(ascii: "t"): bytes.append(0x09)
+                case UInt8(ascii: "n"): bytes.append(0x0A)
+                case UInt8(ascii: "v"): bytes.append(0x0B)
+                case UInt8(ascii: "f"): bytes.append(0x0C)
+                case UInt8(ascii: "r"): bytes.append(0x0D)
+                case UInt8(ascii: "\""), UInt8(ascii: "\\"): bytes.append(escaped)
+                default:
+                    guard let high = octal(escaped), high <= 3, utf8.distance(from: index, to: utf8.endIndex) >= 2,
+                        let middle = octal(utf8[index]), let low = octal(utf8[utf8.index(after: index)])
+                    else { return nil }
+                    bytes.append(high << 6 | middle << 3 | low)
+                    index = utf8.index(index, offsetBy: 2)
+                }
+            default:
+                bytes.append(byte)
+            }
+        }
+        return nil
     }
 
     private static func parseHunkHeader(_ raw: String) -> (
