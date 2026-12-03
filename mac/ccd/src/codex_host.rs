@@ -78,7 +78,8 @@ const POLL: Duration = Duration::from_millis(50);
 /// The line in front of codex, run by `/bin/sh` as `$0` = its name, `$1` = the run's
 /// folder, and codex's own argv after it: claim the run with this shell's pid, which
 /// noclobber lets only one writer do, then become codex.
-const CLAIM: &str = r#"cd "$1" || exit 1; set -C; echo $$ > as.pid || exit 1; shift; exec "$@""#;
+const CLAIM: &str =
+    r#"cd "$1" || exit 1; (umask 077; set -C; echo $$ > as.pid) || exit 1; shift; exec "$@""#;
 
 /// One Codex start, as the app asked for it and the checks before the row resolved it. A
 /// relaunch's launch is one too, asked for by the message that relaunches the run
@@ -3040,11 +3041,9 @@ async fn launch_again(
     let dir = crate::claude_host::run_dir(root, uid);
     let claim = dir.join("as.pid");
     let socket = dir.join("as.sock");
-    if crate::start_session::stale_host_claim(
-        &claim,
-        run.host.as_ref().map(|old| old.host.pid),
-        |bytes| std::str::from_utf8(bytes).ok()?.trim().parse().ok(),
-    )? {
+    if crate::start_session::HostClaim::Codex
+        .stale_in(&dir, run.host.as_ref().map(|old| old.host.pid))?
+    {
         match std::fs::remove_file(&socket) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -4250,6 +4249,43 @@ printf '%s"#);
                 Some(Ok(Message::Text(text))) => return Some(serde_json::from_str(&text).unwrap()),
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return None,
                 Some(Ok(_)) => continue,
+            }
+        }
+    }
+
+    #[test]
+    fn codex_claim_is_private_without_changing_the_provider_umask_or_clobbering() {
+        let rig = rig();
+        for (mask, workspace_mode) in [(0o002, 0o664), (0o022, 0o644)] {
+            let dir = rig.root.join(format!("{mask:03o}"));
+            protocol::fsperm::private_dir(&dir).unwrap();
+            let script = format!("umask {mask:03o}; {CLAIM}");
+            let spawn = || {
+                std::process::Command::new("/bin/sh")
+                    .args(["-c", &script, "claim"])
+                    .arg(&dir)
+                    .args(["/bin/sh", "-c", "echo $$ > provider; : > workspace"])
+                    .spawn()
+                    .unwrap()
+            };
+            let mut first = spawn();
+            let pid = first.id().to_string();
+            assert!(first.wait().unwrap().success());
+            assert_eq!(
+                std::fs::read_to_string(dir.join("provider"))
+                    .unwrap()
+                    .trim(),
+                pid
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("as.pid")).unwrap().trim(),
+                pid
+            );
+            assert_eq!(mode(&dir.join("as.pid")), 0o600);
+            assert_eq!(mode(&dir.join("workspace")), workspace_mode);
+            assert!(!spawn().wait().unwrap().success());
+            for file in ["provider", "as.pid"] {
+                assert_eq!(std::fs::read_to_string(dir.join(file)).unwrap().trim(), pid);
             }
         }
     }
@@ -9363,6 +9399,8 @@ printf '%s"#);
         .await;
         let ended = app_server_ended(&rig, &uid, ws).await;
         let dir = crate::claude_host::run_dir(&rig.root, &uid);
+        std::fs::set_permissions(dir.join("as.pid"), std::fs::Permissions::from_mode(0o664))
+            .unwrap();
         let earlier_log = std::fs::read(dir.join("host.log")).unwrap();
         let daemon = relauncher(&rig);
         assert_eq!(
@@ -9435,6 +9473,7 @@ printf '%s"#);
             .unwrap();
         assert_ne!(relaunched, ended);
         assert_eq!(claimed, relaunched, "the new claim is the recorded leader");
+        assert_eq!(mode(&dir.join("as.pid")), 0o600);
         assert!(
             std::fs::read(dir.join("host.log"))
                 .unwrap()
@@ -9474,6 +9513,8 @@ printf '%s"#);
         let first = turns[0]["id"].as_str().unwrap();
         let (uid, ws) = engine_run(&rig, "req-interrupted", thread, first).await;
         let old = app_server_ended(&rig, &uid, ws).await;
+        let claim = crate::claude_host::run_dir(&rig.root, &uid).join("as.pid");
+        std::fs::set_permissions(&claim, std::fs::Permissions::from_mode(0o664)).unwrap();
         let store = &rig.daemon.store;
         store
             .write()
@@ -9526,6 +9567,7 @@ printf '%s"#);
         let sent = saying(&daemon, &uid, request, text);
         let (mut ws, resumed) = relaunch_served(&rig, 2, after.clone()).await;
         assert_eq!(resumed["params"]["threadId"], thread);
+        assert_eq!(mode(&path), 0o600);
         let start = asked(&mut ws, "turn/start").await;
         let turn = "retried-turn";
         let uuid = crate::claude_host::send_uuid(&uid, request);

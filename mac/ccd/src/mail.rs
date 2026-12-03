@@ -127,10 +127,14 @@ impl Daemon {
         reply_to: Option<&str>,
     ) -> MailStatus {
         let _control = self.session_control_gate(from_uid).await.read_owned().await;
-        if self.handoff_fenced(from_uid).await {
+        if let Some(reason) = self.handoff_write_refusal(from_uid, true).await {
             return refused(
                 protocol::uid::new().unwrap_or_default(),
-                "This session switched providers and cannot send mail.",
+                if reason == crate::handoff::PENDING_DESTINATION {
+                    reason
+                } else {
+                    "This session switched providers and cannot send mail."
+                },
             );
         }
         let status = self
