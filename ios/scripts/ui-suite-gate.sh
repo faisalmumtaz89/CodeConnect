@@ -4,10 +4,11 @@
 #
 #   ios/scripts/ui-suite-gate.sh <40-hex sha> [only-testing]
 #
-# Runs the whole UI suite, one test at a time, on a fresh iPhone 17 Pro, in a clean checkout of exactly that commit,
-# with no computer given: the live classes (a file that reads the runner's environment) skip. Success is xcodebuild's
-# zero exit, a closing line of 0 failures, and the skipped classes being exactly the live ones; anything else is
-# failure. The verdict is posted on the commit as the status `iphone-ui (this Mac)`, which the release's pin job
+# Runs the whole UI suite on a fresh iPhone 17 Pro, in a clean checkout of exactly that commit, with no computer given:
+# the live classes (a file that reads the runner's environment) skip. The suite is split by class across three clones
+# of the simulator running at once, except the serial classes (`*SerialUITests`), which then run alone on it. The
+# counts are read from the runs' result bundles, not their log. Success is xcodebuild's zero exit,
+# 0 failed tests, and the classes of the skipped tests being exactly the live ones; anything else is failure. The verdict is posted on the commit as the status `iphone-ui (this Mac)`, which the release's pin job
 # requires; GitHub takes a status only for a commit it has, so a run made before the push waits for it, at most
 # GATE_WAIT_MIN minutes (default 120), and posts nothing if it never comes. `only-testing` narrows the run (a must-fail
 # of one class); such a run skips no live class, so it can never be a success. Exit 0 only on a posted success.
@@ -52,19 +53,57 @@ print(rs[-1]["identifier"] if rs else "")' $TYPE)
 SIM=$(xcrun simctl create "iPhone 17 Pro (UI gate)" $TYPE "$RUNTIME") || exit 2
 print "ui-suite-gate: $SHA on $RUNTIME, simulator $SIM"
 
+# The serial classes (ios/README.md: a loaded or parallel run can make them wrong) skip the parallel run and run
+# after it, alone, on the same simulator.
+SERIAL=()
+for f in "$TREE"/ios/CodeConnectUITests/*SerialUITests.swift; do SERIAL+=(CodeConnectUITests/${f:t:r}); done
 LOG=$WORK/ui.log
-(cd "$TREE/ios" && xcodebuild test -project CodeConnect.xcodeproj -scheme CodeConnect -destination "id=$SIM" \
-    -derivedDataPath "$WORK/derived" -clonedSourcePackagesDirPath "$WORK/spm" -only-testing:"$ONLY") >"$LOG" 2>&1
+XCB=(-project CodeConnect.xcodeproj -scheme CodeConnect -destination "id=$SIM" -derivedDataPath "$WORK/derived"
+    -clonedSourcePackagesDirPath "$WORK/spm")
+(cd "$TREE/ios" && xcodebuild test $XCB -only-testing:"$ONLY" ${SERIAL/#/-skip-testing:} \
+    -parallel-testing-enabled YES -parallel-testing-worker-count 3 -resultBundlePath "$WORK/parallel.xcresult") >"$LOG" 2>&1
 STATUS=$?
-EXECUTED=$(grep -E 'Executed [0-9]+ tests?,' "$LOG" | tail -1 | sed -E 's/^[[:space:]]+//')
-SKIPPED=$(grep -E "Test Case .* skipped" "$LOG" | sed -E 's/.*-\[CodeConnectUITests\.([A-Za-z0-9_]+) .*/\1/' | sort -u)
+BUNDLES=("$WORK/parallel.xcresult")
+ALONE=(${(M)SERIAL:#${ONLY}*})
+if [[ -n $ALONE ]]; then
+    (cd "$TREE/ios" && xcodebuild test-without-building $XCB ${ALONE/#/-only-testing:} \
+        -resultBundlePath "$WORK/serial.xcresult") >>"$LOG" 2>&1
+    (( STATUS = STATUS || $? ))
+    BUNDLES+=("$WORK/serial.xcresult")
+fi
+# The counts and the classes of the skipped tests, from the result bundles (the log of a parallel run has no closing
+# line, and xcodebuild's own messages split its result lines).
+READ=$(python3 - $BUNDLES <<'EOF'
+import json, subprocess, sys
+total = skipped = failed = 0
+classes = set()
+def walk(node, suite):
+    if node["nodeType"] == "Test Suite":
+        suite = node["name"]
+    if node["nodeType"] == "Test Case" and node.get("result") == "Skipped":
+        classes.add(suite)
+    for child in node.get("children", []):
+        walk(child, suite)
+for path in sys.argv[1:]:
+    get = lambda what: json.loads(subprocess.run(["xcrun", "xcresulttool", "get", "test-results", what, "--path", path],
+                                                 capture_output=True, text=True, check=True).stdout)
+    summary = get("summary")
+    total, skipped, failed = total + summary["totalTestCount"], skipped + summary["skippedTests"], failed + summary["failedTests"]
+    for node in get("tests")["testNodes"]:
+        walk(node, "")
+print(f"Executed {total} tests, with {skipped} tests skipped and {failed} failures")
+print("\n".join(sorted(classes)))
+EOF
+)
+EXECUTED=${${(f)READ}[1]:-}
+SKIPPED=${(F)${${(f)READ}[2,-1]}}
 LIVE=$(cd "$TREE/ios/CodeConnectUITests" && grep -l 'processInfo.environment' -- *.swift \
     | xargs sed -n 's/^final class \([A-Za-z0-9_]*\): .*/\1/p' | sort -u)
-print "ui-suite-gate: xcodebuild exit $STATUS; ${EXECUTED:-no closing line}"
-if [[ $STATUS -eq 0 && $EXECUTED == *" 0 failures "* && -n $LIVE && $SKIPPED == "$LIVE" ]]; then
+print "ui-suite-gate: xcodebuild exit $STATUS; ${EXECUTED:-no result bundle}"
+if [[ $STATUS -eq 0 && $EXECUTED == *" and 0 failures" && -n $LIVE && $SKIPPED == "$LIVE" ]]; then
     VERDICT=success
 fi
-[[ $VERDICT == success ]] || grep -E "error: -\[|' failed \(" "$LOG" | head -20
+[[ $VERDICT == success ]] || grep -E "error: -\[|' failed (\(|on ')" "$LOG" | head -20
 
 SLUG=$(cd "$REPO_DIR" && gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)
 [[ -n $SLUG ]] || { print "ui-suite-gate: cannot reach GitHub; no status posted"; exit 1; }
