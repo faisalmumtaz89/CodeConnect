@@ -70,13 +70,11 @@ public enum NumericField {
 
     /// What a frame draws: per live cell, the cloud's density there plus the lens and rings, as a glyph, a neutral and
     /// an opacity; faint cells thin out, and the faintest draw nothing.
-    /// `speed` scales the ambient drift clock without altering interactive click ripple timing.
     /// `compact` tightens calm/edge margins for miniature preview stages (always `false` on `StartPane`).
     public static func marks(
-        size: CGSize, clear: CGRect, cache: Cache, moment: Moment, speed: Double = 1.0, compact: Bool = false
+        size: CGSize, clear: CGRect, cache: Cache, moment: Moment, compact: Bool = false
     ) -> [Mark] {
-        let t = speed == 1.0 ? moment.time : moment.time * speed
-        let rawT = moment.time
+        let t = moment.time
         var marks: [Mark] = []
         for cell in cache.cells(size: size, clear: clear, compact: compact) {
             let (u, v) = (cell.u, cell.v)
@@ -93,7 +91,7 @@ public enum NumericField {
                 }
             }
             for ripple in moment.ripples {
-                let age = rawT - ripple.birth
+                let age = t - ripple.birth
                 guard age >= 0, age < rippleLife else { continue }
                 let delta = Double(hypot(cell.point.x - ripple.point.x, cell.point.y - ripple.point.y)) - age * rippleSpeed
                 guard abs(delta) < rippleWidth * 2 else { continue }
@@ -185,17 +183,32 @@ public enum NumericField {
     }
 }
 
-/// Pure, deterministic generative patterns for the non-numeric Start Screen animation styles
-/// (`.dots`, `.contour`, `.aurora`, `.starfield`, `.rain`). Shares `NumericField`'s exact calm-zone
-/// signed distance, smooth edge fade, pointer hover lens, click ripple, and Reduce Motion stillness.
+/// Pure, deterministic patterns for the start screen's Dots and Lines, and the two lights of its Glow. Dots and Lines
+/// share `NumericField`'s calm zone, edge fade, pointer lens, click ring and Reduce Motion stillness.
 public enum StartField {
     public enum Shape: Equatable, Sendable {
         case dot(radius: CGFloat)
-        case cross(radius: CGFloat)
         case dash(length: CGFloat, angle: Double)
-        case bar(width: CGFloat, height: CGFloat)
-        case star(radius: CGFloat, glint: Bool)
-        case drop(length: CGFloat, head: Bool)
+    }
+
+    /// One soft light of the Glow: its centre and radius as fractions of the ground, and its peak opacity.
+    public struct Light: Equatable, Sendable {
+        public let center: CGPoint
+        public let radius: CGFloat
+        public let opacity: Double
+    }
+
+    /// The Glow's two lights, drifting slowly: one high on the left, one low on the right, as the board draws them.
+    public static func lights(moment: NumericField.Moment) -> [Light] {
+        let t = moment.time
+        return [
+            Light(
+                center: CGPoint(x: 0.22 + 0.06 * sin(t * 0.050), y: 0.18 + 0.05 * cos(t * 0.041)),
+                radius: 0.75, opacity: 0.16),
+            Light(
+                center: CGPoint(x: 0.85 + 0.05 * sin(t * 0.037 + 2.1), y: 0.90 + 0.05 * cos(t * 0.046 + 1.3)),
+                radius: 0.60, opacity: 0.10),
+        ]
     }
 
     public struct Element: Equatable, Sendable {
@@ -207,15 +220,11 @@ public enum StartField {
 
     public final class GridCache {
         struct Cell {
-            let gx: Int
-            let gy: Int
             let point: CGPoint
             let u: Double
             let v: Double
             let weight: Double
             let reach: Double
-            let hash: Double
-            let colHash: Double
         }
 
         private var key: (CGSize, CGRect, CGFloat, CGFloat, Bool)?
@@ -250,15 +259,11 @@ public enum StartField {
                     let reach = compact ? (0.48 + 0.52 * rawReach) : rawReach
                     built.append(
                         Cell(
-                            gx: gx,
-                            gy: gy,
                             point: CGPoint(x: x, y: y),
                             u: Double(x / width),
                             v: Double(y / height),
                             weight: calm * fade,
-                            reach: reach,
-                            hash: Double(NumericField.cellHash(gx, gy)) / 65535.0,
-                            colHash: Double(NumericField.cellHash(gx, 9_973)) / 65535.0
+                            reach: reach
                         )
                     )
                 }
@@ -269,19 +274,16 @@ public enum StartField {
         }
     }
 
+    /// The board's previews draw Dots on a 6pt grid and Lines on an 8pt grid at the previews' 0.62 scale.
     public static func cellSpacing(for style: StartAnimationStyle) -> (width: CGFloat, height: CGFloat) {
         switch style {
-        case .numeric, .none: (NumericField.cellWidth, NumericField.cellHeight)
-        case .dots: (15, 15)
-        case .contour: (18, 18)
-        case .aurora: (11, 18)
-        case .starfield: (20, 20)
-        case .rain: (12, 13)
+        case .dots: (9.7, 9.7)
+        case .lines: (12.9, 12.9)
+        case .digits, .glow, .off: (NumericField.cellWidth, NumericField.cellHeight)
         }
     }
 
     /// Evaluates one frame of `style` into renderable geometric `Element`s.
-    /// `speed` scales the ambient clock without altering interactive click ripple speed.
     /// `compact` tightens calm/edge margins for miniature preview stages (always `false` on `StartPane`).
     public static func elements(
         style: StartAnimationStyle,
@@ -289,14 +291,12 @@ public enum StartField {
         clear: CGRect,
         cache: GridCache,
         moment: NumericField.Moment,
-        speed: Double = 1.0,
         compact: Bool = false
     ) -> [Element] {
-        guard style != .numeric, style != .none, size.width > 1, size.height > 1 else { return [] }
+        guard style == .dots || style == .lines, size.width > 1, size.height > 1 else { return [] }
         let spacing = cellSpacing(for: style)
         let cells = cache.cells(size: size, clear: clear, cellWidth: spacing.width, cellHeight: spacing.height, compact: compact)
-        let t = moment.time * speed
-        let rawT = moment.time
+        let t = moment.time
         var out: [Element] = []
         out.reserveCapacity(cells.count / 2)
 
@@ -310,7 +310,7 @@ public enum StartField {
                 }
             }
             for ripple in moment.ripples {
-                let age = rawT - ripple.birth
+                let age = t - ripple.birth
                 guard age >= 0, age < NumericField.rippleLife else { continue }
                 let delta = Double(hypot(point.x - ripple.point.x, point.y - ripple.point.y)) - age * NumericField.rippleSpeed
                 guard abs(delta) < NumericField.rippleWidth * 2 else { continue }
@@ -331,96 +331,27 @@ public enum StartField {
                 let d = min(1, base + interactionBoost(at: cell.point, weight: cell.weight))
                 guard d >= 0.08 else { continue }
                 let stop = min(3, Int(d * 3.99))
-                let opacity = min(NumericField.maxAlpha, 0.14 + pow(d, 1.15) * 0.72)
-                let shape: Shape = d > 0.78 && cell.hash > 0.55
-                    ? .cross(radius: 2.6)
-                    : .dot(radius: CGFloat(0.95 + d * 1.75))
-                out.append(Element(point: cell.point, shape: shape, stop: stop, opacity: opacity))
+                let opacity = min(NumericField.maxAlpha, 0.06 + pow(d, 1.15) * 0.72)
+                out.append(Element(point: cell.point, shape: .dot(radius: CGFloat(0.95 + d * 1.55)), stop: stop, opacity: opacity))
             }
 
-        case .contour:
+        case .lines:
             for cell in cells {
                 let (u, v) = (cell.u, cell.v)
-                let field = sin(u * 5.6 + t * 0.24) * cos(v * 4.4 - t * 0.18)
-                    + 0.55 * sin((u + v) * 8.2 - t * 0.30)
-                let band = 1.0 - min(1.0, abs(sin(field * 3.6)))
-                let base = pow(band, 1.35) * (0.32 + 0.88 * cell.reach) * cell.weight
+                let cloud = 0.50 + 0.26 * sin(u * 5.0 - t * 0.28 + v * 2.6) + 0.18 * cos(u * 10.5 + v * 6.5 + t * 0.19)
+                let base = max(0, cloud * 1.25 - 0.22) * (0.32 + 0.88 * cell.reach) * cell.weight
                 let boost = interactionBoost(at: cell.point, weight: cell.weight)
                 let d = min(1, base + boost)
                 guard d >= 0.10 else { continue }
-                // Tangent angle along the smooth contour field
-                let du = 5.6 * cos(u * 5.6 + t * 0.24) * cos(v * 4.4 - t * 0.18) + 0.55 * 8.2 * cos((u + v) * 8.2 - t * 0.30)
-                let dv = -4.4 * sin(u * 5.6 + t * 0.24) * sin(v * 4.4 - t * 0.18) + 0.55 * 8.2 * cos((u + v) * 8.2 - t * 0.30)
-                let angle = atan2(du, -dv) + boost * 0.65
-                let length = CGFloat(4.2 + d * 6.8)
+                // Each stroke follows a slow flow field, so neighbours lean the same way and the field turns gently.
+                let angle = 1.25 + 0.9 * sin(u * 4.2 + v * 3.1 + t * 0.16) + 0.5 * cos(v * 6.3 - u * 2.2 - t * 0.11)
+                    + boost * 0.65
                 let stop = min(3, Int(d * 3.99))
-                let opacity = min(NumericField.maxAlpha, 0.14 + pow(d, 1.1) * 0.70)
-                out.append(Element(point: cell.point, shape: .dash(length: length, angle: angle), stop: stop, opacity: opacity))
+                let opacity = min(NumericField.maxAlpha, 0.10 + pow(d, 1.1) * 0.70)
+                out.append(Element(point: cell.point, shape: .dash(length: 8.4, angle: angle), stop: stop, opacity: opacity))
             }
 
-        case .aurora:
-            for cell in cells {
-                let (u, v) = (cell.u, cell.v)
-                let curtain = 0.50
-                    + 0.32 * sin(u * 5.8 - t * 0.24 + sin(v * 3.0 + t * 0.14) * 1.15)
-                    + 0.18 * cos(u * 11.4 + v * 2.4 - t * 0.18)
-                let verticalShimmer = 0.72 + 0.28 * sin(v * .pi * 1.15 + u * 2.4 - t * 0.12)
-                let base = max(0, curtain * 1.38 - 0.18) * verticalShimmer * (0.42 + 0.78 * cell.reach) * cell.weight
-                let d = min(1, base + interactionBoost(at: cell.point, weight: cell.weight))
-                guard d >= 0.06 else { continue }
-                let height = CGFloat(6.5 + d * 13.5)
-                let stop = min(3, Int(d * 3.99))
-                let opacity = min(NumericField.maxAlpha, 0.16 + pow(d, 1.0) * 0.72)
-                out.append(Element(point: cell.point, shape: .bar(width: 2.0, height: height), stop: stop, opacity: opacity))
-            }
-
-        case .starfield:
-            let cIn: CGFloat = compact ? 10 : NumericField.clearIn
-            let cornerR: CGFloat = compact ? 10 : 16
-            for cell in cells {
-                // Organic sparse subset (~44% of cells) with deterministic sub-cell jitter.
-                guard cell.hash > 0.56 else { continue }
-                let jx = CGFloat((Double(NumericField.cellHash(cell.gx + 17, cell.gy)) / 65535.0 - 0.5) * Double(spacing.width) * 0.76)
-                let jy = CGFloat((Double(NumericField.cellHash(cell.gx, cell.gy + 31)) / 65535.0 - 0.5) * Double(spacing.height) * 0.76)
-                let pt = CGPoint(x: cell.point.x + jx, y: cell.point.y + jy)
-                guard NumericField.signedDistance(pt.x, pt.y, to: clear, radius: cornerR) >= cIn else { continue }
-                let twinkle = 0.48 + 0.52 * sin(t * (0.75 + cell.hash * 1.1) + cell.hash * 47.0)
-                let cluster = 0.62 + 0.38 * sin(cell.u * 4.5 + cell.v * 3.5 - t * 0.10)
-                let base = twinkle * cluster * (0.46 + 0.74 * cell.reach) * cell.weight
-                let d = min(1, base + interactionBoost(at: pt, weight: cell.weight))
-                guard d >= 0.08 else { continue }
-                let radius = CGFloat(0.85 + d * 1.35)
-                let glint = d > 0.62 && cell.hash > 0.84
-                let stop = min(3, Int(d * 3.99))
-                let opacity = min(NumericField.maxAlpha, 0.18 + pow(d, 1.05) * 0.76)
-                out.append(Element(point: pt, shape: .star(radius: radius, glint: glint), stop: stop, opacity: opacity))
-            }
-
-        case .rain:
-            for cell in cells {
-                // Per-column coherent downward rain streaks.
-                let colSpeed = 1.6 + cell.colHash * 2.2
-                let period = 16.0 + Double(Int(cell.colHash * 10.0))
-                let rawHead = (t * colSpeed + cell.colHash * 83.0).truncatingRemainder(dividingBy: period)
-                let headRow = rawHead < 0 ? rawHead + period : rawHead
-                var distBehind = headRow - Double(cell.gy).truncatingRemainder(dividingBy: period)
-                if distBehind < 0 { distBehind += period }
-                let trailLen = 7.5
-                var trail = 0.0
-                if distBehind < trailLen {
-                    trail = pow(1.0 - distBehind / trailLen, 1.6)
-                }
-                let head = distBehind < 1.05
-                let base = trail * (0.35 + 0.85 * cell.reach) * cell.weight
-                let d = min(1, base + interactionBoost(at: cell.point, weight: cell.weight))
-                guard d >= 0.08 else { continue }
-                let length = CGFloat(head ? 6.5 : 3.2 + d * 5.2)
-                let stop = head ? 3 : min(3, Int(d * 3.5))
-                let opacity = min(NumericField.maxAlpha, 0.12 + pow(d, 1.05) * 0.76)
-                out.append(Element(point: cell.point, shape: .drop(length: length, head: head), stop: stop, opacity: opacity))
-            }
-
-        case .numeric, .none:
+        case .digits, .glow, .off:
             break
         }
         return out

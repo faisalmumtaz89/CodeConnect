@@ -2,7 +2,7 @@ import AppKit
 import CodeConnectKit
 import SwiftUI
 
-/// Which surface `AppearancePreviewStage` and `ThemePreviewCard` showcase.
+/// Which surface the Theme Editor's `AppearancePreviewStage` shows.
 enum AppearancePreviewMode: String, CaseIterable, Equatable, Identifiable {
     case workspace
     case startScreen
@@ -24,9 +24,9 @@ enum AppearancePreviewMode: String, CaseIterable, Equatable, Identifiable {
     }
 }
 
-/// Settings › Appearance: live preview stage (Workspace | Start screen), appearance mode
-/// (`System | Light | Dark`), curated 2×3 dual-polarity theme gallery, custom theme management,
-/// reading/code/terminal typography controls, and high-contrast toggle.
+/// Settings › Appearance: Mode (System, Light, Dark), the theme (six built-ins, then custom themes, each a tiny window
+/// in its own colours), the start screen's background (its own choice, in the theme's greys), and typography with
+/// Increase contrast.
 struct AppearanceSettings: View {
     @Binding var editorActive: Bool
     @Binding var pendingNavigation: SettingsNavigationTarget?
@@ -36,8 +36,6 @@ struct AppearanceSettings: View {
     @State private var fonts = MonospaceFonts.shared
     /// Which polarity slot is being browsed when `mode == .system && separateLightDark`.
     @State private var inspectedSlot: ThemePolarity?
-    /// Whether previews showcase the 3-zone Workspace or the animated Start Screen ground.
-    @State private var previewMode: AppearancePreviewMode = .workspace
     /// Active in-place Theme Editor session (replaces overview cleanly while keeping SettingsList live).
     @State private var editorSession: ThemeEditorSession?
     /// Custom theme currently being renamed via `Confirmation.Field`.
@@ -100,22 +98,22 @@ struct AppearanceSettings: View {
                 .id(session.id)
             } else {
                 ScrollView {
-                    overview
-                        .frame(maxWidth: 640, alignment: .leading)
-                        .padding(.horizontal, 32)
-                        .padding(.top, 60)
-                        .padding(.bottom, 32)
-                        .frame(maxWidth: .infinity)
+                    SettingsColumn(title: "Appearance", intro: "How CodeConnect looks on this Mac.") {
+                        modeGroup
+                        themeGroup
+                        startScreenGroup
+                        typographyGroup
+                    }
                 }
+                #if DEBUG
+                    .defaultScrollAnchor(RenderWindow.scrollsToEnd ? .bottom : .top)
+                #endif
             }
         }
         .onAppear {
             fonts.loadIfNeeded()
             editorActive = editorSession != nil
             #if DEBUG
-                if RenderWindow.opensStartPreview {
-                    previewMode = .startScreen
-                }
                 if RenderWindow.opensThemeEditor, editorSession == nil {
                     openCustomizer(for: store.activeTheme)
                 }
@@ -165,100 +163,36 @@ struct AppearanceSettings: View {
         }
     }
 
-    // MARK: - Overview Page
-
-    private var overview: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            HStack(alignment: .center, spacing: 10) {
-                Text("Appearance")
-                    .font(Theme.ui(15, .semibold))
-                    .foregroundStyle(Theme.text)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if let badge = previewBadgeText {
-                    Text(badge)
-                        .font(Theme.ui(11.5, .medium))
-                        .foregroundStyle(Theme.text2)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Theme.boxFill, in: Capsule())
-                        .overlay(Capsule().strokeBorder(Theme.hairline))
-                        .accessibilityIdentifier("settings.appearance.previewSlotBadge")
-                }
-                PreviewModePicker(mode: $previewMode, idPrefix: "settings.appearance.previewMode")
-            }
-
-            AppearancePreviewStage(
-                palette: previewPalette,
-                typography: store.activeTypography,
-                themeName: previewTheme.name,
-                mode: previewMode
-            )
-
-            modeGroup
-
-            themeGallerySection
-
-            typographyGroup
-
-            contrastGroup
-
-            if store.hasNonDefaultSettings {
-                HStack {
-                    ActionButton(
-                        title: "Restore Default Appearance",
-                        key: nil,
-                        prominent: false,
-                        id: "settings.appearance.restoreDefaults"
-                    ) {
-                        applyInstant { store.restoreDefaultsPreservingCustomThemes() }
-                        inspectedSlot = nil
-                    }
-                    Spacer()
-                    Text("Custom themes are kept.")
-                        .font(Theme.ui(11.5))
-                        .foregroundStyle(Theme.text3)
-                }
-            }
-        }
-    }
-
-    private var previewBadgeText: String? {
-        guard store.preferences.mode == .system,
-              store.preferences.separateLightDark,
-              let inspectedSlot,
-              inspectedSlot != store.desiredPolarity
-        else { return nil }
-        return "Showing the \(inspectedSlot.label.lowercased()) theme"
-    }
-
-    // MARK: - Mode Group
+    // MARK: - Mode
 
     private var modeGroup: some View {
-        SettingsGroup(title: "Mode") {
-            SettingsRow(
-                title: "Color mode",
-                line: modeSubtitle
-            ) {
+        SettingsGroup {
+            SettingsRow(title: "Mode", line: "System follows macOS: light by day, dark at night.") {
                 SegmentedTrack(
                     options: AppearanceMode.allCases,
                     chosen: store.preferences.mode,
-                    fill: Theme.window,
+                    fill: Theme.hover,
                     id: { "settings.appearance.mode.\($0.rawValue)" },
-                    choose: { mode in
-                        applyInstant { store.setMode(mode) }
-                    }
+                    choose: { mode in applyInstant { store.setMode(mode) } },
+                    // The board draws Mode's taller track at 9 with segments at 7.
+                    radius: 9
                 ) { mode, chosen in
-                    HStack(spacing: 5) {
-                        Image(systemName: Self.modeSymbol(mode))
-                            .font(.system(size: 10.5))
-                            .accessibilityHidden(true)
+                    HStack(spacing: 9) {
+                        ModePreview(
+                            light: store.activeTheme(for: .light).resolvedPalette(
+                                preferring: .light, increasedContrast: store.effectiveIncreasedContrast),
+                            dark: store.activeTheme(for: .dark).resolvedPalette(
+                                preferring: .dark, increasedContrast: store.effectiveIncreasedContrast),
+                            mode: mode
+                        )
+                        .accessibilityHidden(true)
                         Text(mode.label)
-                            .font(Theme.ui(12, chosen ? .medium : .regular))
+                            .font(Theme.ui(13))
+                            .foregroundStyle(chosen ? Theme.text : Theme.text2)
                     }
-                    .foregroundStyle(chosen ? Theme.text : Theme.text3)
-                    .padding(.horizontal, 10)
-                    .frame(height: 24)
+                    .padding(.leading, 6)
+                    .padding(.trailing, 12)
+                    .frame(height: 36)
                 }
                 .fixedSize()
             }
@@ -266,9 +200,9 @@ struct AppearanceSettings: View {
             if store.preferences.mode == .system {
                 SettingsRow(
                     title: "Separate light and dark themes",
-                    line: "Choose a different color theme for macOS light and dark appearance."
+                    line: "Choose a different theme for macOS's light and dark appearance."
                 ) {
-                    ThemeSwitch(
+                    SettingsSwitch(
                         label: "Separate light and dark themes",
                         id: "settings.appearance.separateLightDark",
                         isOn: Binding(
@@ -284,260 +218,198 @@ struct AppearanceSettings: View {
         }
     }
 
-    private var modeSubtitle: String {
-        if store.preferences.mode == .system {
-            let live = store.systemIsDark ? "Dark" : "Light"
-            return "Matches macOS (currently \(live))."
-        }
-        return "Follow macOS, or stay in light or dark."
-    }
+    // MARK: - Theme
 
-    private static func modeSymbol(_ mode: AppearanceMode) -> String {
-        switch mode {
-        case .system: "circle.lefthalf.filled"
-        case .light: "sun.max"
-        case .dark: "moon"
-        }
-    }
-
-    // MARK: - Theme Gallery
-
-    private var themeGallerySection: some View {
+    private var themeGroup: some View {
         let activeID = previewTheme.id
-        let activeIsCustom = !previewTheme.isBuiltIn
-        let columns = [
-            GridItem(.flexible(), spacing: 12),
-            GridItem(.flexible(), spacing: 12),
-            GridItem(.flexible(), spacing: 12),
-        ]
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("Theme")
-                    .font(Theme.ui(12, .semibold))
-                    .foregroundStyle(Theme.text3)
-                    .padding(.leading, 4)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if activeID != AppTheme.defaultID {
-                    Button {
+        let themes = AppTheme.builtIn + store.preferences.customThemes
+        return SettingsGroup(
+            title: "Theme",
+            line: "Colours for the whole app. Each has a light and a dark version; Mode picks which."
+        ) {
+            HStack(spacing: 14) {
+                if isBrowsingSeparateSlots {
+                    polaritySlotSwitcher
+                }
+                if !previewTheme.isBuiltIn {
+                    Button("Reset to Default") {
                         applyInstant {
                             store.resetActiveThemeToDefault(
-                                forSlot: store.preferences.separateLightDark ? previewPolarity : nil
-                            )
+                                forSlot: store.preferences.separateLightDark ? previewPolarity : nil)
                         }
-                    } label: {
-                        Text("Reset to Default")
                     }
-                    .buttonStyle(.hover(bare: true, flush: .trailing, id: "settings.appearance.resetTheme"))
-                    .font(Theme.ui(11.5))
-                    .foregroundStyle(Theme.text3)
+                    .buttonStyle(.hover(bare: true, id: "settings.appearance.resetTheme"))
+                    .font(Theme.ui(13))
+                    .foregroundStyle(Theme.text2)
                     .accessibilityIdentifier("settings.appearance.resetTheme")
                 }
-                if !store.preferences.customThemes.isEmpty {
-                    let canOpenCustomize = activeIsCustom || !atCustomThemeCap
-                    Button(activeIsCustom ? "Edit…" : "Customize…") {
-                        if activeIsCustom {
-                            openEditorForExisting(previewTheme)
-                        } else {
-                            openCustomizer(for: previewTheme)
-                        }
-                    }
-                    .buttonStyle(.hover(bare: true, flush: .trailing, id: "settings.appearance.customize"))
-                    .font(Theme.ui(11.5, .medium))
-                    .foregroundStyle(Theme.text2)
-                    .disabled(!canOpenCustomize)
-                    .help(canOpenCustomize ? "" : "Maximum of \(AppearancePreferences.maxCustomThemes) custom themes reached.")
-                    .accessibilityIdentifier("settings.appearance.customize")
-                }
-            }
-
-            if isBrowsingSeparateSlots {
-                polaritySlotSwitcher
-            }
-
-            LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(AppTheme.builtIn) { theme in
-                    let p = theme.resolvedPalette(
-                        preferring: previewPolarity,
-                        increasedContrast: store.effectiveIncreasedContrast
-                    )
-                    ThemePreviewCard(
-                        spec: ThemeCardSpec(
-                            id: theme.id,
-                            name: theme.name,
-                            isBuiltIn: true,
-                            supportsBoth: true,
-                            primaryPolarity: theme.primaryPolarity,
-                            selected: activeID == theme.id,
-                            compatible: true,
-                            canCreateCopy: !atCustomThemeCap,
-                            previewMode: previewMode,
-                            palette: p
-                        ),
-                        onSelect: { selectCard(theme) },
-                        onCustomize: { openCustomizer(for: theme) },
-                        onDuplicate: { _ = store.duplicateTheme(id: theme.id) },
-                        onRename: nil,
-                        onDelete: nil
-                    )
-                }
-            }
-
-            if store.preferences.customThemes.isEmpty {
-                HStack(spacing: 10) {
-                    ActionButton(
-                        title: "New Custom Theme…",
-                        key: nil,
-                        prominent: false,
-                        id: "settings.appearance.newCustom"
-                    ) {
+                if !atCustomThemeCap {
+                    Button {
                         openCustomizer(for: previewTheme)
-                    }
-                    Text("Start from \(previewTheme.name) without modifying the original.")
-                        .font(Theme.ui(11.5))
-                        .foregroundStyle(Theme.text3)
-                }
-                .padding(.top, 2)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Custom")
-                        .font(Theme.ui(12, .semibold))
-                        .foregroundStyle(Theme.text3)
-                        .padding(.leading, 4)
-                        .padding(.top, 6)
-                        .accessibilityAddTraits(.isHeader)
-
-                    LazyVGrid(columns: columns, spacing: 12) {
-                        ForEach(store.preferences.customThemes) { theme in
-                            let compatible = !isBrowsingSeparateSlots || theme.hasPalette(for: previewPolarity)
-                            let p = theme.resolvedPalette(
-                                preferring: previewPolarity,
-                                increasedContrast: store.effectiveIncreasedContrast
-                            )
-                            ThemePreviewCard(
-                                spec: ThemeCardSpec(
-                                    id: theme.id,
-                                    name: theme.name,
-                                    isBuiltIn: false,
-                                    supportsBoth: theme.supportsBoth,
-                                    primaryPolarity: theme.primaryPolarity,
-                                    selected: activeID == theme.id,
-                                    compatible: compatible,
-                                    canCreateCopy: !atCustomThemeCap,
-                                    previewMode: previewMode,
-                                    palette: p
-                                ),
-                                onSelect: { selectCard(theme) },
-                                onCustomize: { openEditorForExisting(theme) },
-                                onDuplicate: { _ = store.duplicateTheme(id: theme.id) },
-                                onRename: {
-                                    renameText = theme.name
-                                    renaming = theme
-                                },
-                                onDelete: { deleting = theme }
-                            )
-                        }
-
-                        if !atCustomThemeCap {
-                            newThemeTile
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(Theme.text3)
+                                .accessibilityHidden(true)
+                            Text("New Custom Theme…")
+                                .font(Theme.ui(13))
+                                .foregroundStyle(Theme.text2)
                         }
                     }
+                    .buttonStyle(.hover(bare: true, id: "settings.appearance.newCustom"))
+                    .accessibilityIdentifier("settings.appearance.newCustom")
                 }
             }
+        } rows: {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 6), spacing: 16) {
+                ForEach(themes) { theme in
+                    let compatible = !isBrowsingSeparateSlots || theme.hasPalette(for: previewPolarity)
+                    ThemeTile(
+                        theme: theme,
+                        palette: theme.resolvedPalette(
+                            preferring: previewPolarity, increasedContrast: store.effectiveIncreasedContrast),
+                        chosen: activeID == theme.id,
+                        compatible: compatible,
+                        canCreateCopy: !atCustomThemeCap,
+                        onSelect: { selectCard(theme) },
+                        onCustomize: { theme.isBuiltIn ? openCustomizer(for: theme) : openEditorForExisting(theme) },
+                        onDuplicate: { _ = store.duplicateTheme(id: theme.id) },
+                        onRename: theme.isBuiltIn ? nil : {
+                            renameText = theme.name
+                            renaming = theme
+                        },
+                        onDelete: theme.isBuiltIn ? nil : { deleting = theme }
+                    )
+                }
+            }
+            .padding(.horizontal, 13.5)
+            .padding(.top, 20)
+            .padding(.bottom, 16)
         }
     }
 
     private var polaritySlotSwitcher: some View {
-        let lightName = store.activeTheme(for: .light).name.displaySafe
-        let darkName = store.activeTheme(for: .dark).name.displaySafe
-        return SegmentedTrack(
+        SettingsSegmented(
             options: [ThemePolarity.light, .dark],
             chosen: previewPolarity,
-            fill: Theme.boxFill,
+            title: { $0.label },
+            spoken: { slot in
+                "\(slot.label) theme, \(store.activeTheme(for: slot).name.displaySafe)"
+            },
             id: { "settings.appearance.slot.\($0.rawValue)" },
             choose: { slot in inspectedSlot = slot }
-        ) { slot, chosen in
-            HStack(spacing: 6) {
-                Image(systemName: slot == .light ? "sun.max" : "moon")
-                    .font(.system(size: 10.5))
-                    .accessibilityHidden(true)
-                Text("\(slot.label) · \(slot == .light ? lightName : darkName)")
-                    .font(Theme.ui(12, chosen ? .medium : .regular))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 180, alignment: .leading)
-            }
-            .foregroundStyle(chosen ? Theme.text : Theme.text3)
-            .padding(.horizontal, 12)
-            .frame(height: 26)
-        }
-        .fixedSize()
+        )
     }
 
-    private var newThemeTile: some View {
-        Button { openCustomizer(for: previewTheme) } label: {
-            VStack(spacing: 6) {
-                Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Theme.text3)
-                    .accessibilityHidden(true)
-                Text("New Theme")
-                    .font(Theme.ui(12, .medium))
-                    .foregroundStyle(Theme.text2)
+    // MARK: - Start screen
+
+    private var startScreenGroup: some View {
+        let start = store.preferences.startScreen
+        let palette = previewPalette
+        return SettingsGroup(
+            title: "Start screen",
+            line: "A background behind the input field, on the home screen only. Optional, and drawn in the theme’s own greys, so any one goes with any theme."
+        ) {
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(StartAnimationStyle.allCases) { style in
+                    let chosen = start.style == style
+                    let id = "settings.appearance.start.\(style.rawValue)"
+                    Button {
+                        var next = start
+                        next.style = style
+                        applyInstant { store.setStartScreen(next) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 9) {
+                            PreviewRing(chosen: chosen, radius: 9) {
+                                StartPreview(palette: palette, start: StartAnimationConfig(
+                                    style: style, motion: .still, intensity: start.intensity))
+                            }
+                            HStack(spacing: 6) {
+                                Text(style.label)
+                                    .font(Theme.ui(13))
+                                    .foregroundStyle(chosen ? Theme.text : Theme.text2)
+                                Spacer(minLength: 0)
+                                if chosen {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(Theme.text2)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .padding(.horizontal, 2)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(style.label) start screen background")
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
+                    .accessibilityIdentifier(id)
+                }
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: ThemePreviewCard.cardHeight)
-            .background(Theme.boxFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Theme.hairline, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-            )
-            .contentShape(Rectangle())
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 20)
+
+            SettingsRow(
+                title: "Motion",
+                line: "Moving drifts slowly. Still keeps one frame. Reduce Motion in macOS always keeps it still."
+            ) {
+                SettingsSegmented(
+                    options: StartAnimationMotion.allCases,
+                    chosen: start.motion,
+                    title: { $0.label },
+                    id: { "settings.appearance.start.motion.\($0.rawValue)" },
+                    choose: { motion in
+                        var next = start
+                        next.motion = motion
+                        store.setStartScreen(next)
+                    }
+                )
+            }
+
+            if start.style != .off {
+                SettingsRow(title: "Strength", line: "How much of the theme’s grey it takes.") {
+                    SettingsSegmented(
+                        options: StartAnimationIntensity.allCases,
+                        chosen: start.intensity,
+                        title: { $0.label },
+                        id: { "settings.appearance.start.strength.\($0.rawValue)" },
+                        choose: { intensity in
+                            var next = start
+                            next.intensity = intensity
+                            store.setStartScreen(next)
+                        }
+                    )
+                }
+            }
         }
-        .buttonStyle(.hover(radius: 10, id: "settings.appearance.newThemeTile"))
-        .accessibilityLabel("New Custom Theme")
-        .accessibilityIdentifier("settings.appearance.newThemeTile")
     }
 
-    // MARK: - Typography Group
+    // MARK: - Typography
 
     private var typographyGroup: some View {
         let typo = store.activeTypography
+        let systemContrast = store.systemIncreasedContrast
         return SettingsGroup(title: "Typography") {
             SettingsRow(
                 title: "Reading text",
-                line: "Conversation prose, lists, and tables. ⌘+ and ⌘− also scale code; ⌘0 resets."
+                line: "Conversation prose, lists and tables. ⌘+ and ⌘− also scale code; ⌘0 resets."
             ) {
-                SegmentedTrack(
+                SettingsSegmented(
                     options: TypographyPreferences.readingSizeSteps,
                     chosen: Self.closestReadingStep(typo.readingSize),
-                    fill: Theme.window,
+                    title: { Self.readingStepLabel($0) },
                     id: { "settings.appearance.reading.\(Self.readingStepID($0))" },
-                    choose: { size in
-                        store.updateTypography { $0.readingSize = size }
-                    }
-                ) { size, chosen in
-                    Text(Self.readingStepLabel(size))
-                        .font(Theme.ui(12, chosen ? .medium : .regular))
-                        .foregroundStyle(chosen ? Theme.text : Theme.text3)
-                        .padding(.horizontal, 9)
-                        .frame(height: 24)
-                }
-                .fixedSize()
+                    choose: { size in store.updateTypography { $0.readingSize = size } }
+                )
             }
 
-            SettingsRow(
-                title: "Code font",
-                line: codeFontSubtitle(typo.codeFont)
-            ) {
+            SettingsRow(title: "Code font", line: codeFontSubtitle(typo.codeFont)) {
                 codeFontPicker(current: typo.codeFont)
             }
 
-            SettingsRow(
-                title: "Code size",
-                line: "Code blocks, inline code, diffs, and commands."
-            ) {
+            SettingsRow(title: "Code size", line: "Code blocks, inline code, diffs and commands.") {
                 sizeStepper(
                     value: typo.codeSize,
                     range: TypographyPreferences.codeSizeRange,
@@ -549,10 +421,7 @@ struct AppearanceSettings: View {
                 }
             }
 
-            SettingsRow(
-                title: "Terminal size",
-                line: "Embedded shell panel at the foot of a session."
-            ) {
+            SettingsRow(title: "Terminal size", line: "The shell panel at the foot of a session.") {
                 sizeStepper(
                     value: typo.terminalSize,
                     range: TypographyPreferences.terminalSizeRange,
@@ -563,14 +432,31 @@ struct AppearanceSettings: View {
                     store.updateTypography { $0.terminalSize = next }
                 }
             }
+
+            SettingsRow(
+                title: "Increase contrast",
+                line: systemContrast
+                    ? "On in macOS Accessibility: borders, secondary text and selection are stronger."
+                    : "Stronger borders, secondary text and selection."
+            ) {
+                SettingsSwitch(
+                    label: "Increase contrast",
+                    id: "settings.appearance.increaseContrast",
+                    isOn: Binding(
+                        get: { store.effectiveIncreasedContrast },
+                        set: { enabled in applyInstant { store.setIncreaseContrast(enabled) } }
+                    )
+                )
+                .disabled(systemContrast)
+            }
         }
     }
 
     private func codeFontSubtitle(_ font: CodeFont) -> String {
         if case .custom(let family) = font, !Theme.isCustomMonoInstalled(family) {
-            return "“\(family)” is not installed — using Menlo."
+            return "“\(family)” is not installed, so Menlo is used."
         }
-        return "Monospace face for code blocks, diffs, and terminal."
+        return "For code blocks, diffs and the terminal."
     }
 
     private func codeFontPicker(current: CodeFont) -> some View {
@@ -578,23 +464,22 @@ struct AppearanceSettings: View {
             fonts.loadIfNeeded()
             fontMenuOpen.toggle()
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Text(current.displayName)
-                    .font(Theme.mono(12, family: current))
+                    .font(Theme.ui(13))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
+                    .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(Theme.text3)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .background(fontMenuOpen ? Theme.buttonFillActive : Theme.buttonFill, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.buttonBorder))
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .background(fontMenuOpen ? Theme.buttonFillActive : Theme.selected, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: 6, id: "settings.appearance.codeFont"))
+        .buttonStyle(.hover(radius: 7, id: "settings.appearance.codeFont"))
         .accessibilityLabel("Code font, \(current.displayName)")
         .accessibilityValue(fontMenuOpen ? "open" : "closed")
         .accessibilityIdentifier("settings.appearance.codeFont")
@@ -696,32 +581,6 @@ struct AppearanceSettings: View {
         }
     }
 
-    // MARK: - Contrast Group
-
-    private var contrastGroup: some View {
-        let systemOn = store.systemIncreasedContrast
-        return SettingsGroup(title: "Contrast") {
-            SettingsRow(
-                title: "Increase contrast",
-                line: systemOn
-                    ? "On in macOS Accessibility. Borders, secondary text, and selection outlines are reinforced."
-                    : "Sharper borders, higher text contrast, and clearer selection outlines."
-            ) {
-                ThemeSwitch(
-                    label: "Increase contrast",
-                    id: "settings.appearance.increaseContrast",
-                    isOn: Binding(
-                        get: { store.effectiveIncreasedContrast },
-                        set: { enabled in
-                            applyInstant { store.setIncreaseContrast(enabled) }
-                        }
-                    )
-                )
-                .disabled(systemOn)
-            }
-        }
-    }
-
     // MARK: - Actions
 
     private func selectCard(_ theme: AppTheme) {
@@ -783,7 +642,7 @@ struct AppearanceSettings: View {
     }
 }
 
-/// Compact `Workspace | Start screen` preview mode toggle shared by Appearance overview and ThemeEditor.
+/// The Theme Editor's compact `Workspace | Start screen` preview toggle.
 struct PreviewModePicker: View {
     @Binding var mode: AppearancePreviewMode
     let idPrefix: String
@@ -822,6 +681,8 @@ struct AppearancePreviewStage: View {
     let typography: TypographyPreferences
     let themeName: String
     var mode: AppearancePreviewMode = .workspace
+    /// The start screen's background, which is the app's own choice and no theme's.
+    var start: StartAnimationConfig = .default
 
     var body: some View {
         let p = palette
@@ -850,16 +711,14 @@ struct AppearancePreviewStage: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             mode == .startScreen
-                ? "Start screen preview of \(themeName) with \(p.startAnimationStyle.label) animation in \(palette.polarity.label) mode"
+                ? "Start screen preview of \(themeName) with the \(start.style.label) background in \(palette.polarity.label) mode"
                 : "Workspace preview of \(themeName) in \(palette.polarity.label) mode"
         )
         .accessibilityIdentifier("settings.appearance.preview")
     }
 
     private func miniStartScreen(p: ResolvedPalette) -> some View {
-        let styleCaption = p.startAnimationStyle == .none
-            ? "No animation"
-            : "\(p.startAnimationStyle.label) · \(p.startAnimationMotion.label)"
+        let styleCaption = start.style == .off ? "No background" : "\(start.style.label) · \(start.motion.label)"
         return GeometryReader { geo in
             let inset: CGFloat = 5
             let panelW = max(120, geo.size.width - inset * 2)
@@ -877,7 +736,7 @@ struct AppearancePreviewStage: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(p.window)
 
-                NumericGround(clear: clearRect, previewPalette: p, scale: 0.62)
+                NumericGround(clear: clearRect, previewPalette: p, previewStart: start, scale: 0.62)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 // Centered miniature StartForm composer box
@@ -1233,25 +1092,17 @@ struct AppearancePreviewStage: View {
     }
 }
 
-// MARK: - Pure-Vector Theme Preview Card (205 × 136 pt, 0 shadows / 0 NSHostingView)
+// MARK: - Theme tile (98 × 64)
 
-struct ThemeCardSpec: Equatable {
-    let id: String
-    let name: String
-    let isBuiltIn: Bool
-    let supportsBoth: Bool
-    let primaryPolarity: ThemePolarity
-    let selected: Bool
+/// One theme in Appearance's row: its tiny window in its own colours and its name below; the chosen one has the silver
+/// ring and its name in t1. A right click opens its actions: Customize as Copy and Duplicate for a built-in theme,
+/// and Edit, Duplicate, Rename and Delete for a custom one.
+struct ThemeTile: View {
+    let theme: AppTheme
+    let palette: ResolvedPalette
+    let chosen: Bool
     let compatible: Bool
     let canCreateCopy: Bool
-    let previewMode: AppearancePreviewMode
-    let palette: ResolvedPalette
-}
-
-struct ThemePreviewCard: View {
-    static let cardHeight: CGFloat = 136
-
-    let spec: ThemeCardSpec
     let onSelect: () -> Void
     let onCustomize: () -> Void
     let onDuplicate: () -> Void
@@ -1259,603 +1110,73 @@ struct ThemePreviewCard: View {
     let onDelete: (() -> Void)?
 
     @Environment(RowMenu.self) private var rowMenu
-    @State private var hovered = false
-    @State private var moreFrame: CGRect = .zero
 
-    private var cardID: String { "settings.appearance.theme.\(spec.id)" }
-    private var moreID: String { "\(cardID).more" }
-    private var menuOpen: Bool { rowMenu.shown?.owner == moreID }
-    private var showsMore: Bool { !spec.isBuiltIn || hovered || menuOpen || HoverButtonStyle.forced(moreID) }
+    private var tileID: String { "settings.appearance.theme.\(theme.id)" }
 
     private var polarityDescription: String {
-        if spec.supportsBoth { return "\(spec.palette.polarity.label) theme" }
-        return "\(spec.primaryPolarity.label)-only theme"
+        theme.supportsBoth ? "\(palette.polarity.label) theme" : "\(theme.primaryPolarity.label)-only theme"
     }
 
     var body: some View {
-        let p = spec.palette
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        let borderColor = spec.selected
-            ? Theme.accent
-            : hovered && spec.compatible ? Theme.text3.opacity(0.6) : Theme.hairline
-
         Button(action: onSelect) {
-            VStack(spacing: 0) {
-                miniWindow(p)
-                    .frame(height: 104)
-                Rectangle().fill(Theme.hairline).frame(height: 1)
-                footer(p)
-                    .frame(height: 31)
+            VStack(spacing: 7) {
+                PreviewRing(chosen: chosen, radius: 7) {
+                    MiniWindow(palette: palette)
+                }
+                Text(theme.name.displaySafe)
+                    .font(Theme.ui(12.5))
+                    .foregroundStyle(chosen ? Theme.text : Theme.text2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: MiniWindow.size.width + 7)
             }
-            .background(Theme.boxFill)
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(borderColor, lineWidth: spec.selected ? 1.5 : 1))
-            .opacity(spec.compatible ? 1 : Theme.disabledOpacity)
+            .opacity(compatible ? 1 : Theme.disabledOpacity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!spec.compatible)
-        .contentShape(.focusEffect, shape)
-        .help(spec.compatible ? "" : "\(spec.primaryPolarity.label)-only theme — switch to the \(spec.primaryPolarity.label) slot to use it.")
-        .accessibilityLabel("\(spec.name), \(polarityDescription)")
-        .accessibilityValue(spec.isBuiltIn ? "" : "Custom")
-        .accessibilityAddTraits(spec.selected ? .isSelected : [])
-        .accessibilityIdentifier(cardID)
+        .disabled(!compatible)
+        .help(compatible ? "" : "A \(theme.primaryPolarity.label.lowercased())-only theme: switch to the \(theme.primaryPolarity.label) slot to use it.")
+        .accessibilityLabel("\(theme.name), \(polarityDescription)")
+        .accessibilityValue(theme.isBuiltIn ? "" : "Custom")
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityIdentifier(tileID)
         .accessibilityActions {
-            if !spec.isBuiltIn || spec.canCreateCopy {
-                Button(spec.isBuiltIn ? "Customize as Copy" : "Edit") { onCustomize() }
-                    .accessibilityIdentifier("\(cardID).editAction")
-            }
-            if spec.canCreateCopy {
-                Button("Duplicate") { onDuplicate() }
-                    .accessibilityIdentifier("\(cardID).duplicateAction")
-            }
-            if let onRename {
-                Button("Rename") { onRename() }
-                    .accessibilityIdentifier("\(cardID).renameAction")
-            }
-            if let onDelete {
-                Button("Delete") { onDelete() }
-                    .accessibilityIdentifier("\(cardID).deleteAction")
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if showsMore {
-                moreButton
-                    .opacity(!spec.isBuiltIn && !hovered && !menuOpen ? 0.55 : 1)
-                    .padding(.trailing, 5)
-                    .padding(.bottom, 4.5)
+            ForEach(menuItems(), id: \.id) { item in
+                Button(item.title) { item.perform() }
             }
         }
         .onRightClick { point in
-            showMenu(at: CGRect(origin: point, size: .zero))
-        }
-        .onHover { inside in
-            hovered = inside
-        }
-    }
-
-    private func miniWindow(_ p: ResolvedPalette) -> some View {
-        HStack(spacing: 0) {
-            // Miniature Sidebar (54 pt)
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 2.5) {
-                    Circle().fill(p.text3.opacity(0.35)).frame(width: 3.5, height: 3.5)
-                    Circle().fill(p.text3.opacity(0.35)).frame(width: 3.5, height: 3.5)
-                    Circle().fill(p.text3.opacity(0.35)).frame(width: 3.5, height: 3.5)
-                }
-                .padding(.top, 7)
-                .padding(.leading, 7)
-                .padding(.bottom, 8)
-
-                VStack(alignment: .leading, spacing: 2.5) {
-                    // Selected + amber "Needs you" row
-                    HStack(spacing: 4) {
-                        ZStack {
-                            Circle().strokeBorder(p.amber, lineWidth: 0.75)
-                            Circle().fill(p.amber).frame(width: 2, height: 2)
-                        }
-                        .frame(width: 4.5, height: 4.5)
-                        Capsule().fill(p.text).frame(width: 26, height: 2.5)
-                    }
-                    .padding(.horizontal, 4)
-                    .frame(maxWidth: .infinity, minHeight: 11, alignment: .leading)
-                    .background(p.selected, in: RoundedRectangle(cornerRadius: 3))
-
-                    // Running row
-                    HStack(spacing: 4) {
-                        Circle().strokeBorder(p.text3.opacity(0.5), lineWidth: 0.75).frame(width: 4, height: 4)
-                        Capsule().fill(p.text2).frame(width: 22, height: 2.5)
-                    }
-                    .padding(.horizontal, 4)
-                    .frame(height: 10)
-
-                    // Done row
-                    HStack(spacing: 4) {
-                        Circle().fill(p.text3).frame(width: 4, height: 4)
-                        Capsule().fill(p.text2.opacity(0.8)).frame(width: 28, height: 2.5)
-                    }
-                    .padding(.horizontal, 4)
-                    .frame(height: 10)
-
-                    // Quiet row
-                    HStack(spacing: 4) {
-                        Circle().fill(p.text3.opacity(0.5)).frame(width: 4, height: 4)
-                        Capsule().fill(p.text3).frame(width: 18, height: 2.5)
-                    }
-                    .padding(.horizontal, 4)
-                    .frame(height: 10)
-                }
-                .padding(.horizontal, 4)
-
-                Spacer(minLength: 0)
-
-                Rectangle().fill(p.hairline).frame(height: 0.75)
-                HStack {
-                    Capsule().fill(p.text3.opacity(0.65)).frame(width: 18, height: 2)
-                    Spacer()
-                    Circle().fill(p.text2.opacity(0.65)).frame(width: 3.5, height: 3.5)
-                }
-                .padding(.horizontal, 6)
-                .frame(height: 11)
-            }
-            .frame(width: 54)
-            .background(p.sidebar)
-
-            Rectangle().fill(p.hairline).frame(width: 1)
-
-            if spec.previewMode == .startScreen {
-                miniStartPane(p)
-            } else {
-                miniConversationPane(p)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    /// A miniature Start Screen of each theme's background animation style, drawn from plain shapes (no `Canvas`).
-    private func miniStartPane(_ p: ResolvedPalette) -> some View {
-        let stops = p.numericStops.map(\.color)
-        let alpha = min(0.95, p.numericMaxAlpha * 1.25)
-        return ZStack {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(p.window)
-
-            miniStartPattern(style: p.startAnimationStyle, stops: stops, alpha: alpha)
-                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-
-            // Centered miniature Start prompt box sitting on calm ground
-            VStack(alignment: .leading, spacing: 4) {
-                Capsule().fill(p.text3.opacity(0.65)).frame(width: 48, height: 2)
-                HStack(spacing: 3) {
-                    RoundedRectangle(cornerRadius: 1.5).fill(p.selected).frame(width: 22, height: 6)
-                    RoundedRectangle(cornerRadius: 1.5).fill(p.buttonFill).frame(width: 18, height: 6)
-                    Spacer(minLength: 2)
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(p.submitFill)
-                        .frame(width: 8, height: 8)
-                        .overlay {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 4, weight: .heavy))
-                                .foregroundStyle(p.onSubmit)
-                        }
-                }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 5)
-            .frame(width: 92, height: 26)
-            .background(
-                LinearGradient(colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom),
-                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-            )
-            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(p.inputBorder, lineWidth: 0.6))
-        }
-        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(p.hairline, lineWidth: 0.6))
-        .padding(4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(p.pane)
-    }
-
-    @ViewBuilder
-    private func miniStartPattern(style: StartAnimationStyle, stops: [Color], alpha: Double) -> some View {
-        let s1 = stops[min(1, stops.count - 1)].opacity(alpha * 0.72)
-        let s2 = stops[min(2, stops.count - 1)].opacity(alpha * 0.90)
-        let s3 = stops[min(3, stops.count - 1)].opacity(alpha)
-
-        switch style {
-        case .none:
-            EmptyView()
-
-        case .numeric:
-            VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    Text("9 4 7 2 : . 0 3 8\n1 6 0 . 5 9 : 4 2")
-                        .font(Theme.fixedMenlo(5.5).weight(.medium))
-                        .foregroundStyle(s2)
-                        .lineSpacing(1)
-                    Spacer()
-                    Text("4 8 1 : . 7 3\n2 0 9 5 . : 6")
-                        .font(Theme.fixedMenlo(5.5).weight(.medium))
-                        .foregroundStyle(s3)
-                        .multilineTextAlignment(.trailing)
-                        .lineSpacing(1)
-                }
-                Spacer()
-                HStack(spacing: 0) {
-                    Text(". : 3 8 4 1 7\n6 2 0 . 9 5 :")
-                        .font(Theme.fixedMenlo(5.5).weight(.medium))
-                        .foregroundStyle(s1)
-                        .lineSpacing(1)
-                    Spacer()
-                    Text("7 1 5 . : 2 9 4\n0 3 8 6 : . 1 5")
-                        .font(Theme.fixedMenlo(5.5).weight(.medium))
-                        .foregroundStyle(s2)
-                        .multilineTextAlignment(.trailing)
-                        .lineSpacing(1)
-                }
-            }
-            .padding(6)
-
-        case .dots:
-            VStack(spacing: 7) {
-                ForEach(0..<8, id: \.self) { row in
-                    HStack(spacing: 9) {
-                        ForEach(0..<11, id: \.self) { col in
-                            let inCenter = row >= 2 && row <= 5 && col >= 2 && col <= 8
-                            let wave = (row + col * 2) % 4
-                            let size: CGFloat = wave == 3 ? 3.2 : (wave == 2 ? 2.4 : 1.6)
-                            Circle()
-                                .fill(wave == 3 ? s3 : (wave == 2 ? s2 : s1))
-                                .frame(width: size, height: size)
-                                .opacity(inCenter ? 0 : 1)
-                        }
-                    }
-                }
-            }
-
-        case .contour:
-            VStack(spacing: 8) {
-                ForEach(0..<7, id: \.self) { row in
-                    HStack(spacing: 8) {
-                        ForEach(0..<9, id: \.self) { col in
-                            let inCenter = row >= 2 && row <= 4 && col >= 2 && col <= 6
-                            let deg = Double((row * 17 + col * 23) % 70 - 35)
-                            let bright = (row + col) % 3 == 0
-                            Capsule()
-                                .fill(bright ? s3 : s2)
-                                .frame(width: bright ? 7.5 : 5.5, height: 1.2)
-                                .rotationEffect(.degrees(deg))
-                                .opacity(inCenter ? 0 : 1)
-                        }
-                    }
-                }
-            }
-
-        case .aurora:
-            VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 5.5) {
-                    ForEach(0..<16, id: \.self) { idx in
-                        let h: CGFloat = CGFloat(8 + ((idx * 7 + 3) % 14))
-                        let bright = idx % 3 == 1
-                        Capsule()
-                            .fill(bright ? s3 : s2)
-                            .frame(width: 1.5, height: h)
-                    }
-                }
-                Spacer()
-                HStack(alignment: .bottom, spacing: 5.5) {
-                    ForEach(0..<16, id: \.self) { idx in
-                        let h: CGFloat = CGFloat(7 + ((idx * 11 + 5) % 13))
-                        let bright = idx % 4 == 2
-                        Capsule()
-                            .fill(bright ? s3 : s1)
-                            .frame(width: 1.5, height: h)
-                    }
-                }
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
-
-        case .starfield:
-            GeometryReader { geo in
-                let coords: [(CGFloat, CGFloat, CGFloat, Bool)] = [
-                    (0.10, 0.14, 2.2, true), (0.24, 0.18, 1.5, false), (0.42, 0.12, 1.8, false),
-                    (0.68, 0.15, 2.4, true), (0.86, 0.22, 1.6, false), (0.91, 0.44, 2.0, false),
-                    (0.08, 0.48, 1.8, false), (0.12, 0.80, 2.2, true), (0.31, 0.86, 1.6, false),
-                    (0.56, 0.88, 1.8, false), (0.78, 0.82, 2.4, true), (0.90, 0.74, 1.5, false),
-                    (0.18, 0.28, 1.4, false), (0.82, 0.30, 1.5, false), (0.20, 0.74, 1.4, false),
-                    (0.66, 0.80, 1.6, false),
-                ]
-                ZStack {
-                    ForEach(0..<coords.count, id: \.self) { idx in
-                        let pt = coords[idx]
-                        let x = pt.0 * geo.size.width
-                        let y = pt.1 * geo.size.height
-                        Group {
-                            if pt.3 {
-                                ZStack {
-                                    Capsule().fill(s3).frame(width: pt.2 * 2.8, height: 0.8)
-                                    Capsule().fill(s3).frame(width: 0.8, height: pt.2 * 2.8)
-                                    Circle().fill(s3).frame(width: pt.2, height: pt.2)
-                                }
-                            } else {
-                                Circle().fill(idx % 2 == 0 ? s2 : s1).frame(width: pt.2, height: pt.2)
-                            }
-                        }
-                        .position(x: x, y: y)
-                    }
-                }
-            }
-
-        case .rain:
-            GeometryReader { geo in
-                let streaks: [(CGFloat, CGFloat, CGFloat, Bool)] = [
-                    (0.08, 0.18, 14, true), (0.16, 0.68, 12, false), (0.24, 0.20, 10, false),
-                    (0.35, 0.14, 9, true), (0.50, 0.14, 11, false), (0.66, 0.16, 13, true),
-                    (0.79, 0.22, 12, false), (0.89, 0.40, 16, true), (0.93, 0.76, 11, false),
-                    (0.10, 0.78, 12, true), (0.28, 0.84, 10, false), (0.46, 0.86, 11, true),
-                    (0.72, 0.82, 13, false), (0.84, 0.76, 14, true),
-                ]
-                ZStack {
-                    ForEach(0..<streaks.count, id: \.self) { idx in
-                        let st = streaks[idx]
-                        VStack(spacing: 1) {
-                            Capsule().fill(st.3 ? s2 : s1).frame(width: 1.2, height: st.2)
-                            if st.3 {
-                                Circle().fill(s3).frame(width: 2.2, height: 2.2)
-                            }
-                        }
-                        .position(x: st.0 * geo.size.width, y: st.1 * geo.size.height)
-                    }
-                }
-            }
+            let items = menuItems()
+            guard !items.isEmpty else { return }
+            rowMenu.toggle(CGRect(origin: point, size: .zero), owner: tileID, items: items)
         }
     }
 
-    private func miniConversationPane(_ p: ResolvedPalette) -> some View {
-            // Miniature Conversation + Diff + InputBox
-            VStack(alignment: .leading, spacing: 0) {
-                // Header band
-                HStack(spacing: 4) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Capsule().fill(p.text).frame(width: 40, height: 2.5)
-                        Capsule().fill(p.text3).frame(width: 26, height: 2)
-                    }
-                    Spacer()
-                    HStack(spacing: 2.5) {
-                        Capsule().fill(p.green).frame(width: 6, height: 2)
-                        Capsule().fill(p.red).frame(width: 4.5, height: 2)
-                    }
-                    .padding(.horizontal, 3.5)
-                    .frame(height: 9)
-                    .background(p.selected, in: RoundedRectangle(cornerRadius: 2.5))
-                }
-                .padding(.horizontal, 8)
-                .frame(height: 16)
-                .overlay(alignment: .bottom) { Rectangle().fill(p.hairline).frame(height: 0.75) }
-
-                VStack(alignment: .leading, spacing: 4.5) {
-                    // User prompt bubble
-                    HStack {
-                        Capsule().fill(p.text.opacity(0.9)).frame(width: 58, height: 2.5)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 5)
-                    .frame(height: 11)
-                    .background(p.raised, in: RoundedRectangle(cornerRadius: 3))
-                    .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(p.hairline, lineWidth: 0.5))
-
-                    // Prose lines with inline code pill
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        Capsule().fill(p.text.opacity(0.85)).frame(width: 86, height: 2.2)
-                        HStack(spacing: 3) {
-                            Capsule().fill(p.text.opacity(0.85)).frame(width: 32, height: 2.2)
-                            RoundedRectangle(cornerRadius: 1.5).fill(p.codeGround).frame(width: 16, height: 4)
-                            Capsule().fill(p.link).frame(width: 22, height: 2.2)
-                        }
-                    }
-
-                    // Truthful Diff Card (context, removed, added)
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 4) {
-                            Capsule().fill(p.text3.opacity(0.75)).frame(width: 7, height: 2)
-                            Capsule().fill(p.text2).frame(width: 46, height: 2)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 4)
-                        .frame(height: 6.5)
-
-                        HStack(spacing: 4) {
-                            Capsule().fill(p.text3).frame(width: 7, height: 2)
-                            Capsule().fill(p.red).frame(width: 42, height: 2)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 4)
-                        .frame(maxWidth: .infinity, minHeight: 7, alignment: .leading)
-                        .background(p.diffRemoveBg)
-
-                        HStack(spacing: 4) {
-                            Capsule().fill(p.text3).frame(width: 7, height: 2)
-                            Capsule().fill(p.green).frame(width: 56, height: 2)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 4)
-                        .frame(maxWidth: .infinity, minHeight: 7, alignment: .leading)
-                        .background(p.diffAddBg)
-                    }
-                    .padding(.vertical, 2)
-                    .background(p.code, in: RoundedRectangle(cornerRadius: 3.5))
-                    .overlay(RoundedRectangle(cornerRadius: 3.5).strokeBorder(p.hairline, lineWidth: 0.5))
-
-                    Spacer(minLength: 0)
-
-                    // Mini InputBox with prominent submit square
-                    HStack {
-                        Capsule().fill(p.text3.opacity(0.65)).frame(width: 42, height: 2)
-                        Spacer()
-                        RoundedRectangle(cornerRadius: 2.5)
-                            .fill(p.submitFill)
-                            .frame(width: 9, height: 9)
-                            .overlay {
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 4.5, weight: .heavy))
-                                    .foregroundStyle(p.onSubmit)
-                            }
-                    }
-                    .padding(.horizontal, 5)
-                    .frame(height: 16)
-                    .background(
-                        LinearGradient(colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom),
-                        in: RoundedRectangle(cornerRadius: 4.5)
-                    )
-                    .overlay(RoundedRectangle(cornerRadius: 4.5).strokeBorder(p.inputBorder, lineWidth: 0.5))
-                }
-                .padding(.horizontal, 7)
-                .padding(.top, 5)
-                .padding(.bottom, 6)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(p.window)
-    }
-
-    private func footer(_ p: ResolvedPalette) -> some View {
-        HStack(spacing: 6) {
-            Text(spec.name.displaySafe)
-                .font(Theme.ui(12, spec.selected ? .semibold : .medium))
-                .foregroundStyle(spec.selected ? Theme.text : Theme.text2)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if !spec.isBuiltIn && !spec.supportsBoth {
-                Image(systemName: spec.primaryPolarity == .dark ? "moon" : "sun.max")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(Theme.text3)
-                    .help("\(spec.primaryPolarity.label)-only custom theme")
-                    .accessibilityHidden(true)
-            }
-            Spacer(minLength: 4)
-            // Always reserve the trailing indicator / menu slot so long names never shift on hover.
-            ZStack(alignment: .trailing) {
-                if !showsMore {
-                    if spec.selected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Theme.accent)
-                            .accessibilityHidden(true)
-                    } else {
-                        HStack(spacing: 3) {
-                            Circle()
-                                .fill(p.window)
-                                .frame(width: 7, height: 7)
-                                .overlay(Circle().strokeBorder(Theme.text3.opacity(0.45), lineWidth: 0.5))
-                            Circle()
-                                .fill(p.accent)
-                                .frame(width: 7, height: 7)
-                                .overlay(Circle().strokeBorder(Theme.text3.opacity(0.45), lineWidth: 0.5))
-                        }
-                        .accessibilityHidden(true)
-                    }
-                }
-            }
-            .frame(width: 24, alignment: .trailing)
-        }
-        .padding(.horizontal, 10)
-    }
-
-    private var moreButton: some View {
-        Button {
-            showMenu(at: moreFrame)
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Theme.text2)
-                .frame(width: 24, height: 22)
-                .background(menuOpen ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 5))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.hover(radius: 5, id: moreID))
-        .help("Theme actions")
-        .accessibilityLabel("Actions for \(spec.name)")
-        .accessibilityIdentifier(moreID)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { moreFrame = $0 }
-    }
-
-    private func showMenu(at rect: CGRect) {
+    private func menuItems() -> [RowMenu.Item] {
         var items: [RowMenu.Item] = []
-        if !spec.isBuiltIn || spec.canCreateCopy {
+        if !theme.isBuiltIn || canCreateCopy {
             items.append(
                 RowMenu.Item(
-                    id: "\(cardID).edit",
-                    title: spec.isBuiltIn ? "Customize as Copy…" : "Edit…",
-                    symbol: "slider.horizontal.3",
-                    destructive: false,
-                    perform: onCustomize
-                )
-            )
+                    id: "\(tileID).edit", title: theme.isBuiltIn ? "Customize as Copy…" : "Edit…",
+                    symbol: "slider.horizontal.3", destructive: false, perform: onCustomize))
         }
-        if spec.canCreateCopy {
+        if canCreateCopy {
             items.append(
                 RowMenu.Item(
-                    id: "\(cardID).duplicate",
-                    title: "Duplicate",
-                    symbol: PanelSymbol.copy,
-                    destructive: false,
-                    perform: onDuplicate
-                )
-            )
+                    id: "\(tileID).duplicate", title: "Duplicate", symbol: PanelSymbol.copy, destructive: false,
+                    perform: onDuplicate))
         }
         if let onRename {
             items.append(
                 RowMenu.Item(
-                    id: "\(cardID).rename",
-                    title: "Rename…",
-                    symbol: "pencil",
-                    destructive: false,
-                    perform: onRename
-                )
-            )
+                    id: "\(tileID).rename", title: "Rename…", symbol: "pencil", destructive: false, perform: onRename))
         }
         if let onDelete {
             items.append(
                 RowMenu.Item(
-                    id: "\(cardID).delete",
-                    title: "Delete…",
-                    symbol: PanelSymbol.remove,
-                    destructive: true,
-                    perform: onDelete
-                )
-            )
+                    id: "\(tileID).delete", title: "Delete…", symbol: PanelSymbol.remove, destructive: true,
+                    perform: onDelete))
         }
-        guard !items.isEmpty else { return }
-        rowMenu.toggle(rect, owner: moreID, items: items)
-    }
-}
-
-/// A theme-coloured capsule switch with a toggle's accessibility, drawn in SwiftUI rather than AppKit's Metal-backed switch.
-private struct ThemeSwitch: View {
-    let label: String
-    let id: String
-    @Binding var isOn: Bool
-
-    var body: some View {
-        Button {
-            isOn.toggle()
-        } label: {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule()
-                    .fill(isOn ? Theme.prominentFill : Theme.buttonFill)
-                    .overlay(Capsule().strokeBorder(isOn ? Color.clear : Theme.buttonBorder))
-                Circle()
-                    .fill(isOn ? Theme.onProminent : Theme.text2)
-                    .frame(width: 14, height: 14)
-                    .padding(3)
-            }
-            .frame(width: 34, height: 20)
-            .contentShape(Capsule())
-        }
-        .accessibilityLabel(label)
-        .accessibilityValue(isOn ? "On" : "Off")
-        .accessibilityAddTraits(.isToggle)
-        .accessibilityIdentifier(id)
-        .buttonStyle(.hover(radius: 10, over: isOn, id: id))
+        return items
     }
 }

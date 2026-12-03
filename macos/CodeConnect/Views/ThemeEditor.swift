@@ -116,7 +116,8 @@ struct ThemeEditor: View {
                         : resolved,
                     typography: store.activeTypography,
                     themeName: AppTheme.sanitizedName(draft.name).isEmpty ? "Untitled Theme" : draft.name,
-                    mode: previewMode
+                    mode: previewMode,
+                    start: store.preferences.startScreen
                 )
 
                 if !failingChecks.isEmpty {
@@ -131,36 +132,24 @@ struct ThemeEditor: View {
 
             Rectangle().fill(Theme.hairline).frame(height: 1)
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        nameAndPolarityRow
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    nameAndPolarityRow
 
-                        coreSurfaceGroup(palette: p)
-                            .id("core-surface-\(polarity.rawValue)")
+                    coreSurfaceGroup(palette: p)
+                        .id("core-surface-\(polarity.rawValue)")
 
-                        coreCodeAndSignalGroup(palette: p, resolved: resolved)
-                            .id("core-code-\(polarity.rawValue)")
+                    coreCodeAndSignalGroup(palette: p, resolved: resolved)
+                        .id("core-code-\(polarity.rawValue)")
 
-                        startScreenAnimationGroup(palette: p, resolved: resolved)
-                            .id("start-animation-\(polarity.rawValue)")
-
-                        advancedSection(palette: p, resolved: resolved)
-                            .id("advanced-\(polarity.rawValue)")
-                    }
-                    .frame(maxWidth: 640, alignment: .leading)
-                    .padding(.horizontal, 32)
-                    .padding(.top, 16)
-                    .padding(.bottom, 32)
-                    .frame(maxWidth: .infinity)
+                    advancedSection(palette: p, resolved: resolved)
+                        .id("advanced-\(polarity.rawValue)")
                 }
-                #if DEBUG
-                    .onAppear {
-                        if RenderWindow.scrollsToAnimation {
-                            proxy.scrollTo("start-animation-\(polarity.rawValue)", anchor: .center)
-                        }
-                    }
-                #endif
+                .frame(maxWidth: 640, alignment: .leading)
+                .padding(.horizontal, 32)
+                .padding(.top, 16)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity)
             }
         }
         // Hold Esc while the editor is open so MainWindow never closes Settings underneath us.
@@ -582,162 +571,6 @@ struct ThemeEditor: View {
                 onReset: { mutateCurrentPalette { $0.red = base.red; $0.diffRemoveBg = base.diffRemoveBg } },
                 onFixContrast: { fixDiffSignal(\.red, isAdd: false) }
             )
-        }
-    }
-
-    // MARK: - Start Screen Background Animation
-
-    private func startScreenAnimationGroup(palette p: ThemePalette, resolved res: ResolvedPalette) -> some View {
-        let anim = p.effectiveStartAnimation
-        let baseAnim = basePalette.effectiveStartAnimation
-        return SettingsGroup(title: "Start Screen") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Background animation")
-                            .font(Theme.ui(13))
-                            .foregroundStyle(Theme.text)
-                        Text(anim.style.summary)
-                            .font(Theme.ui(11.5))
-                            .foregroundStyle(Theme.text3)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer()
-                    if anim != baseAnim {
-                        Button("Reset") {
-                            previewMode = .startScreen
-                            mutateCurrentPalette { $0.startAnimation = basePalette.startAnimation }
-                        }
-                        .buttonStyle(.hover(bare: true, flush: .trailing, id: "settings.appearance.editor.animation.reset"))
-                        .font(Theme.ui(11.5))
-                        .foregroundStyle(Theme.text3)
-                        .accessibilityIdentifier("settings.appearance.editor.animation.reset")
-                    }
-                }
-
-                HStack(spacing: 6) {
-                    ForEach(StartAnimationStyle.allCases) { style in
-                        let chosen = anim.style == style
-                        let id = "settings.appearance.editor.animation.style.\(style.rawValue)"
-                        Button {
-                            previewMode = .startScreen
-                            mutateCurrentPalette { pal in
-                                var next = pal.effectiveStartAnimation
-                                next.style = style
-                                pal.startAnimation = next
-                            }
-                        } label: {
-                            Text(style.label)
-                                .font(Theme.ui(12, chosen ? .medium : .regular))
-                                .foregroundStyle(chosen ? Theme.text : Theme.text2)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 26)
-                                .background(
-                                    chosen ? Theme.selected : Theme.buttonFill,
-                                    in: RoundedRectangle(cornerRadius: 6)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .strokeBorder(chosen ? Theme.accent : Theme.buttonBorder, lineWidth: chosen ? 1.25 : 1)
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.hover(radius: 6, id: id))
-                        .accessibilityLabel("\(style.label) start screen animation")
-                        .accessibilityAddTraits(chosen ? .isSelected : [])
-                        .accessibilityIdentifier(id)
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-
-            if anim.style != .none {
-                SettingsRow(
-                    title: "Motion",
-                    line: "Drift speed on the Start screen. macOS Reduce Motion always stays still."
-                ) {
-                    SegmentedTrack(
-                        options: StartAnimationMotion.allCases,
-                        chosen: anim.motion,
-                        fill: Theme.window,
-                        id: { "settings.appearance.editor.animation.motion.\($0.rawValue)" },
-                        choose: { motion in
-                            previewMode = .startScreen
-                            mutateCurrentPalette { pal in
-                                var next = pal.effectiveStartAnimation
-                                next.motion = motion
-                                pal.startAnimation = next
-                            }
-                        }
-                    ) { option, chosen in
-                        Text(option.label)
-                            .font(Theme.ui(12, chosen ? .medium : .regular))
-                            .foregroundStyle(chosen ? Theme.text : Theme.text3)
-                            .padding(.horizontal, 8)
-                            .frame(height: 24)
-                    }
-                    .fixedSize()
-                }
-
-                SettingsRow(
-                    title: "Intensity",
-                    line: "How prominently the start-screen animation appears."
-                ) {
-                    SegmentedTrack(
-                        options: StartAnimationIntensity.allCases,
-                        chosen: anim.intensity,
-                        fill: Theme.window,
-                        id: { "settings.appearance.editor.animation.intensity.\($0.rawValue)" },
-                        choose: { intensity in
-                            previewMode = .startScreen
-                            mutateCurrentPalette { pal in
-                                var next = pal.effectiveStartAnimation
-                                next.intensity = intensity
-                                pal.startAnimation = next
-                            }
-                        }
-                    ) { option, chosen in
-                        Text(option.label)
-                            .font(Theme.ui(12, chosen ? .medium : .regular))
-                            .foregroundStyle(chosen ? Theme.text : Theme.text3)
-                            .padding(.horizontal, 9)
-                            .frame(height: 24)
-                    }
-                    .fixedSize()
-                }
-
-                ColorTokenRow(
-                    id: "startAnimationColor",
-                    title: "Animation color",
-                    subtitle: "Peak tint for the start-screen animation ramp.",
-                    value: res.startAnimationColor,
-                    isAuto: anim.color == nil,
-                    isModified: anim.color != baseAnim.color || anim.color != nil,
-                    resetTooltip: anim.color != baseAnim.color ? "Reset Animation color" : "Switch Animation color to Auto",
-                    contrastRatio: nil,
-                    contrastRole: "",
-                    focusedHexRow: $focusedHexRow,
-                    activePopoverRow: $activePopoverRow,
-                    onChange: { color in
-                        previewMode = .startScreen
-                        mutateCurrentPalette { pal in
-                            var next = pal.effectiveStartAnimation
-                            next.color = color
-                            pal.startAnimation = next
-                        }
-                    },
-                    onReset: {
-                        previewMode = .startScreen
-                        mutateCurrentPalette { pal in
-                            var next = pal.effectiveStartAnimation
-                            next.color = (next.color != baseAnim.color) ? baseAnim.color : nil
-                            pal.startAnimation = next
-                        }
-                    },
-                    onFixContrast: {}
-                )
-            }
         }
     }
 

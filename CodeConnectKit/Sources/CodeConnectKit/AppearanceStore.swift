@@ -17,6 +17,8 @@ public struct AppearancePreferences: Codable, Hashable, Sendable {
     public var customThemes: [AppTheme]
     public var typography: TypographyPreferences
     public var increaseContrast: Bool
+    /// The start screen's background: its own choice, not part of any theme.
+    public var startScreen: StartAnimationConfig
 
     public init(
         schemaVersion: Int = currentSchemaVersion,
@@ -26,7 +28,8 @@ public struct AppearancePreferences: Codable, Hashable, Sendable {
         lightThemeID: String = AppTheme.defaultID,
         customThemes: [AppTheme] = [],
         typography: TypographyPreferences = .default,
-        increaseContrast: Bool = false
+        increaseContrast: Bool = false,
+        startScreen: StartAnimationConfig = .default
     ) {
         self.schemaVersion = schemaVersion
         self.mode = mode
@@ -36,13 +39,14 @@ public struct AppearancePreferences: Codable, Hashable, Sendable {
         self.customThemes = customThemes
         self.typography = typography
         self.increaseContrast = increaseContrast
+        self.startScreen = startScreen
     }
 
     public static let `default` = AppearancePreferences()
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, mode, separateLightDark, darkThemeID, lightThemeID
-        case customThemes, typography, increaseContrast
+        case customThemes, typography, increaseContrast, startScreen
     }
 
     /// Defensive, element-wise lossy decoding: one corrupted custom theme entry never wipes valid themes
@@ -56,6 +60,7 @@ public struct AppearancePreferences: Codable, Hashable, Sendable {
         lightThemeID = (try? c.decodeIfPresent(String.self, forKey: .lightThemeID)) ?? AppTheme.defaultID
         typography = (try? c.decodeIfPresent(TypographyPreferences.self, forKey: .typography)) ?? .default
         increaseContrast = (try? c.decodeIfPresent(Bool.self, forKey: .increaseContrast)) ?? false
+        startScreen = (try? c.decodeIfPresent(StartAnimationConfig.self, forKey: .startScreen)) ?? .default
 
         var decodedCustom: [AppTheme] = []
         let rawEntries = (try? c.decodeIfPresent([LossyAppTheme].self, forKey: .customThemes)) ?? []
@@ -209,6 +214,7 @@ public final class AppearanceStore {
             || preferences.lightThemeID != AppTheme.defaultID
             || !preferences.typography.isDefault
             || preferences.increaseContrast
+            || preferences.startScreen != .default
     }
 
     // MARK: Mutations
@@ -323,6 +329,12 @@ public final class AppearanceStore {
         persist()
     }
 
+    public func setStartScreen(_ startScreen: StartAnimationConfig) {
+        guard preferences.startScreen != startScreen else { return }
+        preferences.startScreen = startScreen
+        persist()
+    }
+
     public func updateTypography(_ mutate: (inout TypographyPreferences) -> Void) {
         var next = preferences.typography
         mutate(&next)
@@ -420,6 +432,7 @@ public final class AppearanceStore {
         preferences.lightThemeID = AppTheme.defaultID
         preferences.typography = .default
         preferences.increaseContrast = false
+        preferences.startScreen = .default
         applyTypography(.default)
         recomputePalette()
         persist()

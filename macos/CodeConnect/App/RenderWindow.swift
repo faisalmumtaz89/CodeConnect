@@ -147,7 +147,8 @@
         static var opensThemeEditorAdvanced: Bool { UserDefaults.standard.bool(forKey: "CC_THEME_EDITOR_ADVANCED") }
         static var forcesLowContrastDemo: Bool { UserDefaults.standard.bool(forKey: "CC_LOW_CONTRAST_DEMO") }
         static var opensStartPreview: Bool { UserDefaults.standard.bool(forKey: "CC_START_PREVIEW") }
-        static var scrollsToAnimation: Bool { UserDefaults.standard.bool(forKey: "CC_SCROLL_TO_ANIMATION") }
+        /// `-CC_SCROLL_END YES`: Settings › Appearance opens scrolled to its end, for a render of its lower half.
+        static var scrollsToEnd: Bool { UserDefaults.standard.bool(forKey: "CC_SCROLL_END") }
 
         static var settingsSection: SettingsSection? {
             let named = UserDefaults.standard.string(forKey: "CC_SETTINGS_TAB").flatMap(SettingsSection.init(rawValue:))
@@ -370,7 +371,8 @@
 
         /// `-CC_APPEARANCE system|light|dark`, `-CC_THEME <id>`, `-CC_CODE_FONT menlo|sf-mono|<family>`,
         /// `-CC_CODE_SIZE <pt>`, `-CC_READING_SIZE <pt>`, `-CC_TERMINAL_SIZE <pt>`, `-CC_INCREASE_CONTRAST YES`,
-        /// `-CC_SYSTEM_LIGHT YES`: deterministic appearance overrides for throwaway renders.
+        /// `-CC_SYSTEM_LIGHT YES`, `-CC_START_SCREEN <style>[,<motion>[,<strength>]]` (off|digits|dots|lines|glow,
+        /// moving|still, subtle|medium|strong): deterministic appearance overrides for throwaway renders.
         static var appearancePreferences: AppearancePreferences {
             let defaults = UserDefaults.standard
             var prefs = AppearancePreferences.default
@@ -414,6 +416,14 @@
             }
             if defaults.bool(forKey: "CC_INCREASE_CONTRAST") {
                 prefs.increaseContrast = true
+            }
+            if let start = defaults.string(forKey: "CC_START_SCREEN") {
+                let parts = start.split(separator: ",").map(String.init)
+                if let style = parts.first.flatMap(StartAnimationStyle.init(rawValue:)) { prefs.startScreen.style = style }
+                if parts.count > 1, let motion = StartAnimationMotion(rawValue: parts[1]) { prefs.startScreen.motion = motion }
+                if parts.count > 2, let strength = StartAnimationIntensity(rawValue: parts[2]) {
+                    prefs.startScreen.intensity = strength
+                }
             }
             if defaults.bool(forKey: "CC_SEPARATE_THEMES") {
                 prefs.separateLightDark = true

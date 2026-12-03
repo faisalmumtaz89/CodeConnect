@@ -392,129 +392,91 @@ public struct TypographyPreferences: Codable, Hashable, Sendable {
     }
 }
 
-/// Generative background pattern rendered behind the Start Pane (`StartPane` / `NumericGround`).
+/// The start screen's background, behind the input field on the home screen (`StartPane` / `NumericGround`). One choice
+/// for the whole app, not part of any theme: it is drawn in the active theme's own greys, so any one goes with any theme.
 public enum StartAnimationStyle: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
-    case numeric
+    case off
+    case digits
     case dots
-    case contour
-    case aurora
-    case starfield
-    case rain
-    case none
+    case lines
+    case glow
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
-        case .numeric: "Numeric"
+        case .off: "Off"
+        case .digits: "Digits"
         case .dots: "Dots"
-        case .contour: "Contour"
-        case .aurora: "Aurora"
-        case .starfield: "Starfield"
-        case .rain: "Rain"
-        case .none: "None"
-        }
-    }
-
-    public var summary: String {
-        switch self {
-        case .numeric: "Drifting Menlo figures gathering in slow clouds."
-        case .dots: "Precision dot matrix breathing in calm interference waves."
-        case .contour: "Flowing drafting strokes curving around the prompt."
-        case .aurora: "Vertical shimmer ribbons sweeping quietly across."
-        case .starfield: "Sparse twinkling constellations with subtle glints."
-        case .rain: "Tranquil cascading vertical streams."
-        case .none: "Calm solid surface with no background animation."
+        case .lines: "Lines"
+        case .glow: "Glow"
         }
     }
 }
 
-/// Motion speed for the Start Screen background animation.
-/// macOS Reduce Motion always overrides to a deterministic still frame.
+/// Whether the start screen's background drifts. macOS Reduce Motion always keeps it still.
 public enum StartAnimationMotion: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
+    case moving
     case still
-    case calm
-    case normal
-    case lively
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
+        case .moving: "Moving"
         case .still: "Still"
-        case .calm: "Calm"
-        case .normal: "Normal"
-        case .lively: "Lively"
-        }
-    }
-
-    public var speedMultiplier: Double {
-        switch self {
-        case .still: 0.0
-        case .calm: 0.55
-        case .normal: 1.0
-        case .lively: 1.65
         }
     }
 }
 
-/// Visual prominence / opacity scale for the Start Screen background animation.
+/// How much of the theme's grey the start screen's background takes. Medium is the 0.19.43 look.
 public enum StartAnimationIntensity: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
     case subtle
-    case normal
-    case vivid
+    case medium
+    case strong
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
         case .subtle: "Subtle"
-        case .normal: "Normal"
-        case .vivid: "Vivid"
+        case .medium: "Medium"
+        case .strong: "Strong"
         }
     }
 
     public var alphaMultiplier: Double {
         switch self {
         case .subtle: 0.65
-        case .normal: 1.0
-        case .vivid: 1.38
+        case .medium: 1.0
+        case .strong: 1.38
         }
     }
 }
 
-/// Theme-scoped Start Screen background animation settings.
+/// The start screen's background as chosen in Settings › Appearance: Digits, Moving, Medium unless changed.
 public struct StartAnimationConfig: Codable, Hashable, Sendable {
     public var style: StartAnimationStyle
     public var motion: StartAnimationMotion
     public var intensity: StartAnimationIntensity
-    /// Optional peak tint color for the animation's 4-stop tonal ramp (`nil` derives automatically from the theme).
-    public var color: ThemeColor?
 
-    public init(
-        style: StartAnimationStyle = .numeric,
-        motion: StartAnimationMotion = .normal,
-        intensity: StartAnimationIntensity = .normal,
-        color: ThemeColor? = nil
-    ) {
+    public init(style: StartAnimationStyle = .digits, motion: StartAnimationMotion = .moving, intensity: StartAnimationIntensity = .medium) {
         self.style = style
         self.motion = motion
         self.intensity = intensity
-        self.color = color
     }
 
     public static let `default` = StartAnimationConfig()
 
     private enum CodingKeys: String, CodingKey {
-        case style, motion, intensity, color
+        case style, motion, intensity
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.style = (try? c.decodeIfPresent(StartAnimationStyle.self, forKey: .style)) ?? .numeric
-        self.motion = (try? c.decodeIfPresent(StartAnimationMotion.self, forKey: .motion)) ?? .normal
-        self.intensity = (try? c.decodeIfPresent(StartAnimationIntensity.self, forKey: .intensity)) ?? .normal
-        self.color = try? c.decodeIfPresent(ThemeColor.self, forKey: .color)
+        self.style = (try? c.decodeIfPresent(StartAnimationStyle.self, forKey: .style)) ?? .digits
+        self.motion = (try? c.decodeIfPresent(StartAnimationMotion.self, forKey: .motion)) ?? .moving
+        self.intensity = (try? c.decodeIfPresent(StartAnimationIntensity.self, forKey: .intensity)) ?? .medium
     }
 }
 
@@ -550,9 +512,7 @@ public struct ThemePalette: Codable, Hashable, Sendable {
     public var inputBottom: ThemeColor?
     public var usageTrack: ThemeColor?
     public var usageFill: ThemeColor?
-    public var numericStops: [ThemeColor]?
     public var chromeInk: ThemeColor?
-    public var startAnimation: StartAnimationConfig?
 
     public init(
         window: ThemeColor,
@@ -578,9 +538,7 @@ public struct ThemePalette: Codable, Hashable, Sendable {
         inputBottom: ThemeColor? = nil,
         usageTrack: ThemeColor? = nil,
         usageFill: ThemeColor? = nil,
-        numericStops: [ThemeColor]? = nil,
-        chromeInk: ThemeColor? = nil,
-        startAnimation: StartAnimationConfig? = nil
+        chromeInk: ThemeColor? = nil
     ) {
         self.window = window
         self.sidebar = sidebar
@@ -605,9 +563,7 @@ public struct ThemePalette: Codable, Hashable, Sendable {
         self.inputBottom = inputBottom
         self.usageTrack = usageTrack
         self.usageFill = usageFill
-        self.numericStops = numericStops
         self.chromeInk = chromeInk
-        self.startAnimation = startAnimation
     }
 
     /// Defensive decoding so partial/future JSON falls back to sensible defaults per slot.
@@ -639,17 +595,7 @@ public struct ThemePalette: Codable, Hashable, Sendable {
         self.inputBottom = try? c.decodeIfPresent(ThemeColor.self, forKey: .inputBottom)
         self.usageTrack = try? c.decodeIfPresent(ThemeColor.self, forKey: .usageTrack)
         self.usageFill = try? c.decodeIfPresent(ThemeColor.self, forKey: .usageFill)
-        if let stops = try? c.decodeIfPresent([ThemeColor].self, forKey: .numericStops), stops.count == 4 {
-            self.numericStops = stops
-        } else {
-            self.numericStops = nil
-        }
         self.chromeInk = try? c.decodeIfPresent(ThemeColor.self, forKey: .chromeInk)
-        self.startAnimation = try? c.decodeIfPresent(StartAnimationConfig.self, forKey: .startAnimation)
-    }
-
-    public var effectiveStartAnimation: StartAnimationConfig {
-        startAnimation ?? .default
     }
 
     // MARK: Derived Values (used both by ResolvedPalette and the Theme Editor's "Auto" readouts)
@@ -728,8 +674,7 @@ public struct ThemePalette: Codable, Hashable, Sendable {
             window: window, sidebar: sidebar, text: text, accent: accent,
             code: code, amber: amber, green: green, red: red,
             raised: raised, sheet: sheet, text2: text2, text3: text3,
-            terminal: terminal, terminalText: terminalText, onAccent: onAccent,
-            startAnimation: startAnimation
+            terminal: terminal, terminalText: terminalText, onAccent: onAccent
         )
     }
 
@@ -797,7 +742,6 @@ extension ThemePalette {
         diffRemoveBg: ThemeColor(0x211618), inputTop: ThemeColor(0x131316),
         inputBottom: ThemeColor(0x101013), usageTrack: ThemeColor(0x2C2C33),
         usageFill: ThemeColor(0xD4D4D8),
-        numericStops: [ThemeColor(0x3A3A3F), ThemeColor(0x6E6E75), ThemeColor(0x9C9CA3), ThemeColor(0xD8D8DC)],
         chromeInk: ThemeColor(0xFFFFFF)
     )
 
@@ -814,7 +758,6 @@ extension ThemePalette {
         diffRemoveBg: ThemeColor(0xF9E5E7), inputTop: ThemeColor(0xFFFFFF),
         inputBottom: ThemeColor(0xFAFAFC), usageTrack: ThemeColor(0xDCDCE3),
         usageFill: ThemeColor(0x27272E),
-        numericStops: [ThemeColor(0xC8C8D0), ThemeColor(0x9E9EA8), ThemeColor(0x6E6E78), ThemeColor(0x3F3F48)],
         chromeInk: ThemeColor(0x121218)
     )
 
@@ -831,9 +774,7 @@ extension ThemePalette {
         diffRemoveBg: ThemeColor(0x1B1010), inputTop: ThemeColor(0x0E0E0E),
         inputBottom: ThemeColor(0x0A0A0A), usageTrack: ThemeColor(0x2A2A2A),
         usageFill: ThemeColor(0xE0E0E0),
-        numericStops: [ThemeColor(0x333333), ThemeColor(0x666666), ThemeColor(0x999999), ThemeColor(0xDCDCDC)],
-        chromeInk: ThemeColor(0xFFFFFF),
-        startAnimation: StartAnimationConfig(style: .dots, motion: .normal, intensity: .normal)
+        chromeInk: ThemeColor(0xFFFFFF)
     )
 
     /// High-contrast architectural gallery white + graphite sidebar + stark ink (distinct from Default Light's soft neutral).
@@ -850,9 +791,7 @@ extension ThemePalette {
         diffRemoveBg: ThemeColor(0xFAE2E4), inputTop: ThemeColor(0xFFFFFF),
         inputBottom: ThemeColor(0xF7F7F8), usageTrack: ThemeColor(0xD0D0D6),
         usageFill: ThemeColor(0x09090B),
-        numericStops: [ThemeColor(0xC4C4CA), ThemeColor(0x94949C), ThemeColor(0x63636B), ThemeColor(0x27272A)],
-        chromeInk: ThemeColor(0x000000),
-        startAnimation: StartAnimationConfig(style: .dots, motion: .normal, intensity: .normal)
+        chromeInk: ThemeColor(0x000000)
     )
 
     public static let paperDark = ThemePalette(
@@ -868,9 +807,7 @@ extension ThemePalette {
         diffRemoveBg: ThemeColor(0x271917), inputTop: ThemeColor(0x191614),
         inputBottom: ThemeColor(0x141210), usageTrack: ThemeColor(0x342F29),
         usageFill: ThemeColor(0xD9CFC2),
-        numericStops: [ThemeColor(0x433D36), ThemeColor(0x776E64), ThemeColor(0xA79E92), ThemeColor(0xDFD9D0)],
-        chromeInk: ThemeColor(0xFFFFFF),
-        startAnimation: StartAnimationConfig(style: .contour, motion: .calm, intensity: .normal)
+        chromeInk: ThemeColor(0xFFFFFF)
     )
 
     public static let paperLight = ThemePalette(
@@ -886,9 +823,7 @@ extension ThemePalette {
         diffRemoveBg: ThemeColor(0xF6E2DD), inputTop: ThemeColor(0xFCFBF8),
         inputBottom: ThemeColor(0xF8F5EF), usageTrack: ThemeColor(0xDDD6C9),
         usageFill: ThemeColor(0x3A332B),
-        numericStops: [ThemeColor(0xCEC6B9), ThemeColor(0xA69D8E), ThemeColor(0x776E61), ThemeColor(0x474036)],
-        chromeInk: ThemeColor(0x1E1710),
-        startAnimation: StartAnimationConfig(style: .contour, motion: .calm, intensity: .normal)
+        chromeInk: ThemeColor(0x1E1710)
     )
 
     public static let nordicDark = ThemePalette(
@@ -904,9 +839,7 @@ extension ThemePalette {
         diffRemoveBg: ThemeColor(0x261E25), inputTop: ThemeColor(0x171D26),
         inputBottom: ThemeColor(0x131820), usageTrack: ThemeColor(0x2C3545),
         usageFill: ThemeColor(0xCAD5E3),
-        numericStops: [ThemeColor(0x344359), ThemeColor(0x527091), ThemeColor(0x749FC7), ThemeColor(0xA4CFF2)],
-        chromeInk: ThemeColor(0xFFFFFF),
-        startAnimation: StartAnimationConfig(style: .aurora, motion: .calm, intensity: .normal)
+        chromeInk: ThemeColor(0xFFFFFF)
     )
 
     public static let nordicLight = ThemePalette(
@@ -922,9 +855,7 @@ extension ThemePalette {
         diffRemoveBg: ThemeColor(0xF7E4E8), inputTop: ThemeColor(0xFBFDFE),
         inputBottom: ThemeColor(0xF5F8FB), usageTrack: ThemeColor(0xD4DEE8),
         usageFill: ThemeColor(0x283747),
-        numericStops: [ThemeColor(0xB8C7D8), ThemeColor(0x829EB8), ThemeColor(0x4A7399), ThemeColor(0x1F4F7D)],
-        chromeInk: ThemeColor(0x0D1B2A),
-        startAnimation: StartAnimationConfig(style: .aurora, motion: .calm, intensity: .normal)
+        chromeInk: ThemeColor(0x0D1B2A)
     )
 
     public static let midnightDark = ThemePalette(
@@ -940,9 +871,7 @@ extension ThemePalette {
         diffRemoveBg: ThemeColor(0x1E1218), inputTop: ThemeColor(0x0D0E16),
         inputBottom: ThemeColor(0x090A10), usageTrack: ThemeColor(0x22263A),
         usageFill: ThemeColor(0xCFD4EB),
-        numericStops: [ThemeColor(0x2B2F45), ThemeColor(0x5A6080), ThemeColor(0x8E94B5), ThemeColor(0xAAB3FA)],
-        chromeInk: ThemeColor(0xFFFFFF),
-        startAnimation: StartAnimationConfig(style: .starfield, motion: .normal, intensity: .normal)
+        chromeInk: ThemeColor(0xFFFFFF)
     )
 
     public static let midnightLight = ThemePalette(
@@ -958,9 +887,7 @@ extension ThemePalette {
         diffRemoveBg: ThemeColor(0xF8E3E9), inputTop: ThemeColor(0xFDFDFF),
         inputBottom: ThemeColor(0xF7F8FC), usageTrack: ThemeColor(0xD6DAEA),
         usageFill: ThemeColor(0x262945),
-        numericStops: [ThemeColor(0xC4C8DB), ThemeColor(0x959AB5), ThemeColor(0x626A9E), ThemeColor(0x3A43A8)],
-        chromeInk: ThemeColor(0x10132A),
-        startAnimation: StartAnimationConfig(style: .starfield, motion: .normal, intensity: .normal)
+        chromeInk: ThemeColor(0x10132A)
     )
 
     public static let mossDark = ThemePalette(
@@ -976,9 +903,7 @@ extension ThemePalette {
         diffRemoveBg: ThemeColor(0x231C1A), inputTop: ThemeColor(0x141A17),
         inputBottom: ThemeColor(0x101513), usageTrack: ThemeColor(0x28342E),
         usageFill: ThemeColor(0xC7D6CD),
-        numericStops: [ThemeColor(0x324039), ThemeColor(0x557564), ThemeColor(0x7CA890), ThemeColor(0x6CB891)],
-        chromeInk: ThemeColor(0xFFFFFF),
-        startAnimation: StartAnimationConfig(style: .rain, motion: .calm, intensity: .normal)
+        chromeInk: ThemeColor(0xFFFFFF)
     )
 
     public static let mossLight = ThemePalette(
@@ -994,9 +919,7 @@ extension ThemePalette {
         diffRemoveBg: ThemeColor(0xF8E5E4), inputTop: ThemeColor(0xFCFDFA),
         inputBottom: ThemeColor(0xF6F8F6), usageTrack: ThemeColor(0xD5DFD8),
         usageFill: ThemeColor(0x27382E),
-        numericStops: [ThemeColor(0xC2CEC5), ThemeColor(0x8AA694), ThemeColor(0x4E7D63), ThemeColor(0x205E41)],
-        chromeInk: ThemeColor(0x0D1C14),
-        startAnimation: StartAnimationConfig(style: .rain, motion: .calm, intensity: .normal)
+        chromeInk: ThemeColor(0x0D1C14)
     )
 }
 
@@ -1236,10 +1159,6 @@ public struct ResolvedPalette: Equatable, Sendable {
     public let latestPillShadow: Color
     public let numericStops: [ThemeColor]
     public let numericMaxAlpha: Double
-    public let startAnimationStyle: StartAnimationStyle
-    public let startAnimationMotion: StartAnimationMotion
-    public let startAnimationIntensity: StartAnimationIntensity
-    public let startAnimationColor: ThemeColor
     public let launchMarkFills: [ThemeColor]
 
     /// 16-color ANSI palette (indices 0...15) calibrated for terminal polarity & readability.
@@ -1434,35 +1353,14 @@ public struct ResolvedPalette: Equatable, Sendable {
         self.latestPillFill = dark ? baseRaised.color : baseSheet.color
         self.latestPillShadow = dark ? Color.black.opacity(0.50) : baseChromeInk.color(opacity: 0.10)
 
-        let anim = raw.effectiveStartAnimation
-        self.startAnimationStyle = anim.style
-        self.startAnimationMotion = anim.motion
-        self.startAnimationIntensity = anim.intensity
-        if let customTint = anim.color {
-            self.numericStops = [
-                baseWindow.mixed(with: customTint, amount: 0.25),
-                baseWindow.mixed(with: customTint, amount: 0.50),
-                baseWindow.mixed(with: customTint, amount: 0.75),
-                customTint,
-            ]
-            self.startAnimationColor = customTint
-        } else if let authoredStops = raw.numericStops, authoredStops.count == 4 {
-            self.numericStops = authoredStops
-            self.startAnimationColor = authoredStops[3]
-        } else {
-            let peak = (anim.style == .aurora || anim.style == .starfield || anim.style == .rain)
-                ? baseText.mixed(with: baseAccent, amount: 0.55)
-                : baseText
-            self.numericStops = [
-                baseWindow.mixed(with: peak, amount: 0.22),
-                baseWindow.mixed(with: peak, amount: 0.46),
-                baseWindow.mixed(with: peak, amount: 0.72),
-                peak,
-            ]
-            self.startAnimationColor = peak
-        }
-        let baseAlpha = increasedContrast ? (dark ? 0.30 : 0.20) : (dark ? 0.62 : 0.42)
-        self.numericMaxAlpha = min(0.88, baseAlpha * anim.intensity.alphaMultiplier)
+        // The start screen's greys: the theme's text over its window, never its accent.
+        self.numericStops = [
+            baseWindow.mixed(with: baseText, amount: 0.22),
+            baseWindow.mixed(with: baseText, amount: 0.46),
+            baseWindow.mixed(with: baseText, amount: 0.72),
+            baseText,
+        ]
+        self.numericMaxAlpha = increasedContrast ? (dark ? 0.30 : 0.20) : (dark ? 0.62 : 0.42)
 
         self.launchMarkFills = dark
             ? [ThemeColor(0xADB2BB), ThemeColor(0x767B85), ThemeColor(0x4E525A)]
