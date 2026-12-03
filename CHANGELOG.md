@@ -11,6 +11,23 @@ User-facing changes, newest first. Mac releases are cut per
   attached to the message stay with it. You can't edit while a turn is running or a card is waiting, nor messages
   sent before this version; a Codex session can be edited only while it is running.
 - Both apps show each agent's own icon: on its sessions, in the agent menu and on the start screen.
+- The Mac app has a calmer, wider layout: the main area is one card inset from the window's edge, and everything in it
+  is a little smaller and quieter, at the same window size.
+- The Mac's session list shows each session on two lines: the agent's icon and the session's title, then its computer.
+  Project names are bright and session titles grey.
+- Only what needs you carries a mark in the list: an amber dot when an agent waits for you, an amber ring when it's
+  your turn, a red × when a session failed and a red ring at a usage limit. A running session's title shimmers
+  instead of showing a spinner.
+- "Only these" is gone from the Mac's list; the marks show what needs you.
+- The Mac's list has a tools row: All computers ▾ to choose a computer, Search (⌘F) and New Session (⌘N).
+- The Mac's start box is smaller and takes your first message again: type it, choose the computer, folder and model,
+  and press Start.
+- Settings on the Mac is one page style throughout. Devices is now part of Computers, as "Can reach this Mac", with
+  Blocked below it; Remove is in a computer's ⋯ menu and still asks first.
+- Settings › Appearance chooses Mode, Theme and the start screen separately. The start screen's background is now one
+  choice for every theme: Off, Digits (as before), Dots, Lines or Glow, Moving or Still, and Subtle, Medium or Strong,
+  drawn in the theme's own greys. Themes no longer carry their own backgrounds, so Contour, Aurora, Starfield and Rain
+  are gone; a custom theme that had its background off or still keeps that.
 
 ## CodeConnect 0.19.43, with the iPhone app 1.1.43
 
