@@ -942,7 +942,7 @@ private struct SessionsMenu: View {
 
     var body: some View {
         Button(action: toggle) {
-            Image(systemName: "ellipsis").font(.system(size: Theme.size(12), weight: .semibold))
+            Image(systemName: "ellipsis").font(.system(size: Theme.size(8.5), weight: .semibold))
                 .foregroundStyle(open ? Theme.text : Theme.text3)
                 .frame(width: Theme.size(24), height: Theme.size(24))
                 .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
