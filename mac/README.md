@@ -76,6 +76,10 @@ codeconnect unblock <device>      # let a revoked device sign in again
 codeconnect token                 # the static fallback token
 ```
 
+`codeconnect sessions` lists stopping runs separately in its totals. A stop request
+does not mean the run has ended: `codeconnect sessions prune` keeps it and counts
+it as still running.
+
 ## Session identity
 
 `session_uid` is a [ULID](https://github.com/ulid/spec) minted once at spawn and

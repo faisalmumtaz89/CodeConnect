@@ -211,13 +211,14 @@ fn tally(sessions: &[SessionSummary]) -> String {
             .count()
     };
     format!(
-        "{} session(s): {} live, {} exited, {} unknown, {} starting, {} failed",
+        "{} session(s): {} live, {} exited, {} unknown, {} starting, {} failed, {} stopping",
         sessions.len(),
         count(Lifecycle::Live),
         count(Lifecycle::Exited),
         count(Lifecycle::Unknown),
         count(Lifecycle::Starting),
         count(Lifecycle::Failed),
+        count(Lifecycle::Stopping),
     )
 }
 
@@ -275,11 +276,14 @@ mod tests {
             summary("b", Lifecycle::Live),
             summary("c", Lifecycle::Exited),
             summary("d", Lifecycle::Unknown),
+            summary("e", Lifecycle::Starting),
+            summary("f", Lifecycle::Failed),
+            summary("g", Lifecycle::Stopping),
         ];
-        let tally = tally(&fleet);
-        assert!(tally.contains("2 live"), "{tally}");
-        assert!(tally.contains("1 exited"), "{tally}");
-        assert!(tally.contains("1 unknown"), "{tally}");
+        assert_eq!(
+            tally(&fleet),
+            "7 session(s): 2 live, 1 exited, 1 unknown, 1 starting, 1 failed, 1 stopping"
+        );
     }
 
     #[test]
@@ -287,6 +291,7 @@ mod tests {
         for lifecycle in [
             Lifecycle::Starting,
             Lifecycle::Live,
+            Lifecycle::Stopping,
             Lifecycle::Exited,
             Lifecycle::Failed,
             Lifecycle::Unknown,

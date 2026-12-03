@@ -238,6 +238,7 @@ async fn read_loop(
                                     s.lifecycle,
                                     protocol::event::Lifecycle::Live
                                         | protocol::event::Lifecycle::Starting
+                                        | protocol::event::Lifecycle::Stopping
                                 )
                             })
                             .count(),
@@ -582,6 +583,48 @@ mod tests {
             .unwrap();
         serde_json::from_str(&reply)
             .unwrap_or_else(|err| panic!("undecodable reply {reply:?}: {err}"))
+    }
+
+    #[tokio::test]
+    async fn prune_accounts_for_every_lifecycle() {
+        use protocol::event::Lifecycle::*;
+
+        let (daemon, socket) = served_daemon().await;
+        for lifecycle in [Starting, Live, Stopping, Exited, Failed, Unknown] {
+            let uid = format!("{lifecycle:?}");
+            let row = crate::store::SessionRow {
+                session_uid: uid.clone(),
+                session_id: uid.clone(),
+                cwd: "/tmp".into(),
+                claude_session_id: None,
+                transcript_path: None,
+                lifecycle,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                updated_at: "2026-01-01T00:00:00Z".into(),
+                agent: protocol::agent::AgentKind::Claude,
+                codex_thread_id: None,
+            };
+            daemon.store.begin_run(&row, &uid, None, None).unwrap();
+        }
+        let reply = exchange(&socket, r#"{"type":"prune_sessions","dry_run":true}"#).await;
+        let DaemonFrame::Pruned {
+            removed,
+            kept_live,
+            kept_unknown,
+            kept_held,
+            ..
+        } = reply
+        else {
+            panic!("expected a prune report, got {reply:?}");
+        };
+        assert_eq!(
+            removed
+                .iter()
+                .map(|row| row.session_uid.as_str())
+                .collect::<Vec<_>>(),
+            ["Exited", "Failed"]
+        );
+        assert_eq!((kept_live, kept_unknown, kept_held), (3, 1, 0));
     }
 
     fn error_message(frame: DaemonFrame) -> String {
