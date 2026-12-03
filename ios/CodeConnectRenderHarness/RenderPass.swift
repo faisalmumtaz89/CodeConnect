@@ -86,6 +86,14 @@ final class RenderPass: XCTestCase {
         try render(at: .large, RenderCatalog.all.filter { $0.name == "fleet-refused-version" })
     }
 
+    func testRendersHandoffAtLarge() throws {
+        try render(at: .large, RenderCatalog.product.filter { $0.name.hasPrefix("handoff-") })
+    }
+
+    func testRendersHandoffAtAX5() throws {
+        try render(at: .ax5, RenderCatalog.product.filter { $0.name.hasPrefix("handoff-") })
+    }
+
     /// The "Not sent: stopped" row, on its own, for a quick look at a Stop-cancelled send.
     func testRendersNotSentStoppedAtLarge() throws {
         try render(at: .large, RenderCatalog.all.filter { $0.name == "session-not-sent-stopped" })

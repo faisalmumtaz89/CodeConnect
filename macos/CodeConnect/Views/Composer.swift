@@ -8,21 +8,19 @@ import SwiftUI
 /// at the computer, the command that does it stands above that line.
 struct ComposerBar: View {
     let key: String
+    let model: AppModel
     /// Opens the run's changes panel, as the header's Changes does: the box's /diff.
     let showsChanges: () -> Void
-    @Environment(Machines.self) private var machines
 
     var body: some View {
-        if let model = machines.model(forSession: key) {
-            if let summary = model.shownSummary(for: key), summary.takesNoReply {
-                // One stack, so nothing but the command's own 12 pt stands between it and the foot's hairline.
-                VStack(spacing: 0) {
-                    if let command = summary.resumeCommand { ResumeCommand(command: command).onConversationColumn() }
-                    EndedLine()
-                }
-            } else if let kept = model.drafts(for: key) {
-                Composer(model: model, key: key, kept: kept, showsChanges: showsChanges).onConversationColumn()
+        if let summary = model.shownSummary(for: key), summary.takesNoReply {
+            // One stack, so nothing but the command's own 12 pt stands between it and the foot's hairline.
+            VStack(spacing: 0) {
+                if let command = summary.resumeCommand { ResumeCommand(command: command).onConversationColumn() }
+                EndedLine()
             }
+        } else if let kept = model.drafts(for: key) {
+            Composer(model: model, key: key, kept: kept, showsChanges: showsChanges).onConversationColumn()
         }
     }
 }

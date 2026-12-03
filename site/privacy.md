@@ -88,6 +88,8 @@ We have not measured what OpenCode, Oh My Pi, Qwen Code, Grok, GitHub Copilot an
 
 CodeConnect starts these agents and passes them what you send from the app, but it never sits between an agent and its provider: each agent makes its own connection, and CodeConnect neither routes it nor reads it. CodeConnect also gives each agent tools for messaging your other agents, and what those tools return becomes part of the agent's conversation too: the list of your other running sessions (each one's computer, label, agent and project), the messages themselves, and instructions for handling them. So does a fixed line that tells the agent a message is waiting.
 
+When you choose **Switch provider**, your computer prepares a brief locally. You see and can edit it before confirming. Confirmation supplies the reviewed text to the new agent in the same working folder, where that agent's ordinary provider connection and privacy terms apply. Searching earlier context returns excerpts to your paired app, not to a provider. An excerpt you choose to send later becomes part of the receiving agent's conversation. Handoff does not give the new agent the previous agent's credentials or approval decisions. Like any session you start in that folder, the new agent may have access to its files, subject to its own permissions.
+
 CodeConnect connects to no other endpoints. If you choose to reach your computer through a VPN or tunnel you operate (for example Tailscale), that traffic is governed by that provider's policy — CodeConnect does not require any specific provider.
 
 ## How the connection is protected

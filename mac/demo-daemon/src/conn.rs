@@ -529,6 +529,17 @@ where
             )
             .await?
         }
+        ClientMessage::PreviewHandoff { session_id, request_id, .. }
+        | ClientMessage::HandoffLookup { session_id, request_id, .. }
+        | ClientMessage::ConfirmHandoff { session_id, request_id, .. } => {
+            send(sink, &ServerMessage::HandoffResult {
+                request_id,
+                session_id,
+                result: protocol::ws::HandoffResult::Refused {
+                    detail: "This demonstration daemon does not switch providers.".into(),
+                },
+            }).await?
+        }
         ClientMessage::Rewind {
             session_id,
             request_id,
@@ -610,6 +621,7 @@ fn capabilities() -> Capabilities {
         settle_not_sent: false,
         agents: Vec::new(),
         rewind: false,
+        provider_handoff: false,
     }
 }
 

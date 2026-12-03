@@ -1,0 +1,343 @@
+use super::*;
+use crate::store::SessionRow;
+use protocol::{
+    agent::AgentKind,
+    event::{Event, EventKind as K, Lifecycle, PendingEvent, SessionKey, Source as S},
+};
+use serde_json::json;
+
+fn run(store: &Store, agent: AgentKind) -> SessionKey {
+    let uid = protocol::uid::new().unwrap();
+    let key = SessionKey::new(&uid, &uid);
+    let now = protocol::time::now_rfc3339();
+    store
+        .begin_run(
+            &SessionRow {
+                session_uid: uid.clone(),
+                session_id: uid.clone(),
+                cwd: "/work".into(),
+                claude_session_id: None,
+                codex_thread_id: None,
+                transcript_path: None,
+                lifecycle: Lifecycle::Live,
+                created_at: now.clone(),
+                updated_at: now,
+                agent,
+            },
+            &uid,
+            None,
+            None,
+        )
+        .unwrap();
+    key
+}
+
+fn event(store: &Store, key: &SessionKey, kind: K, source: S, p: Value) -> u64 {
+    store
+        .append_event(&PendingEvent::new(key, kind, p, source))
+        .unwrap()
+        .unwrap()
+        .seq
+}
+
+fn evidence(s: &Store, k: &SessionKey, q: &str) -> String {
+    read(s, &k.uid, Some(q)).unwrap().brief
+}
+
+#[test]
+fn sdk_recording_keeps_only_confirmed_dialogue_and_local_shell_output() {
+    let s = Store::open_temp("handoff-sdk");
+    let k = run(&s, AgentKind::Claude);
+    let events: Vec<Event> = serde_json::from_str(include_str!(
+        "../../../../fixtures/claude/sdk-session-events.json"
+    ))
+    .unwrap();
+    for e in &events[..85] {
+        let mut row = PendingEvent::new(&k, e.kind.clone(), e.payload.clone(), e.source);
+        row.source_event_id = e.source_event_id.clone();
+        assert_eq!(s.append_event(&row).unwrap().unwrap().seq, e.seq);
+    }
+    assert!(!evidence(&s, &k, "#2").contains("fix the tests"));
+    let uuid = events[1]
+        .source_event_id
+        .as_deref()
+        .unwrap()
+        .strip_prefix("say:")
+        .unwrap();
+    assert!(
+        crate::store_rewind::bind_delivered_claude_uuid_in_tx(&s.write(), &k.uid, uuid).unwrap()
+    );
+    let brief = read(&s, &k.uid, None).unwrap().brief;
+    assert!(
+        brief.contains("fix the tests")
+            && brief.contains("Bash requested.")
+            && brief.contains("Assistant]")
+    );
+    for forbidden in [
+        "local-command-stdout",
+        "Request interrupted",
+        "CAQS",
+        "toolu_",
+        "python3 -m unittest",
+        "Traceback (most recent",
+    ] {
+        assert!(!brief.contains(forbidden), "{forbidden}");
+    }
+    assert!(evidence(&s, &k, "#70").contains("No permitted"));
+    assert!(evidence(&s, &k, "#84").contains("No permitted"));
+    let shell = events
+        .iter()
+        .find(|e| {
+            e.kind == K::ToolResult && e.payload.to_string().contains("Traceback (most recent")
+        })
+        .unwrap();
+    let text = evidence(&s, &k, &format!("#{}", shell.seq));
+    assert!(text.contains("Traceback (most recent") && !text.contains("tool_use_id"));
+    let card = events
+        .iter()
+        .find(|e| e.kind == K::ApprovalRequest)
+        .unwrap();
+    assert!(evidence(&s, &k, &format!("#{}", card.seq)).contains("No permitted"));
+    let plan = events
+        .iter()
+        .find(|e| e.kind == K::ToolResult && e.payload.to_string().contains("User has approved"))
+        .unwrap();
+    assert!(!evidence(&s, &k, &format!("#{}", plan.seq)).contains("User has approved"));
+}
+
+#[test]
+fn transcript_capture_rejects_meta_tools_and_scheduled_input_as_user_words() {
+    let fixture = include_str!("../../../../fixtures/claude/transcript-user-lines-wire.json");
+    for e in serde_json::from_str::<Vec<Event>>(fixture).unwrap() {
+        let r = project("user_message", "transcript", &e.payload, false, false);
+        assert_eq!(
+            r.is_some(),
+            e.payload["promptSource"] == "typed",
+            "{}",
+            e.seq
+        );
+        if let Some((role, _, _)) = r {
+            assert_eq!(role, "User");
+        }
+    }
+    let p = json!({"message":{"content":[{"type":"text","text":"public sentence"},
+        {"type":"tool_use","input":{"text":"nested canary"}},{"type":"thinking","text":"hidden thought"},
+        {"type":"image","source":{"data":"image canary"}}]}});
+    assert_eq!(
+        project("agent_message", "sdk", &p, false, false),
+        Some(("Assistant", "public sentence".into(), true))
+    );
+    assert!(project(
+        "agent_message",
+        "sdk",
+        &json!({"message":{"content":[{"type":"text","text":{"blob":"nested canary"}}]}}),
+        false,
+        false
+    )
+    .is_none());
+}
+
+#[test]
+fn deliberate_lookup_recovers_matching_old_output_not_command_sidecars_or_credentials() {
+    let s = Store::open_temp("handoff-output");
+    let k = run(&s, AgentKind::Codex);
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/codex/phone-turn-stream-0.153.4.json"
+    ))
+    .unwrap();
+    let mut result = fixture["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f.get("event"))
+        .find(|e| e["kind"] == "tool_result" && e["payload"]["aggregated_output"].is_string())
+        .unwrap()["payload"]
+        .clone();
+    result["command"] = "never-index-arguments".into();
+    result["sidecar"] = json!({"text":"never-index-sidecar"});
+    result["aggregated_output"] = format!(
+        "{}\nfound record Δelta-741 at shard five",
+        "line 例\n".repeat(1400)
+    )
+    .into();
+    let seq = event(&s, &k, K::ToolResult, S::Codex, result.clone());
+    let brief = read(&s, &k.uid, None).unwrap();
+    assert!(brief.brief.contains("exit code: 0"));
+    assert!(brief.omitted && !brief.brief.contains("record Δelta"));
+    let hit = evidence(&s, &k, "δELTA-741");
+    assert!(hit.contains("record Δelta-741") && hit.contains(&format!("#{}", seq)));
+    for q in ["never-index-arguments", "never-index-sidecar"] {
+        assert!(evidence(&s, &k, q).contains("No permitted"));
+    }
+    result["aggregated_output"] =
+        "first safe-looking line\nAuthorization: Bearer synthetic-canary".into();
+    event(&s, &k, K::ToolResult, S::Codex, result.clone());
+    assert!(!evidence(&s, &k, "#2").contains("safe-looking"));
+    assert!(evidence(&s, &k, "synthetic-canary").contains("No permitted"));
+    result["interrupted"] = true.into();
+    result["aggregated_output"] = "unsafe interrupted body".into();
+    event(&s, &k, K::ToolResult, S::Codex, result);
+    let receipt = evidence(&s, &k, "#3");
+    assert!(
+        receipt.contains("marked interrupted")
+            && !receipt.contains("success")
+            && !receipt.contains("unsafe interrupted body")
+    );
+}
+
+#[test]
+fn stopped_or_unacknowledged_sends_are_not_eligible_even_on_exact_lookup() {
+    let s = Store::open_temp("handoff-unsent");
+    let k = run(&s, AgentKind::Codex);
+    let row = crate::claude_host::person_row(&k.uid, "delivery", "not received", Some("req"), None);
+    s.append_event(&row).unwrap();
+    assert!(evidence(&s, &k, "#1").contains("No permitted"));
+    s.write().execute("INSERT INTO mutation_ledger(operation_kind,session_uid,client_request_id,claimed_hash,
+         thread_id,generation,route,status,started_at,outcome) VALUES('compose',?1,'req','h','t',1,'turn_start','done','now','stopped')",[&k.uid]).unwrap();
+    assert!(evidence(&s, &k, "#1").contains("No permitted"));
+    s.write()
+        .execute(
+            "UPDATE mutation_ledger SET outcome='turn_start t' WHERE session_uid=?1",
+            [&k.uid],
+        )
+        .unwrap();
+    assert!(evidence(&s, &k, "#1").contains("not received"));
+    let k = run(&s, AgentKind::Claude);
+    s.append_event(&crate::claude_host::person_row(
+        &k.uid,
+        "delivered",
+        "first message",
+        None,
+        None,
+    ))
+    .unwrap();
+    assert!(
+        crate::store_rewind::bind_delivered_claude_uuid_in_tx(&s.write(), &k.uid, "delivered")
+            .unwrap()
+    );
+    let row = PendingEvent::new(
+        &k,
+        K::Notification,
+        json!({"notification_type":"send_not_sent","reason":"stopped"}),
+        S::Daemon,
+    )
+    .with_source_event_id("not_sent:delivered");
+    s.append_event(&row).unwrap();
+    assert!(evidence(&s, &k, "#1").contains("No permitted"));
+}
+
+#[test]
+fn original_references_are_cut_scoped_and_never_reinsert_an_edited_brief() {
+    let s = Store::open_temp("handoff-lineage");
+    let a = run(&s, AgentKind::Codex);
+    let b = run(&s, AgentKind::Codex);
+    let user = |k: &SessionKey, t: &str| {
+        event(
+            &s,
+            k,
+            K::UserMessage,
+            S::Codex,
+            json!({"text":t,"interrupted":false}),
+        )
+    };
+    user(&a, "old calibration");
+    user(&a, "future of source");
+    user(&b, "user edited generated brief");
+    user(&b, "new direction");
+    s.write().execute("INSERT INTO provider_handoffs(session_uid,target_uid,source_through_seq,source_epoch,confirmation_hash) VALUES(?1,?2,1,0,'h')",params![a.uid,b.uid]).unwrap();
+    assert!(read(&s, &b.uid, Some("#1")).is_err());
+    s.write()
+        .execute(
+            "UPDATE provider_handoffs SET accepted=1 WHERE target_uid=?1",
+            [&b.uid],
+        )
+        .unwrap();
+    let preview = read(&s, &b.uid, None).unwrap();
+    assert!(preview.brief.contains(&a.uid) && preview.brief.contains("new direction"));
+    assert!(
+        !preview.brief.contains("old calibration") && !preview.brief.contains("generated brief")
+    );
+    assert!(evidence(&s, &b, &format!("{}#1", a.uid)).contains("old calibration"));
+    assert!(evidence(&s, &b, &format!("{}#2", a.uid)).contains("No permitted"));
+    assert!(evidence(&s, &b, "#1").contains("No permitted"));
+    let stranger = run(&s, AgentKind::Codex);
+    user(&stranger, "unrelated");
+    assert!(evidence(&s, &b, &format!("{}#1", stranger.uid)).contains("No permitted"));
+    event(
+        &s,
+        &b,
+        K::Notification,
+        S::Sdk,
+        json!({"notification_type":"conversation_cleared"}),
+    );
+    user(&b, "after reset");
+    assert!(evidence(&s, &b, &format!("{}#1", a.uid)).contains("No permitted"));
+    assert!(evidence(&s, &b, "#2").contains("No permitted"));
+    s.write()
+        .execute(
+            "INSERT INTO session_rewind_cuts VALUES(?1,'rewind',3,4,1,'now')",
+            [&b.uid],
+        )
+        .unwrap();
+    let after = read(&s, &b.uid, None).unwrap();
+    assert!(after.epoch == 1 && after.through_seq == 4 && after.fingerprint != preview.fingerprint);
+    for q in ["#2", "#4", "calibration"] {
+        assert!(evidence(&s, &b, q).contains("No permitted"));
+    }
+    s.write()
+        .execute(
+            "DELETE FROM provider_handoffs WHERE target_uid=?1",
+            [&b.uid],
+        )
+        .unwrap();
+    s.write()
+        .execute(
+            "INSERT INTO handoff_aborted(session_uid) VALUES(?1)",
+            [&b.uid],
+        )
+        .unwrap();
+    assert!(read(&s, &b.uid, None).is_err() && read(&s, &b.uid, Some("#1")).is_err());
+}
+
+#[test]
+fn compaction_keeps_user_constraints_amid_verbose_unicode_and_skips_oversize_rows() {
+    let s = Store::open_temp("handoff-bounds");
+    let k = run(&s, AgentKind::Codex);
+    let say = |kind, text: String| {
+        event(
+            &s,
+            &k,
+            kind,
+            S::Codex,
+            json!({"text":text,"interrupted":false}),
+        )
+    };
+    say(K::UserMessage, "Keep the old API; لا تغيّر".into());
+    say(K::AgentMessage, "one small reply".into());
+    assert!(!read(&s, &k.uid, None).unwrap().omitted);
+    for i in 0..40 {
+        say(K::AgentMessage, format!("reply {i}: {}", "👍🏼".repeat(1000)));
+    }
+    say(
+        K::AgentMessage,
+        format!("oversize-only marker{}", "字".repeat(ROW_BYTES)),
+    );
+    let brief = read(&s, &k.uid, None).unwrap();
+    assert!(
+        brief.omitted
+            && brief.brief.len() <= BRIEF_BYTES
+            && brief.brief.contains("لا تغيّر")
+            && brief.brief.contains("reply 39:")
+    );
+    assert_eq!(
+        brief.fingerprint,
+        read(&s, &k.uid, None).unwrap().fingerprint
+    );
+    assert!(evidence(&s, &k, "#43").contains("No permitted"));
+    assert!(evidence(&s, &k, "reply").len() <= BRIEF_BYTES);
+    say(K::UserMessage, "My API_KEY=omitted-canary".into());
+    assert!(!read(&s, &k.uid, None)
+        .unwrap()
+        .brief
+        .contains("omitted-canary"));
+}
