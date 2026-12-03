@@ -221,7 +221,8 @@ struct FleetList: View {
                 .focused($listFocused)
                 .focusEffectDisabled()
                 .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                    guard press.modifiers == .command else { return .ignored }
+                    // An arrow key always carries the numeric pad's flag: it is no modifier the person pressed.
+                    guard press.modifiers.subtracting(.numericPad) == .command else { return .ignored }
                     let ids = shown.projects.map(\.id)
                     let at = (keyed ?? project(of: opened, in: shown)).flatMap { ids.firstIndex(of: $0) }
                     let down = press.key == .downArrow
@@ -635,7 +636,8 @@ struct FleetList: View {
             .onSubmit { if let first = results.first, !results.contains(opened ?? "") { opened = first } }
             .onKeyPress(keys: [.upArrow, .downArrow]) { press in
                 // ⇧, ⌥ and ⌘ with an arrow stay the field's own: selecting, moving the caret.
-                guard press.modifiers.isEmpty else { return .ignored }
+                // An arrow key always carries the numeric pad's flag: it is no modifier the person pressed.
+                guard press.modifiers.subtracting(.numericPad).isEmpty else { return .ignored }
                 opened = ListStep.step(from: opened, in: results, down: press.key == .downArrow)
                 return .handled
             }
