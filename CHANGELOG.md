@@ -20,8 +20,8 @@ User-facing changes, newest first. Mac releases are cut per
   instead of showing a spinner.
 - "Only these" is gone from the Mac's list; the marks show what needs you.
 - The Mac's list has a tools row: All computers ▾ to choose a computer, Search (⌘F) and New Session (⌘N).
-- The Mac's start box is smaller and takes your first message again: type it, choose the computer, folder and model,
-  and press Start.
+- The Mac's start box is smaller and takes your first message again: type it, choose the computer, folder, agent and
+  model, and press Start.
 - Settings on the Mac is one page style throughout. Devices is now part of Computers, as "Can reach this Mac", with
   Blocked below it; Remove is in a computer's ⋯ menu and still asks first.
 - Settings › Appearance chooses Mode, Theme and the start screen separately. The start screen's background is now one
