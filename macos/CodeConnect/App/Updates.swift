@@ -194,6 +194,8 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         }
         reply = nil
         immediateInstall = nil
+        // This copy goes on: what Restart wrote for the next one would bring back replies sent or changed since.
+        UpdateHandoff.discard(defaults: .standard)
         card = .failed(version ?? found, reason: Self.reason(error))
     }
 
@@ -321,8 +323,9 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
 }
 
 /// What Restart hands the new copy: the session open beside the list and the replies typed and not sent, so it opens
-/// where this one was with nothing typed lost. Written only as Restart is pressed and taken once by the next launch,
-/// which removes it: replies are otherwise never written to disk (`RunDrafts`), and an ordinary quit keeps nothing.
+/// where this one was with nothing typed lost. Written only as Restart is pressed, removed when the install fails, and
+/// taken once by the next launch, which removes it: replies are otherwise never written to disk (`RunDrafts`), and an
+/// ordinary quit keeps nothing.
 struct UpdateHandoff: Codable {
     var opened: String?
     /// Each run's unsent reply, by its key.
@@ -334,6 +337,10 @@ struct UpdateHandoff: Codable {
 
     func save(defaults: UserDefaults) {
         defaults.set(try? JSONEncoder().encode(self), forKey: Self.key)
+    }
+
+    static func discard(defaults: UserDefaults) {
+        defaults.removeObject(forKey: key)
     }
 
     /// The last Restart's handoff, once: it is removed as it is read, and its replies wait for their boxes.
