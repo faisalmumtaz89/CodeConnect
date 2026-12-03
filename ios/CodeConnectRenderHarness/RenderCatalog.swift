@@ -486,6 +486,18 @@ enum RenderCatalog {
 
     static let product: [RenderScenario] = [
         RenderScenario(
+            name: "handoff-saved-edits", purpose: "choosing saved edits or a fresh preview does not itself send the brief",
+            arguments: [
+                "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
+                "-CC_OPEN", "01CL000000000000000000DEF1", "-CC_HANDOFF_REVIEW", "YES", "-CC_HANDOFF_REVIEW_EDITS", "YES",
+            ],
+            reach: { app, driver in
+                try driver.require(app.buttons["handoff-use-edits"], "the explicit choice to use saved edits")
+                try driver.requireExists(app.buttons["handoff-use-fresh"], "the choice to use the fresh preview")
+                XCTAssertFalse(app.textViews["handoff-brief"].exists)
+                XCTAssertFalse(app.buttons["handoff-confirm"].isEnabled)
+            }),
+        RenderScenario(
             name: "handoff-model-removed", purpose: "a withdrawn model leaves the edited draft available for a fresh review",
             arguments: [
                 "-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1",
