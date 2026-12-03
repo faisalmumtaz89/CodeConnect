@@ -265,90 +265,11 @@ public struct ProjectList: Sendable, Equatable {
         return a.id < b.id
     }
 
-    // MARK: Projects
+    // MARK: Projects (`SessionList`'s)
 
-    /// A session's own project: its repository's GitHub remote, the same on every computer; else its computer and the
-    /// folder it belongs to.
-    static func key(_ row: FleetRow) -> String {
-        if let remote = row.summary.repo?.remote { return "\u{1F}\(remote)" }
-        return "\(row.machineID ?? "")\u{1F}\(home(row))"
-    }
-
-    /// Every session's project: its own, except that a session without the repository fact joins the project with a
-    /// remote whose main checkout is its folder on its computer, so an upgrade or a session not yet read splits none.
-    public static func keys(_ rows: [FleetRow]) -> [String: String] {
-        var remotes: [String: String] = [:]
-        for row in rows {
-            guard let repo = row.summary.repo, repo.remote != nil else { continue }
-            remotes["\(row.machineID ?? "")\u{1F}\(repo.mainPath)"] = key(row)
-        }
-        var keys: [String: String] = [:]
-        for row in rows {
-            let own = key(row)
-            keys[row.id] = row.summary.repo == nil ? remotes[own] ?? own : own
-        }
-        return keys
-    }
-
-    /// The folder a session belongs to: its repository's main checkout, else its own folder (`folder`).
-    public static func home(_ row: FleetRow) -> String { row.summary.repo?.mainPath ?? folder(row.summary.cwd) }
-
-    /// The folder a session belongs to: its own, or for a worktree of its own (`<folder>/.claude/worktrees/<name>`,
-    /// that last) the folder that holds the worktree.
-    static func folder(_ cwd: String) -> String {
-        var path = cwd
-        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        if parts.count >= 4, parts[parts.count - 3] == ".claude", parts[parts.count - 2] == "worktrees",
-            !parts[parts.count - 1].isEmpty, parts[parts.count - 1] != ".", parts[parts.count - 1] != ".."
-        {
-            let kept = parts.dropLast(3).joined(separator: "/")
-            return kept.isEmpty ? "/" : kept
-        }
-        return path
-    }
-
-    /// Words drawn on one line: nothing that breaks or reorders it.
-    static func oneLine(_ text: String) -> String {
-        text.displaySafe
-            .filter { !$0.isNewline && !$0.unicodeScalars.contains { $0.properties.generalCategory == .control } }
-            .trimmingCharacters(in: .whitespaces)
-    }
-
-    /// A folder's name as the list shows it: its last component on one line.
-    static func name(_ folder: String) -> String {
-        let shown = oneLine(folder.split(separator: "/").last.map(String.init) ?? "")
-        return shown.isEmpty || shown == "." || shown == ".." ? RunLabel.unknown.project : shown
-    }
-
-    /// A session's project by the name its group has in the list, less what tells two of one name apart: the name of
-    /// the folder it belongs to (`home`).
-    public static func projectName(_ row: FleetRow) -> String { name(home(row)) }
-
-    /// Each project's name, no two alike. Two with one name say what tells each apart: its computer when no other of
-    /// that name is on it, else the folder it is in; a name that still repeats is numbered in the order of the keys.
-    static func names(_ projects: [(key: String, row: FleetRow)]) -> [String: String] {
-        let named = projects.map { (key: $0.key, row: $0.row, name: projectName($0.row)) }
-        var out: [String: String] = [:]
-        for alike in Dictionary(grouping: named, by: \.name).values {
-            guard alike.count > 1 else {
-                out[alike[0].key] = alike[0].name
-                continue
-            }
-            let perComputer = Dictionary(grouping: alike, by: { $0.row.machineID ?? "" }).mapValues(\.count)
-            for entry in alike {
-                let computer = oneLine(entry.row.machineName ?? "")
-                if perComputer[entry.row.machineID ?? ""] == 1, !computer.isEmpty {
-                    out[entry.key] = "\(entry.name) · \(computer)"
-                } else {
-                    let parent = (home(entry.row) as NSString).deletingLastPathComponent
-                    out[entry.key] = "\(entry.name) · \(oneLine(FleetGroup.shellPath(parent)))"
-                }
-            }
-        }
-        for keys in Dictionary(grouping: out.keys, by: { out[$0]! }).values where keys.count > 1 {
-            for (number, key) in keys.sorted().enumerated() { out[key] = "\(out[key]!) · \(number + 1)" }
-        }
-        return out
-    }
+    static func key(_ row: FleetRow) -> String { SessionList.key(row) }
+    public static func keys(_ rows: [FleetRow]) -> [String: String] { SessionList.keys(rows) }
+    public static func home(_ row: FleetRow) -> String { SessionList.home(row) }
+    public static func projectName(_ row: FleetRow) -> String { SessionList.projectName(row) }
+    static func names(_ projects: [(key: String, row: FleetRow)]) -> [String: String] { SessionList.names(projects) }
 }

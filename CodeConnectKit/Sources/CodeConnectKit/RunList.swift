@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Mac's list's counts: a computer's sessions in the head's menu. The list itself is `ProjectList`.
+/// The Mac's list's counts: a computer's sessions in the head's menu. The list itself is `SessionList`.
 public enum RunList {
     /// How many sessions `computer` has, or every computer when nil, that have not ended (one stopped at its usage
     /// limit has not): its count in the head's menu.
@@ -27,6 +27,50 @@ public enum RunListWords {
     public static let collapseOthers = "Collapse Other Projects"
     public static func hide(_ hidden: Bool) -> String { hidden ? "Unhide Project" : "Hide Project" }
     public static let hiddenProjects = "Hidden Projects"
+
+    /// The list's headings: Pinned, while anything is pinned, then Sessions.
+    public static let pinned = "Pinned"
+    public static let sessions = "Sessions"
+
+    /// Group by Status's labels.
+    public static func bucket(_ bucket: SessionList.Bucket) -> String {
+        switch bucket {
+        case .needsYou: return "Needs you"
+        case .running: return "Running"
+        case .done: return "Done"
+        }
+    }
+
+    /// A group's rows not yet shown: "N more in <project> ›", or under Group by Computer "N more on <computer> ›".
+    public static func more(_ count: Int, in group: String) -> String { "\(count) more in \(group) ›" }
+    public static func more(_ count: Int, on computer: String) -> String { "\(count) more on \(computer) ›" }
+    /// Group by None's: one list, nothing to name.
+    public static func more(_ count: Int) -> String { "\(count) more ›" }
+
+    /// The Sessions ⋯ menu.
+    public static let groupBy = "Group by"
+    public static func grouping(_ grouping: SessionList.Grouping) -> String {
+        switch grouping {
+        case .project: return "Project"
+        case .computer: return "Computer"
+        case .status: return "Status"
+        case .none: return "None"
+        }
+    }
+    /// Group by None's note in the menu.
+    public static let noneNote = "newest first"
+    public static let sortBy = "Sort by"
+    public static func sort(_ sort: SessionList.Sort) -> String {
+        switch sort {
+        case .latestActivity: return "Latest activity"
+        case .created: return "Created"
+        }
+    }
+    public static let showHiddenProjects = "Hidden Projects…"
+
+    /// A session's right-click, for its project.
+    public static func newSession(in project: String) -> String { "New Session in \(project)" }
+    public static func hide(project: String) -> String { "Hide \(project)" }
 
     /// Search's field and its count.
     public static let search = "Search"

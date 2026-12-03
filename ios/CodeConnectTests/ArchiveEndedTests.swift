@@ -62,5 +62,8 @@ final class ArchiveEndedTests: XCTestCase {
         XCTAssertEqual(FleetWords.archiveEndedAsk(project: "web", count: 1, computers: ["A", "B"], staying: []).items[1].words,
                        "1 worktree is removed from their computers")
         XCTAssertEqual(FleetWords.archiveEnded(6), "Archive 6 Ended Sessions…")
+        let listWide = FleetWords.archiveEndedAsk(project: nil, count: 9, computers: ["Studio"], staying: [])
+        XCTAssertEqual(listWide.title, "Archive 9 ended sessions?", "the Sessions menu's: every project's")
+        XCTAssertEqual(listWide.confirm, "Archive 9")
     }
 }

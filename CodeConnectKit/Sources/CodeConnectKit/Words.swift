@@ -55,7 +55,7 @@ public enum FleetWords {
     public static let agentsAppearHere = "Agents you start with CodeConnect appear here."
     /// The Mac's run list with nothing in it: its title, then where runs come from.
     public static let noRunsYet = "No sessions yet"
-    public static let runsComeFrom = "Start one here or from your iPhone. Sessions started at a computer appear on their own."
+    public static let runsComeFrom = "Start one here or from your iPhone; sessions started at a computer show up on their own."
     public static let noComputersYet = "No computers yet"
 
     /// Ending run `name` (its whole `RunLabel.inline`, which tells it from another run in the same project), whose agent
@@ -94,13 +94,13 @@ public enum FleetWords {
         count == 1 ? "Archive 1 Ended Session…" : "Archive \(count) Ended Sessions…"
     }
 
-    /// Archiving `count` of `project`'s ended sessions, on `computers` (by name), one by one as Archive Session does;
-    /// the note names each that stays (`staying`) and why.
-    public static func archiveEndedAsk(project: String, count: Int, computers: [String], staying: [String]) -> AskWords {
+    /// Archiving `count` of `project`'s ended sessions (nil: the whole list's, from the Sessions menu), on `computers`
+    /// (by name), one by one as Archive Session does; the note names each that stays (`staying`) and why.
+    public static func archiveEndedAsk(project: String?, count: Int, computers: [String], staying: [String]) -> AskWords {
         let worktrees = count == 1 ? "1 worktree is" : "\(count) worktrees are"
         let from = computers.count == 1 ? computers[0] : "their computers"
         return AskWords(
-            title: "Archive \(count) ended \(count == 1 ? "session" : "sessions") in \(project)?",
+            title: "Archive \(count) ended \(count == 1 ? "session" : "sessions")\(project.map { " in \($0)" } ?? "")?",
             items: [
                 .init(mark: "archivebox", words: "They leave the list; Search still finds them"),
                 .init(mark: "folder", words: "\(worktrees) removed from \(from)"),
