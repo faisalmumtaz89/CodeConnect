@@ -1457,8 +1457,12 @@ private struct FleetLine: View {
                     }
                     .layoutPriority(1)
                 } else {
-                    Fading { Text(project) }.layoutPriority(1)
-                    computer(dot: true)
+                    ProjectThenComputer {
+                        Fading { Text(project) }
+                        separator.padding(.leading, Theme.size(6)).padding(.trailing, Theme.size(4))
+                        computer(dot: false)
+                    }
+                    .layoutPriority(1)
                 }
                 Spacer(minLength: Theme.size(6))
                 // A row with no mark keeps it, with no width, for VoiceOver, which reads it as the session's state.
@@ -1517,12 +1521,11 @@ private struct FleetLine: View {
     }
 
     /// The computer's mark and everyday name, then "· Offline" when it is not reached, which never fades with a long
-    /// name; `dot` leads with the separator from the project before it.
+    /// name.
     private func computer(dot: Bool) -> some View {
         HStack(spacing: Theme.size(4)) {
             Fading {
                 HStack(spacing: Theme.size(4)) {
-                    if dot { separator }
                     ComputerMark(os: os, size: 10)
                     Text(SessionList.everydayName(row.machineName ?? ""))
                 }
@@ -1539,6 +1542,35 @@ private struct FleetLine: View {
     private func time(now: Date) -> String {
         guard row.summary.atLimit, let resets else { return Format.age(since: since, now: now) }
         return Format.clock(resets, now: now)
+    }
+}
+
+/// A second line's project, separator and computer, in that order: the computer takes what it needs first, then the
+/// separator and the project what is left, the project fading where it is cut; with no room left for the project, no
+/// separator either.
+private struct ProjectThenComputer: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let height = subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+        return CGSize(width: widths(proposal.width ?? .infinity, subviews).reduce(0, +), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (view, width) in zip(subviews, widths(bounds.width, subviews)) {
+            view.place(
+                at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width
+        }
+    }
+
+    /// The project's, the separator's and the computer's widths in `room`.
+    private func widths(_ room: CGFloat, _ subviews: Subviews) -> [CGFloat] {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let computer = min(ideal[2], room)
+        let left = room - computer
+        guard left > ideal[1] else { return [0, 0, computer] }
+        return [min(ideal[0], left - ideal[1]), ideal[1], computer]
     }
 }
 
