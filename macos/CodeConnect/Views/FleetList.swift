@@ -634,13 +634,12 @@ struct FleetList: View {
             .accessibilityIdentifier("fleet.search.field")
             // Return opens the first match, unless ↑ or ↓ already opened one.
             .onSubmit { if let first = results.first, !results.contains(opened ?? "") { opened = first } }
-            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                // ⇧, ⌥ and ⌘ with an arrow stay the field's own: selecting, moving the caret.
-                // An arrow key always carries the numeric pad's flag: it is no modifier the person pressed.
-                guard press.modifiers.subtracting(.numericPad).isEmpty else { return .ignored }
-                opened = ListStep.step(from: opened, in: results, down: press.key == .downArrow)
-                return .handled
-            }
+            .modifier(StepsResults(active: searchFocused, results: results) { down in
+                opened = ListStep.step(from: opened, in: results, down: down)
+                // The session opening beside the list would take the keyboard: the field keeps it for the next arrow.
+                searchFocused = true
+                DispatchQueue.main.async { searchFocused = true }
+            })
             if let count = found?.found {
                 Text(RunListWords.found(count)).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize()
                     .accessibilityIdentifier("fleet.search.found")
@@ -855,6 +854,38 @@ struct FleetList: View {
     }
 }
 
+/// ↑ and ↓ in search's field, which its text editor takes to move the caret before a key handler sees them: while
+/// `active`, a monitor sees a plain arrow first and steps the open session through `results` (`step`, down or up).
+/// ⇧, ⌥, ⌘ and ⌃ with an arrow stay the field's own: selecting, moving the caret.
+private struct StepsResults: ViewModifier {
+    let active: Bool
+    let results: [String]
+    let step: (_ down: Bool) -> Void
+    @State private var monitor: Any?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: active ? results : nil, initial: true) { _, shown in
+                stop()
+                guard shown != nil else { return }
+                // AppKit calls a local monitor on the main thread.
+                nonisolated(unsafe) let step = step
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                    let plain = event.modifierFlags.intersection([.shift, .option, .command, .control]).isEmpty
+                    guard plain, event.keyCode == 125 || event.keyCode == 126 else { return event }
+                    MainActor.assumeIsolated { step(event.keyCode == 125) }
+                    return nil
+                }
+            }
+            .onDisappear(perform: stop)
+    }
+
+    private func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+}
+
 /// Archive N Ended Sessions…'s question: the project, the computers whose worktrees go, and which go and stay.
 private struct ArchiveAsk {
     let project: String
@@ -865,7 +896,7 @@ private struct ArchiveAsk {
 /// A project's header, 30 pt: its name, bright, which folds and opens the project (folded, a faint › after it), and
 /// at its end + (New Session Here) and "…" (the project's menu, as a right-click on it opens it); among search's
 /// results, how many of its sessions match in their place. It sticks to the list's top while its sessions scroll under
-/// it, opaque.
+/// it, opaque, a hairline under it.
 private struct ProjectHeader: View {
     let project: ProjectList.Project
     let folded: Bool
@@ -913,6 +944,12 @@ private struct ProjectHeader: View {
             .padding(.trailing, 7.5)
             .frame(height: 30)
             .background(keyed ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+            // Stuck at the list's top over sessions scrolling under it: a hairline under it, read from where it is
+            // drawn, frame by frame.
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Theme.hairline).frame(height: 1).offset(y: 1)
+                    .visualEffect { content, proxy in content.opacity(proxy.frame(in: .scrollView).minY <= 31 ? 1 : 0) }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: 7, id: "fleet.project.\(project.name)"))
@@ -1307,13 +1344,13 @@ private struct FleetLine: View {
     @State private var lastTick = Date()
 
     static let height: CGFloat = 46
+    /// How far in a session another one started sits.
+    static let nestIndent: CGFloat = 22
     /// The first line's middle, down from the row's top: where the guide's tick and the "…" stand.
     static let firstLineMiddle: CGFloat = 15
 
-    /// Where a started session sits on its main's guide line: the first under its main, one further on, and whether
-    /// the line goes on below it.
+    /// Where a started session sits on its main's guide line: whether the line goes on below it.
     struct Guide {
-        let first: Bool
         let more: Bool
 
         /// Nil for a row no session above it started.
@@ -1321,7 +1358,6 @@ private struct FleetLine: View {
             guard let main = row.summary.startedBy?.sessionUID, let at = rows.firstIndex(where: { $0.id == row.id }),
                 rows[..<at].contains(where: { $0.id == main })
             else { return nil }
-            first = rows[at - 1].id == main
             more = at + 1 < rows.count && rows[at + 1].summary.startedBy?.sessionUID == main
         }
     }
@@ -1385,24 +1421,26 @@ private struct FleetLine: View {
             .padding(.leading, 22)
         }
         .opacity(greyed ? 0.45 : 1)
-        .padding(.leading, guide == nil ? 12 : 28)
+        .padding(.leading, 12)
         .padding(.trailing, 12.5)
         .frame(height: Self.height)
+        .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(selected ? Theme.selectedBorder : .clear))
+        // Started by the session above: 22 pt in, on the guide line 8 pt before it, which runs on to the next started
+        // session or ends at the tick that goes to this row's middle.
+        .padding(.leading, guide == nil ? 0 : Self.nestIndent)
         .overlay(alignment: .topLeading) {
             if let guide {
-                // The guide line under its main's icon, in the row's own points: on from the main's icon (or the row
-                // above) and on to the next, or ending at the tick that goes to this row's icon.
                 Path { path in
-                    path.move(to: CGPoint(x: 19.5, y: guide.first ? Self.firstLineMiddle + 8 - Self.height : 0))
-                    path.addLine(to: CGPoint(x: 19.5, y: guide.more ? Self.height : Self.firstLineMiddle))
-                    path.move(to: CGPoint(x: 19.5, y: Self.firstLineMiddle - 0.5))
-                    path.addLine(to: CGPoint(x: 26, y: Self.firstLineMiddle - 0.5))
+                    let x = Self.nestIndent - 7.5
+                    path.move(to: CGPoint(x: x, y: -2))
+                    path.addLine(to: CGPoint(x: x, y: guide.more ? Self.height + 2 : Self.height - 23))
+                    path.move(to: CGPoint(x: x - 0.5, y: 22.5))
+                    path.addLine(to: CGPoint(x: x + 6.5, y: 22.5))
                 }
                 .stroke(Theme.palette.guideLine, lineWidth: 1)
             }
         }
-        .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(selected ? Theme.selectedBorder : .clear))
         .task(id: AgeClock(since: since, scale: .age)) {
             await AgeTick.follow(AgeClock(since: since, scale: .age)) { lastTick = $0 }
         }
