@@ -662,7 +662,7 @@ struct FleetList: View {
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: 3.5))
                     .overlay(RoundedRectangle(cornerRadius: 3.5).strokeBorder(Theme.hairline))
             }
-            .buttonStyle(.hover(radius: 3.5, id: "fleet.search.clear"))
+            .buttonStyle(.hover(radius: 3.5, over: true, id: "fleet.search.clear"))
             .keyboardShortcut(escapes ? .cancelAction : nil)
             .focusable(false)
             .help("Clear Search")
