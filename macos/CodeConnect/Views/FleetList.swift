@@ -62,6 +62,8 @@ struct FleetList: View {
     @State private var searchFolded: Set<String> = []
     /// A confirmation or a sheet covers the window: its own Esc stands.
     @FocusedValue(\.windowCovered) private var covered
+    /// The agents are on screen (not under Settings).
+    @Environment(\.agentsShown) private var agentsShown
     /// The session End Session… is asking about, and what its computer said when it did not end.
     @State private var ending: FleetRow?
     @State private var endNote: String?
@@ -154,10 +156,11 @@ struct FleetList: View {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                         ForEach(list.projects) { project in
                             let folded = layout.folded.contains(project.id)
+                            // Folded, only what needs the person stays, and no N earlier.
+                            let drawn = folded ? project.rows.filter(ProjectList.needsYou) : project.rows
                             Section {
-                                // Folded, only what needs the person stays, and no N earlier.
-                                ForEach(folded ? project.rows.filter(ProjectList.needsYou) : project.rows) { row in
-                                    runRow(row, in: project, choosable: selectable.contains(row.id))
+                                ForEach(drawn) { row in
+                                    runRow(row, in: project, drawn: drawn, choosable: selectable.contains(row.id))
                                 }
                                 if !folded { earlier(project) }
                                 // 20 pt above the next header.
@@ -195,6 +198,8 @@ struct FleetList: View {
                 // Out of VoiceOver's reach, children and all, while search stands in its place.
                 .accessibilityElement(children: found == nil ? .contain : .ignore)
                 .accessibilityHidden(found != nil)
+                // Out of sight under search: nothing in it moves.
+                .environment(\.agentsShown, agentsShown && found == nil)
                 if let found {
                     // Each project whole, hidden ones too: what a result header acts on.
                     let every = ProjectList(
@@ -440,7 +445,8 @@ struct FleetList: View {
         computer.flatMap { id in machines.models.first { $0.machineID == id }?.machineName }
     }
 
-    /// Holds the session just opened where the list draws it now, and unfolds its project; none open, none held. The
+    /// Holds the session just opened where the list draws it now, and unfolds its project unless the fold shows it;
+    /// none open, none held. The
     /// session already held stays where it is held.
     private func hold(_ key: String?) {
         guard layout.held?.session != key else { return }
@@ -452,10 +458,11 @@ struct FleetList: View {
             layout.held = .init(
                 session: key, projectIndex: index, rowIndex: at, ended: project.rows[at].status == .ended,
                 start: start(of: at, in: project))
-            layout.folded.remove(project.id)
+            // A folded project still shows what needs the person: opening that keeps the fold.
+            if !ProjectList.needsYou(project.rows[at]) { layout.folded.remove(project.id) }
             return
         }
-        // Opened where the list does not show it (from search: an earlier session, a hidden project, outside Only these):
+        // Opened where the list does not show it (from search: an earlier session, a hidden project):
         // held where the list puts an open session, after what is revealed, its project in its own place.
         let shown = projects(held: .init(session: key, projectIndex: .max, rowIndex: .max))
         guard let project = shown.projects.first(where: { $0.rows.contains { $0.id == key } }),
@@ -473,10 +480,10 @@ struct FleetList: View {
         project.rows[at].summary.startedBy.flatMap { main in project.rows[..<at].firstIndex { $0.id == main.sessionUID } } ?? at
     }
 
-    /// One run's row: a click opens it (or, while choosing, chooses it), its "…" on hover or a right-click holds what
+    /// One run's row, among the `drawn` rows of its project: a click opens it (or, while choosing, chooses it), its "…" on hover or a right-click holds what
     /// can be done to it.
     private func runRow(
-        _ row: FleetRow, in project: ProjectList.Project, choosable: Bool, highlight: String? = nil
+        _ row: FleetRow, in project: ProjectList.Project, drawn: [FleetRow], choosable: Bool, highlight: String? = nil
     ) -> some View {
         let selected = opened == row.id
         let model = machines.model(for: row.machineID)
@@ -505,7 +512,7 @@ struct FleetList: View {
                 row: row, selected: selected, roomForMore: more && !selecting, os: model?.machineOS, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
                 refusal: batchRefused[row.id], resets: model?.limitFoot(for: row.id, now: .now)?.resetsAt,
-                highlight: highlight, guide: FleetLine.Guide(row, in: project.rows),
+                highlight: highlight, guide: FleetLine.Guide(row, in: drawn),
                 greyed: project.greyed.contains(row.id))
         }
         .buttonStyle(.hover(radius: 7, id: "fleet.row.\(row.id)"))
@@ -565,9 +572,12 @@ struct FleetList: View {
                 ForEach(found.projects) { project in
                     let folded = searchFolded.contains(project.id)
                     let whole = list.projects.first { $0.id == project.id } ?? project
+                    let drawn = folded ? project.rows.filter(ProjectList.needsYou) : project.rows
                     Section {
-                        ForEach(folded ? project.rows.filter(ProjectList.needsYou) : project.rows) { row in
-                            runRow(row, in: project, choosable: selectable.contains(row.id), highlight: layout.search)
+                        ForEach(drawn) { row in
+                            runRow(
+                                row, in: project, drawn: drawn, choosable: selectable.contains(row.id),
+                                highlight: layout.search)
                         }
                         Color.clear.frame(height: 20)
                     } header: {
@@ -598,7 +608,9 @@ struct FleetList: View {
     /// Search's field above the projects: the words, how many sessions match, and Esc, which clears it and brings the
     /// list back as it was. ↑ and ↓ move the open session through what it found; Return opens the first.
     private func searchRow(_ found: ProjectList?) -> some View {
-        let results = (found?.projects ?? []).filter { !searchFolded.contains($0.id) }.flatMap(\.steps).map(\.id)
+        let results = (found?.projects ?? []).flatMap { project in
+            searchFolded.contains(project.id) ? project.steps.filter(ProjectList.needsYou) : project.steps
+        }.map(\.id)
         // Esc is search's while its field has the keyboard, or while nothing else in the window would take it.
         let escapes = covered != true && (searchFocused || opened == nil && !selecting)
         return HStack(spacing: 8) {
@@ -904,6 +916,8 @@ private struct ProjectHeader: View {
         .accessibilityLabel(project.name)
         .accessibilityValue(spoken)
         .accessibilityIdentifier("fleet.project.\(project.name)")
+        // Among search's results it has no "…": its menu opens by the header itself.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if counts { moreFrame = $0 } }
         // VoiceOver has the acts as the header's own too.
         .accessibilityActions {
             Button(RunListWords.newSessionHere, action: newHere)
@@ -1339,12 +1353,14 @@ private struct FleetLine: View {
                 // The name fills the row up to its age: no spacer of its own, which would cost the row's gap twice.
                 Shimmer(on: moving) {
                     Text(lit).font(Theme.ui(14)).lineLimit(1).truncationMode(.tail)
-                } base: { selected ? Theme.text : Theme.text2 }
+                } base: { selected && !moving ? Theme.text : Theme.text2 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text(time(now: AgeTick.renderTime(lastTick: lastTick)))
                     .font(Theme.ui(12))
                     .foregroundStyle(Theme.text3)
                     .monospacedDigit()
+                    // As wide as the "…" that stands in its place, so the "…" never covers the title.
+                    .frame(minWidth: RunMore.width, alignment: .trailing)
                     .opacity(roomForMore ? 0 : 1)
             }
             HStack(spacing: 5) {
@@ -1430,16 +1446,19 @@ struct RowMark: View {
 
 /// A running session's title: a soft band of the brightest ink, white at its middle in a dark theme, about a third of
 /// the title wide, sweeps across the title from left to right every 2.4 s, easing in and out. With Reduce Motion, or
-/// `on` false, the title stands still: in the brightest ink while running, else in `base`.
+/// `on` false, the title stands still: in the brightest ink while running, else in `base`; while the list is out of
+/// sight (`agentsShown`), it stands still too, so no animation runs unseen.
 struct Shimmer<Label: View>: View {
     let on: Bool
     @ViewBuilder let label: () -> Label
     let base: () -> Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The list is on screen: not under Settings, nor under search's results.
+    @Environment(\.agentsShown) private var shown
     @State private var swept = false
 
     var body: some View {
-        if on && !reduceMotion {
+        if on && !reduceMotion && shown {
             label().foregroundStyle(base())
                 .overlay {
                     GeometryReader { proxy in
