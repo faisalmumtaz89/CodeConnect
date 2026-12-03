@@ -45,6 +45,8 @@ struct AppearanceSettings: View {
     @State private var deleting: AppTheme?
     /// Whether the monospace font dropdown popover is open.
     @State private var fontMenuOpen = false
+    /// Where the Interface size row's middle is in the page's visible part, as the anchor that puts it back there.
+    @State private var interfaceSizePlace = UnitPoint.top
 
     private var atCustomThemeCap: Bool {
         store.preferences.customThemes.count >= AppearancePreferences.maxCustomThemes
@@ -97,17 +99,25 @@ struct AppearanceSettings: View {
                 )
                 .id(session.id)
             } else {
-                ScrollView {
-                    SettingsColumn(title: "Appearance", intro: "How CodeConnect looks on this Mac.") {
-                        modeGroup
-                        themeGroup
-                        startScreenGroup
-                        typographyGroup
+                ScrollViewReader { reader in
+                    ScrollView {
+                        SettingsColumn(title: "Appearance", intro: "How CodeConnect looks on this Mac.") {
+                            modeGroup
+                            themeGroup
+                            startScreenGroup
+                            typographyGroup
+                        }
+                    }
+                    #if DEBUG
+                        .defaultScrollAnchor(RenderWindow.scrollsToEnd ? .bottom : .top)
+                    #endif
+                    // A new interface size resizes the whole page; its row goes back where it was, under the pointer,
+                    // once the page is laid out at the new size.
+                    .onChange(of: store.interfaceScale) {
+                        let place = interfaceSizePlace
+                        DispatchQueue.main.async { reader.scrollTo(Self.interfaceSizeRow, anchor: place) }
                     }
                 }
-                #if DEBUG
-                    .defaultScrollAnchor(RenderWindow.scrollsToEnd ? .bottom : .top)
-                #endif
             }
         }
         .onAppear {
@@ -394,6 +404,8 @@ struct AppearanceSettings: View {
 
     // MARK: - Size and type
 
+    private static let interfaceSizeRow = "settings.appearance.interfaceSize"
+
     private var typographyGroup: some View {
         let typo = store.activeTypography
         let systemContrast = store.systemIncreasedContrast
@@ -406,6 +418,16 @@ struct AppearanceSettings: View {
                     id: { "settings.appearance.interfaceSize.\(Int(($0 * 100).rounded()))" },
                     choose: { scale in store.setInterfaceScale(scale) }
                 )
+            }
+            // A point at the row's middle, which `scrollTo` puts back where it is in the visible part, whatever height
+            // the row takes at the new size.
+            .overlay {
+                Color.clear.frame(width: 0, height: 0)
+                    .id(Self.interfaceSizeRow)
+                    .onGeometryChange(for: UnitPoint.self) { proxy in
+                        guard let visible = proxy.bounds(of: .scrollView), visible.height > 0 else { return .top }
+                        return UnitPoint(x: 0, y: min(max(-visible.minY / visible.height, 0), 1))
+                    } action: { interfaceSizePlace = $0 }
             }
 
             SettingsRow(
