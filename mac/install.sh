@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build and install the CodeConnect Mac binaries into ~/.codeconnect/bin.
 #
-# Every file is staged in a folder inside the bin folder, checked there, and only
+# Every file is staged in a folder beside the bin folder, checked there, and only
 # then renamed over the installed one, so a build that fails or leaves a binary
 # out changes nothing installed. The rename is not cosmetic either. macOS caches
 # a binary's ad-hoc code signature against its inode; overwriting an installed
@@ -33,7 +33,7 @@ echo "building the agent host…"
 # build compiles it with cargo and signs a macOS executable with the
 # entitlements it needs, so it is installed as built, never re-signed here.
 mkdir -p "$bin"
-stage="$(mktemp -d "$bin/.install.XXXXXX")"
+stage="$(mktemp -d "$prefix/.install.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 "$here/agent-host/build.sh" "$stage"
 mv "$stage"/cc-agent-host-* "$stage/cc-agent-host"
@@ -50,9 +50,7 @@ for binary in codeconnect ccd; do
         exit 1
     }
 done
-for name in codeconnect ccd cc-agent-host AGENT_HOST_NOTICES; do
-    mv -f "$stage/$name" "$bin/$name"
-done
+mv -f "$stage/codeconnect" "$stage/ccd" "$stage/cc-agent-host" "$stage/AGENT_HOST_NOTICES" "$bin/"
 
 echo "installed to $bin"
 echo
