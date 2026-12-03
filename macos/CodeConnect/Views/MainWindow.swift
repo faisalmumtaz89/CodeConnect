@@ -88,7 +88,7 @@ struct MainWindow: View {
                         .id(open.id)
                         .environment(\.replyFocusRequest, replyFocus)
                         .environment(\.openSession, OpenSession { opened = $0 })
-                        .environment(\.headerClearance, clearance(first: !showsList, last: true))
+                        .environment(\.headerClearance, clearance(first: !showsList, last: true, inset: Theme.mainCardInset))
                         .mainCard()
                 } else if showsStart {
                     if showsList { Rectangle().fill(Theme.hairline).frame(width: 1) }
@@ -376,10 +376,10 @@ extension MainWindow {
     /// start 16 pt after the list's toggle beside the window's buttons (which ends 112 pt in) when the pane comes first, and
     /// end 16 pt before the run's toggle (which starts 40 pt in), and before the update button beside it while that
     /// shows, when it comes last. Only the header band moves; the pane's content keeps its own inset, under the hairline
-    /// that closes the band.
-    fileprivate func clearance(first: Bool, last: Bool) -> EdgeInsets {
+    /// that closes the band. `inset`: how far in from the window the pane's own edge stands (the main card's).
+    fileprivate func clearance(first: Bool, last: Bool, inset: CGFloat = 0) -> EdgeInsets {
         let update = updates?.state == nil ? 0 : 12 + updateWidth + Self.updateGap
-        return EdgeInsets(top: 0, leading: first ? 128 - Theme.mainCardInset : 0, bottom: 0, trailing: last ? update : 0)
+        return EdgeInsets(top: 0, leading: first ? 128 - inset : 0, bottom: 0, trailing: last ? update : 0)
     }
 
     /// The update button's gap before the run header's controls.
