@@ -208,6 +208,14 @@ jobs:
             -configuration Debug -destination "generic/platform=macOS" \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS=
 
+      # The app's one test: Set up appends CodeConnect's PATH block to the person's
+      # ~/.zprofile, a file the app does not own, so a profile with a NUL byte is
+      # refused unchanged, and any other keeps its bytes, inode and permissions.
+      - name: PATH block
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+        run: ./macos/scripts/test-path-block.sh
+
   workflows:
     name: Workflow lint
     runs-on: ubuntu-latest

@@ -74,9 +74,9 @@ Each block starts from the repository root.
    ```
 
    CI builds the Mac app (`mac-app`: Debug, and again without the `DEBUG`
-   condition) and runs no tests of it, since it has none; build it here as
-   Debug, and the release builds it again for Release and checks the `.dmg`
-   (step 4):
+   condition) and runs its one test, `macos/scripts/test-path-block.sh`; build
+   it here as Debug, and the release builds it again for Release and checks the
+   `.dmg` (step 4):
 
    ```sh
    xcodebuild -project macos/CodeConnect.xcodeproj -scheme CodeConnect -configuration Debug \

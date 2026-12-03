@@ -193,19 +193,3 @@ final class Setup {
 private func isLoopback(_ host: String) -> Bool {
     ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host.lowercased())
 }
-
-/// The lines that put CodeConnect's `bin` on the PATH of every new login shell, in `~/.zprofile`.
-enum PathBlock {
-    static func file(home: URL) -> URL { home.appendingPathComponent(".zprofile") }
-
-    static func line(home: URL, bin: URL) -> String {
-        let path = bin.path.hasPrefix(home.path + "/") ? "$HOME" + bin.path.dropFirst(home.path.count) : bin.path
-        return "export PATH=\"\(path):$PATH\""
-    }
-
-    static func add(home: URL, bin: URL) throws {
-        let existing = (try? String(contentsOf: file(home: home), encoding: .utf8)) ?? ""
-        let block = "\n# Added by CodeConnect: its command line tools.\n\(line(home: home, bin: bin))\n"
-        try (existing + block).write(to: file(home: home), atomically: true, encoding: .utf8)
-    }
-}

@@ -28,6 +28,8 @@ User-facing changes, newest first. Mac releases are cut per
   choice for every theme: Off, Digits (as before), Dots, Lines or Glow, Moving or Still, and Subtle, Medium or Strong,
   drawn in the theme's own greys. Themes no longer carry their own backgrounds, so Contour, Aurora, Starfield and Rain
   are gone; a custom theme that had its background off or still keeps that.
+- Set up in the Mac app's checklist no longer erases a `~/.zprofile` that isn't UTF-8, such as one saved as Latin-1:
+  it adds its PATH line to the end of the file, keeping everything already there.
 
 ## CodeConnect 0.19.43, with the iPhone app 1.1.43
 
