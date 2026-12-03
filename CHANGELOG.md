@@ -3,6 +3,17 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.45, with the iPhone app 1.1.45
+
+- Every computer keeps itself on the newest version. The Mac app downloads a new version by itself about once a day,
+  and a card at the foot of the session list offers Restart; quitting installs it too. From this version on, a computer
+  whose CodeConnect is a service (launchd on a Mac, systemd on Linux) also updates itself once a day, and as soon as a
+  newer CodeConnect connects to it, so a computer with the app closed, or with no app, moves too.
+- While a computer moves to another version, the Mac app shows it as Updating and reconnects on its own; the iPhone
+  app says Different version and keeps asking.
+- On the Mac, buttons, rows and tiles light up and take the pointing hand when you can click them; a
+  choice already made, or one that can't be chosen, does neither.
+
 ## CodeConnect 0.19.44, with the iPhone app 1.1.44
 
 - You can edit a message you already sent in a Claude Code or Codex session, on the Mac or the iPhone: choose Edit
