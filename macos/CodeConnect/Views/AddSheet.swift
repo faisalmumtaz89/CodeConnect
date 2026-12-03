@@ -162,9 +162,9 @@ private struct ComputerForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Add a computer").font(Theme.ui(19, .semibold)).foregroundStyle(Theme.text)
+                Text("Add a computer").font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
                 Text(PeerWords.addIntro(removedListed: !machines.removedComputers.isEmpty))
-                    .font(Theme.ui(13.5))
+                    .font(Theme.ui(13))
                     .foregroundStyle(Theme.text2)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -273,7 +273,7 @@ private struct ComputerForm: View {
 
     private func field(_ label: String, id: String, text: Binding<String>, prompt: String, hint: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(Theme.ui(11.5, .medium)).foregroundStyle(Theme.text3)
+            Text(label).font(Theme.ui(11, .medium)).foregroundStyle(Theme.text3)
             // A field's title names nothing; its label does.
             TextField("", text: text, prompt: Text(prompt).foregroundStyle(Theme.text3))
                 .accessibilityLabel(label)
@@ -314,9 +314,9 @@ private struct IPhoneSide: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Add an iPhone").font(Theme.ui(19, .semibold)).foregroundStyle(Theme.text)
+                Text("Add an iPhone").font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
                 Text(intro)
-                    .font(Theme.ui(13.5))
+                    .font(Theme.ui(13))
                     .foregroundStyle(Theme.text2)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
