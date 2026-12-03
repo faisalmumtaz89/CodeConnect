@@ -141,23 +141,30 @@ impl Drop for ThrottleClaim {
     }
 }
 
-fn claim_throttle_at(path: &std::path::Path) -> Option<ThrottleClaim> {
+/// `Ok(None)` only when another process holds the lock; any other failure to
+/// take it is an error that names the path.
+fn claim_throttle_at(path: &std::path::Path) -> Result<Option<ThrottleClaim>> {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating the update lock directory {}", parent.display()))?;
     }
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .open(path)
-        .ok()?;
+        .with_context(|| format!("opening the update lock {}", path.display()))?;
     use std::os::fd::AsRawFd;
     // Non-blocking exclusive: the loser leaves rather than queues.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if rc != 0 {
-        return None;
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            return Ok(None);
+        }
+        return Err(error).with_context(|| format!("taking the update lock {}", path.display()));
     }
-    Some(ThrottleClaim { file })
+    Ok(Some(ThrottleClaim { file }))
 }
 
 /// stdout, and each answers for its own.
@@ -300,7 +307,7 @@ fn run_update_at(root: &std::path::Path, deps: &UpdateDeps) -> Result<()> {
         anyhow::bail!("{}", updated_by_the_app(root));
     }
     let live = root.join("bin");
-    let _only_one = claim_throttle_at(&update_lock_path(root)).ok_or_else(|| {
+    let _only_one = claim_throttle_at(&update_lock_path(root))?.ok_or_else(|| {
         anyhow::anyhow!(
             "another codeconnect update or installation is already running; nothing was changed"
         )
@@ -440,7 +447,7 @@ fn install_staged_at(
 fn wait_for_update_lock(root: &std::path::Path) -> Result<ThrottleClaim> {
     let started = std::time::Instant::now();
     loop {
-        if let Some(claim) = claim_throttle_at(&update_lock_path(root)) {
+        if let Some(claim) = claim_throttle_at(&update_lock_path(root))? {
             return Ok(claim);
         }
         if started.elapsed() > INSTALL_PATIENCE {
@@ -868,17 +875,41 @@ mod tests {
         let dir = temp_dir("update-lock");
         let lock = dir.join(".update.lock");
 
-        let held = claim_throttle_at(&lock).expect("the first update claims it");
+        let held = claim_throttle_at(&lock)
+            .unwrap()
+            .expect("the first update claims it");
         assert!(
-            claim_throttle_at(&lock).is_none(),
+            claim_throttle_at(&lock).unwrap().is_none(),
             "a second update must be refused while the first holds the lock"
         );
         drop(held);
         assert!(
-            claim_throttle_at(&lock).is_some(),
+            claim_throttle_at(&lock).unwrap().is_some(),
             "and the lock is free again once the first finishes"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **Only a held lock is reported as another update.** A lock that cannot
+    /// be opened at all is a fault in the store, which waiting will not fix,
+    /// so both entries name it instead of blaming a process that is not there.
+    #[test]
+    fn an_unusable_update_lock_is_not_reported_as_contention() {
+        let fixture = rig(&newer(), ["aaaaaaaaaaaa"; 2]);
+        let lock = update_lock_path(&fixture.root);
+        std::fs::create_dir(&lock).unwrap();
+
+        for ran in [
+            run(&fixture, Faults::default()),
+            install_staged(&fixture, Faults::default()),
+        ] {
+            let why = format!("{:#}", ran.outcome.unwrap_err());
+            assert!(
+                why.starts_with(&format!("opening the update lock {}: ", lock.display())),
+                "{why}"
+            );
+            assert!(ran.events.is_empty(), "nothing was asked: {:?}", ran.events);
+        }
     }
 
     /// The one styling decision: not-a-TTY or `TERM=dumb` forces ASCII;
