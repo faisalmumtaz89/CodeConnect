@@ -509,7 +509,11 @@ pub async fn diff_stat(
     .await
     .ok()?
     .ok;
-    let listed = files(&git, cwd, has_head.then_some("HEAD"), timeout).await?;
+    let against = match has_head {
+        true => "HEAD".to_string(),
+        false => empty_tree(&git, cwd, timeout).await?,
+    };
+    let listed = files(&git, cwd, &against, timeout).await?;
     if listed.truncated {
         return None;
     }
@@ -585,9 +589,15 @@ async fn run_git_inner(
     // answered at once, the remotes' read dropped with its child.
     let (listed, Remotes { base, pushed }) = tokio::try_join!(
         async {
-            files(&git, cwd, head.oid.as_ref().map(|_| "HEAD"), timeout)
-                .await
-                .ok_or("git could not list the changed files")
+            let against = match head.oid {
+                Some(_) => Some("HEAD".to_string()),
+                None => empty_tree(&git, cwd, timeout).await,
+            };
+            match against {
+                Some(against) => files(&git, cwd, &against, timeout).await,
+                None => None,
+            }
+            .ok_or("git could not list the changed files")
         },
         async {
             Ok(remotes(
@@ -623,16 +633,12 @@ async fn run_git_inner(
     let from_base = match (&head.oid, &base) {
         (Some(oid), Some(base)) => {
             match merge_base(&git, cwd, oid, &base.reference, timeout).await {
-                Some(merge_base) => {
-                    files(&git, cwd, Some(&merge_base), timeout)
-                        .await
-                        .map(|listed| {
-                            Box::new(protocol::ws::FromBase {
-                                merge_base,
-                                changed: changed_files(&listed),
-                            })
-                        })
-                }
+                Some(merge_base) => files(&git, cwd, &merge_base, timeout).await.map(|listed| {
+                    Box::new(protocol::ws::FromBase {
+                        merge_base,
+                        changed: changed_files(&listed),
+                    })
+                }),
                 None => None,
             }
         }
@@ -677,6 +683,36 @@ async fn merge_base(
     let out = run(git, cwd, &["merge-base", head, base], timeout, PROBE_CAP)
         .await
         .ok()?;
+    let oid = out.stdout.trim();
+    (out.ok && !oid.is_empty()).then(|| oid.to_string())
+}
+
+/// The empty tree's id in the repository's object format, for a `HEAD` that names no commit:
+/// what a repository with no commits is compared against, so a file added to the index is the
+/// new file it is to a first commit. `None` unless `HEAD` names a branch git can read and finds
+/// absent: a branch ref git cannot read also names no commit, and its files are not new.
+async fn empty_tree(git: &Path, cwd: &str, timeout: Duration) -> Option<String> {
+    let branch = run(
+        git,
+        cwd,
+        &["symbolic-ref", "--quiet", "HEAD"],
+        timeout,
+        PROBE_CAP,
+    )
+    .await
+    .ok()?;
+    if !branch.ok {
+        return None;
+    }
+    let out = run(
+        git,
+        cwd,
+        &["hash-object", "-t", "tree", "/dev/null"],
+        timeout,
+        PROBE_CAP,
+    )
+    .await
+    .ok()?;
     let oid = out.stdout.trim();
     (out.ok && !oid.is_empty()).then(|| oid.to_string())
 }
@@ -1513,14 +1549,12 @@ struct Files {
 }
 
 /// The changed files at `cwd`, from the repository's top: the tracked ones against `against`,
-/// `HEAD` or a merge-base (against the index before the first commit: `None`), compared as the
-/// diff compares them, then the
-/// untracked ones. `None` when git cannot list them, or lists more tracked files than
+/// `HEAD`, a merge-base, or the empty tree before the first commit, compared as the diff
+/// compares them, then the untracked ones. `None` when git cannot list them, or lists more tracked files than
 /// [`LISTING_CAP`] holds. Run with the diff's switches, so no configured program runs.
-async fn files(git: &Path, cwd: &str, against: Option<&str>, timeout: Duration) -> Option<Files> {
+async fn files(git: &Path, cwd: &str, against: &str, timeout: Duration) -> Option<Files> {
     let mut args = diff_args(None);
-    args.extend(["--no-relative", "-z", "--raw", "--numstat"]);
-    args.extend(against);
+    args.extend(["--no-relative", "-z", "--raw", "--numstat", against]);
     let tracked = run(git, cwd, &args, timeout, LISTING_CAP).await.ok()?;
     let untracked = run(git, cwd, UNTRACKED_ARGS, timeout, LISTING_CAP)
         .await
@@ -2049,8 +2083,8 @@ async fn collect_inner(
         return Ok(note_only("not a git repository".into()));
     }
 
-    // A repository with no commits has no HEAD to diff against; `git diff`
-    // alone still shows unstaged work, which is what the operator wants to see.
+    // A repository with no commits has no HEAD to diff against: it is compared
+    // against the empty tree, so staged and unstaged work both show as new.
     let has_head = run(
         &git,
         cwd,
@@ -2061,7 +2095,7 @@ async fn collect_inner(
     .await?
     .ok;
     let mut note = None;
-    let mut against = has_head.then(|| "HEAD".to_string());
+    let mut against = "HEAD".to_string();
     if from_base && has_head {
         let base = match started {
             Some(started) => Some(started.clone()),
@@ -2077,17 +2111,21 @@ async fn collect_inner(
             None => None,
         };
         match merged {
-            Some(merge_base) => against = Some(merge_base),
+            Some(merge_base) => against = merge_base,
             None => note = Some("no base is known; showing changes against HEAD".into()),
         }
     }
     if !has_head {
-        note = Some("repository has no commits yet; showing unstaged changes".into());
+        let Some(empty) = empty_tree(&git, cwd, timeout).await else {
+            return Ok(note_only("git could not read HEAD".into()));
+        };
+        against = empty;
+        note = Some("repository has no commits yet; showing every change as new".into());
     }
     // Headroom for the untracked-file list and the truncation marker appended
     // below, so the assembled string still lands inside `max_bytes`.
     let diff_cap = max_bytes.saturating_add(1024);
-    let tracked_args = diff_args(against.as_deref());
+    let tracked_args = diff_args(Some(&against));
     // The untracked names and the file list are read while the diff is. Each answer is taken in
     // the order of the reads that need it, so a failure is answered once the reads before it
     // have answered, and the reads still running are dropped with their git children.
@@ -2112,7 +2150,7 @@ async fn collect_inner(
                 // directory of a million generated files cannot dominate the reply.
                 UNTRACKED_CAP,
             ),
-            async { Ok(files(&git, cwd, against.as_deref(), timeout).await) },
+            async { Ok(files(&git, cwd, &against, timeout).await) },
         )
         .await
     };
@@ -3219,6 +3257,105 @@ mod tests {
         for path in [&dir, &origin, &fork] {
             let _ = std::fs::remove_dir_all(path);
         }
+    }
+
+    /// **Before the first commit, a staged file is a change**: the counts, the open diff's sum,
+    /// and the diff itself compare the working tree against the empty tree, so a file added to
+    /// the index, one added then edited, and one untracked all count, as in a sha256 repository.
+    #[tokio::test]
+    async fn staged_files_count_before_the_first_commit() {
+        for format in ["sha1", "sha256"] {
+            let dir = temp_dir(&format!("unborn-staged-{format}"));
+            git_sync(
+                &dir,
+                &[
+                    "init",
+                    "-q",
+                    "-b",
+                    "main",
+                    &format!("--object-format={format}"),
+                ],
+            );
+            std::fs::write(dir.join("staged.txt"), "1\n2\n").unwrap();
+            std::fs::write(dir.join("edited.txt"), "1\n").unwrap();
+            git_sync(&dir, &["add", "staged.txt", "edited.txt"]);
+            std::fs::write(dir.join("edited.txt"), "1\n2\n").unwrap();
+            std::fs::write(dir.join("new.txt"), "1\n").unwrap();
+
+            let changed = run_git_of(&dir).await.unwrap().changed;
+            assert_eq!(
+                (
+                    changed.files,
+                    changed.added,
+                    changed.removed,
+                    changed.complete
+                ),
+                (3, 5, 0, true),
+                "{format}"
+            );
+            let stat = diff_stat(dir.to_str().unwrap(), None, Duration::from_secs(30))
+                .await
+                .unwrap();
+            assert_eq!((stat.added, stat.removed), (5, 0), "{format}");
+            let diff = diff_of(&dir, 64 * 1024).await;
+            let mut paths: Vec<_> = diff
+                .files
+                .unwrap()
+                .into_iter()
+                .map(|file| (file.path, file.added))
+                .collect();
+            paths.sort();
+            assert_eq!(
+                paths,
+                [
+                    ("edited.txt".to_string(), Some(2)),
+                    ("new.txt".to_string(), Some(1)),
+                    ("staged.txt".to_string(), Some(2)),
+                ],
+                "{format}"
+            );
+            assert!(
+                diff.unified.contains("+++ b/staged.txt"),
+                "{}",
+                diff.unified
+            );
+            assert!(
+                diff.unified.contains("+++ b/edited.txt"),
+                "{}",
+                diff.unified
+            );
+            assert_eq!(
+                diff.note.as_deref(),
+                Some("repository has no commits yet; showing every change as new"),
+                "{format}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// **A branch ref git cannot read is not a first commit**: `HEAD` names no commit, as before
+    /// one, but the committed files are not new, so nothing is counted or shown as added.
+    #[tokio::test]
+    async fn an_unreadable_branch_ref_is_not_read_as_unborn() {
+        let dir = temp_dir("unreadable-ref");
+        git_sync(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a.txt"), "1\n").unwrap();
+        git_sync(&dir, &["add", "a.txt"]);
+        git_sync(&dir, &["commit", "-qm", "first"]);
+        std::fs::write(dir.join(".git/refs/heads/main"), "garbage\n").unwrap();
+
+        assert_eq!(
+            run_git_of(&dir).await.unwrap_err(),
+            "git could not list the changed files"
+        );
+        assert_eq!(
+            diff_stat(dir.to_str().unwrap(), None, Duration::from_secs(30)).await,
+            None
+        );
+        let diff = diff_of(&dir, 64 * 1024).await;
+        assert_eq!(diff.note.as_deref(), Some("git could not read HEAD"));
+        assert_eq!((diff.unified.as_str(), diff.files), ("", None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **Before the first commit, on a detached head, and outside a repository.**
