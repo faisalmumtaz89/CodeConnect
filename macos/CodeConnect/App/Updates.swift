@@ -220,8 +220,10 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
     nonisolated func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                              immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
         let version = item.displayVersionString
+        // Sparkle calls its delegate on the main thread, where the block is kept and later called.
+        nonisolated(unsafe) let install = immediateInstallHandler
         MainActor.assumeIsolated {
-            immediateInstall = immediateInstallHandler
+            immediateInstall = install
             ready(version)
         }
         return true
