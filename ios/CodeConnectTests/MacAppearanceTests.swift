@@ -165,6 +165,27 @@ final class MacAppearanceTests: XCTestCase {
 
     // MARK: - Persistence, Delete Active Fallback, Lossy Corruption Recovery & Isolation
 
+    /// Interface size: 100% by default, one of the five steps or nothing, kept on this Mac, and a change re-measures.
+    func testInterfaceSizeIsAStepKeptOnThisMac() throws {
+        let (defaults, suite) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = AppearanceStore(defaults: defaults, systemIsDark: true)
+        XCTAssertEqual(store.interfaceScale, 1)
+        let before = store.metricsVersion
+        store.setInterfaceScale(1.25)
+        XCTAssertEqual(store.interfaceScale, 1.25)
+        XCTAssertGreaterThan(store.metricsVersion, before)
+        store.setInterfaceScale(1.5)
+        XCTAssertEqual(store.interfaceScale, 1.25, "only the five steps are taken")
+        XCTAssertEqual(AppearanceStore(defaults: defaults, systemIsDark: true).interfaceScale, 1.25)
+
+        let odd = try JSONDecoder().decode(AppearancePreferences.self, from: Data(#"{"interfaceScale":3}"#.utf8))
+        XCTAssertEqual(odd.interfaceScale, 1)
+        let none = try JSONDecoder().decode(AppearancePreferences.self, from: Data("{}".utf8))
+        XCTAssertEqual(none.interfaceScale, 1)
+    }
+
     func testPersistenceRoundTripAndDeleteActiveFallback() {
         let (defaults, suite) = freshDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
