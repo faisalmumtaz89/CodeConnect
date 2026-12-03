@@ -49,7 +49,7 @@ Every computer keeps itself on the newest version. With the Mac app, the app dow
 
 Each computer whose daemon runs as its service (launchd on a Mac, systemd on Linux) also runs `codeconnect update` by itself once a day, and as soon as a newer CodeConnect connects to it, so a computer whose app is closed or that has no app moves too. `codeconnect update` downloads the latest release, verifies its signature the same way the installer does, and replaces all of CodeConnect’s binaries in one step, so a computer that loses power mid-update comes back with the complete old set or the complete new one, never a mixture. A running daemon restarts onto the new binaries by itself once no terminal is open and no session is starting, and sessions keep running through it. `codeconnect --version` always tells you exactly what is installed, down to the commit it was built from.
 
-The iPhone app updates from the App Store. When a computer runs a different version of CodeConnect from the app, the Mac app shows it as Updating while the two move to the same version, and reconnects on its own; the iPhone app says Different version, keeps asking, and if the iPhone’s is the older one, update it from the App Store. This page describes CodeConnect 0.19.46 and its Mac app, installer 1.7.20 and the iPhone app 1.1.46.
+The iPhone app updates from the App Store. When a computer runs a different version of CodeConnect from the app, the Mac app shows it as Updating while the two move to the same version, and reconnects on its own; the iPhone app says Different version, keeps asking, and if the iPhone’s is the older one, update it from the App Store. This page describes CodeConnect 0.19.47 and its Mac app, installer 1.7.20 and the iPhone app 1.1.47.
 
 ## Uninstalling
 
