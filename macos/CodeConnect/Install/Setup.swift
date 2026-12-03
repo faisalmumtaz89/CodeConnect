@@ -203,9 +203,18 @@ enum PathBlock {
         return "export PATH=\"\(path):$PATH\""
     }
 
+    /// Adds the block at the end of the profile, or makes a profile of it when there is none. The profile's own bytes
+    /// stay as they are, in whatever encoding, and a profile that is a link stays one.
     static func add(home: URL, bin: URL) throws {
-        let existing = (try? String(contentsOf: file(home: home), encoding: .utf8)) ?? ""
-        let block = "\n# Added by CodeConnect: its command line tools.\n\(line(home: home, bin: bin))\n"
-        try (existing + block).write(to: file(home: home), atomically: true, encoding: .utf8)
+        let block = Data("\n# Added by CodeConnect: its command line tools.\n\(line(home: home, bin: bin))\n".utf8)
+        let profile: FileHandle
+        do {
+            profile = try FileHandle(forWritingTo: file(home: home))
+        } catch CocoaError.fileNoSuchFile {
+            return try block.write(to: file(home: home), options: .withoutOverwriting)
+        }
+        defer { try? profile.close() }
+        try profile.seekToEnd()
+        try profile.write(contentsOf: block)
     }
 }
