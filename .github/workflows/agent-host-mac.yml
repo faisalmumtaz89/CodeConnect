@@ -5,7 +5,7 @@
 #
 # **One place, two callers.** The release calls this with its pinned commit and
 # joins the two slices with `lipo`, as it does the other binaries; CI calls it
-# with every change's, so a pull request runs exactly the checks a release does.
+# with each push to main's, so main runs exactly the checks a release does.
 # It publishes nothing: the slices leave as workflow artifacts.
 name: Agent host (macOS)
 

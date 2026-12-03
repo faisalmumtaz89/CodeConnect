@@ -15,9 +15,13 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# The jobs on macOS runners run on a push to main only, as their queue is the
+# slow one: a pull request runs the Linux, lint and hygiene jobs, and
+# release.yml still needs main's push run.
 jobs:
   mac:
     name: Rust (daemon, shim, protocol)
+    if: github.event_name == 'push'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -96,15 +100,17 @@ jobs:
       ref: ${{ github.sha }}
 
   # The release's macOS agent host slices, each built and run on its own
-  # architecture, on every change; see agent-host-mac.yml.
+  # architecture, on every push to main; see agent-host-mac.yml.
   agent-host-mac:
     name: Agent host (macOS)
+    if: github.event_name == 'push'
     uses: ./.github/workflows/agent-host-mac.yml
     with:
       ref: ${{ github.sha }}
 
   msrv:
     name: Rust MSRV floor
+    if: github.event_name == 'push'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -140,6 +146,7 @@ jobs:
 
   ios:
     name: Swift (app + unit tests)
+    if: github.event_name == 'push'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -181,7 +188,7 @@ jobs:
             -only-testing:CodeConnectTests \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
 
-  # **The Mac app, compiled on every change.** Without this job only the
+  # **The Mac app, compiled on every push to main.** Without this job only the
   # release's draft job builds macos/, so a change could break the app with
   # every check here green. Debug and ad hoc, as the project configures Debug;
   # without the helpers, which a Debug build may lack (embed-helpers.sh), since
@@ -193,6 +200,7 @@ jobs:
   # it, as the release pins it: a missing path fails here.
   mac-app:
     name: Mac app (build)
+    if: github.event_name == 'push'
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
