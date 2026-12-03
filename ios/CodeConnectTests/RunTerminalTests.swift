@@ -104,6 +104,17 @@ final class RunTerminalTests: XCTestCase {
         XCTAssertEqual(recorder.typed, ["ls\r", "a", "bcdef"])
     }
 
+    func testOpeningAnotherRunsShellDoesNotSendPendingKeystrokes() throws {
+        let (model, recorder) = model()
+        model.terminal.show(session: "source", cols: 80, rows: 24)
+        model.terminal.type(Array("source-only\r".utf8))
+        model.terminal.show(session: "successor", cols: 80, rows: 24)
+        opened(model, try XCTUnwrap(recorder.opens.last?.id))
+        XCTAssertTrue(recorder.typed.isEmpty)
+        model.terminal.type(Array("intended".utf8))
+        XCTAssertEqual(recorder.typed, ["intended"])
+    }
+
     /// **Folding lets the shell go; showing it again resumes after the offset fed, taking it back.**
     func testAFoldResumesFromTheOffsetFed() throws {
         let (model, recorder) = model()

@@ -1089,7 +1089,11 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     ([`rewind::SessionRewindState`]); [`ws::ClientMessage::History`] adds `skip_cut` so pages skip excised
 ///     spans cleanly while keeping the SQLite event log strictly append-only. A daemon below 77
 ///     sends none of these.
-pub const PROTOCOL_MINOR: u32 = 77;
+///
+///   * `78` — **Reviewed provider handoff.** A paired device on a private connection can
+///     preview a bounded brief, look up visible evidence and confirm a handoff to a new native
+///     run with the other agent. Clients must check [`ws::Capabilities::provider_handoff`].
+pub const PROTOCOL_MINOR: u32 = 78;
 
 #[cfg(test)]
 mod ledger_tests {

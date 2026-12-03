@@ -25,6 +25,8 @@ mod db;
 mod folder_access;
 mod git;
 mod github;
+mod handoff;
+mod handoff_evidence;
 mod ipc_server;
 mod legacy_credentials;
 mod log;

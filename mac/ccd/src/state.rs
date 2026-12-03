@@ -199,6 +199,7 @@ pub struct Daemon {
     /// Held by a start under way until it has kept its sessions and told its session they started, which every
     /// report waits for ([`crate::starts::report`]).
     pub(crate) start_gate: Mutex<()>,
+    pub(crate) handoff_reviews: crate::handoff::Reviews,
     /// The runs' GitHub reads, bounded per branch ([`crate::github::Reads`]).
     github: crate::github::Reads,
     /// One gate per run, held by a person's message to a run with a switch of account from reading the run through
@@ -670,6 +671,7 @@ impl Daemon {
             start_asks: Mutex::new(HashMap::new()),
             report_gates: Mutex::new(HashMap::new()),
             start_gate: Mutex::new(()),
+            handoff_reviews: Default::default(),
             github: crate::github::Reads::default(),
             move_gates: Mutex::new(HashMap::new()),
             session_control_gates: Mutex::new(HashMap::new()),
@@ -1116,7 +1118,7 @@ impl Daemon {
     /// its link says (a resumed turn's items are not filed, so the log cannot) and a Claude
     /// run's as its log says; any other live run, and a Codex run not yet linked, cannot be
     /// told and may be.
-    async fn may_be_working(&self, row: &crate::store::SessionRow) -> bool {
+    pub(crate) async fn may_be_working(&self, row: &crate::store::SessionRow) -> bool {
         let (card, link) = {
             let inner = self.inner.lock().await;
             let card = inner.pending.keys().any(|(uid, _)| *uid == row.session_uid);
@@ -2734,6 +2736,9 @@ impl Daemon {
             .await
             .read_owned()
             .await;
+        if self.handoff_fenced(&row.session_uid).await {
+            return refuse(crate::handoff::READ_ONLY.into());
+        }
         let moving = self.move_guard(&row.session_uid).await;
         // A Claude run CodeConnect started: its lifecycle, for its own branch below.
         let mut hosted = None;
@@ -3051,6 +3056,14 @@ impl Daemon {
         // caller's own hash would make those two spellings different material under one
         // id, which the ledger would call a conflict.
         let claimed_hash = protocol::hash::compose_hash_with(&row.session_uid, &text, attachments);
+        let _control = self
+            .session_control_gate(&session.uid)
+            .await
+            .read_owned()
+            .await;
+        if self.handoff_fenced(&session.uid).await {
+            return refuse(crate::handoff::READ_ONLY.into());
+        }
         // The files are the message's from here, before anything is said. A message the ledger
         // already holds claimed them when it was first sent, and is answered from its record
         // below, after a restart too.
@@ -3082,11 +3095,6 @@ impl Daemon {
         // so. A run due to move to another account and certainly quiet is ended by its switch
         // first and relaunched by the message the same way ([`crate::switch::moves`]), all under
         // the run's move gate.
-        let _control = self
-            .session_control_gate(&session.uid)
-            .await
-            .read_owned()
-            .await;
         let moving = self.move_guard(&session.uid).await;
         // One deadline for a message's relaunch, a move's end of the old app-server included: a move's runs from the
         // message's arrival, within the apps' wait for an answer, so one that cannot start is refused, nothing sent,
@@ -3559,6 +3567,11 @@ impl Daemon {
             .await
             .read_owned()
             .await;
+        if self.handoff_fenced(&session_uid).await {
+            return AnswerResult::Rejected {
+                reason: crate::handoff::READ_ONLY.into(),
+            };
+        }
         // A `sessions_start` card is ccd's own: no agent holds it ([`crate::starts`]).
         if let Some(result) = crate::starts::answer(
             self,
@@ -3784,6 +3797,11 @@ impl Daemon {
             .await
             .read_owned()
             .await;
+        if self.handoff_fenced(&session_uid).await {
+            return SendTextResult::Refused {
+                reason: crate::handoff::READ_ONLY.into(),
+            };
+        }
         let _moving = self.move_guard(&session_uid).await;
         match self.db.hosted_link(session_uid.clone()).await {
             Ok(Some(linked)) => {
@@ -4088,6 +4106,7 @@ impl Daemon {
         let archived = self.db.archived_runs().await?;
         let repos = self.db.run_repos().await?;
         let started = self.db.started_sessions().await?;
+        let edges = self.db.handoff_edges().await?;
         let active_cuts = self.db.all_active_cuts().await?;
         let visible_checkpoint_counts = self.db.all_visible_checkpoint_counts().await?;
         let hosted_rewind_uids = self.db.all_hosted_rewindable_uids().await?;
@@ -4270,6 +4289,19 @@ impl Daemon {
             &active_cuts,
             &rewindable,
         );
+        let by_uid: HashMap<_, _> = sessions
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.session_uid.clone(), i))
+            .collect();
+        for (source, target) in edges {
+            if let Some(&i) = by_uid.get(&target) {
+                sessions[i].handoff_from = Some(source.clone());
+            }
+            if let Some(&i) = by_uid.get(&source) {
+                sessions[i].handoff_to = Some(target);
+            }
+        }
         for session in &mut sessions {
             if let (Some(fact), Some(id)) =
                 (session.model.as_mut(), model_ids.get(&session.session_uid))
@@ -4309,6 +4341,13 @@ impl Daemon {
                     }
                 }
                 None => {}
+            }
+            if session.handoff_to.is_some() {
+                session.relaunchable = false;
+                session.rewind.available = false;
+                session.menus = None;
+                session.switching = None;
+                session.codex_link = protocol::event::CodexLink::None;
             }
         }
         Ok((sessions, switching, whole))
@@ -4425,6 +4464,9 @@ impl Daemon {
             .await
             .read_owned()
             .await;
+        if self.handoff_fenced(&row.session_uid).await {
+            return refuse(crate::handoff::READ_ONLY);
+        }
         self.stop_run_under_control(&row.session_uid).await
     }
 
@@ -4527,6 +4569,9 @@ impl Daemon {
             .await
             .read_owned()
             .await;
+        if self.handoff_fenced(&row.session_uid).await {
+            return refuse(crate::handoff::READ_ONLY);
+        }
         let _moving = self.move_gate(&row.session_uid).await.lock_owned().await;
         if row.agent == protocol::agent::AgentKind::Codex {
             let commands = match self.inner.lock().await.host_links.get(&row.session_uid) {
@@ -5842,6 +5887,8 @@ impl Daemon {
                         report_pending: pending_reports.contains(&row.session_uid),
                     }),
                 active_cuts: session_cuts,
+                handoff_from: None,
+                handoff_to: None,
                 rewind_epoch,
                 rewind: protocol::rewind::SessionRewindState {
                     available: rewindable.contains(&row.session_uid),
@@ -6401,6 +6448,9 @@ impl Daemon {
                     .await,
             )
         };
+        if self.handoff_fenced(session_uid).await {
+            return refused(code::BAD_REQUEST, Some(crate::handoff::READ_ONLY.into()));
+        }
         let gate = self.git_gate(&row.cwd).await;
         let _one_at_a_time = gate.lock().await;
         let claimed = crate::store::ClaimedMaterial {
@@ -7796,7 +7846,7 @@ pub(crate) const MAX_LOGGED_CLIENT_ID_BYTES: usize = 128;
 /// carriage return, no control byte and no quote — which is exactly why it cannot forge
 /// a line — and it covers every id form measured on the wire, every session uid (a
 /// ULID) and every ordinary session name.
-fn is_a_plain_client_id(value: &str) -> bool {
+pub(crate) fn is_a_plain_client_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_LOGGED_CLIENT_ID_BYTES
         && value

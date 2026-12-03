@@ -376,6 +376,7 @@ public final class AppModel {
         return reason
     }
     private var pendingCacheWrites: Set<String> = []
+    @ObservationIgnored private var pendingHandoffDrafts: [String: (source: String, text: String)] = [:]
     private var cacheWriteTask: Task<Void, Never>?
     private var tickTask: Task<Void, Never>?
     private var fleetRefreshTask: Task<Void, Never>?
@@ -398,6 +399,7 @@ public final class AppModel {
         self.relayEnrollment = relayEnrollment
         self.codexSpentLedger = codexSpentLedger
         self.pushRegistrar = pushRegistrar
+        connection.listedHandoffSource = { [weak self] key in self?.summary(for: key)?.handoffTo != nil }
         // A figure from a link that is gone is not current.
         connection.onDisconnected = { [weak self] in
             self?.machineStats = nil
@@ -1738,7 +1740,8 @@ public final class AppModel {
     /// Whether End run is offered on this run: a live run CodeConnect started,
     /// Claude's or Codex's, on a computer whose ccd ends runs (it ends no other).
     public func canEndRun(_ summary: SessionSummary) -> Bool {
-        daemonProfile.endsRuns && summary.lifecycle == .live
+        daemonProfile.endsRuns && summary.lifecycle == .live && summary.handoffTo == nil
+            && !connection.isHandoffSource(summary.sessionKey)
     }
 
     /// End a run CodeConnect started (`stop_run`): what to tell the person who
@@ -1929,6 +1932,7 @@ public final class AppModel {
     /// still counted by the Deck, and after a re-pair it would be counted beside
     /// a real Mac's.
     private func forgetFleet() {
+        pendingHandoffDrafts.removeAll()
         subscribed.removeAll()
         summaries = []
         states = [:]
@@ -2314,6 +2318,24 @@ public final class AppModel {
             shownSessions = states
         }
         if shownFleetSource != fleetSource { shownFleetSource = fleetSource }
+        applyHandoffDrafts()
+    }
+
+    func carryHandoffDraft(from source: String, to target: String) {
+        guard let draft = drafts(for: source), !draft.reply.isEmpty, !draft.sending, draft.unanswered == nil else { return }
+        pendingHandoffDrafts[target] = (source, draft.reply)
+        applyHandoffDrafts()
+    }
+
+    private func applyHandoffDrafts() {
+        for (target, pending) in pendingHandoffDrafts {
+            guard let row = shownSummary(for: target), let draft = drafts(for: target) else { continue }
+            pendingHandoffDrafts[target] = nil
+            guard row.handoffFrom == pending.source, row.handoffTo == nil, draft.reply.isEmpty,
+                draft.files.isEmpty, !draft.sending, draft.unanswered == nil
+            else { continue }
+            draft.reply = pending.text
+        }
     }
 
     #if DEBUG
@@ -2594,6 +2616,7 @@ public final class AppModel {
             // on screen. `SessionSummary` is `Hashable` on every wire field, so
             // this comparison is the whole fact.
             if summaries != list { summaries = list }
+            if let key = terminal.session, connection.isHandoffSource(key) { terminal.hide() }
             listGeneration = connection.generation
             enqueueCacheWork { await $0.saveFleet(list) }
             // Anything the daemon does not list is not something this app can
@@ -2756,7 +2779,7 @@ public final class AppModel {
             // Last: it may find this model is another's machine, and leave it.
             onIdentified?()
         case .interruptResult, .stopRunResult, .composeResult, .settingResult,
-            .rewindResult:
+            .rewindResult, .handoffResult:
             // Awaited by the control that asked, correlated on the request id it
             // minted. Nothing here may act on one: a stop, a message, a setting or a rewind
             // is a mutation somebody pressed, and its outcome belongs to that press.
@@ -4933,7 +4956,7 @@ public final class AppModel {
     /// Whether `key`'s sent messages offer Edit Message: the computer rewinds (minor 77) and says the session can be
     /// rewound now (Claude or Codex, no turn running, no card open).
     public func canRewind(sessionKey key: String) -> Bool {
-        !sampleFleetActive && connection.phase.isConnected && daemonProfile.supportsRewind
+        !sampleFleetActive && !connection.isHandoffSource(key) && connection.phase.isConnected && daemonProfile.supportsRewind
             && shownSummary(for: key)?.rewind?.available == true
     }
 

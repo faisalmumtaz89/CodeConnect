@@ -118,7 +118,7 @@ struct FileDiffView: View {
         if let actions {
             let id = HunkActions.id(file: file, hunk: hunk)
             HunkHeader(file: file, hunk: hunk, actions: actions)
-            if actions.commenting == id { HunkCommentField(file: file, hunk: hunk, actions: actions) }
+            if actions.comments, actions.commenting == id { HunkCommentField(file: file, hunk: hunk, actions: actions) }
             if actions.sent == id {
                 KitNote(text: ChangesWords.commentSent, tone: .success, id: "changes.comment.sent")
                     .padding(.horizontal, 12)

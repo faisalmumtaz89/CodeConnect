@@ -23,6 +23,7 @@ struct MainWindow: View {
     @Binding var filter: FleetFilter?
     /// The run open beside the list, by its key; none, and the list fills the window.
     @Binding var opened: String?
+    @State private var handoffSelection: (uid: String, machineID: String?)?
     /// What the File menu asked to add while the window was closed: the window opens its sheet on it.
     @Binding var pendingAdd: AddKind?
     /// Settings, in the panes' place, and its section; nil, and the window shows the agents.
@@ -71,8 +72,12 @@ struct MainWindow: View {
     var body: some View {
         HStack(spacing: 0) {
             if machines.showsFleet {
-                let open = opened.flatMap { key in machines.fleet.first { $0.id == key } }
-                let model = open.flatMap { machines.model(forSession: $0.id) }
+                let open = opened.flatMap { key in
+                    machines.fleet.first { row in
+                        row.id == key && (handoffSelection?.uid != key || row.machineID == handoffSelection?.machineID)
+                    }
+                }
+                let model = open.flatMap { machines.model(for: $0.machineID) }
                 let showsRun = model != nil && !runHidden
                 // The list hides only beside a run that shows: the window is never left empty.
                 let showsList = !listHidden || !showsRun
@@ -84,7 +89,10 @@ struct MainWindow: View {
                 }
                 if let open, let model, showsRun {
                     if showsList { Rectangle().fill(Theme.hairline).frame(width: 1) }
-                    SessionPane(row: open, model: model, changesOpen: changesOpen(of: open.id))
+                    SessionPane(row: open, model: model, changesOpen: changesOpen(of: open.id)) { uid in
+                        handoffSelection = (uid, open.machineID)
+                        opened = uid
+                    }
                         .id(open.id)
                         .environment(\.replyFocusRequest, replyFocus)
                         .environment(\.openSession, OpenSession { opened = $0 })
@@ -227,6 +235,7 @@ struct MainWindow: View {
         // Until every computer has caught up, or been waited out, the list says it is connecting.
         .task { await machines.waitOutLaunch() }
         .onChange(of: opened) {
+            if handoffSelection?.uid != opened { handoffSelection = nil }
             if opened != nil { settings = nil }
             // A run opened shows, even with its pane hidden; with none open, the list shows again.
             if opened != nil { runHidden = false } else { listHidden = false }
