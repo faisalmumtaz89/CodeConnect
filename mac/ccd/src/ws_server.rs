@@ -8297,6 +8297,28 @@ mod tests {
             )
             .unwrap();
         assert_eq!(queued, 0);
+        let outgoing = server
+            .daemon
+            .send_agent_message_on(
+                None,
+                &target,
+                &format!("{sender}@this.computer"),
+                "hello",
+                None,
+            )
+            .await;
+        assert_eq!(outgoing.state, protocol::ipc::MailState::Refused);
+        assert_eq!(
+            outgoing.reason.as_deref(),
+            Some(crate::handoff::PENDING_DESTINATION)
+        );
+        assert_eq!(
+            server
+                .store
+                .sent_mail_computer(&outgoing.message_id)
+                .unwrap(),
+            None
+        );
     }
 
     #[tokio::test]
