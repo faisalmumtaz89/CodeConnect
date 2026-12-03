@@ -184,6 +184,7 @@ struct SessionPane: View {
                 }
             }
             .buttonStyle(.plain)
+            .pointerStyle(other == nil ? .default : .link)
             .disabled(other == nil)
             .accessibilityIdentifier(forward ? "session.handoffTo" : "session.handoffFrom")
             Spacer()
