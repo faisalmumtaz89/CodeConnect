@@ -10,16 +10,17 @@ struct HandoffDraft {
     }
 
     var brief = ""
-    struct Approval {
+    struct Approval: Equatable {
         let model: String
         let token: String
     }
+    enum BriefChoice { case savedEdits, freshPreview }
     var approval: Approval?
     var omitted = false
     var chosen: String?
     var originalBrief: String?
     var freshBrief: String?
-    var sourceChanged = false
+    var keptEdits = false
     var replacingModel = false
     var request: Request?
     var reviewing: Bool { originalBrief != nil }
@@ -45,7 +46,7 @@ struct HandoffDraft {
     mutating func begin(_ action: Request.Action, offers: [String]) {
         guard request == nil, let value = selected(in: offers), Self.isConcreteModel(value) else { return }
         if action == .confirm, confirmationToken(for: value) == nil { return }
-        if action == .preview { approval = nil }
+        if action == .preview { invalidateApproval() }
         chosen = value
         request = Request(action: action, model: value)
     }
@@ -53,22 +54,18 @@ struct HandoffDraft {
     mutating func removeUnavailableModel(in offers: [String]) -> Bool {
         guard let chosen, !offers.contains(chosen), request?.action != .confirm else { return false }
         self.chosen = nil
-        request = nil
-        approval = nil
-        freshBrief = nil
+        invalidateApproval()
         replacingModel = reviewing
         return true
     }
 
     mutating func receivePreview(_ job: Request, offers: [String], token: String, text: String, omitted: Bool) -> Bool {
         guard job.action == .preview, request == job, chosen == job.model, offers.contains(job.model) else { return false }
-        let changed = originalBrief.map { !brief.utf8.elementsEqual($0.utf8) } ?? false
-        if replacingModel && changed && (sourceChanged || originalBrief?.utf8.elementsEqual(text.utf8) != true) {
+        if keptEdits || originalBrief.map({ !brief.utf8.elementsEqual($0.utf8) }) == true {
             freshBrief = text
         } else {
-            if !replacingModel || !changed { brief = text }
+            brief = text
             originalBrief = text
-            sourceChanged = false
             freshBrief = nil
         }
         approval = Approval(model: job.model, token: token)
@@ -78,13 +75,18 @@ struct HandoffDraft {
         return true
     }
 
-    mutating func useFreshBrief() {
-        if let text = freshBrief {
-            brief = text
-            originalBrief = text
-            sourceChanged = false
-            freshBrief = nil
-        }
+    mutating func invalidateApproval() {
+        request = nil
+        approval = nil
+        freshBrief = nil
+    }
+
+    mutating func choose(_ choice: BriefChoice, for reviewed: Approval, offers: [String]) {
+        guard request == nil, approval == reviewed, selected(in: offers) == reviewed.model, let freshBrief else { return }
+        keptEdits = choice == .savedEdits
+        if !keptEdits { brief = freshBrief }
+        originalBrief = freshBrief
+        self.freshBrief = nil
     }
 
     func enriched(with excerpt: String) -> String? {
@@ -199,10 +201,14 @@ public struct ProviderHandoffSheet: View {
                         if draft.replacingModel {
                             Text(options.isEmpty
                                 ? "No specific model is available right now. Your edits are kept here until one is offered."
-                                : "The model list changed. Choose a model and review a fresh preview. Your edits are kept here.")
+                                : "Choose a model and review a fresh preview. Your draft stays here.")
                                 .font(.callout)
                         }
-                        review
+                        if let fresh = draft.freshBrief, let approval = draft.approval {
+                            briefChoice(fresh: fresh, approval: approval)
+                        } else {
+                            review
+                        }
                     } else {
                         Text("Review a brief from this session before starting a new run. Nothing is sent to the other provider until you confirm.")
                             .fixedSize(horizontal: false, vertical: true)
@@ -262,6 +268,13 @@ public struct ProviderHandoffSheet: View {
                                          approval: .init(model: choice, token: "fixture"), omitted: true,
                                          chosen: choice, originalBrief: text)
                     reconcileModels()
+                    if UserDefaults.standard.bool(forKey: "CC_HANDOFF_REVIEW_EDITS") {
+                        draft.brief += "\nCheck cancellation first."
+                        draft.begin(.preview, offers: offers)
+                        if let job = draft.request {
+                            _ = draft.receivePreview(job, offers: offers, token: "fresh-fixture", text: text, omitted: true)
+                        }
+                    }
                 #endif
             } else {
                 StartContext(model: model).load()
@@ -284,14 +297,9 @@ public struct ProviderHandoffSheet: View {
 
     private var review: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(draft.freshBrief == nil ? "Brief to send" : "Your previous edits").font(.headline)
-            if draft.freshBrief == nil {
-                Text("Edit the text to send. The new run uses the same workspace. You can change its mode later. Your original conversation stays available to read; approvals do not carry over.")
-                    .font(.callout)
-            } else {
-                Text("The fresh preview must be reviewed separately. Your earlier edits have not been sent. Copy any you want to keep before replacing them.")
-                    .font(.callout)
-            }
+            Text("Brief to send").font(.headline)
+            Text("Edit the text to send. The new run uses the same workspace. You can change its mode later. Your original conversation stays available to read; approvals do not carry over.")
+                .font(.callout)
             if draft.omitted {
                 Label("Some source history was omitted.", systemImage: "text.badge.minus")
                     .font(.callout)
@@ -307,20 +315,14 @@ public struct ProviderHandoffSheet: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.secondary.opacity(0.45)))
                 .accessibilityLabel("Brief to send")
                 .accessibilityIdentifier("handoff-brief")
-                .disabled(request?.action == .confirm || (draft.approval == nil && !draft.replacingModel))
-            if let fresh = draft.freshBrief {
-                DisclosureGroup("Fresh preview") {
-                    Text(verbatim: fresh).textSelection(.enabled)
-                }
-                Button("Replace my edits with fresh preview") { draft.useFreshBrief() }
-            }
+                .disabled(request != nil || draft.approval == nil)
             Text("\(draft.brief.utf8.count) of \(HandoffDraft.briefLimit) bytes")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             if !draft.validBrief {
                 Text("The brief must contain text and fit within \(HandoffDraft.briefLimit) bytes.")
                     .font(.callout)
             }
-            if draft.approval != nil && draft.freshBrief == nil {
+            if draft.approval != nil {
                 DisclosureGroup("Find earlier evidence") {
                     HandoffEvidenceSearch(
                         sessionKey: source.sessionKey, enabled: available && !render,
@@ -335,6 +337,32 @@ public struct ProviderHandoffSheet: View {
                 }
                 .disabled(request != nil)
             }
+        }
+    }
+
+    private func briefChoice(fresh: String, approval: HandoffDraft.Approval) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Which brief do you want to review?").font(.headline)
+            Text("Your saved edits came from an earlier preview. The workspace or included history may have changed. Compare the texts, then choose one. Neither choice sends a message.")
+                .font(.callout)
+            if draft.omitted {
+                Label("Some source history was omitted from the fresh preview.", systemImage: "text.badge.minus")
+                    .font(.callout)
+            }
+            DisclosureGroup("Saved edits") {
+                Text(verbatim: draft.brief).textSelection(.enabled)
+            }
+            DisclosureGroup("Fresh preview") {
+                Text(verbatim: fresh).textSelection(.enabled)
+            }
+            Button("Use my edits with \(approval.model.displaySafe)") {
+                draft.choose(.savedEdits, for: approval, offers: offers)
+            }
+            .accessibilityIdentifier("handoff-use-edits")
+            Button("Use fresh brief") {
+                draft.choose(.freshPreview, for: approval, offers: offers)
+            }
+            .accessibilityIdentifier("handoff-use-fresh")
         }
     }
 
@@ -355,7 +383,7 @@ public struct ProviderHandoffSheet: View {
                 .accessibilityIdentifier("handoff-confirm")
                 .disabled(!available || draft.confirmationToken(for: selected) == nil || request != nil)
         } else if !uncertain && started == nil {
-            let title = draft.replacingModel ? "Review with selected model" : (reviewing ? "Replace with fresh preview" : "Review brief")
+            let title = draft.replacingModel ? "Review with selected model" : (reviewing ? "Review fresh preview" : "Review brief")
             Button(title) { begin(.preview) }
                 .buttonStyle(HandoffPrimaryButton())
                 .disabled(!available || selected == nil || request != nil)
@@ -364,11 +392,7 @@ public struct ProviderHandoffSheet: View {
 
     private func invalidatePreview() {
         guard !render, request?.action != .confirm, draft.approval != nil || request != nil || draft.replacingModel else { return }
-        draft.request = nil
-        draft.sourceChanged = true
-        draft.replacingModel = draft.replacingModel || draft.freshBrief != nil
-        draft.freshBrief = nil
-        draft.approval = nil
+        draft.invalidateApproval()
         notice = "The connection or source history changed. Review a fresh brief before switching."
     }
 
@@ -417,7 +441,7 @@ public struct ProviderHandoffSheet: View {
                 draft.approval = nil
                 notice = "The new run started. Waiting for it to appear in the session list…"
             case (_, .refused(let detail)):
-                if job.action == .confirm { draft.approval = nil }
+                if job.action == .confirm { draft.invalidateApproval() }
                 notice = "The computer refused: \(detail)"
             default:
                 failed(job)
