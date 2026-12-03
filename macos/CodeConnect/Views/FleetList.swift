@@ -1468,34 +1468,20 @@ struct Shimmer<Label: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The list is on screen: not under Settings, nor under search's results.
     @Environment(\.agentsShown) private var shown
-    @State private var swept = false
 
     var body: some View {
         if on && !reduceMotion && shown {
             label().foregroundStyle(base())
                 .overlay {
-                    GeometryReader { proxy in
-                        let band = proxy.size.width * 0.44
-                        LinearGradient(
-                            stops: [
-                                .init(color: base().opacity(0), location: 0),
-                                .init(color: Theme.text, location: 0.36),
-                                .init(color: Theme.palette.isDark ? .white : Theme.text, location: 0.5),
-                                .init(color: Theme.text, location: 0.64),
-                                .init(color: base().opacity(0), location: 1),
-                            ], startPoint: .leading, endPoint: .trailing
-                        )
-                        .frame(width: band)
-                        .offset(x: Self.drawnStill ? proxy.size.width * 0.22 : swept ? proxy.size.width : -band)
-                    }
+                    SweepBand(
+                        colors: [
+                            base().opacity(0), Theme.text, Theme.palette.isDark ? .white : Theme.text, Theme.text,
+                            base().opacity(0),
+                        ], still: Self.drawnStill
+                    )
                     .mask { label() }
                     .allowsHitTesting(false)
                 }
-                .onAppear {
-                    guard !Self.drawnStill else { return }
-                    withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: false)) { swept = true }
-                }
-                .onDisappear { swept = false }
         } else {
             label().foregroundStyle(on ? Theme.text : base())
         }
@@ -1509,6 +1495,68 @@ struct Shimmer<Label: View>: View {
         #else
             false
         #endif
+    }
+}
+
+/// A running title's band, drawn and moved by Core Animation: its sweep runs in the render server, so the row is never
+/// redrawn for it. 44% of the title wide, from just off its leading edge to just past its trailing one every 2.4 s,
+/// easing in and out; `still`, it stands where the board draws it, mid-sweep.
+private struct SweepBand: NSViewRepresentable {
+    let colors: [Color]
+    let still: Bool
+
+    func makeNSView(context: Context) -> SweepView { SweepView() }
+
+    func updateNSView(_ view: SweepView, context: Context) {
+        view.set(colors: colors.map { NSColor($0).cgColor }, still: still)
+    }
+
+    final class SweepView: NSView {
+        private let band = CAGradientLayer()
+        private var still = false
+        /// The width the running sweep was set for; a new width sets it again.
+        private var swept: CGFloat = 0
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            band.startPoint = CGPoint(x: 0, y: 0.5)
+            band.endPoint = CGPoint(x: 1, y: 0.5)
+            band.locations = [0, 0.36, 0.5, 0.64, 1]
+            layer?.addSublayer(band)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func set(colors: [CGColor], still: Bool) {
+            band.colors = colors
+            guard still != self.still else { return }
+            self.still = still
+            swept = 0
+            needsLayout = true
+        }
+
+        override func layout() {
+            super.layout()
+            let width = bounds.width
+            let wide = width * 0.44
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            band.bounds = CGRect(x: 0, y: 0, width: wide, height: bounds.height)
+            band.position = CGPoint(x: still ? width * 0.22 + wide / 2 : -wide / 2, y: bounds.midY)
+            CATransaction.commit()
+            guard !still, width > 0, width != swept else { return }
+            swept = width
+            let sweep = CABasicAnimation(keyPath: "position.x")
+            sweep.fromValue = -wide / 2
+            sweep.toValue = width + wide / 2
+            sweep.duration = 2.4
+            sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            sweep.repeatCount = .infinity
+            band.add(sweep, forKey: "sweep")
+        }
     }
 }
 
