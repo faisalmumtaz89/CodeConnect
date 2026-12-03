@@ -724,7 +724,8 @@ fn codex_relaunch_sql() -> String {
                 h.boot_sec, h.boot_usec, s.cwd, s.codex_thread_id, h.start
            FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
           WHERE h.session_uid = ?1 AND s.lifecycle = ?2
-            AND (h.host_pid IS NOT NULL OR h.switching IS NOT NULL)
+            AND (h.host_pid IS NOT NULL OR h.switching IS NOT NULL OR
+                 EXISTS (SELECT 1 FROM handoff_pauses WHERE session_uid = ?1))
             AND s.codex_thread_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid = ?1)
             AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = ?1)
@@ -1636,6 +1637,7 @@ impl Store {
         if needs_column_additions(&tx)? {
             add_missing_columns(&tx)?;
         }
+        retire_archived_handoff_pauses(&tx, None)?;
         // Every row, revoked or not: a device paired before this release and
         // revoked after it, before it ever connected through Tailscale, has no
         // node either, and must keep out what it was just as a revocation from
@@ -3576,6 +3578,48 @@ impl Store {
         Ok(rows)
     }
 
+    pub(crate) fn recover_unhosted_handoff_relaunches(&self) -> Result<()> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let runs = tx.prepare(
+            "SELECT s.session_uid, s.agent, CASE WHEN json_valid(h.start) THEN json_extract(h.start, '$.uuid') END
+               FROM handoff_pauses p JOIN all_sessions s USING(session_uid) JOIN run_hosts h USING(session_uid)
+              WHERE s.lifecycle='starting' AND h.host_pid IS NULL AND h.switching IS NULL
+                AND ((s.agent='claude' AND s.claude_session_id IS NOT NULL) OR
+                     (s.agent='codex' AND s.codex_thread_id IS NOT NULL))
+                AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid=p.session_uid)
+                AND NOT EXISTS (SELECT 1 FROM handoff_aborted WHERE session_uid=p.session_uid)
+                AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid=p.session_uid OR
+                                    (target_uid=p.session_uid AND accepted=0))"
+        )?.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (uid, agent, start_uuid) in runs {
+            let table = if agent == AgentKind::Claude.as_str() {
+                if let Some(start_uuid) = start_uuid {
+                    let requests = tx.prepare_cached("SELECT request_id FROM text_mutations WHERE session_uid=?1 AND status='applying'")?
+                        .query_map([&uid], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                    if let Some(request) = requests
+                        .iter()
+                        .find(|id| crate::claude_host::send_uuid(&uid, id) == start_uuid)
+                    {
+                        tx.execute("DELETE FROM text_mutations WHERE session_uid=?1 AND request_id=?2 AND status='applying'", params![uid, request])?;
+                    }
+                }
+                "sessions"
+            } else {
+                "codex_sessions"
+            };
+            tx.execute(
+                &format!(
+                    "UPDATE {table} SET lifecycle='exited', updated_at=?2 WHERE session_uid=?1"
+                ),
+                params![uid, protocol::time::now_rfc3339()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Every `starting` hosted Claude run with no recorded host becomes `failed`: the ccd
     /// that began it died before it recorded a host, so no `start` was ever sent; one its switch was relaunching
     /// goes back to `exited`, still switching, for its next message. Only before this ccd starts any run of its own.
@@ -4357,8 +4401,8 @@ impl Store {
         // A run due to move, or moving, reads live until a message has started it; one whose move failed is ended.
         let switching: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM run_hosts WHERE session_uid = ?1 AND switching IN (?2, ?3))
-                 OR EXISTS(SELECT 1 FROM provider_handoffs h JOIN all_sessions a ON a.session_uid = h.target_uid
-                            WHERE h.session_uid = ?1)
+                 OR EXISTS(SELECT 1 FROM provider_handoffs h WHERE h.session_uid = ?1 AND
+                            (h.accepted = 0 OR EXISTS(SELECT 1 FROM all_sessions a WHERE a.session_uid = h.target_uid)))
                  OR EXISTS(SELECT 1 FROM provider_handoffs WHERE target_uid = ?1 AND accepted = 0)
                  OR EXISTS(SELECT 1 FROM handoff_pauses p WHERE p.session_uid = ?1
                        AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = ?1))",
@@ -4512,8 +4556,8 @@ impl Store {
                                       AND b.lifecycle NOT IN (?1, ?2))
                     AND NOT EXISTS(SELECT 1 FROM run_hosts AS h
                                     WHERE h.session_uid = a.session_uid AND h.switching IS NOT NULL)
-                    AND NOT EXISTS(SELECT 1 FROM provider_handoffs h JOIN all_sessions t ON t.session_uid = h.target_uid
-                                    WHERE h.session_uid = a.session_uid)
+                    AND NOT EXISTS(SELECT 1 FROM provider_handoffs h WHERE h.session_uid = a.session_uid AND
+                                    (h.accepted = 0 OR EXISTS(SELECT 1 FROM all_sessions t WHERE t.session_uid = h.target_uid)))
                     AND NOT EXISTS(SELECT 1 FROM provider_handoffs WHERE target_uid = a.session_uid AND accepted = 0)
                     AND NOT EXISTS(SELECT 1 FROM handoff_pauses p WHERE p.session_uid = a.session_uid
                                     AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid = p.session_uid))
@@ -7684,6 +7728,13 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         );
         CREATE TABLE IF NOT EXISTS handoff_pauses(session_uid TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS handoff_aborted(session_uid TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS handoff_abort_receipts(
+            target_uid TEXT PRIMARY KEY,
+            confirmation_hash TEXT NOT NULL,
+            expires_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS handoff_abort_confirm ON handoff_abort_receipts(confirmation_hash);
+        CREATE INDEX IF NOT EXISTS handoff_abort_expiry ON handoff_abort_receipts(expires_at);
         CREATE VIEW IF NOT EXISTS handoff_closed_mailboxes AS
             SELECT session_uid FROM handoff_pauses
             UNION ALL SELECT session_uid FROM provider_handoffs
@@ -8645,6 +8696,7 @@ fn append_in_tx(tx: &rusqlite::Transaction<'_>, pending: &PendingEvent) -> Resul
     {
         tx.prepare_cached("INSERT OR IGNORE INTO archived_runs(session_uid) VALUES(?1)")?
             .execute(params![pending.session_uid])?;
+        retire_archived_handoff_pauses(tx, Some(&pending.session_uid))?;
     }
 
     Ok(Some(Event {
@@ -8659,6 +8711,15 @@ fn append_in_tx(tx: &rusqlite::Transaction<'_>, pending: &PendingEvent) -> Resul
         turn_id: pending.turn_id.clone(),
         item_id: pending.item_id.clone(),
     }))
+}
+
+fn retire_archived_handoff_pauses(tx: &rusqlite::Transaction<'_>, uid: Option<&str>) -> Result<()> {
+    tx.execute("DELETE FROM handoff_pauses WHERE (?1 IS NULL OR session_uid=?1)
+        AND session_uid IN (SELECT session_uid FROM archived_runs)
+        AND EXISTS (SELECT 1 FROM all_sessions s WHERE s.session_uid=handoff_pauses.session_uid AND s.lifecycle IN ('exited','failed'))
+        AND NOT EXISTS (SELECT 1 FROM provider_handoffs h WHERE h.session_uid=handoff_pauses.session_uid
+                          OR (h.target_uid=handoff_pauses.session_uid AND h.accepted=0))", [uid])?;
+    Ok(())
 }
 
 /// The task id [`file_unknown_tasks`] files: no task claude names.
