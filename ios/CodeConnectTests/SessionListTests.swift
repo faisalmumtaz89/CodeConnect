@@ -362,7 +362,7 @@ final class SessionListTests: XCTestCase {
         XCTAssertEqual(ids(SessionList(before)), [["web"], ["open", "other"]])
         XCTAssertEqual(project.groupIndex, 1)
         XCTAssertEqual(ids(SessionList(after, held: project)), [["web"], ["open", "other"]])
-        XCTAssertEqual(ids(SessionList(after)), [["open", "other"], ["web"]])
+        XCTAssertEqual(ids(SessionList(after)), [["other", "open"], ["web"]], "not held: live first, its group newest")
         XCTAssertNil(
             SessionList(after, grouping: .computer, held: project).groups.first { $0.id == project.group },
             "a hold from another grouping holds nothing")
