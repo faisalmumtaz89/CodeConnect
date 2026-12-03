@@ -636,9 +636,13 @@ struct FleetList: View {
             .accessibilityIdentifier("fleet.search.field")
             // Return opens the first match, unless ↑ or ↓ already opened one.
             .onSubmit { if let first = results.first, !results.contains(opened ?? "") { opened = first } }
-            .modifier(StepsResults(active: layout.search != nil, results: results) { down in
-                opened = ListStep.step(from: opened, in: results, down: down)
-            })
+            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                // ⇧, ⌥ and ⌘ with an arrow stay the field's own: selecting, moving the caret.
+                // An arrow key always carries the numeric pad's flag: it is no modifier the person pressed.
+                guard press.modifiers.subtracting(.numericPad).isEmpty else { return .ignored }
+                opened = ListStep.step(from: opened, in: results, down: press.key == .downArrow)
+                return .handled
+            }
             if let count = found?.found {
                 Text(RunListWords.found(count)).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize()
                     .accessibilityIdentifier("fleet.search.found")
@@ -670,8 +674,6 @@ struct FleetList: View {
     private func openSearch() {
         if layout.search == nil { layout.search = "" }
         searchFocused = true
-        // A field just shown takes the keyboard once it is in the window.
-        DispatchQueue.main.async { searchFocused = true }
     }
 
     private func closeSearch() {
@@ -852,45 +854,6 @@ struct FleetList: View {
         let kept = rows.filter { batchDid != "archived" || !$0.summary.archived }.compactMap { batchRefused[$0.id] }
         guard !kept.isEmpty else { return nil }
         return ("\(kept.count) not \(batchDid)", Set(kept).sorted().joined(separator: " · "))
-    }
-}
-
-/// ↑ and ↓ through search's results, which a text field's editor takes to move the caret before a key handler sees
-/// them: while search is open (`active`), a monitor sees a plain arrow first and steps the open session through
-/// `results` (`step`, down or up), in the field or wherever the session that opened put the keyboard, except in a text
-/// area of its own (the reply box, the terminal). ⇧, ⌥, ⌘ and ⌃ with an arrow stay the field's own.
-private struct StepsResults: ViewModifier {
-    let active: Bool
-    let results: [String]
-    let step: (_ down: Bool) -> Void
-    @State private var monitor: Any?
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: active ? results : nil, initial: true) { _, shown in
-                stop()
-                guard shown != nil else { return }
-                // AppKit calls a local monitor on the main thread.
-                nonisolated(unsafe) let step = step
-                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                    let plain = event.modifierFlags.intersection([.shift, .option, .command, .control]).isEmpty
-                    guard plain, event.keyCode == 125 || event.keyCode == 126 else { return event }
-                    return MainActor.assumeIsolated {
-                        // A text area that is not a one-line field's editor keeps its arrows.
-                        let responder = event.window?.firstResponder
-                        if let text = responder as? NSTextView, !text.isFieldEditor { return event }
-                        if !(responder is NSTextView), responder is NSTextInputClient { return event }
-                        step(event.keyCode == 125)
-                        return nil
-                    }
-                }
-            }
-            .onDisappear(perform: stop)
-    }
-
-    private func stop() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
     }
 }
 
