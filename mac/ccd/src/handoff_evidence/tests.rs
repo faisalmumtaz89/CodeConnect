@@ -183,12 +183,28 @@ fn public_identifiers_and_hash_searches_survive_but_assignments_are_omitted() {
         "Inputs live under /work/codeconnect/long-project-name/2026/fixture-12/native/command-outputs/test-data.json",
         "The primary key is session_uid. The token limit is unchanged.",
         "Literal issue labels: #0 #000000 #18446744073709551616.",
+        "Open https://github.com/faisalmumtaz89/codeconnect",
+        "Read testRelaunchableExitedRunKeepsItsDraftButCannotStartAHandoff.",
+        "Inspect ProviderHandoffSheetViewControllerTests.",
+        "Run persistent_recovery_2_retries_without_replaying_input.",
+        "The folder is /Users/Alice/Projects/CodeConnect/mac/ccd",
+        "max_tokens: 4096; tokens: 1200 used.",
+        "Use pip install --user or systemctl --user.",
+        "The secret sauce is caching. Fix the reset password flow.",
+        "Tested with curl and then ran git diff -u",
     ];
     for line in public {
         say(line);
     }
     let clean = read(&s, &k.uid, None).unwrap();
     assert!(!clean.omitted && public.iter().all(|line| clean.brief.contains(line)));
+    for (i, line) in public.iter().enumerate() {
+        assert!(
+            evidence(&s, &k, &format!("#{}", i + 1)).contains(line),
+            "{line}"
+        );
+        assert!(evidence(&s, &k, line).contains(line), "{line}");
+    }
     for q in ["C#", "PR #42", &format!("{}#1", k.uid.to_ascii_lowercase())] {
         assert!(read(&s, &k.uid.to_ascii_lowercase(), Some(q))
             .unwrap()
@@ -251,6 +267,8 @@ fn credentials_are_omitted_before_compaction_exact_lookup_and_search() {
         url64
     );
     let aws_like = ["hY7JFke9O", "iTfM5Kc", "wrQUNm02N", "CLr3AN4kd"].join("/");
+    let aws_in_path = format!("Source under {aws_like}");
+    let aws_in_absolute = format!("cd /{aws_like}");
     for t in [
         "DB_PASSWORD_LOCAL=canary",
         "PGPASSWORD=canary",
@@ -275,6 +293,23 @@ fn credentials_are_omitted_before_compaction_exact_lookup_and_search() {
         "xapp-example",
         "glpat-example",
         "ghu_example",
+        "whsec_demo",
+        "xoxe-example",
+        "npm_canary",
+        "pypi-demo",
+        "sk_test_example",
+        "DB_PASS=canary",
+        "REDIS_PASS=canary",
+        "PGPASS=canary",
+        "?pass=canary",
+        "pw=canary",
+        "pass: canary",
+        "auth=canary",
+        "CURL -U user:canary",
+        "MYSQL -Pcanary",
+        "SSHPASS -P canary",
+        &aws_in_path,
+        &aws_in_absolute,
         &basic,
         &jwt,
         &key64,
@@ -315,6 +350,23 @@ fn credentials_are_omitted_before_compaction_exact_lookup_and_search() {
         );
     }
     assert!(evidence(&s, &k, "sentinel").is_empty());
+}
+
+#[test]
+fn path_hints_do_not_reclassify_encoded_keys_as_source_identifiers() {
+    use base64::Engine;
+    for n in 0..512_u32 {
+        let bytes = protocol::hash::sha256_bytes(&n.to_be_bytes());
+        for encoding in [
+            base64::engine::general_purpose::STANDARD_NO_PAD,
+            base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        ] {
+            let value = encoding.encode(&bytes[..30]);
+            for prefix in ["", "file ", "cd /", "repo /tmp/"] {
+                assert!(sensitive(&format!("{prefix}{value}")), "seed {n}");
+            }
+        }
+    }
 }
 
 #[test]

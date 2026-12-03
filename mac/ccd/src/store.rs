@@ -671,6 +671,22 @@ fn watched_host_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<WatchedHost> {
     })
 }
 
+fn paused_source(conn: &Connection, uid: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM paused_native_sources WHERE session_uid=?1)",
+        [uid],
+        |row| row.get(0),
+    )?)
+}
+
+fn paused_group_remains(conn: &Connection, uid: &str) -> Result<bool> {
+    let watch = conn.prepare_cached("SELECT p.session_uid, s.lifecycle, h.host_pid, h.host_start_sec,
+            h.host_start_usec, h.boot_sec, h.boot_usec FROM handoff_pauses p JOIN run_hosts h USING(session_uid)
+            JOIN all_sessions s USING(session_uid) WHERE p.session_uid=?1 AND h.host_pid IS NOT NULL")?
+        .query_row([uid],watched_host_from).optional()?;
+    Ok(watch.is_some_and(|watch| !crate::handoff::gone(&watch)))
+}
+
 /// Whether `host` is the host recorded for the hosted run `session_uid`: the launch a caller
 /// inspected is still the run's.
 fn recorded_host_is(conn: &Connection, session_uid: &str, host: &ProcessIdentity) -> Result<bool> {
@@ -739,7 +755,7 @@ fn codex_relaunch_sql() -> String {
 }
 
 fn relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<LiveCodexRun>> {
-    Ok(conn
+    let run = conn
         .prepare_cached(&codex_relaunch_sql())?
         .query_row(
             params![
@@ -750,7 +766,11 @@ fn relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<LiveCo
             ],
             live_codex_run_from,
         )
-        .optional()?)
+        .optional()?;
+    if run.is_some() && paused_group_remains(conn, session_uid)? {
+        return Ok(None);
+    }
+    Ok(run)
 }
 
 /// What a message's relaunch of an ended hosted Claude run starts from ([`Store::claude_relaunch`]).
@@ -796,7 +816,7 @@ fn claude_relaunch_sql() -> String {
 }
 
 fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option<ClaudeRelaunch>> {
-    Ok(conn
+    let run = conn
         .prepare_cached(&claude_relaunch_sql())?
         .query_row(
             params![
@@ -813,7 +833,11 @@ fn claude_relaunchable_in(conn: &Connection, session_uid: &str) -> Result<Option
                 })
             },
         )
-        .optional()?)
+        .optional()?;
+    if run.is_some() && paused_group_remains(conn, session_uid)? {
+        return Ok(None);
+    }
+    Ok(run)
 }
 
 fn hosted_run_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostedRun> {
@@ -2770,6 +2794,12 @@ impl Store {
         if changed != 1 {
             return Ok(None);
         }
+        let paused_refusal = lifecycle != Lifecycle::Live && paused_source(&tx, session_uid)?;
+        let lifecycle = if paused_refusal {
+            Lifecycle::Failed
+        } else {
+            lifecycle
+        };
         let mut moved = 0;
         for table in SESSION_TABLES {
             moved += tx.execute(
@@ -2797,9 +2827,10 @@ impl Store {
             let settle = if lifecycle == Lifecycle::Live {
                 "UPDATE text_mutations SET status = 'sent', settled_at = ?3
                   WHERE session_uid = ?1 AND request_id = ?2 AND status = 'applying'"
+            } else if paused_refusal {
+                "UPDATE text_mutations SET status='indeterminate', settled_at=?3 WHERE session_uid=?1 AND request_id=?2 AND status='applying'"
             } else {
-                "DELETE FROM text_mutations
-                  WHERE session_uid = ?1 AND request_id = ?2 AND status = 'applying' AND ?3 IS NOT NULL"
+                "DELETE FROM text_mutations WHERE session_uid = ?1 AND request_id = ?2 AND status = 'applying' AND ?3 IS NOT NULL"
             };
             tx.execute(settle, params![session_uid, request_id, now])?;
         }
@@ -3578,23 +3609,73 @@ impl Store {
         Ok(rows)
     }
 
-    pub(crate) fn recover_unhosted_handoff_relaunches(&self) -> Result<()> {
+    pub(crate) fn is_paused_source(&self, uid: &str) -> Result<bool> {
+        paused_source(&self.read(), uid)
+    }
+
+    pub(crate) fn recover_paused_relaunches(
+        &self,
+        root: &Path,
+        startup: bool,
+        uid: Option<&str>,
+    ) -> Result<Vec<WatchedHost>> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let runs = tx.prepare(
-            "SELECT s.session_uid, s.agent, CASE WHEN json_valid(h.start) THEN json_extract(h.start, '$.uuid') END
-               FROM handoff_pauses p JOIN all_sessions s USING(session_uid) JOIN run_hosts h USING(session_uid)
-              WHERE s.lifecycle='starting' AND h.host_pid IS NULL AND h.switching IS NULL
-                AND ((s.agent='claude' AND s.claude_session_id IS NOT NULL) OR
-                     (s.agent='codex' AND s.codex_thread_id IS NOT NULL))
-                AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid=p.session_uid)
-                AND NOT EXISTS (SELECT 1 FROM handoff_aborted WHERE session_uid=p.session_uid)
-                AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid=p.session_uid OR
-                                    (target_uid=p.session_uid AND accepted=0))"
-        )?.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (uid, agent, start_uuid) in runs {
-            let table = if agent == AgentKind::Claude.as_str() {
+            "SELECT p.session_uid, p.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
+                    h.boot_sec, h.boot_usec, p.agent,
+                    CASE WHEN json_valid(h.start) THEN CAST(json_extract(h.start, '$.uuid') AS TEXT) END,
+                    COALESCE(unixepoch() - unixepoch(p.updated_at) >= ?3, 0)
+               FROM paused_native_sources p JOIN run_hosts h USING(session_uid)
+              WHERE (?1 IS NULL OR p.session_uid=?1)
+                AND (h.host_pid IS NULL OR (h.host_pid>1 AND h.host_start_sec IS NOT NULL AND h.host_start_usec IS NOT NULL)) AND
+                    (p.lifecycle='failed' OR (p.lifecycle='starting' AND (?2 OR h.host_pid IS NOT NULL)))"
+        )?.query_map(params![uid,startup,crate::start_session::START_TIMEOUT.as_secs()], |row| {
+            let host = row.get::<_,Option<i32>>(2)?.map(|_| watched_host_from(row)).transpose()?;
+            Ok((row.get::<_,String>(0)?,host,row.get::<_,String>(7)?,row.get::<_,Option<String>>(8)?,row.get::<_,bool>(9)?))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut overdue_hosts = Vec::new();
+        for (uid, host, agent, start_uuid, overdue) in runs {
+            let claude = agent == AgentKind::Claude.as_str();
+            let gone = match &host {
+                Some(watch) => crate::handoff::gone(watch),
+                None => {
+                    let dir = crate::claude_host::run_dir(root, &uid);
+                    if claude {
+                        crate::start_session::stale_host_claim(&dir.join("host.json"), None, |v| {
+                            serde_json::from_slice::<protocol::host::HostFile>(v)
+                                .ok()
+                                .map(|h| h.host_pid)
+                        })
+                        .is_ok()
+                    } else {
+                        match crate::start_session::stale_host_claim(
+                            &dir.join("as.pid"),
+                            None,
+                            |v| std::str::from_utf8(v).ok()?.trim().parse().ok(),
+                        ) {
+                            Ok(true) => true,
+                            Ok(false) => matches!(dir.join("as.sock").try_exists(), Ok(false)),
+                            Err(_) => false,
+                        }
+                    }
+                }
+            };
+            let table = if claude { "sessions" } else { "codex_sessions" };
+            if !gone {
+                if let Some(watch) = host.filter(|w| {
+                    overdue
+                        && w.boot.is_some()
+                        && w.boot == protocol::proc_identity::boot_identity()
+                        && protocol::proc_identity::liveness(&w.host)
+                            == protocol::proc_identity::Liveness::Alive
+                }) {
+                    tx.execute(&format!("UPDATE {table} SET lifecycle='failed', updated_at=?2 WHERE session_uid=?1"), params![uid,protocol::time::now_rfc3339()])?;
+                    overdue_hosts.push(watch);
+                }
+                continue;
+            }
+            if claude {
                 if let Some(start_uuid) = start_uuid {
                     let requests = tx.prepare_cached("SELECT request_id FROM text_mutations WHERE session_uid=?1 AND status='applying'")?
                         .query_map([&uid], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -3602,13 +3683,14 @@ impl Store {
                         .iter()
                         .find(|id| crate::claude_host::send_uuid(&uid, id) == start_uuid)
                     {
-                        tx.execute("DELETE FROM text_mutations WHERE session_uid=?1 AND request_id=?2 AND status='applying'", params![uid, request])?;
+                        if host.is_some() {
+                            tx.execute("UPDATE text_mutations SET status='indeterminate', settled_at=?3 WHERE session_uid=?1 AND request_id=?2 AND status='applying'", params![uid, request, protocol::time::now_rfc3339()])?;
+                        } else {
+                            tx.execute("DELETE FROM text_mutations WHERE session_uid=?1 AND request_id=?2 AND status='applying'", params![uid, request])?;
+                        }
                     }
                 }
-                "sessions"
-            } else {
-                "codex_sessions"
-            };
+            }
             tx.execute(
                 &format!(
                     "UPDATE {table} SET lifecycle='exited', updated_at=?2 WHERE session_uid=?1"
@@ -3617,7 +3699,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(overdue_hosts)
     }
 
     /// Every `starting` hosted Claude run with no recorded host becomes `failed`: the ccd
@@ -3696,7 +3778,8 @@ impl Store {
                 "SELECT h.session_uid, s.lifecycle, h.host_pid, h.host_start_sec, h.host_start_usec,
                         h.boot_sec, h.boot_usec
                    FROM run_hosts AS h JOIN {table} AS s USING(session_uid)
-                  WHERE s.lifecycle = ?1 AND h.host_pid IS NOT NULL"
+                  WHERE s.lifecycle = ?1 AND h.host_pid IS NOT NULL
+                    AND NOT EXISTS(SELECT 1 FROM paused_native_sources WHERE session_uid=h.session_uid)"
             ))?
             .query_map(
                 params![lifecycle_str(Lifecycle::Starting)],
@@ -3709,7 +3792,9 @@ impl Store {
                         lifecycle = CASE WHEN session_uid IN
                                          (SELECT session_uid FROM run_hosts WHERE switching IS NOT NULL)
                                     THEN ?4 ELSE ?1 END
-                  WHERE lifecycle = ?3 AND session_uid IN (SELECT session_uid FROM run_hosts)"
+                  WHERE lifecycle = ?3 AND session_uid IN (SELECT session_uid FROM run_hosts)
+                    AND session_uid NOT IN (SELECT p.session_uid FROM paused_native_sources p
+                                            JOIN run_hosts h USING(session_uid) WHERE h.host_pid IS NOT NULL)"
             ),
             params![
                 lifecycle_str(Lifecycle::Failed),
@@ -3900,6 +3985,19 @@ impl Store {
     ) -> Result<bool> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(owner) = launched {
+            if paused_source(&tx, session_uid)? {
+                if !recorded_host_is(&tx, session_uid, owner)? {
+                    return Ok(false);
+                }
+                let mut changed = 0;
+                for table in SESSION_TABLES {
+                    changed += tx.execute(&format!("UPDATE {table} SET lifecycle='failed', updated_at=?2 WHERE session_uid=?1 AND lifecycle='starting'"), params![session_uid,protocol::time::now_rfc3339()])?;
+                }
+                tx.commit()?;
+                return Ok(changed == 1);
+            }
+        }
         let failed_by_its_launch = match launched {
             Some(host) => recorded_host_is(&tx, session_uid, host)?,
             None => false,
@@ -7728,6 +7826,15 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         );
         CREATE TABLE IF NOT EXISTS handoff_pauses(session_uid TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS handoff_aborted(session_uid TEXT PRIMARY KEY);
+        CREATE VIEW IF NOT EXISTS paused_native_sources AS
+            SELECT p.session_uid, s.agent, s.lifecycle, s.updated_at FROM handoff_pauses p
+            JOIN all_sessions s USING(session_uid) JOIN run_hosts h USING(session_uid)
+            WHERE h.switching IS NULL AND ((s.agent='claude' AND s.claude_session_id IS NOT NULL)
+                  OR (s.agent='codex' AND s.codex_thread_id IS NOT NULL))
+              AND NOT EXISTS (SELECT 1 FROM archived_runs WHERE session_uid=p.session_uid)
+              AND NOT EXISTS (SELECT 1 FROM handoff_aborted WHERE session_uid=p.session_uid)
+              AND NOT EXISTS (SELECT 1 FROM provider_handoffs WHERE session_uid=p.session_uid
+                              OR (target_uid=p.session_uid AND accepted=0));
         CREATE TABLE IF NOT EXISTS handoff_abort_receipts(
             target_uid TEXT PRIMARY KEY,
             confirmation_hash TEXT NOT NULL,

@@ -427,7 +427,9 @@ impl Daemon {
         self.db
             .run(move |store| {
                 Ok(store.read().query_row(
-                    "SELECT CASE WHEN EXISTS(SELECT 1 FROM provider_handoffs WHERE session_uid=?1)
+                    "SELECT CASE WHEN EXISTS(SELECT 1 FROM provider_handoffs h WHERE h.session_uid=?1
+                         AND h.accepted=0 AND NOT EXISTS(SELECT 1 FROM all_sessions s WHERE s.session_uid=h.target_uid))
+                 THEN 3 WHEN EXISTS(SELECT 1 FROM provider_handoffs WHERE session_uid=?1)
                  OR EXISTS(SELECT 1 FROM handoff_aborted WHERE session_uid=?1)
                  THEN 1 WHEN ?2 AND EXISTS(SELECT 1 FROM provider_handoffs WHERE target_uid=?1 AND accepted=0)
                  THEN 2 ELSE 0 END",
@@ -435,6 +437,7 @@ impl Daemon {
                     |row| Ok(match row.get::<_, i64>(0)? {
                         0 => None,
                         2 => Some(PENDING_DESTINATION),
+                        3 => Some(MISSING_TARGET),
                         _ => Some(READ_ONLY),
                     }),
                 )?)
@@ -533,7 +536,7 @@ pub(crate) async fn stop_pending_start(d: &Arc<Daemon>, uid: &str) -> protocol::
     StopRunResult::Stopping
 }
 
-fn gone(host: &WatchedHost) -> bool {
+pub(crate) fn gone(host: &WatchedHost) -> bool {
     matches!((host.boot, boot_identity()), (Some(a),Some(b)) if a != b)
         || liveness(&host.host) == Liveness::Gone && !group_has_members(host.host.pid)
 }

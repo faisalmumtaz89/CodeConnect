@@ -1794,24 +1794,7 @@ where
             };
             let result = match session_uid {
                 Ok(session_uid) => {
-                    let pending = session_uid == crate::uploads::PENDING;
-                    let _control = if pending {
-                        None
-                    } else {
-                        Some(
-                            daemon
-                                .session_control_gate(&session_uid)
-                                .await
-                                .read_owned()
-                                .await,
-                        )
-                    };
-                    if !pending && daemon.handoff_fenced(&session_uid).await {
-                        protocol::ws::PutFileResult::Refused {
-                            reason: "This session switched providers and cannot receive files."
-                                .into(),
-                        }
-                    } else {
+                    let put = || {
                         put_file(
                             daemon,
                             connection,
@@ -1822,6 +1805,21 @@ where
                             offset,
                             &data,
                         )
+                    };
+                    if session_uid == crate::uploads::PENDING {
+                        put()
+                    } else {
+                        let _control = daemon
+                            .session_control_gate(&session_uid)
+                            .await
+                            .read_owned()
+                            .await;
+                        match daemon.handoff_write_refusal(&session_uid, true).await {
+                            Some(reason) => protocol::ws::PutFileResult::Refused {
+                                reason: reason.into(),
+                            },
+                            None => put(),
+                        }
                     }
                 }
                 Err(reason) => protocol::ws::PutFileResult::Refused { reason },
@@ -8239,6 +8237,11 @@ mod tests {
                     "refused",
                 ),
                 (
+                    json!({"type":"put_file","upload_id":"pending-file","name":"a.txt","size":1,"offset":0,"data":"YQ=="}),
+                    "put_file_result",
+                    "refused",
+                ),
+                (
                     json!({"type":"settle_not_sent","how":"deleted"}),
                     "error",
                     "bad_request",
@@ -8279,6 +8282,33 @@ mod tests {
             }
             assert_eq!(server.store.max_seq(uid).unwrap(), 0);
         }
+        let sender = protocol::uid::new().unwrap();
+        codex_run(&server.daemon, &sender, &sender).await;
+        let status = server
+            .daemon
+            .send_agent_message_on(
+                None,
+                &sender,
+                &format!("{target}@this.computer"),
+                "hello",
+                None,
+            )
+            .await;
+        assert_eq!(status.state, protocol::ipc::MailState::Refused);
+        assert_eq!(
+            status.reason.as_deref(),
+            Some(crate::handoff::PENDING_DESTINATION)
+        );
+        let queued: i64 = server
+            .store
+            .read()
+            .query_row(
+                "SELECT COUNT(*) FROM mail WHERE session_uid=?1",
+                [&target],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 0);
     }
 
     #[tokio::test]

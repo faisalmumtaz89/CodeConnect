@@ -3031,6 +3031,7 @@ async fn launch_again(
             (old.boot, protocol::proc_identity::boot_identity()),
             (Some(then), Some(now)) if then != now
         );
+
         let old = old.host.pid;
         if !restarted && group_has_members(old) {
             return Err(format!("its app-server's group {old} still has a member"));
@@ -9481,6 +9482,32 @@ printf '%s"#);
         assert!(store.begin_relaunch(&uid).unwrap().is_some());
         let daemon = relauncher(&rig);
         daemon.recover().await;
+        daemon.recover_hosted_runs(&rig.root).await;
+        assert!(daemon.store.relaunchable(&uid).unwrap());
+        assert_eq!(launches(&rig), 1);
+        assert!(daemon.store.begin_relaunch(&uid).unwrap().is_some());
+        let mut app = tokio::process::Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = app.id().unwrap() as i32;
+        let owner = ProcessIdentity {
+            pid,
+            birth: read_birth_identity(pid).unwrap(),
+        };
+        daemon
+            .store
+            .record_host(&uid, &owner, protocol::proc_identity::boot_identity())
+            .unwrap();
+        let daemon = relauncher(&rig);
+        daemon.recover_hosted_runs(&rig.root).await;
+        assert!(!daemon.store.relaunchable(&uid).unwrap());
+        assert!(app.try_wait().unwrap().is_none());
+        app.kill().await.unwrap();
+        daemon.watch_hosted_runs().await;
+        let daemon = relauncher(&rig);
         daemon.recover_hosted_runs(&rig.root).await;
         assert!(daemon.store.relaunchable(&uid).unwrap());
         assert_eq!(launches(&rig), 1);
