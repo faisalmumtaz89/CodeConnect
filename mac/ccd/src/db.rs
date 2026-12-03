@@ -113,6 +113,7 @@ db_ops! {
     /// Each run's title ([`Store::run_titles`]).
     fn run_titles() -> std::collections::HashMap<String, String>;
     fn handoff_edges() -> Vec<(String, String, bool)>;
+    fn aborted_handoffs() -> std::collections::HashSet<String>;
     /// The archived runs ([`Store::archived_runs`]).
     fn archived_runs() -> std::collections::HashSet<String>;
     /// Keep a run's repository ([`Store::keep_run_repo`]).
@@ -436,6 +437,7 @@ impl Db {
         self.run(|store| store.list_inflight_rewind_ops()).await
     }
 
+    #[cfg(test)]
     pub async fn set_lifecycle(&self, session_uid: String, lifecycle: Lifecycle) -> Result<()> {
         self.run(move |store| store.set_lifecycle(&session_uid, lifecycle))
             .await

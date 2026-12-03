@@ -2102,15 +2102,7 @@ impl HandoffTarget {
         prompt: &str,
         transfer: crate::handoff::Transfer,
     ) -> StartSessionResult {
-        let request_id = match protocol::uid::uuid_v4() {
-            Ok(uuid) => format!("provider-handoff:{uuid}"),
-            Err(_) => {
-                return failed(
-                    StartFailure::LaunchFailed,
-                    "Could not name the target run.".into(),
-                )
-            }
-        };
+        let request_id = transfer.launch_id();
         let attachments = crate::uploads::Pending {
             connection: 0,
             ids: &[],

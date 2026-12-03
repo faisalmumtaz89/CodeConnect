@@ -24,11 +24,14 @@ use crate::store::{SessionRow, Store, WatchedHost};
 
 pub(crate) const READ_ONLY: &str =
     "This run is read-only after a provider handoff. Open the current run.";
+pub(crate) const PENDING_DESTINATION: &str =
+    "This destination hasn't confirmed the handoff yet. Wait for confirmation before sending.";
 const STALE: &str = "The source, workspace, account or reviewed history changed. Preview it again.";
 const BUSY: &str =
     "The source must be a hosted, quiet run with no outstanding work, mail, cards or terminal.";
 const UNCERTAIN: &str =
     "The destination has not confirmed a safe outcome. No other writer was started.";
+const ABORTED: &str = "The destination ended. The brief may have reached it; nothing was resent. The source is available again.";
 const TTL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -103,13 +106,45 @@ struct Review {
 }
 
 #[derive(Default)]
-pub(crate) struct Reviews(Mutex<HashMap<String, Review>>);
+pub(crate) struct Reviews {
+    previews: Mutex<HashMap<String, Review>>,
+    confirming: Mutex<std::collections::HashSet<String>>,
+}
+
+struct Confirming<'a> {
+    reviews: &'a Reviews,
+    uid: &'a str,
+}
+
+impl Drop for Confirming<'_> {
+    fn drop(&mut self) {
+        self.reviews
+            .confirming
+            .lock()
+            .expect("confirmations lock")
+            .remove(self.uid);
+    }
+}
 
 impl Reviews {
+    fn begin_confirm<'a>(&'a self, uid: &'a str) -> Result<Confirming<'a>> {
+        let mut active = self.confirming.lock().expect("confirmations lock");
+        ensure!(!active.contains(uid), "A provider switch is already in progress for this run. Wait for its result; do not resend the brief.");
+        ensure!(
+            active.len() < 128,
+            "Too many provider switches are in progress."
+        );
+        active.insert(uid.to_owned());
+        Ok(Confirming { reviews: self, uid })
+    }
     fn keep(&self, scope: Scope, connection: u64) -> Result<String> {
         let token = protocol::uid::uuid_v4()?;
-        let mut all = self.0.lock().expect("handoff reviews lock");
-        all.retain(|_, r| r.created.elapsed() < TTL && r.connection != connection);
+        let mut all = self.previews.lock().expect("handoff reviews lock");
+        all.retain(|_, r| r.created.elapsed() < TTL);
+        ensure!(
+            all.values().filter(|r| r.connection == connection).count() < 32,
+            "This connection already has 32 outstanding handoff reviews."
+        );
         ensure!(all.len() < 128, "Too many outstanding handoff reviews.");
         all.insert(
             token.clone(),
@@ -123,7 +158,7 @@ impl Reviews {
     }
 
     fn take(&self, token: &str, connection: u64) -> Result<Scope> {
-        let mut all = self.0.lock().expect("handoff reviews lock");
+        let mut all = self.previews.lock().expect("handoff reviews lock");
         ensure!(
             all.get(token)
                 .is_some_and(|r| r.created.elapsed() < TTL && r.connection == connection),
@@ -175,6 +210,10 @@ fn eligible(db: &Connection, uid: &str) -> Result<bool> {
 }
 
 impl Transfer {
+    pub(crate) fn launch_id(&self) -> String {
+        format!("provider-handoff:{}", self.receipt_uuid)
+    }
+
     pub(crate) fn record(
         &self,
         db: &Connection,
@@ -268,7 +307,7 @@ impl CodexReceipt {
                 .read()
                 .query_row(
                     "SELECT receipt_uuid,brief_hash FROM provider_handoffs
-            WHERE target_uid=?1 AND accepted=0",
+            WHERE target_uid=?1 AND accepted=0 AND receipt_uuid IS NOT NULL AND brief_hash IS NOT NULL",
                     [uid],
                     |r| {
                         Ok(Self {
@@ -352,24 +391,122 @@ impl Daemon {
     }
 
     pub(crate) async fn handoff_fenced(&self, uid: &str) -> bool {
-        self.handoff_read_only(uid, true).await
+        self.handoff_write_refusal(uid, true).await.is_some()
     }
 
-    pub(crate) async fn handoff_read_only(&self, uid: &str, include_pending_target: bool) -> bool {
+    pub(crate) async fn handoff_write_refusal(
+        &self,
+        uid: &str,
+        include_pending_target: bool,
+    ) -> Option<&'static str> {
         let uid = uid.to_owned();
         self.db
             .run(move |store| {
                 Ok(store.read().query_row(
-                    "SELECT EXISTS(SELECT 1 FROM provider_handoffs WHERE session_uid=?1)
+                    "SELECT CASE WHEN EXISTS(SELECT 1 FROM provider_handoffs WHERE session_uid=?1)
                  OR EXISTS(SELECT 1 FROM handoff_aborted WHERE session_uid=?1)
-                 OR (?2 AND EXISTS(SELECT 1 FROM provider_handoffs WHERE target_uid=?1 AND accepted=0))",
+                 THEN 1 WHEN ?2 AND EXISTS(SELECT 1 FROM provider_handoffs WHERE target_uid=?1 AND accepted=0)
+                 THEN 2 ELSE 0 END",
                     params![uid,include_pending_target],
-                    |row| row.get(0),
+                    |row| Ok(match row.get::<_, i64>(0)? {
+                        0 => None,
+                        2 => Some(PENDING_DESTINATION),
+                        _ => Some(READ_ONLY),
+                    }),
                 )?)
             })
             .await
-            .unwrap_or(true)
+            .unwrap_or(Some(READ_ONLY))
     }
+}
+
+pub(crate) async fn start_write(
+    d: &Daemon,
+    uid: &str,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+    let guard = d.registration_gate(uid).await.lock_owned().await;
+    if matches!(d.db.hosted_link(uid.into()).await, Ok(Some(link)) if link.lifecycle == Lifecycle::Starting)
+    {
+        Ok(guard)
+    } else {
+        Err("The run is no longer starting. No initial message was sent.".into())
+    }
+}
+
+pub(crate) async fn stop_pending_start(d: &Arc<Daemon>, uid: &str) -> protocol::ws::StopRunResult {
+    use protocol::proc_identity::{group_warrant, GroupWarrant};
+    use protocol::ws::StopRunResult;
+    let refuse = |reason: &str| StopRunResult::Refused {
+        reason: reason.into(),
+    };
+    let _guard = d.registration_gate(uid).await.lock_owned().await;
+    if !matches!(d.db.handoff_parent(uid.into()).await, Ok(Some(_))) {
+        return refuse("It is still starting; end it once it has started.");
+    }
+    let Ok(Some(watch)) = d.db.watched_host(uid.into()).await else {
+        return refuse(
+            "The destination's process has not been recorded yet. Try End again shortly.",
+        );
+    };
+    let Some(boot) = watch.boot.filter(|b| {
+        watch.host.pid > 1
+            && liveness(&watch.host) == Liveness::Alive
+            && group_warrant(&watch.host, *b) == GroupWarrant::Warranted
+    }) else {
+        return refuse(
+            "The destination's process identity could not be verified. Nothing was signalled.",
+        );
+    };
+    let owner = watch.host;
+    let target = uid.to_owned();
+    let claimed =
+        d.db.run(move |store| {
+            let mut conn = store.write();
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let can_stop: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM provider_handoffs h
+            JOIN run_hosts r ON r.session_uid=h.target_uid
+            WHERE h.target_uid=?1 AND h.accepted=0 AND r.host_pid=?2 AND r.host_start_sec=?3
+              AND r.host_start_usec=?4 AND r.boot_sec=?5 AND r.boot_usec=?6)",
+                params![
+                    target,
+                    owner.pid,
+                    owner.birth.start_sec,
+                    owner.birth.start_usec,
+                    boot.boot_sec,
+                    boot.boot_usec
+                ],
+                |r| r.get(0),
+            )?;
+            if !can_stop {
+                return Ok(false);
+            }
+            let mut changed = 0;
+            for table in ["sessions", "codex_sessions"] {
+                changed += tx.execute(
+                    &format!(
+                        "UPDATE {table} SET lifecycle='stopping', updated_at=?2
+                WHERE session_uid=?1 AND lifecycle='starting'"
+                    ),
+                    params![target, protocol::time::now_rfc3339()],
+                )?;
+            }
+            ensure!(changed <= 1, "Duplicate run identity.");
+            tx.commit()?;
+            Ok(changed == 1)
+        })
+        .await;
+    if !matches!(claimed, Ok(true)) {
+        return refuse("The destination changed before it could be stopped. Refresh the run.");
+    }
+    d.stop_through_link(uid).await;
+    let (d, uid) = (Arc::clone(d), uid.to_owned());
+    tokio::spawn(async move {
+        let _ = crate::claude_host::stop_group(owner, boot).await;
+        crate::claude_host::end_if_host_gone(&d, &uid).await;
+        reconcile(&d).await;
+    });
+    StopRunResult::Stopping
 }
 
 fn gone(host: &WatchedHost) -> bool {
@@ -495,6 +632,7 @@ async fn release_failed(d: &Daemon, uid: &str, target: &str) -> Result<bool> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if tx.execute(
             "DELETE FROM provider_handoffs WHERE session_uid=?1 AND target_uid=?2 AND accepted=0
+            AND NOT EXISTS(SELECT 1 FROM provider_handoffs WHERE session_uid=?2)
             AND EXISTS(SELECT 1 FROM all_sessions WHERE session_uid=?2 AND lifecycle IN ('failed','exited'))",
             params![uid, target],
         )? != 1
@@ -515,7 +653,8 @@ async fn outcome(d: &Daemon, uid: &str, target: &str) -> Result<HandoffResult> {
         let target_uid = target.to_owned();
         let state = d.db.run(move |store| Ok(store.read().query_row(
             "SELECT h.accepted, s.lifecycle FROM provider_handoffs h JOIN all_sessions s ON s.session_uid=h.target_uid
-                WHERE h.target_uid=?1", [target_uid], |r| Ok((r.get::<_, bool>(0)?,r.get::<_,String>(1)?))).optional()?)).await?;
+                WHERE h.target_uid=?1 UNION ALL SELECT 0,'aborted' FROM handoff_aborted WHERE session_uid=?1",
+                [target_uid], |r| Ok((r.get::<_, bool>(0)?,r.get::<_,String>(1)?))).optional()?)).await?;
         match state
             .as_ref()
             .map(|(ack, lifecycle)| (*ack, lifecycle.as_str()))
@@ -530,9 +669,10 @@ async fn outcome(d: &Daemon, uid: &str, target: &str) -> Result<HandoffResult> {
             {
                 tokio::time::sleep(Duration::from_millis(100)).await
             }
+            Some((false, "aborted")) => anyhow::bail!("{ABORTED}"),
             Some((false, "failed" | "exited")) => {
                 if release_failed(d, uid, target).await? {
-                    anyhow::bail!("The destination ended. The brief may have reached it; nothing was resent. The source is available again.");
+                    anyhow::bail!("{ABORTED}");
                 }
                 ensure!(tokio::time::Instant::now() < deadline, "{UNCERTAIN}");
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -590,6 +730,9 @@ async fn transact(
             request, uid, agent, model, token, brief,
         ))?));
     }
+    let _confirming = confirm
+        .map(|_| d.handoff_reviews.begin_confirm(uid))
+        .transpose()?;
     let gate = d.session_control_gate(uid).await;
     let source_uid = uid.to_owned();
     let existing =
@@ -691,6 +834,7 @@ async fn transact(
             && Workspace::read(&row.cwd, d.config.git_bin.as_deref()).await? == scope.workspace,
         "{STALE}"
     );
+    let launch_id = transfer.launch_id();
     let launched = target
         .launch(d, &scope.workspace.cwd, brief, transfer)
         .await;
@@ -700,8 +844,10 @@ async fn transact(
             Ok(store
                 .read()
                 .query_row(
-                    "SELECT target_uid FROM provider_handoffs WHERE session_uid=?1",
-                    [source_uid],
+                    "SELECT target_uid FROM provider_handoffs WHERE session_uid=?1
+                       UNION ALL SELECT a.session_uid FROM handoff_aborted a
+                        JOIN run_hosts h ON h.session_uid=a.session_uid WHERE h.request_id=?2",
+                    params![source_uid, launch_id],
                     |r| r.get(0),
                 )
                 .optional()?)
@@ -713,8 +859,10 @@ async fn transact(
             anyhow::bail!("{UNCERTAIN}");
         }
         outcome(d, uid, &child).await
+    } else if let StartSessionResult::Started { session_uid, .. } = launched {
+        outcome(d, uid, &session_uid).await
     } else {
-        anyhow::bail!("No target run was admitted. The original run was not replaced.");
+        anyhow::bail!("The switch did not complete. If a target was launched, it may have received the brief. Nothing was resent.");
     }
 }
 
