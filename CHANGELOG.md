@@ -3,6 +3,13 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.48, with the iPhone app 1.1.48
+
+- Set up in the Mac app now adds its line to the end of `~/.zprofile` and leaves the rest as it was. Before, a profile
+  that wasn't plain UTF-8, a profile that was a link, or a read-only one could be overwritten.
+- Projects whose names still match with their computer or folder shown, such as one folder on two computers of the
+  same name, are now numbered in the Mac app's list, so you can tell them apart.
+
 ## CodeConnect 0.19.47, with the iPhone app 1.1.47
 
 - When an agent replied while you were typing on the Mac, your next key could land near the start of your text. The
