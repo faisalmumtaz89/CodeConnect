@@ -31,13 +31,18 @@ public struct SessionList: Sendable, Equatable {
         public let group: String
         public let groupIndex: Int
         public let index: Int
+        /// A sub-session's place among its parent's.
+        public let childIndex: Int?
 
-        public init(session: String, grouping: Grouping, group: String, groupIndex: Int, index: Int) {
+        public init(
+            session: String, grouping: Grouping, group: String, groupIndex: Int, index: Int, childIndex: Int? = nil
+        ) {
             self.session = session
             self.grouping = grouping
             self.group = group
             self.groupIndex = groupIndex
             self.index = index
+            self.childIndex = childIndex
         }
     }
 
@@ -48,7 +53,7 @@ public struct SessionList: Sendable, Equatable {
         /// Its sub-sessions in the list, newest first: their count is a folded parent's, and they are drawn under it
         /// when it is open.
         public let children: [FleetRow]
-        /// Its sub-sessions are unfolded (folded is the default).
+        /// Its sub-sessions are unfolded (folded is the default; always unfolded in search's results).
         public let open: Bool
         /// The row whose mark it shows: folded, the most urgent of it and its sub-sessions that need the person (itself
         /// on a tie), else itself.
@@ -123,23 +128,31 @@ public struct SessionList: Sendable, Equatable {
             date(a) != date(b) ? date(a) > date(b) : a.id < b.id
         }
 
-        // Each session under the session at the top of what started it.
+        // Each session under the session at the top of what started it; a pinned one is a row of its own.
+        let pinnedIDs = searching ? [] : Set(pinned)
         var children: [String: [FleetRow]] = [:]
         var roots: [FleetRow] = []
         for row in pool {
             var root = row
             var seen: Set<String> = [row.id]
-            while let parent = root.summary.startedBy.flatMap({ every[$0.sessionUID] }), seen.insert(parent.id).inserted {
+            while !pinnedIDs.contains(root.id), let parent = root.summary.startedBy.flatMap({ every[$0.sessionUID] }),
+                seen.insert(parent.id).inserted
+            {
                 root = parent
             }
             if root.id == row.id { roots.append(row) } else { children[root.id, default: []].append(row) }
         }
         var entries: [String: (entry: Entry, latest: Date)] = [:]
         for root in roots {
-            let kids = (children[root.id] ?? []).filter(shown).sorted(by: newest)
+            var kids = (children[root.id] ?? []).filter(shown).sorted(by: newest)
+            if let place = held?.childIndex, let at = kids.firstIndex(where: { $0.id == open }) {
+                let kid = kids.remove(at: at)
+                kids.insert(kid, at: min(place, kids.count))
+            }
             let visible = shown(root)
             guard visible || !kids.isEmpty else { continue }
-            let unfolded = opened.contains(root.id)
+            // Search's results are what matched: a parent shows the sub-sessions it is there for.
+            let unfolded = searching || opened.contains(root.id)
             let waiting = ((visible ? [root] : []) + kids).filter(Self.needsYou)
             let urgent = waiting.min { a, b in
                 if Self.rank(a) != Self.rank(b) { return Self.rank(a) < Self.rank(b) }
@@ -211,7 +224,7 @@ public struct SessionList: Sendable, Equatable {
                 Group(
                     id: key, name: name, bucket: bucket,
                     count: ordered.reduce(0) { $0 + ($1.greyed ? 0 : 1) + $1.children.count },
-                    entries: drawn, more: more, showsFewer: reveals > 0),
+                    entries: drawn, more: more, showsFewer: !searching && reveals > 0),
                 items.map(\.latest).max()!))
         }
         built.sort { a, b in
@@ -249,7 +262,9 @@ public struct SessionList: Sendable, Equatable {
     public func hold(_ session: String, grouping: Grouping) -> Held {
         for (groupIndex, group) in groups.enumerated() {
             if let index = group.entries.firstIndex(where: { $0.id == session || $0.children.contains { $0.id == session } }) {
-                return Held(session: session, grouping: grouping, group: group.id, groupIndex: groupIndex, index: index)
+                return Held(
+                    session: session, grouping: grouping, group: group.id, groupIndex: groupIndex, index: index,
+                    childIndex: group.entries[index].children.firstIndex { $0.id == session })
             }
         }
         return Held(session: session, grouping: grouping, group: "", groupIndex: 0, index: 0)

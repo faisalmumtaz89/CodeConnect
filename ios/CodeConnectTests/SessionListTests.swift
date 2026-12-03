@@ -339,7 +339,34 @@ final class SessionListTests: XCTestCase {
         XCTAssertEqual(greyed.children.map(\.id), ["asks"])
     }
 
+    /// A pinned sub-session is a row of its own in Pinned; its parent stays in its group without it.
+    func testAPinnedSubSessionShowsInPinned() {
+        let rows = [row("main", .running, minutes: 1), row("child", .running, minutes: 2, startedBy: "main")]
+        let list = SessionList(rows, pinned: ["child"])
+        XCTAssertEqual(list.pinned.map(\.id), ["child"])
+        XCTAssertEqual(ids(list), [["main"]])
+        XCTAssertEqual(list.groups[0].entries[0].children, [])
+    }
+
     // MARK: The open session
+
+    /// An open sub-session keeps its place among its parent's, whatever it does.
+    func testAnOpenSubSessionKeepsItsPlace() {
+        let before = [
+            row("main", .running), row("a", .running, minutes: 2, startedBy: "main"),
+            row("b", .running, minutes: 1, startedBy: "main"),
+        ]
+        let shown = SessionList(before, opened: ["main"])
+        XCTAssertEqual(shown.groups[0].entries[0].children.map(\.id), ["a", "b"])
+        let held = shown.hold("b", grouping: .project)
+        XCTAssertEqual(held.childIndex, 1)
+        let after = [
+            row("main", .running), row("a", .running, minutes: 2, startedBy: "main"),
+            row("b", .running, minutes: 9, startedBy: "main"),
+        ]
+        XCTAssertEqual(SessionList(after, opened: ["main"], held: held).groups[0].entries[0].children.map(\.id), ["a", "b"])
+        XCTAssertEqual(SessionList(after, opened: ["main"]).groups[0].entries[0].children.map(\.id), ["b", "a"])
+    }
 
     /// It keeps its group, its place in it and its group's place, whatever its state becomes.
     func testTheOpenSessionNeverMoves() {
@@ -410,6 +437,25 @@ final class SessionListTests: XCTestCase {
         XCTAssertEqual(ids(found)[0], ["g", "f", "b", "a"])
         XCTAssertEqual(SessionList(rows, computer: "m1", search: "usage").found, 5)
         XCTAssertNil(SessionList(rows, search: "  ").found)
+    }
+
+    /// A sub-session that matches shows under its parent, greyed when the parent does not match; results have no
+    /// Show fewer, whatever the list had revealed.
+    func testSearchShowsTheSubSessionsItFound() {
+        let rows = [
+            row("main", .running, title: "Build"), row("child", .running, minutes: 1, title: "Login fix", startedBy: "main"),
+        ]
+        let found = SessionList(rows, search: "login")
+        XCTAssertEqual(found.found, 1)
+        let entry = found.groups[0].entries[0]
+        XCTAssertTrue(entry.greyed)
+        XCTAssertTrue(entry.open, "what search found is drawn")
+        XCTAssertEqual(entry.children.map(\.id), ["child"])
+        let many = (0..<6).map { row("d\($0)", .done, minutes: Double($0), title: "Doc \($0)") }
+        XCTAssertTrue(SessionList(many, revealed: [SessionList.key(many[0]): 1]).groups[0].showsFewer)
+        let docs = SessionList(many, revealed: [SessionList.key(many[0]): 1], search: "doc")
+        XCTAssertEqual(docs.found, 6)
+        XCTAssertFalse(docs.groups[0].showsFewer)
     }
 
     /// Ended sessions in worktrees of their own that need nothing, under the computer filter: list-wide and by project.
