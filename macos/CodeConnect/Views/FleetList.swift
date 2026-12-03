@@ -159,7 +159,7 @@ struct FleetList: View {
 
             if layout.search != nil { searchRow(found) }
 
-            if machines.fleet.allSatisfy(\.summary.archived) {
+            if found == nil, machines.fleet.allSatisfy(\.summary.archived) {
                 // Before any session: the Sessions heading and one quiet line (S14e).
                 VStack(alignment: .leading, spacing: 0) {
                     sessionsHeading(top: 4, archivable: [])
@@ -323,7 +323,7 @@ struct FleetList: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 sessionRows(list, context: context, selectable: selectable)
-                if list.groups.isEmpty, let narrowedName {
+                if list.groups.isEmpty, list.pinned.isEmpty, let narrowedName {
                     Text(RunListWords.noneOn(narrowedName)).font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
                         .padding(.horizontal, Theme.size(20))
                         .frame(height: Theme.size(30))
@@ -360,6 +360,7 @@ struct FleetList: View {
             case .up, .down:
                 opened = ListStep.step(from: opened, in: rows.map(\.id), down: direction == .down)
             case .left, .right:
+                guard found == nil else { return }
                 let parents = (shown.pinned + shown.groups.flatMap(\.entries)).filter { !$0.children.isEmpty }
                 guard let key = opened, parents.contains(where: { $0.id == key }) else { return }
                 if direction == .left { layout.opened.remove(key) } else { layout.opened.insert(key) }
@@ -630,7 +631,8 @@ struct FleetList: View {
         }
         // A parent's chevron, in the row's left gutter, so the text edge never moves.
         .overlay(alignment: .topLeading) {
-            if let parent {
+            // Search shows every match unfolded: no chevron there.
+            if let parent, highlight == nil {
                 Button {
                     if parent.open { layout.opened.remove(parent.id) } else { layout.opened.insert(parent.id) }
                 } label: {
@@ -661,7 +663,7 @@ struct FleetList: View {
     }
 
     /// A session's menu (boards 14 and 46): Copy Working Directory, Copy Branch Name while it is on a branch, End
-    /// Session… while it is live or Remove… once it has ended, Pin to Top or Unpin; then for its project New Session in
+    /// Session… while it is live or Remove… once it has ended, Pin to Top or Unpin unless it is archived; then for its project New Session in
     /// <project>, Archive N Ended Sessions… while it has any, and Hide <project>.
     private func rowMenu(
         _ row: FleetRow, context: MenuContext, endable: Bool, removable: Bool, perform: @escaping () -> Void
@@ -684,8 +686,9 @@ struct FleetList: View {
                 RowMenu.Item(id: "\(id).\(action.id)", title: action.title, symbol: action.symbol, destructive: true,
                              perform: perform)
             },
-            RowMenu.Item(id: "\(id).pin", title: RunListWords.pin(pinned), symbol: pinned ? "pin.slash" : "pin",
-                         destructive: false) {
+            row.summary.archived ? nil : RowMenu.Item(
+                id: "\(id).pin", title: RunListWords.pin(pinned), symbol: pinned ? "pin.slash" : "pin", destructive: false
+            ) {
                 layout.pinned.removeAll { $0 == row.id }
                 if !pinned { layout.pinned.insert(row.id, at: 0) }
             },
