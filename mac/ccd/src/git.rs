@@ -2120,7 +2120,7 @@ async fn collect_inner(
             return Ok(note_only("git could not read HEAD".into()));
         };
         against = empty;
-        note = Some("repository has no commits yet; showing every change as new".into());
+        note = Some("branch has no commits yet; showing every change as new".into());
     }
     // Headroom for the untracked-file list and the truncation marker appended
     // below, so the assembled string still lands inside `max_bytes`.
@@ -3327,7 +3327,7 @@ mod tests {
             );
             assert_eq!(
                 diff.note.as_deref(),
-                Some("repository has no commits yet; showing every change as new"),
+                Some("branch has no commits yet; showing every change as new"),
                 "{format}"
             );
             let _ = std::fs::remove_dir_all(&dir);
