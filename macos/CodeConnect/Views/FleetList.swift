@@ -387,11 +387,19 @@ struct FleetList: View {
                 heading(RunListWords.pinned, top: 4)
                 ForEach(list.pinned) { entry in entryRows(entry, context: context, selectable: selectable) }
             }
-            sessionsHeading(top: list.pinned.isEmpty ? 4 : 16, archivable: list.archivable)
+            // 16 from Pinned's last row, which keeps 2 of them below itself.
+            sessionsHeading(top: list.pinned.isEmpty ? 4 : 14, archivable: list.archivable)
         }
         ForEach(Array(list.groups.enumerated()), id: \.element.id) { index, group in
-            if index > 0 { Color.clear.frame(height: Theme.size(8)) }
-            if let bucket = group.bucket { statusLabel(bucket, count: group.count) }
+            if let bucket = group.bucket {
+                // 12 from the group above: its last row keeps 2 of them, a "N more" line none.
+                let above = index > 0 ? list.groups[index - 1] : nil
+                statusLabel(
+                    bucket, count: group.count,
+                    top: above.map { $0.more > 0 || $0.showsFewer ? 12 : 10 } ?? 4)
+            } else if index > 0 {
+                Color.clear.frame(height: Theme.size(8))
+            }
             ForEach(group.entries) { entry in
                 entryRows(entry, context: context, selectable: selectable, highlight: highlight)
             }
@@ -447,8 +455,8 @@ struct FleetList: View {
         .zIndex(1)
     }
 
-    /// Group by Status's quiet label over a bucket: its name and how many sessions it holds, 24 tall.
-    private func statusLabel(_ bucket: SessionList.Bucket, count: Int) -> some View {
+    /// Group by Status's quiet label over a bucket: its name and how many sessions it holds, 24 tall, `top` above it.
+    private func statusLabel(_ bucket: SessionList.Bucket, count: Int, top: CGFloat) -> some View {
         HStack(spacing: Theme.size(7)) {
             Text(RunListWords.bucket(bucket)).font(Theme.ui(12, .medium)).lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -458,7 +466,7 @@ struct FleetList: View {
         .padding(.leading, Theme.size(12))
         .padding(.trailing, Theme.size(12))
         .frame(height: Theme.size(24))
-        .padding(.top, Theme.size(4))
+        .padding(.top, Theme.size(top))
         .padding(.bottom, Theme.size(2))
         .padding(.horizontal, Theme.size(8))
         .accessibilityElement(children: .combine)
@@ -632,9 +640,11 @@ struct FleetList: View {
                         .frame(width: Theme.size(12), height: Theme.size(26))
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hover(radius: Theme.size(4), id: "fleet.row.\(row.id).subSessions"))
                 .focusable(false)
-                .accessibilityHidden(true)
+                .help(RunListWords.subSessions(shown: parent.open))
+                .accessibilityLabel(RunListWords.subSessions(shown: parent.open))
+                .accessibilityIdentifier("fleet.row.\(row.id).subSessions")
             }
         }
         // The same menu, at the pointer; none while choosing.
