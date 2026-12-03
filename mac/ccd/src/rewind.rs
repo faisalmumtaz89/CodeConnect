@@ -1882,15 +1882,15 @@ mod tests {
     use tokio::net::UnixListener;
     use tokio_tungstenite::tungstenite::Message;
 
-    /// A folder for one test, short and under `/tmp` so a mock Codex socket in it fits `sun_path`
-    /// whatever `TMPDIR` is.
+    /// A private folder for one test, short and under `/tmp` so a mock Codex socket in it fits
+    /// `sun_path` whatever `TMPDIR` is.
     struct TestDir(PathBuf);
 
     impl TestDir {
         fn new(tag: &str) -> Self {
             let unique = protocol::uid::new().unwrap();
             let path = PathBuf::from(format!("/tmp/cc-rw-{tag}.{}", &unique[20..]));
-            std::fs::create_dir_all(&path).unwrap();
+            protocol::fsperm::private_dir(&path).unwrap();
             Self(path)
         }
 
