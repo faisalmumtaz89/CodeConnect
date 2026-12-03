@@ -229,11 +229,11 @@ final class SessionListTests: XCTestCase {
         XCTAssertEqual(ids(three), [["asks"], ["works"], ["did"]])
         let states: [FleetStatus] = [.blocked, .idle, .failed, .running, .stopping, .done, .doneUnreviewed, .ended]
         for seed in 0..<200 {
-            let rows = (0..<12).map { index in
-                row(
-                    "s\(index)", states[(seed * 7 + index * 3) % states.count], cwd: "/work/p\(index % 4)",
-                    minutes: Double((seed + index * 5) % 11),
-                    startedBy: index > 2 && (seed + index) % 3 == 0 ? "s\((seed + index) % index)" : nil)
+            let rows = (0..<12).map { (index: Int) -> FleetRow in
+                let state: FleetStatus = states[(seed * 7 + index * 3) % states.count]
+                let minutes: Double = Double((seed + index * 5) % 11)
+                let parent: String? = index > 2 && (seed + index) % 3 == 0 ? "s\((seed + index) % index)" : nil
+                return row("s\(index)", state, cwd: "/work/p\(index % 4)", minutes: minutes, startedBy: parent)
             }
             let list = SessionList(rows, grouping: .status, opened: seed % 2 == 0 ? [] : ["s0", "s1", "s2"])
             for group in list.groups {
