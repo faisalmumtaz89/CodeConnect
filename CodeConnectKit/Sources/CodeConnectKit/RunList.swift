@@ -17,15 +17,6 @@ public enum RunListWords {
     /// What needs the person, on every computer: the list's first row, and a project header's count.
     public static func needYou(_ count: Int) -> String { count == 1 ? "1 needs you" : "\(count) need you" }
 
-    /// The first row's way to only what needs the person, and back.
-    public static let onlyThese = "Only these"
-    public static let showAll = "Show All"
-
-    /// Under Only these, the projects it leaves out: one by its name, several by their count.
-    public static func quiet(_ names: [String]) -> String {
-        (names.count == 1 ? "\(names[0]) is hidden" : "\(names.count) projects are hidden") + ": nothing there needs you."
-    }
-
     /// A project's ended sessions not yet shown, and the way to fold the shown ones back.
     public static func earlier(_ count: Int) -> String { "\(count) earlier ›" }
     public static let showFewer = "Show fewer"

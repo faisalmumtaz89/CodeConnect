@@ -83,8 +83,6 @@ final class RunListTests: XCTestCase {
         XCTAssertEqual(RunListWords.needYou(1), "1 needs you")
         XCTAssertEqual(RunListWords.needYou(4), "4 need you")
         XCTAssertEqual(RunListWords.earlier(7), "7 earlier ›")
-        XCTAssertEqual(RunListWords.quiet(["local-ai"]), "local-ai is hidden: nothing there needs you.")
-        XCTAssertEqual(RunListWords.quiet(["a", "b"]), "2 projects are hidden: nothing there needs you.")
         XCTAssertEqual(RunListWords.noneOn("lumen5090"), "None on lumen5090")
         XCTAssertEqual(RunListWords.allComputers, "all computers")
         XCTAssertEqual(RunListWords.allTitle, "All computers")

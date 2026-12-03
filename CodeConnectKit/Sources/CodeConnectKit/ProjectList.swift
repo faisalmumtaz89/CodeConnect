@@ -50,8 +50,7 @@ public struct ProjectList: Sendable, Equatable {
         /// computer of its latest session, and the project's folder on that computer.
         public let machineID: String?
         public let folder: String
-        /// The mains shown only because Only these or Search keeps a session they started: drawn greyed, counted
-        /// nowhere.
+        /// The mains shown only because Search or Hide keeps a session they started: drawn greyed, counted nowhere.
         public let greyed: Set<String>
 
         /// The rows the arrows, Return and Select All take: all but a greyed main.
@@ -60,31 +59,27 @@ public struct ProjectList: Sendable, Equatable {
 
     /// What needs the person, on every computer, whatever else the list does: the list's first answer.
     public let needsYou: Int
-    /// "Only these" in effect: asked for, and something needs the person.
-    public let onlyNeedsYou: Bool
     public let projects: [Project]
-    /// The projects "Only these" leaves out, by name, in name order.
-    public let quiet: [String]
     /// While searching, how many sessions match: "N found".
     public let found: Int?
 
     /// How many ended sessions a reveal adds.
     public static let page = 25
 
-    /// One rule for what needs the person, for the count, Only these and a hidden project's return: a card or a
-    /// question, a failure, an idle session with no first message, a session at its usage limit.
+    /// One rule for what needs the person, for the count and a hidden project's return: a card or a question, a
+    /// failure, an idle session with no first message, a session at its usage limit.
     public static func needsYou(_ row: FleetRow) -> Bool {
         [.blocked, .failed, .idle].contains(row.status) || row.summary.atLimit
     }
 
-    /// `rows` narrowed to `computer` (a machine id) where one is chosen, except what needs the person; with
-    /// `onlyNeedsYou`, only that. `pinned` (keys, first first) lead; a `hidden` key stays out unless it needs the
-    /// person; `revealed` is how many reveals each project has had; `deck` the waiting sessions' keys in the Deck's
-    /// order (`Deck.sort`: most urgent card, then oldest); `held` the open session's place. A `search` (trimmed, not
-    /// empty) lists instead every session on `computer`, or on every computer, archived ones too, whose shown title holds
-    /// it in any case or accent, each project with all its matches, whatever Only these, Hide and reveals say.
+    /// `rows` narrowed to `computer` (a machine id) where one is chosen, except what needs the person. `pinned` (keys,
+    /// first first) lead; a `hidden` key stays out unless it needs the person; `revealed` is how many reveals each
+    /// project has had; `deck` the waiting sessions' keys in the Deck's order (`Deck.sort`: most urgent card, then
+    /// oldest); `held` the open session's place. A `search` (trimmed, not empty) lists instead every session on
+    /// `computer`, or on every computer, archived ones too, whose shown title holds it in any case or accent, each
+    /// project with all its matches, whatever Hide and reveals say.
     public init(
-        _ rows: [FleetRow], computer: String? = nil, onlyNeedsYou: Bool = false, pinned: [String] = [],
+        _ rows: [FleetRow], computer: String? = nil, pinned: [String] = [],
         hidden: Set<String> = [], revealed: [String: Int] = [:], deck: [String] = [], held: Held? = nil,
         search: String = ""
     ) {
@@ -94,8 +89,6 @@ public struct ProjectList: Sendable, Equatable {
         let held = searching ? nil : held
         let listed = rows.filter { !$0.summary.archived }
         needsYou = listed.count(where: Self.needsYou)
-        self.onlyNeedsYou = onlyNeedsYou && needsYou > 0 && !searching
-        let only = self.onlyNeedsYou
         let open = held?.session
         let project = Self.keys(searching ? rows : listed)
         let shown = searching
@@ -135,7 +128,6 @@ public struct ProjectList: Sendable, Equatable {
             var archivable: [FleetRow]
             var hidden: Bool
             var greyed: Set<String>
-            var quiet: Bool
             /// The most urgent rank among what needs you; within it a card's place in the Deck (cards not yet in it
             /// after those that are), then the oldest activity.
             var urgency: (rank: Int, deck: Int, since: Double)
@@ -150,10 +142,10 @@ public struct ProjectList: Sendable, Equatable {
             if isHidden && need == 0 && !holds { continue }
             // A hidden project shown only for its open session shows that session alone.
             let kept = all.filter {
-                (only || isHidden && need == 0) ? Self.needsYou($0) || $0.id == open : true
+                isHidden && need == 0 ? Self.needsYou($0) || $0.id == open : true
             }
             // A session another started sits under it: the two are one unit, placed by its most urgent member, the
-            // main first and the rest in their own order. Where Only these or Search keeps a started session and not
+            // main first and the rest in their own order. Where Search or Hide keeps a started session and not
             // its main, the main stays above it, greyed.
             var units: [(main: String, best: FleetRow, rows: [FleetRow])] = []
             var unitOf: [String: Int] = [:]
@@ -219,7 +211,7 @@ public struct ProjectList: Sendable, Equatable {
                 key: key, first: all.first!, start: start, rows: rows, need: need, sessions: whole[key]!.sessions,
                 earlier: earlier,
                 archivable: all.filter { $0.status == .ended && !Self.needsYou($0) && $0.summary.inWorktree && !$0.summary.archived },
-                hidden: isHidden, greyed: greyed, quiet: rows.isEmpty, urgency: urgency, latest: whole[key]!.latest))
+                hidden: isHidden, greyed: greyed, urgency: urgency, latest: whole[key]!.latest))
         }
 
         let names = Self.names(built.map { ($0.key, $0.first) })
@@ -232,7 +224,7 @@ public struct ProjectList: Sendable, Equatable {
             if a.latest != b.latest { return a.latest > b.latest }
             return a.key < b.key
         }
-        var projects = built.filter { !$0.quiet }.map { entry in
+        var projects = built.map { entry in
             Project(
                 id: entry.key, name: names[entry.key]!, needsYou: entry.need, sessions: entry.sessions,
                 rows: entry.rows, earlier: entry.earlier, archivable: entry.archivable, pinned: pins[entry.key] != nil, hidden: entry.hidden,
@@ -243,7 +235,6 @@ public struct ProjectList: Sendable, Equatable {
             projects.insert(project, at: min(held.projectIndex, projects.count))
         }
         self.projects = projects
-        quiet = built.filter(\.quiet).map { names[$0.key]! }.sorted()
     }
 
     // MARK: Order within a project

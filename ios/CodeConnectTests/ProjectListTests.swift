@@ -3,7 +3,7 @@ import XCTest
 @testable import CodeConnectKit
 
 /// The Mac's session list by project (Release 2, S1): projects from the sessions, their names, their order and their
-/// rows; the one count of what needs the person; Only these, Pin, Hide, the computer filter, the reveal of ended
+/// rows; the one count of what needs the person; Pin, Hide, the computer filter, the reveal of ended
 /// sessions and the open session held in place.
 final class ProjectListTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
@@ -115,7 +115,7 @@ final class ProjectListTests: XCTestCase {
 
     // MARK: What needs you
 
-    /// One count, every computer, whatever the computer filter, Only these, Pin or Hide do; an ended session's old
+    /// One count, every computer, whatever the computer filter, Pin or Hide do; an ended session's old
     /// limit does not count, and an archived session is not in the list at all.
     func testTheCountOfWhatNeedsYouIsOneAnswer() {
         let rows = [
@@ -127,8 +127,8 @@ final class ProjectListTests: XCTestCase {
         let plain = ProjectList(rows)
         XCTAssertEqual(plain.needsYou, 4)
         for list in [
-            ProjectList(rows, computer: "m3"), ProjectList(rows, onlyNeedsYou: true),
-            ProjectList(rows, pinned: [ProjectList.key(rows[1])]), ProjectList(rows, hidden: [ProjectList.key(rows[0])]),
+            ProjectList(rows, computer: "m3"), ProjectList(rows, pinned: [ProjectList.key(rows[1])]),
+            ProjectList(rows, hidden: [ProjectList.key(rows[0])]),
         ] { XCTAssertEqual(list.needsYou, 4) }
         XCTAssertFalse(plain.projects.flatMap(\.rows).contains { $0.id == "gone" })
     }
@@ -139,22 +139,6 @@ final class ProjectListTests: XCTestCase {
             [row("here", .done, on: "m1"), row("there", .done, on: "m2"), row("card", .blocked, on: "m2")],
             computer: "m1")
         XCTAssertEqual(Set(list.projects.flatMap(\.rows).map(\.id)), ["here", "card"])
-    }
-
-    /// Only these keeps what needs you under its projects, names the projects it leaves out in name order, and turns
-    /// itself off once nothing needs you.
-    func testOnlyTheseKeepsWhatNeedsYouAndTurnsItselfOff() {
-        let rows = [
-            row("card", .blocked), row("work", .running), row("zed", .done, cwd: "/work/zed", minutes: 1),
-            row("api", .done, cwd: "/work/api"),
-        ]
-        let only = ProjectList(rows, onlyNeedsYou: true)
-        XCTAssertTrue(only.onlyNeedsYou)
-        XCTAssertEqual(ids(only.projects.flatMap(\.rows)), ["card"])
-        XCTAssertEqual(only.quiet, ["api", "zed"])
-        let none = ProjectList([row("work", .running)], onlyNeedsYou: true)
-        XCTAssertFalse(none.onlyNeedsYou)
-        XCTAssertEqual(ids(none.projects.flatMap(\.rows)), ["work"])
     }
 
     // MARK: Order
@@ -313,7 +297,7 @@ final class ProjectListTests: XCTestCase {
     }
 
     /// Search matches the title each row shows (its own, or the label drawn when it has none), in any case and
-    /// accent, over every session: folded, hidden, unrevealed and archived ones too, Only these aside; the computer
+    /// accent, over every session: folded, hidden, unrevealed and archived ones too; the computer
     /// filter still narrows it. Each project shows its matches, and the list says how many there are.
     func testSearchFindsShownTitlesEverywhereButOffTheChosenComputer() {
         func titledRow(_ id: String, _ title: String, on machine: String = "m1", archived: Bool = false,
@@ -328,7 +312,7 @@ final class ProjectListTests: XCTestCase {
             titledRow("d", "Usage on the other computer", on: "m2"),
             titledRow("e", "Nothing to see"),
         ]
-        let found = ProjectList(rows, onlyNeedsYou: true, hidden: [ProjectList.key(rows[1])], search: "usage")
+        let found = ProjectList(rows, hidden: [ProjectList.key(rows[1])], search: "usage")
         XCTAssertEqual(Set(found.projects.map { ids($0.rows).sorted() }), [["a", "b"], ["c"], ["d"]])
         XCTAssertEqual(found.projects.map(\.sessions).reduce(0, +), 4)
         XCTAssertEqual(found.found, 4)
@@ -416,23 +400,18 @@ final class ProjectListTests: XCTestCase {
         XCTAssertEqual(list.projects[0].needsYou, 1)
     }
 
-    /// Only these and Search keep the main above what it started, greyed, and count it nowhere.
-    func testOnlyTheseAndSearchKeepTheMainGreyed() {
+    /// Search keeps the main above what it started, greyed, and counts it nowhere.
+    func testSearchKeepsTheMainGreyed() {
         let rows = [
             row("main", .running, title: "Settings"),
             row("card", .blocked, minutes: 1, title: "Devices pane", startedBy: "main"),
             row("work", .running, minutes: 2),
         ]
-        let only = ProjectList(rows, onlyNeedsYou: true)
-        XCTAssertEqual(only.projects.map { ids($0.rows) }, [["main", "card"]])
-        XCTAssertEqual(only.projects[0].greyed, ["main"])
-        XCTAssertEqual(ids(only.projects[0].steps), ["card"], "arrows, Return and Select All pass a greyed main by")
-        XCTAssertEqual(only.needsYou, 1)
-        XCTAssertEqual(only.projects[0].needsYou, 1)
         let found = ProjectList(rows, search: "devices")
         XCTAssertEqual(found.projects.map { ids($0.rows) }, [["main", "card"]])
         XCTAssertEqual(found.projects[0].greyed, ["main"])
-        XCTAssertEqual(ids(found.projects[0].steps), ["card"])
+        XCTAssertEqual(ids(found.projects[0].steps), ["card"], "arrows, Return and Select All pass a greyed main by")
+        XCTAssertEqual(found.projects[0].needsYou, 1)
         XCTAssertEqual(found.found, 1)
         XCTAssertEqual(ProjectList(rows, search: "settings").projects.map { ids($0.rows) }, [["main"]])
     }
