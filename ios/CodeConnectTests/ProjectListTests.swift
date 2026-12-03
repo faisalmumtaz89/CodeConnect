@@ -93,8 +93,20 @@ final class ProjectListTests: XCTestCase {
     }
 
     /// Two projects with one name say their computers when no other of that name is on it, else the folder each is
-    /// in; a hidden project lends no one a suffix; suffixes are drawn on one line.
+    /// in; a name that still repeats (computers of one name, one folder on two computers) is numbered in the order of
+    /// the projects' keys, whatever order the sessions come in; a hidden project lends no one a suffix; suffixes are
+    /// drawn on one line.
     func testTwoProjectsWithOneNameSayWhatTellsThemApart() {
+        let twins = [row("a", .done, on: "m1", name: "Studio"), row("b", .done, on: "m2", minutes: 1, name: "Studio")]
+        XCTAssertEqual(names(ProjectList(twins)), ["web · Studio · 2", "web · Studio · 1"])
+        XCTAssertEqual(names(ProjectList(twins.reversed())), ["web · Studio · 2", "web · Studio · 1"])
+        let mirrored = ProjectList([
+            row("m1src", .done, cwd: "/src/web", on: "m1", minutes: 4),
+            row("m1work", .done, cwd: "/work/web", on: "m1", minutes: 3),
+            row("m2src", .done, cwd: "/src/web", on: "m2", minutes: 2),
+            row("m2work", .done, cwd: "/work/web", on: "m2", minutes: 1),
+        ])
+        XCTAssertEqual(names(mirrored), ["web · /src · 1", "web · /work · 1", "web · /src · 2", "web · /work · 2"])
         let computers = ProjectList([row("a", .done, on: "m1"), row("b", .done, on: "m2", minutes: 1)])
         XCTAssertEqual(names(computers), ["web · m2 name", "web · m1 name"])
         let folders = ProjectList([row("a", .done, cwd: "/a/web"), row("b", .done, cwd: "/b/web", minutes: 1)])

@@ -31,7 +31,8 @@ public struct ProjectList: Sendable, Equatable {
     public struct Project: Sendable, Equatable, Identifiable {
         /// Its key: what Pin, Hide and a reveal are kept by.
         public let id: String
-        /// Its folder's name; with its computer, or its parent folder, when another project in the list has it.
+        /// Its folder's name; with its computer, or its parent folder, when another project in the list has it, and a
+        /// number when that is still another's: no two in the list are alike.
         public let name: String
         /// How many of its sessions need the person.
         public let needsYou: Int
@@ -324,8 +325,8 @@ public struct ProjectList: Sendable, Equatable {
     /// the folder it belongs to (`home`).
     public static func projectName(_ row: FleetRow) -> String { name(home(row)) }
 
-    /// Each project's name. Two with one name say what tells each apart: its computer when no other of that name is
-    /// on it, else the folder it is in.
+    /// Each project's name, no two alike. Two with one name say what tells each apart: its computer when no other of
+    /// that name is on it, else the folder it is in; a name that still repeats is numbered in the order of the keys.
     static func names(_ projects: [(key: String, row: FleetRow)]) -> [String: String] {
         let named = projects.map { (key: $0.key, row: $0.row, name: projectName($0.row)) }
         var out: [String: String] = [:]
@@ -344,6 +345,9 @@ public struct ProjectList: Sendable, Equatable {
                     out[entry.key] = "\(entry.name) · \(oneLine(FleetGroup.shellPath(parent)))"
                 }
             }
+        }
+        for keys in Dictionary(grouping: out.keys, by: { out[$0]! }).values where keys.count > 1 {
+            for (number, key) in keys.sorted().enumerated() { out[key] = "\(out[key]!) · \(number + 1)" }
         }
         return out
     }
