@@ -57,7 +57,8 @@ use tokio::time::Instant;
 use crate::codex_host::InterruptReport;
 use crate::state::Daemon;
 use crate::store::{
-    AnswerClaim, HostedCommands, HostedRun, MutationClaimRow, RunNotes, SessionRow, TextClaim,
+    AcpUsage, AnswerClaim, HostedCommands, HostedRun, MutationClaimRow, RunNotes, SessionRow,
+    TextClaim,
 };
 
 /// The agent host's file name, beside ccd's own executable.
@@ -423,6 +424,7 @@ async fn attach(
             start_uuid: start_uuid.to_string(),
             start_prompt: start_prompt.to_string(),
             lifecycle: Lifecycle::Starting,
+            acp_usage: AcpUsage::default(),
             turn: None,
             resend: None,
             replayed: true,
@@ -529,6 +531,7 @@ pub(crate) async fn attach_run(
             start_uuid,
             start_prompt,
             lifecycle: linked.lifecycle,
+            acp_usage: linked.acp_usage,
             turn: linked.turn,
             resend,
             replayed: false,
@@ -704,10 +707,8 @@ struct Turns {
     context: Option<(u64, String)>,
     /// An ACP run's turn of its latest `acp` line: a line of another turn starts one.
     acp: Option<String>,
-    /// An ACP turn's newest context (tokens in use, window), filed once at its end.
-    acp_usage: Option<(u64, u64)>,
-    /// Most recent context window size announced for this ACP run (e.g. `x.ai/models/update` or `usage_update`).
-    acp_context_window: Option<u64>,
+    /// An ACP run's context not yet filed, as committed with the cursor.
+    acp_usage: AcpUsage,
 }
 
 /// The mark of a turn's start or end at `now`, strictly after the link's latest one,
@@ -976,6 +977,8 @@ struct Linked {
     /// The start's prompt, the person's first words, filed when the run goes live.
     start_prompt: String,
     lifecycle: Lifecycle,
+    /// An ACP run's context not yet filed: none for a new host, the store's after a restart.
+    acp_usage: AcpUsage,
     /// The uuid of the run's last SDK init, which its turn's later events carry.
     turn: Option<String>,
     /// Sent at the link's first `state`: the run's `start` if no outcome has come by then,
@@ -1067,6 +1070,7 @@ async fn link(
         start_uuid,
         start_prompt,
         lifecycle,
+        acp_usage,
         turn,
         mut resend,
         replayed,
@@ -1083,8 +1087,7 @@ async fn link(
         launched: Some(if resumed { "resume" } else { "startup" }),
         context: None,
         acp: None,
-        acp_usage: None,
-        acp_context_window: None,
+        acp_usage,
     };
     let (mut live, mut refused) = (
         matches!(lifecycle, Lifecycle::Live | Lifecycle::Stopping),
@@ -1436,27 +1439,28 @@ async fn link(
                     unreachable!("a live run's acp line is read above")
                 };
                 // Context usage, several times a turn: the newest is filed once, as the turn ends.
+                let before = turns.acp_usage;
                 if let Some(sample) = protocol::acp::map::usage_of(provider, &message) {
                     if let Some(size) = sample.size.filter(|&s| s > 0) {
-                        turns.acp_context_window = Some(size);
-                        if let Some((prev_used, _)) = turns.acp_usage {
-                            turns.acp_usage = Some((prev_used, size));
+                        turns.acp_usage.window = Some(size);
+                        if let Some((prev_used, _)) = turns.acp_usage.pending {
+                            turns.acp_usage.pending = Some((prev_used, size));
                         }
                     }
                     if let Some(used) = sample.used {
                         let size = sample
                             .size
                             .filter(|&s| s > 0)
-                            .or(turns.acp_context_window)
+                            .or(turns.acp_usage.window)
                             .unwrap_or(0);
-                        turns.acp_usage = Some((used, size));
+                        turns.acp_usage.pending = Some((used, size));
                     }
                 }
                 if let Some(end) = events
                     .iter()
                     .position(|event| event.kind == EventKind::TurnComplete)
                 {
-                    if let Some((used, size)) = turns.acp_usage.take() {
+                    if let Some((used, size)) = turns.acp_usage.pending.take() {
                         let usage = protocol::acp::map::usage(
                             &key,
                             &start_uuid,
@@ -1476,9 +1480,13 @@ async fn link(
                         );
                     }
                 }
-                let session = acp_session(&message);
+                let notes = RunNotes {
+                    session_id: acp_session(&message),
+                    acp_usage: (turns.acp_usage != before).then_some(turns.acp_usage),
+                    ..RunNotes::default()
+                };
                 if let Err(why) = apply_acp(
-                    &daemon, &uid, host, seq, turn, session, events, &mut turns, &mut write,
+                    &daemon, &uid, host, seq, turn, notes, events, &mut turns, &mut write,
                 )
                 .await
                 {
@@ -1631,7 +1639,10 @@ async fn file_joined(
         host,
         open.last,
         open.turn,
-        open.session,
+        RunNotes {
+            session_id: open.session,
+            ..RunNotes::default()
+        },
         vec![event],
         turns,
         write,
@@ -1640,9 +1651,9 @@ async fn file_joined(
 }
 
 /// An Antigravity run's events from its line `seq` of the turn `turn`, committed with the
-/// cursor and the ACP session the line names (`session`), which a relaunch resumes, then
-/// acknowledged. Its turns are marked as a Claude run's are ([`mark_turn`]): a
-/// line of a turn not seen before starts one, and the prompt's reply ends it, unless it ended
+/// cursor and what the line tells the run (`notes`): the ACP session it names, which a
+/// relaunch resumes, and the run's context when the line changed it; then acknowledged. Its
+/// turns are marked as a Claude run's are ([`mark_turn`]): a line of a turn not seen before starts one, and the prompt's reply ends it, unless it ended
 /// `cancelled`: a turn the person stopped stays open for the mail rule until their next turn
 /// ends, as a Claude turn whose `result` is aborted does.
 #[allow(clippy::too_many_arguments)]
@@ -1652,15 +1663,11 @@ async fn apply_acp(
     host: ProcessIdentity,
     seq: u64,
     turn: Option<String>,
-    session: Option<String>,
+    notes: RunNotes,
     events: Vec<PendingEvent>,
     turns: &mut Turns,
     write: &mut OwnedWriteHalf,
 ) -> Result<(), String> {
-    let notes = RunNotes {
-        session_id: session,
-        ..RunNotes::default()
-    };
     let ended = events.iter().any(|event| {
         event.kind == EventKind::TurnComplete && event.payload["stop_reason"] != "cancelled"
     });
@@ -5242,6 +5249,70 @@ mod tests {
             serde_json::json!({"last": {"totalTokens": 9942}, "modelContextWindow": 1048576})
         );
         stop(&played.dir);
+    }
+
+    /// **An Antigravity turn's acknowledged context survives a re-attach**: ccd acknowledged the turn's
+    /// `usage_update`, so the host dropped it, and then ccd restarted before the turn ended. The restarted ccd files the
+    /// turn's one `usage` at its end all the same, and once that is filed, a later turn with no sample of its own files
+    /// none, after another re-attach too.
+    #[tokio::test]
+    async fn an_antigravity_turns_acknowledged_context_survives_a_reattach() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = rig();
+        let (uid, mut played) = antigravity_run(&rig).await;
+        let turn = played.start_uuid();
+        let dir = played.dir.clone();
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "acp", "seq": 3, "turn": turn, "message": {"jsonrpc": "2.0",
+                "method": "session/update", "params": {"sessionId": "sess-7", "update": {
+                "sessionUpdate": "usage_update", "used": 9942, "size": 1048576}}}}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        drop(played);
+        let (_restarted, mut lines, mut write) = restarted(&rig, &dir).await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Attach { after: 3 }));
+        say(
+            &mut write,
+            serde_json::json!({"type": "state", "seq": 4, "pending": []}),
+        )
+        .await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 4 }));
+        let end = |seq: u64, turn: &str| {
+            serde_json::json!({"type": "acp", "seq": seq, "turn": turn, "message": {
+                "jsonrpc": "2.0", "id": seq, "result": {"stopReason": "end_turn"}}})
+        };
+        say(&mut write, end(5, &turn)).await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 5 }));
+        drop((lines, write));
+        let (_restarted, mut lines, mut write) = restarted(&rig, &dir).await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Attach { after: 5 }));
+        say(
+            &mut write,
+            serde_json::json!({"type": "state", "seq": 6, "pending": []}),
+        )
+        .await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 6 }));
+        say(&mut write, end(7, "next-turn")).await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 7 }));
+        let filed: Vec<_> = stored(&rig, &uid)
+            .into_iter()
+            .filter(|event| event["source"] == "acp")
+            .map(|event| {
+                (
+                    event["kind"].as_str().unwrap().to_string(),
+                    event["payload"].clone(),
+                )
+            })
+            .collect();
+        let kinds: Vec<&str> = filed.iter().map(|(kind, _)| kind.as_str()).collect();
+        assert_eq!(kinds, ["usage", "turn_complete", "turn_complete"]);
+        assert_eq!(
+            filed[0].1,
+            serde_json::json!({"last": {"totalTokens": 9942}, "modelContextWindow": 1048576})
+        );
+        stop(&dir);
     }
 
     /// **An Antigravity start agy refuses as signed out forgets what is kept of its sign-in** (round 1): agy signed out
@@ -15625,6 +15696,100 @@ mod tests {
         assert_eq!(restarted.store.run_account(&uid).unwrap(), None);
         let live = serde_json::to_value(summary(&restarted, &uid).await).unwrap();
         assert_eq!(live.get("switching"), None, "not due to move: {live}");
+    }
+
+    /// **A relaunched Antigravity run starts with no context of its old host's**: the old host's turn had an
+    /// acknowledged `usage_update` when agy exited; the relaunch, then a ccd restart before the new host sends any
+    /// sample, leaves the new host's first turn with no `usage` of its own and files none.
+    #[tokio::test]
+    async fn a_relaunched_antigravity_run_files_none_of_its_old_hosts_context() {
+        let _env = crate::ProcessEnvRead::take();
+        let mut rig = rig();
+        let (claude, _) = crate::start_session::test_claude(&rig.root);
+        let agy = rig.root.join("bin/agy");
+        std::fs::write(&agy, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = stub_host(&rig, HOST_PROTOCOL_VERSION, None);
+        rig.daemon = daemon_with(
+            &rig.root,
+            Config {
+                claude_bin: Some(claude.display().to_string()),
+                agy_bin: Some(agy.display().to_string()),
+                agent_host_bin: Some(host.display().to_string()),
+                ..Default::default()
+            },
+        );
+        rig.daemon
+            .relaunch_from
+            .set((rig.root.clone(), Ok(rig.root.join("codeconnect"))))
+            .unwrap();
+        let (uid, mut played) = antigravity_run(&rig).await;
+        let turn = played.start_uuid();
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "acp", "seq": 3, "turn": turn, "message": {"jsonrpc": "2.0",
+                "method": "session/update", "params": {"sessionId": "sess-7", "update": {
+                "sessionUpdate": "usage_update", "used": 9942, "size": 1048576}}}}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 3 }));
+        say(
+            &mut played.write,
+            serde_json::json!({"type": "exited", "seq": 4, "code": 1}),
+        )
+        .await;
+        assert_eq!(next(&mut played.lines).await, Some(ToHost::Ack { seq: 4 }));
+        let old = pid_in(&played.dir, "stub.pid");
+        stop(&played.dir);
+        gone(old).await;
+        let dir = played.dir.clone();
+        drop(played);
+        until_detached(&rig.daemon, &uid).await;
+        let sending = {
+            let (daemon, uid) = (Arc::clone(&rig.daemon), uid.clone());
+            tokio::spawn(async move { send_as_app(&daemon, &uid, "r-1", "carry on").await })
+        };
+        let Played {
+            lines,
+            write,
+            start,
+            ..
+        } = play_relaunched(&dir, old).await;
+        drop((lines, write));
+        let (_restarted, mut lines, mut write) =
+            restarted_as(&rig, &dir, relauncher(&rig.root, &claude, &host)).await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Attach { after: 1 }));
+        say(
+            &mut write,
+            serde_json::json!({"type": "state", "seq": 2, "pending": []}),
+        )
+        .await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 2 }));
+        assert_eq!(next(&mut lines).await, Some(start.clone()));
+        let ToHost::Start { uuid, .. } = start else {
+            panic!("not a start: {start:?}");
+        };
+        say(
+            &mut write,
+            serde_json::json!({"type": "outcome", "seq": 3, "uuid": uuid, "status": "done"}),
+        )
+        .await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 3 }));
+        say(
+            &mut write,
+            serde_json::json!({"type": "acp", "seq": 4, "turn": uuid, "message": {
+                "jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}}),
+        )
+        .await;
+        assert_eq!(next(&mut lines).await, Some(ToHost::Ack { seq: 4 }));
+        sending.abort();
+        stop(&dir);
+        let kinds: Vec<_> = stored(&rig, &uid)
+            .into_iter()
+            .filter(|event| event["source"] == "acp")
+            .map(|event| event["kind"].clone())
+            .collect();
+        assert_eq!(kinds, ["turn_complete"]);
     }
 
     /// **A run on a removed account is still due to move** (306, round 2): an Antigravity run live on account A, the
