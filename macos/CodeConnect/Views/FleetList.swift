@@ -16,30 +16,15 @@ struct ListLayout: Equatable {
     var grouping: SessionList.Grouping = .project
     var sort: SessionList.Sort = .latestActivity
 
-    private static let pinnedKey = "sessions.pinned"
-    private static let hiddenKey = "projects.hidden"
-    private static let openedKey = "sessions.opened"
-    private static let groupingKey = "sessions.grouping"
-    private static let sortKey = "sessions.sort"
-
-    /// A launch's list as it was last kept.
+    /// A launch's list as it was last kept (`ListKept`).
     static var kept: ListLayout {
-        let defaults = UserDefaults.standard
+        let kept = ListKept(.standard)
         return ListLayout(
-            pinned: defaults.stringArray(forKey: pinnedKey) ?? [],
-            hidden: defaults.dictionary(forKey: hiddenKey) as? [String: String] ?? [:],
-            opened: Set(defaults.stringArray(forKey: openedKey) ?? []),
-            grouping: defaults.string(forKey: groupingKey).flatMap(SessionList.Grouping.init(rawValue:)) ?? .project,
-            sort: defaults.string(forKey: sortKey).flatMap(SessionList.Sort.init(rawValue:)) ?? .latestActivity)
+            pinned: kept.pinned, hidden: kept.hidden, opened: kept.opened, grouping: kept.grouping, sort: kept.sort)
     }
 
     func keep() {
-        let defaults = UserDefaults.standard
-        defaults.set(pinned, forKey: Self.pinnedKey)
-        defaults.set(hidden, forKey: Self.hiddenKey)
-        defaults.set(opened.sorted(), forKey: Self.openedKey)
-        defaults.set(grouping.rawValue, forKey: Self.groupingKey)
-        defaults.set(sort.rawValue, forKey: Self.sortKey)
+        ListKept(pinned: pinned, hidden: hidden, opened: opened, grouping: grouping, sort: sort).keep(in: .standard)
     }
 }
 
