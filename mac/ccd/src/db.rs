@@ -141,6 +141,7 @@ db_ops! {
     fn forget_folder_trust(path: String) -> bool;
     fn folder_trusts() -> Vec<protocol::ws::FolderAnswer>;
     fn list_pending_approvals() -> Vec<PendingApprovalRow>;
+    fn open_start_asks() -> Vec<(String, String)>;
     /// File one Codex approval card **and** the `ApprovalRequest` it stands
     /// behind, in one commit. Idempotent on the item, so a re-delivered request
     /// rebinds the card it already raised instead of minting a second.
