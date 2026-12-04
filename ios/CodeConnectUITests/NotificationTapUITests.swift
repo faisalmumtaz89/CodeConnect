@@ -53,7 +53,7 @@ final class NotificationTapUITests: XCTestCase {
     func testAFinishedTurnTapLandsOnTheFleetRatherThanAnEmptyList() {
         let app = launch(tap: "done")
         XCTAssertTrue(
-            app.navigationBars["Sessions"].waitForExistence(timeout: 25),
+            app.buttons["fleet-filter-menu"].waitForExistence(timeout: 25),
             "the fleet is where a run that finished a turn lives")
         XCTAssertFalse(
             app.navigationBars["Waiting for you"].exists,
@@ -74,7 +74,7 @@ final class NotificationTapUITests: XCTestCase {
         let gone = NSPredicate(format: "exists == false")
         expectation(for: gone, evaluatedWith: app.navigationBars["Waiting for you"])
         waitForExpectations(timeout: 25)
-        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 10))
     }
 
     /// **From a chat opened on the fleet**, which the fleet stops drawing for
@@ -149,7 +149,7 @@ final class NotificationTapUITests: XCTestCase {
         waitForExpectations(timeout: 10)
 
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 10), "Back lands on the fleet")
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 10), "Back lands on the fleet")
         XCTAssertFalse(
             app.descendants(matching: .any)["session-timeline"].waitForExistence(timeout: 3),
             "and stays there: no chat is pushed again")
@@ -210,7 +210,7 @@ final class NotificationTapUITests: XCTestCase {
             "and still holds the draft: \(String(describing: field.value))")
 
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 10), "Back lands on the fleet")
+        XCTAssertTrue(app.buttons["fleet-filter-menu"].waitForExistence(timeout: 10), "Back lands on the fleet")
         XCTAssertFalse(
             app.descendants(matching: .any)["session-timeline"].waitForExistence(timeout: 3),
             "and stays there: the link was followed once")

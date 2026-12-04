@@ -130,7 +130,7 @@ final class RenderPass: XCTestCase {
             RenderScenario(
                 name: "splash-mid-exit", purpose: "the splash's bands leaving, at 0.95 s of a launch caught up at 0.3 s",
                 arguments: ["-CC_FIXTURE", "deck", "-CC_LAUNCH_T", "0.95", "-CC_LAUNCH_SETTLED", "0.3"],
-                reach: { app, driver in try driver.requireExists(app.navigationBars["Sessions"], "the fleet under it") }),
+                reach: { app, driver in try driver.requireExists(app.buttons["fleet-filter-menu"], "the fleet under it") }),
         ])
     }
 

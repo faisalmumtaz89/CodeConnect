@@ -120,12 +120,14 @@ final class AlignmentAuditUITests: XCTestCase {
         let app = launch(fixture: "ended", size: .medium)
         sleep(3)
         let all = edges(app)
-        guard let footer = all.first(where: { $0.label.hasSuffix(" ended") })?.x,
-            let headline = all.first(where: { $0.label == "All computers" })?.x
+        // The header sits above the content area `edges` reads, so the menu is read off directly.
+        let menu = app.buttons["fleet-filter-menu"]
+        guard let footer = all.first(where: { $0.label.hasSuffix(" ended") })?.x, menu.exists
         else {
             XCTFail("expected the Ended footer and the computer menu on the fleet screen")
             return
         }
+        let headline = menu.frame.minX
         XCTAssertEqual(
             footer, headline, accuracy: tolerance,
             """
@@ -140,31 +142,30 @@ final class AlignmentAuditUITests: XCTestCase {
     /// sized itself to that row: the scroll view centred the whole fleet on it
     /// and the title and every band header sat off the left edge. Compared
     /// against the same fleet without the wide row, at a size that draws the
-    /// tool column. Read off the title directly rather than through `edges`,
-    /// which drops anything left of the screen — the very failure.
+    /// tool column. Read off the header's menu directly rather than through
+    /// `edges`, which drops anything left of the screen — the very failure.
     func testAWideRowLeavesTheFleetEdgeAlone() {
         let wideTool = "mcp__filesystem__list_directory_with_sizes"
         func headlineEdge(_ fixture: String) -> CGFloat? {
             let app = launch(fixture: fixture, size: .medium)
             defer { app.terminate() }
-            let titles = app.staticTexts.matching(NSPredicate(format: "label == 'Projects'"))
-            guard titles.firstMatch.waitForExistence(timeout: 20) else { return nil }
+            let menu = app.buttons["fleet-filter-menu"]
+            guard menu.waitForExistence(timeout: 20) else { return nil }
             sleep(3)
             if fixture == "wideTool" {
                 // Without the wide row on screen this compares two plain fleets.
                 XCTAssertTrue(app.staticTexts[wideTool].exists, "the wideTool fleet shows no MCP row")
             }
-            // Below the navigation bar, whose centred title says the same word.
-            return titles.allElementsBoundByIndex.map(\.frame).first { $0.minY > 110 }?.minX
+            return menu.frame.minX
         }
         guard let plain = headlineEdge("stacked"), let wide = headlineEdge("wideTool") else {
-            XCTFail("expected the Projects title on both fleets")
+            XCTFail("expected the computer menu on both fleets")
             return
         }
         XCTAssertEqual(
             wide, plain, accuracy: tolerance,
             """
-            With an MCP tool's row on the fleet the title sits at \(wide); \
+            With an MCP tool's row on the fleet the header sits at \(wide); \
             without it, at \(plain). One row must not move the screen's edge.
             """)
     }

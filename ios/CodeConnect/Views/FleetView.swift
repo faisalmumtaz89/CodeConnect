@@ -279,12 +279,12 @@ struct FleetView: View {
             // Opaque `bg` *and* a hard scroll edge, welded together in the kit
             // because either one alone is a different wrong bar.
             .ccNavigationChrome()
-            .navigationTitle(RunListWords.sessions)
-            .navigationBarTitleDisplayMode(.inline)
+            // The home draws its own header: the system's bar would set the menu in from the screen's edge.
+            .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .top, spacing: 0) { header(screen) }
             .navigationDestination(for: SessionRoute.self) { route in
                 destination(route).ccBackButton(to: RunListWords.sessions)
             }
-            .toolbar { toolbarItems(screen) }
             // The bar prints the header's own number, not its own count of the
             // cards it happens to hold — see `FleetCount`.
             .safeAreaInset(edge: .bottom, spacing: 0) { footer(screen) }
@@ -320,20 +320,19 @@ struct FleetView: View {
         }
     }
 
-    /// The header: the computer menu alone, which stays put while the list scrolls.
-    @ToolbarContentBuilder
-    private func toolbarItems(_ screen: FleetScreen) -> some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
+    /// The header: the computer menu alone, on the screen's edge, which stays put while the list scrolls.
+    private func header(_ screen: FleetScreen) -> some View {
+        HStack(spacing: 0) {
             FleetFilterMenu(
                 choices: screen.choices, chosen: Binding(get: { filter }, set: { narrow(to: $0) }),
                 openComputers: { showSettings = true }
             )
             .fixedSize()
+            Spacer(minLength: 0)
         }
-        .ccPlainToolbarItem()
-        // The bar's title names the screen to the back button and the tests, never drawn: the menu is the header.
-        ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
-            .ccPlainToolbarItem()
+        .padding(.horizontal, CC.space.md)
+        .frame(minHeight: 52)
+        .background(CC.color.bg)
     }
 
     private func footer(_ screen: FleetScreen) -> some View {

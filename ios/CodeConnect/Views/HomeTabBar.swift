@@ -50,9 +50,11 @@ struct HomeTabBar: View {
         } label: {
             VStack(spacing: CC.space.xxs) {
                 icon(tab)
+                // Wraps rather than cuts at the largest sizes: a tab's name is never shortened.
                 Text(Self.name(tab))
                     .ccType(Self.labelStyle(current: isCurrent))
-                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .foregroundStyle(colour)
             .frame(maxWidth: .infinity)

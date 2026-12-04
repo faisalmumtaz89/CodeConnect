@@ -79,6 +79,8 @@ struct FleetFilterMenu: View {
             .ccHitTarget(minWidth: 0)
         }
         .accessibilityLabel(shown?.name ?? RunListWords.allTitle)
+        // The home's one heading: VoiceOver's rotor lands on it first.
+        .accessibilityAddTraits(.isHeader)
         .accessibilityHint(FleetWords.chooseComputer)
         .accessibilityIdentifier("fleet-filter-menu")
     }

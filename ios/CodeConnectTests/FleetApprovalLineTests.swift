@@ -224,8 +224,8 @@ final class FleetApprovalLineTests: XCTestCase {
             names.joined(separator: " | "))
     }
 
-    /// The screen is titled Projects, and a project's card is headed by its
-    /// folder, as a shell prints it, and the computer the daemon says it is.
+    /// The home's heading is its computer menu, and a project's card is headed by
+    /// its folder, as a shell prints it, and the computer the daemon says it is.
     func testAProjectCardIsHeadedByItsFolderAndItsComputer() async throws {
         try setAccessibility(true)
         defer { try? setAccessibility(false) }
@@ -250,6 +250,7 @@ final class FleetApprovalLineTests: XCTestCase {
         let headings = found.filter { $0.accessibilityTraits.contains(.header) }
             .map { $0.accessibilityLabel ?? "" }
         window.isHidden = true
+        XCTAssertTrue(headings.contains("All computers"), spoken)
         XCTAssertTrue(
             headings.contains { $0.contains("~/work") && $0.contains("Jordan’s Mac Studio") }, spoken)
     }
@@ -325,9 +326,8 @@ final class FleetApprovalLineTests: XCTestCase {
     }
 
     /// A live fleet with no runs is one instruction: how to start an agent,
-    /// with no header naming the same empty state in other words above it, and
-    /// the instruction's title is the screen's heading. Settings, top right, is
-    /// the word it shows.
+    /// with nothing naming the same empty state in other words above it. The
+    /// computer menu heads the screen, then the instruction's title.
     func testAnEmptyLiveFleetSaysItOnce() async throws {
         try setAccessibility(true)
         defer { try? setAccessibility(false) }
@@ -352,7 +352,7 @@ final class FleetApprovalLineTests: XCTestCase {
         let headings = found.filter { $0.accessibilityTraits.contains(.header) }
             .map { $0.accessibilityLabel ?? "" }
         window.isHidden = true
-        XCTAssertEqual(headings, ["Start an agent"], spoken)
+        XCTAssertEqual(headings, ["All computers", "Start an agent"], spoken)
         XCTAssertTrue(spoken.contains("Agents you start with CodeConnect appear here."), spoken)
         XCTAssertFalse(spoken.contains("codeconnect "), spoken)
         XCTAssertFalse(spoken.contains("Nothing is waiting for you"), spoken)
