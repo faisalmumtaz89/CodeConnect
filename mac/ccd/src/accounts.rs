@@ -992,6 +992,13 @@ pub(crate) async fn with_signed_in(
                 }
                 return;
             }
+            if let Some(spec) = account_spec(&row.agent) {
+                if let Ok(Some(home)) = AccountEnv::for_account(root, &row) {
+                    account.signed_in =
+                        provider_signed_in(environment, &home, agents.path(&row.agent), spec).await;
+                }
+                return;
+            }
             let (Some(program), Ok(Some(home))) =
                 (agents.path(&row.agent), AccountEnv::for_account(root, &row))
             else {
@@ -1016,6 +1023,101 @@ pub(crate) async fn with_signed_in(
     });
     futures_util::future::join_all(asked).await;
     reply
+}
+
+/// What a registry provider's account says of its sign-in, as its spec reads it (`account_status`): a file in its home
+/// that holds more than an empty `{}`, or its own command's answer, run in its home with its program at `program`;
+/// None when it is not read, or its command did not answer within [`FACTS_WAIT`].
+async fn provider_signed_in(
+    environment: &HashMap<OsString, OsString>,
+    home: &AccountEnv,
+    program: Option<&Path>,
+    spec: &protocol::acp::spec::AcpSpec,
+) -> Option<bool> {
+    use protocol::acp::spec::AccountStatus;
+    match spec.account_status {
+        AccountStatus::Unread => None,
+        AccountStatus::File(name) => {
+            Some(match std::fs::read_to_string(home.folder().join(name)) {
+                Ok(kept) => !kept.trim().is_empty() && kept.trim() != "{}",
+                Err(_) => false,
+            })
+        }
+        AccountStatus::Command(args, reads) => {
+            let program = program?;
+            let argv: Vec<&std::ffi::OsStr> = std::iter::once(program.as_os_str())
+                .chain(args.iter().map(std::ffi::OsStr::new))
+                .collect();
+            let mut command = crate::start_session::agent_command(environment, Some(home), &argv);
+            command
+                .current_dir(protocol::home_dir())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            let output = crate::start_session::agent_output(command, FACTS_WAIT).await?;
+            Some(reads(&String::from_utf8_lossy(&output.stdout)))
+        }
+    }
+}
+
+/// `word` as one word of a POSIX shell line, in single quotes.
+fn sh_word(word: &std::ffi::OsStr) -> String {
+    format!("'{}'", word.to_string_lossy().replace('\'', "'\\''"))
+}
+
+/// Has the person's own Terminal run `program`'s sign-in for the account whose home `home` gives: writes
+/// `sign-in.command` in the home (0700) that removes itself first, goes to the home, and execs the sign-in with the
+/// account's environment exactly as a launch gives it ([`AccountEnv::argv`]); Terminal runs it after the person's
+/// login shell's own files.
+fn open_in_terminal(home: &AccountEnv, agent: &str, program: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let words: Vec<OsString> = home
+        .argv()
+        .into_iter()
+        .chain(
+            login_args(agent, program, "login")
+                .into_iter()
+                .map(OsString::from),
+        )
+        .collect();
+    let line: Vec<String> = words.iter().map(|word| sh_word(word)).collect();
+    let script = home.folder().join("sign-in.command");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o700)
+        .open(&script)?;
+    write!(
+        file,
+        "#!/bin/sh\nrm -f \"$0\"\ncd {} || exit 1\nexec {}\n",
+        sh_word(home.folder().as_os_str()),
+        line.join(" ")
+    )?;
+    drop(file);
+    // A test never opens a window on the screen it runs on: it runs the script itself.
+    let opener = if cfg!(test) {
+        "/usr/bin/true"
+    } else {
+        "/usr/bin/open"
+    };
+    let opened = crate::spawn::output_std(
+        std::process::Command::new(opener)
+            .args(["-a", "Terminal"])
+            .arg(&script)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    )?
+    .status;
+    if opened.success() {
+        Ok(())
+    } else {
+        let _ = std::fs::remove_file(&script);
+        Err(std::io::Error::other(format!(
+            "Terminal did not open it ({opened})"
+        )))
+    }
 }
 
 /// Signs `account_id` in with its agent's own login on this computer, `codex` being Codex's path here. Answers at
@@ -1100,6 +1202,18 @@ pub(crate) async fn sign_in(
             )
         }
     };
+    // A sign-in that asks the person things runs in their own Terminal; its row says it is signed in once its status,
+    // read when the accounts are next asked for, says so.
+    if account_spec(&account.agent).is_some_and(|spec| spec.account_login_in_terminal) {
+        home.link_shared(environment);
+        return match open_in_terminal(&home, &account.agent, program) {
+            Ok(()) => (listing(store, Some(request_id)), None),
+            Err(err) => (
+                unavailable(request_id, "open the sign-in in Terminal", err.into()),
+                None,
+            ),
+        };
+    }
     // In a group of its own, so ending it ends what it started ([`crate::start_session::agent_command`]).
     let mut login = crate::start_session::agent_command(
         environment,
@@ -3535,6 +3649,136 @@ done
         .unwrap();
         assert_eq!(gone["type"], "accounts", "R2: {gone}");
         assert!(store.accounts().unwrap().is_empty(), "R2: its row is gone");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A sign-in that asks things runs in the person's own Terminal, with the account's environment**: an OMP
+    /// account's Add writes `sign-in.command` (0700) in its folder and answers at once; the script removes itself,
+    /// goes to the folder and runs `omp login` with PI_CODING_AGENT_DIR the folder and the ambient key that would
+    /// outrank its sign-in dropped; once OMP says the account is signed in, its row does. (A test runs the script
+    /// itself: its opener is `true`, never Terminal.)
+    #[tokio::test]
+    async fn a_sign_in_that_asks_runs_in_terminal_with_the_accounts_environment() {
+        let _env = crate::ProcessEnvRead::take();
+        let root =
+            std::env::temp_dir().join(format!("ccs-term.{}", &protocol::uid::new().unwrap()[20..]));
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join(".omp").join("agent").join("sessions")).unwrap();
+        let omp = root.join("omp");
+        std::fs::write(
+            &omp,
+            "#!/bin/sh\nhere=$(dirname \"$0\")\n\
+             if [ \"$1\" = login ]; then echo \"login $PI_CODING_AGENT_DIR key=${OPENAI_API_KEY:-none} pwd=$(pwd)\" >> \"$here/runs\"; echo x > \"$PI_CODING_AGENT_DIR/agent.db\"; fi\n\
+             if [ \"$1\" = usage ]; then if [ -f \"$PI_CODING_AGENT_DIR/agent.db\" ]; then echo '{\"accounts\":[{\"id\":\"a\"}]}'; else echo '{\"accounts\":[]}'; fi; fi\n",
+        )
+        .unwrap();
+        std::process::Command::new("chmod")
+            .arg("755")
+            .arg(&omp)
+            .status()
+            .unwrap();
+        let environment: HashMap<OsString, OsString> = HashMap::from([
+            (OsString::from("HOME"), home.clone().into_os_string()),
+            (OsString::from("SHELL"), OsString::from("/bin/sh")),
+            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+            (OsString::from("OPENAI_API_KEY"), OsString::from("ambient")),
+        ]);
+        let store = crate::store::Store::open_temp("ccd-term");
+        let _db = store.temp_db();
+        let a = store.add_account("omp", "Work").unwrap();
+        let folder = protocol::root_dir()
+            .join("accounts")
+            .join("omp")
+            .join(&a.id);
+        let acp = [(protocol::acp::AcpProvider::Omp, omp.clone())];
+        let agents = || super::Agents {
+            codex: None,
+            claude: None,
+            agy: None,
+            acp: &acp,
+        };
+        let (reply, running) = super::sign_in(
+            &store,
+            &Arc::new(super::SignIns::default()),
+            || {},
+            &environment,
+            agents(),
+            "s1".into(),
+            a.id.clone(),
+            std::time::Duration::from_secs(20),
+        )
+        .await;
+        assert!(running.is_none(), "T1: nothing runs on behind the answer");
+        assert_eq!(
+            serde_json::to_value(&reply).unwrap()["type"],
+            "accounts",
+            "T1"
+        );
+        let script = folder.join("sign-in.command");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            script.metadata().unwrap().permissions().mode() & 0o777,
+            0o700,
+            "T2"
+        );
+        assert!(
+            folder
+                .join("sessions")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "T2: linked"
+        );
+        let ran = std::process::Command::new("/bin/sh")
+            .arg(&script)
+            .env("OPENAI_API_KEY", "ambient")
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(ran.success(), "T3");
+        assert!(!script.exists(), "T3: the script removed itself");
+        let runs = std::fs::read_to_string(root.join("runs")).unwrap();
+        let folder_real = std::fs::canonicalize(&folder).unwrap();
+        assert_eq!(
+            runs.trim(),
+            format!(
+                "login {} key=none pwd={}",
+                folder.display(),
+                folder_real.display()
+            ),
+            "T3: the account's home, in it, and the ambient key dropped"
+        );
+        assert!(
+            folder
+                .join("agent.db")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_file(),
+            "T3: its own"
+        );
+        let told =
+            super::with_signed_in(&environment, agents(), super::listing(&store, None)).await;
+        assert_eq!(
+            serde_json::to_value(&told).unwrap()["accounts"][0]["signed_in"],
+            true,
+            "T4"
+        );
+        use protocol::acp::spec::AccountStatus;
+        let reads = |provider: protocol::acp::AcpProvider| match provider.spec().account_status {
+            AccountStatus::Command(_, reads) => reads,
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            !reads(protocol::acp::AcpProvider::Omp)("{\"accounts\":[]}"),
+            "T5"
+        );
+        assert!(
+            reads(protocol::acp::AcpProvider::Hermes)("openrouter (1 credentials):\n  #1  x\n"),
+            "T5"
+        );
+        assert!(!reads(protocol::acp::AcpProvider::Hermes)(""), "T5");
         let _ = std::fs::remove_dir_all(&root);
     }
 

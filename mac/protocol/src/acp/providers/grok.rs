@@ -28,9 +28,9 @@ use serde_json::{json, Map, Value};
 use crate::acp::common::default_extract_menus;
 use crate::acp::elicit::{project_acp_form, validate_unique_labels, ReplyCodec};
 use crate::acp::spec::{
-    AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, EnvLookupFn, ModelDiscoverySpec,
-    NotTrustedPolicy, NotificationAction, ProjectedInteraction, RpcError, SettledRequest,
-    UsageSample,
+    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, EnvLookupFn,
+    ModelDiscoverySpec, NotTrustedPolicy, NotificationAction, ProjectedInteraction, RpcError,
+    SettledRequest, UsageSample,
 };
 use crate::acp::AcpProvider;
 use crate::host::{InitializeAnswer, PermissionRequest, ASK_USER_QUESTION};
@@ -80,6 +80,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     ],
     account_login: &["login", "--oauth"],
     account_logout: &["logout"],
+    account_status: AccountStatus::File("auth.json"),
     capabilities: AcpCapabilities {
         advertise_elicitation_form: false,
         supports_mcp_bridge: true,

@@ -58,6 +58,11 @@ pub struct AcpSpec {
     pub account_login: &'static [&'static str],
     /// The provider's own sign-out, run in an account's home before it is removed (empty: none).
     pub account_logout: &'static [&'static str],
+    /// Its sign-in asks the person things (which AI company, a key), so it runs in the person's own Terminal, in the
+    /// account's home, rather than headless.
+    pub account_login_in_terminal: bool,
+    /// How an account's sign-in is read without asking anything.
+    pub account_status: AccountStatus,
     /// Optional `clientInfo` sent in ACP `initialize` (`None` omits `clientInfo`).
     pub client_info: Option<(&'static str, &'static str)>,
     /// Wire capabilities advertised on `initialize` and behavioral toggles for `cc-agent-host` & `ccd`.
@@ -110,6 +115,8 @@ impl AcpSpec {
             account_own: &[],
             account_login: &[],
             account_logout: &[],
+            account_login_in_terminal: false,
+            account_status: AccountStatus::Unread,
             client_info: None,
             capabilities: AcpCapabilities::DEFAULT,
             not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
@@ -189,6 +196,17 @@ impl AcpCapabilities {
         supports_agent_sign_in: false,
         launches_with_model: false,
     };
+}
+
+/// How an account's sign-in is read, in its own home, without asking anything.
+#[derive(Debug, Clone, Copy)]
+pub enum AccountStatus {
+    /// Not read: its row says nothing of its sign-in.
+    Unread,
+    /// Signed in while this file in the account's home holds more than an empty `{}`.
+    File(&'static str),
+    /// Signed in when the provider's command, run in the account's home, prints what this reads as a sign-in.
+    Command(&'static [&'static str], fn(&str) -> bool),
 }
 
 /// How an ACP provider enforces `Trust::NotTrusted` when launched in an untrusted repository.

@@ -46,6 +46,38 @@ const BRANCH_READS_AT_ONCE: usize = 8;
 /// How long the login shell and the launcher may take to say an agent is there.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Each ACP provider that keeps accounts by commands of its own (all but Antigravity, which signs in over ACP), with its
+/// program where a start would find it on this computer.
+fn account_programs(
+    daemon: &Daemon,
+    environment: &HashMap<OsString, OsString>,
+    login_path: Option<&str>,
+) -> Vec<(protocol::acp::AcpProvider, PathBuf)> {
+    protocol::acp::AcpProvider::ALL
+        .iter()
+        .filter(|provider| {
+            **provider != protocol::acp::AcpProvider::Antigravity
+                && provider.spec().capabilities.supports_accounts
+        })
+        .filter_map(|provider| {
+            let agent = AgentKind::Acp(*provider);
+            if daemon.config.has_explicit_agent_bin(&agent)
+                && daemon.config.agent_bin(&agent).is_none()
+            {
+                return None;
+            }
+            crate::acp_probe::binary_path_in(
+                provider.spec(),
+                environment,
+                daemon.config.agent_bin(&agent),
+                login_path,
+                None,
+            )
+            .map(|path| (*provider, path))
+        })
+        .collect()
+}
+
 /// An account request answered. A change it made (anything but a listing) is pushed as that same listing, naming
 /// no request; a sign-in's end is pushed when its login ends.
 async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerMessage {
@@ -65,29 +97,7 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
     let (codex, claude, agy, acp) = if runs_agent {
         let login_path = login_shell_path(&environment).await;
         let login_path = login_path.as_deref();
-        // Each other ACP provider that keeps accounts and signs in by a command of its own, where a start finds it.
-        let acp: Vec<(protocol::acp::AcpProvider, std::path::PathBuf)> =
-            protocol::acp::AcpProvider::ALL
-                .iter()
-                .filter(|provider| {
-                    let spec = provider.spec();
-                    spec.capabilities.supports_accounts && !spec.account_login.is_empty()
-                })
-                .filter_map(|provider| {
-                    configured_for(&AgentKind::Acp(*provider))
-                        .ok()
-                        .and_then(|bin| {
-                            crate::acp_probe::binary_path_in(
-                                provider.spec(),
-                                &environment,
-                                bin,
-                                login_path,
-                                None,
-                            )
-                        })
-                        .map(|path| (*provider, path))
-                })
-                .collect();
+        let acp = account_programs(daemon, &environment, login_path);
         (
             configured_for(&AgentKind::Codex)
                 .ok()
@@ -356,12 +366,13 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                 None,
             )
         });
+    let acp = account_programs(daemon, &environment, login_path);
     if let Some(asked) = signed {
         let agents = crate::accounts::Agents {
             codex: codex.as_deref(),
             claude: claude.as_deref(),
             agy: agy.as_deref(),
-            acp: &[],
+            acp: &acp,
         };
         let store = daemon.store.clone();
         if let Ok(listing) =
