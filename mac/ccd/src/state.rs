@@ -11900,6 +11900,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn long_child_reports_deliver_the_last_reply() {
+        let _env = crate::ProcessEnvRead::take();
+        let words = "The results are ready for review.";
+        for (count, kind, ended) in [
+            (498, EventKind::ToolResult, false),
+            (499, EventKind::ToolResult, false),
+            (499, EventKind::Notification, false),
+            (500, EventKind::Notification, true),
+        ] {
+            let daemon = daemon_on(shared_store(), Config::default());
+            let (parent, child, main) = reporting_runs(&daemon).await;
+            let key = SessionKey::new(child, "cc-1");
+            let file = |kind, payload| {
+                daemon.ingest(PendingEvent::new(&key, kind, payload, Source::Daemon))
+            };
+            file(EventKind::UserMessage, json!({"text": "Run the checks."}))
+                .await
+                .unwrap();
+            let reply = file(EventKind::AgentMessage, json!({"text": words}))
+                .await
+                .unwrap()
+                .unwrap();
+            for i in 0..count {
+                let payload = if kind == EventKind::ToolResult {
+                    json!({"tool_name": "Read", "tool_use_id": format!("read-{i}"), "result": "ok"})
+                } else {
+                    json!({"notification_type": "progress", "message": format!("step {i}")})
+                };
+                file(kind.clone(), payload).await.unwrap().unwrap();
+            }
+            if ended {
+                assert!(report_pending(&daemon, child).await);
+                end_started(&daemon, child).await;
+            } else {
+                let end = file(EventKind::TurnComplete, json!({}))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(end.seq - reply.seq, count + 1);
+                crate::starts::report(
+                    &daemon,
+                    child,
+                    crate::starts::Ending::Finished,
+                    Some(end.seq),
+                )
+                .await;
+            }
+            let reports = report_notices(&daemon, parent);
+            let mail = daemon
+                .store
+                .offer_mail(parent, "read", protocol::time::now_unix_ms())
+                .unwrap();
+            assert_eq!(reports.len(), 1);
+            assert_eq!(mail.messages.len(), 1);
+            assert_eq!(reports[0]["mailed"], true);
+            assert_eq!(reports[0]["text"], words);
+            assert_eq!(reports[0]["message_id"], mail.messages[0].message_id);
+            assert!(mail.messages[0].text.ends_with(&format!("\n\n{words}")));
+            assert_eq!(
+                daemon
+                    .store
+                    .started_session(child)
+                    .unwrap()
+                    .unwrap()
+                    .reported,
+                reply.seq
+            );
+            assert!(!report_pending(&daemon, child).await);
+            std::fs::remove_dir_all(main).unwrap();
+        }
+    }
+
     /// A running main session on `cc/settings` and the run it started, on `cc/settings-devices` in a worktree of its
     /// own with one commit and a file not committed, whose turn has its brief and one reply: the two uids and the
     /// main folder.

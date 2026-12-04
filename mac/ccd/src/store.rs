@@ -966,6 +966,11 @@ pub struct MailLimits {
     pub settled_ms: i64,
 }
 
+pub enum ReportScope {
+    CompletedTurn,
+    UnreportedAfter(u64),
+}
+
 /// A run another session started ([`Store::started_session`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartedSession {
@@ -2002,6 +2007,47 @@ impl Store {
                 },
             )
             .optional()?)
+    }
+
+    /// The newest visible reply through `end`. A turn report looks between the last two completions;
+    /// End and its pending indicator look after the last reported seq, including unfinished turns.
+    pub fn report_reply(
+        &self,
+        uid: &str,
+        end: Option<u64>,
+        scope: ReportScope,
+    ) -> Result<Option<(u64, String)>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT seq, kind, payload FROM events e
+              WHERE session_uid = ?1 AND seq > ?2 AND seq <= ?3
+                AND kind IN ('agent_message', 'codex_plan', 'turn_complete')
+                AND (kind = 'turn_complete' OR NOT EXISTS (
+                    SELECT 1 FROM session_rewind_cuts c WHERE c.session_uid = e.session_uid
+                      AND e.seq BETWEEN c.from_seq AND c.through_seq))
+              ORDER BY seq DESC",
+        )?;
+        let (after, completed_turn) = match scope {
+            ReportScope::CompletedTurn => (0, true),
+            ReportScope::UnreportedAfter(seq) => (seq, false),
+        };
+        let mut rows = stmt.query(params![uid, after, end.unwrap_or(i64::MAX as u64)])?;
+        let mut reading_reply = !completed_turn;
+        while let Some(row) = rows.next()? {
+            if row.get_ref(1)?.as_str()? == "turn_complete" {
+                if completed_turn && reading_reply {
+                    break;
+                }
+                reading_reply = true;
+            } else if reading_reply {
+                let payload = serde_json::from_str(row.get_ref(2)?.as_str()?)?;
+                let text = reply_text(&payload);
+                if !text.trim().is_empty() {
+                    return Ok(Some((row.get(0)?, text)));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Keep whether the started run `session_uid` has finished a turn, owes a report, and the seq of its last message
@@ -8850,6 +8896,21 @@ fn settle_mail(
     Ok(ids.len())
 }
 
+/// The text of an agent message: Codex's `text`, or Claude's message's text parts.
+fn reply_text(payload: &serde_json::Value) -> String {
+    if let Some(text) = payload["text"].as_str() {
+        return text.to_string();
+    }
+    payload["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// What the newest of a run's events matching `filter` decides, walking them
 /// newest first and stopping at the first that decides anything. `filter` binds
 /// `?2` onwards to `bind`.
@@ -12951,6 +13012,50 @@ mod tests {
             .events_after(&session.uid, 99, 100)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn report_replies_respect_turn_ends_and_visible_words() {
+        use ReportScope::{CompletedTurn, UnreportedAfter};
+        let (store, _path) = temp_store();
+        let session = key("AA", "cc-1");
+        begin(&store, &session);
+        let file = |kind, payload| {
+            store
+                .append_event(&PendingEvent::new(&session, kind, payload, Source::Daemon))
+                .unwrap()
+                .unwrap()
+                .seq
+        };
+        let lookup = |end, scope| store.report_reply(&session.uid, end, scope).unwrap();
+        let first = file(EventKind::AgentMessage, json!({"text":"previous turn"}));
+        file(EventKind::TurnComplete, json!({}));
+        let prompt = file(EventKind::UserMessage, json!({"text":"plan it"}));
+        file(EventKind::AgentMessage, json!({"text":"draft"}));
+        let plan = file(
+            EventKind::Other("codex_plan".into()),
+            json!({"text":"the plan"}),
+        );
+        file(EventKind::AgentMessage, json!({"text":"\u{2003}"}));
+        let end = file(EventKind::TurnComplete, json!({}));
+        file(EventKind::AgentMessage, json!({"text":"next turn"}));
+        assert_eq!(lookup(None, CompletedTurn), Some((plan, "the plan".into())));
+        store
+            .begin_rewind_op(
+                "op",
+                &session.uid,
+                "request",
+                prompt,
+                protocol::rewind::RewindCut::new(prompt, end).unwrap(),
+                0,
+                &protocol::time::now_rfc3339(),
+            )
+            .unwrap();
+        store
+            .commit_rewind_op_with_cut("op", &protocol::time::now_rfc3339())
+            .unwrap();
+        assert_eq!(lookup(Some(end), CompletedTurn), None);
+        assert_eq!(lookup(Some(end), UnreportedAfter(first)), None);
     }
 
     /// **A Codex turn runs from its user message to its own end.** A user message the person sent names no turn
