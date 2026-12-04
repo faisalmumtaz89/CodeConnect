@@ -128,7 +128,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 ///     ended. A version gate, as `6` is. No schema changes.
 ///   * `8` — conversation rewind (minor 77): adds three additive session-scoped tables (`prompt_checkpoints`,
 ///     `session_rewind_cuts`, `rewind_ops`). Existing tables are untouched and `events` remains strictly append-only.
-const SCHEMA_VERSION: i64 = 8;
+///   * `9` — the rewind's replacement receipt is recorded with retirement of its saved text.
+///     Older operations have no receipt; their delivery is unknown.
+const SCHEMA_VERSION: i64 = 9;
 
 /// The writer, taken by [`Store::write`]: [`Store::writes`] goes odd as it is taken and even again as it is let go.
 ///
@@ -7685,6 +7687,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             cut_through_seq     INTEGER NOT NULL CHECK(cut_through_seq >= cut_from_seq),
             provider_state_json TEXT,
             edited_prompt       TEXT,
+            edited_prompt_sent  INTEGER CHECK(edited_prompt_sent IN (0,1)),
             error               TEXT,
             created_at          TEXT    NOT NULL,
             updated_at          TEXT    NOT NULL,
@@ -7932,6 +7935,11 @@ const RECORD_PROJECTS_NEWEST: &str = "ON CONFLICT(path) DO UPDATE SET
 /// NULL` column without one, and a migration that fails leaves a daemon that
 /// cannot open its own database.
 const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
+    (
+        "rewind_ops",
+        "edited_prompt_sent",
+        "INTEGER CHECK(edited_prompt_sent IN (0,1))",
+    ),
     ("devices", "push_token", "TEXT"),
     ("devices", "push_environment", "TEXT"),
     ("devices", "push_credential", "TEXT"),
@@ -14381,7 +14389,7 @@ mod tests {
         // Written out rather than compared against the constant that produced
         // it: a version on disk is a fact other builds read, and a test that
         // asks the schema what the schema said would agree with any answer.
-        assert_eq!(version, 8, "the schema version other builds will read");
+        assert_eq!(version, 9, "the schema version other builds will read");
         assert_eq!(version, SCHEMA_VERSION);
         // **One answer ledger, and it is the generalized one.** `mutation_ledger`
         // was built for "answer, compose, interrupt" and its conflict law is
@@ -14396,6 +14404,7 @@ mod tests {
         assert!(table_exists(&conn, "prompt_checkpoints").unwrap());
         assert!(table_exists(&conn, "session_rewind_cuts").unwrap());
         assert!(table_exists(&conn, "rewind_ops").unwrap());
+        assert!(column_exists(&conn, "rewind_ops", "edited_prompt_sent").unwrap());
         // Both halves of the fleet and the view that reads them, built by the
         // first open.
         assert!(table_exists(&conn, "codex_sessions").unwrap());
@@ -14471,7 +14480,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         assert!(table_exists(&conn, "prompt_checkpoints").unwrap());
         assert!(table_exists(&conn, "session_rewind_cuts").unwrap());
         assert!(table_exists(&conn, "rewind_ops").unwrap());

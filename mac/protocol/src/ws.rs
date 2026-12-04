@@ -705,6 +705,8 @@ pub enum ClientMessage {
         prompt_seq: u64,
         expected_epoch: u64,
         edited_prompt: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        report_edit_delivery: bool,
     },
 
     Ping,
@@ -3332,9 +3334,13 @@ mod tests {
             crate::PROTOCOL_MINOR >= 77,
             "prompt rewind (`rewind` capability, `active_cuts`, `rewind_epoch`, `skip_cut`) is minor 77"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 78,
+            "a requested rewind delivery receipt is minor 78"
+        );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 77);
+        assert_eq!(crate::PROTOCOL_MINOR, 78);
     }
 
     /// **The tags, pinned on this side too.**
@@ -5745,6 +5751,7 @@ mod tests {
             prompt_seq: 4,
             expected_epoch: 0,
             edited_prompt: "new prompt".into(),
+            report_edit_delivery: false,
         };
         let s = serde_json::to_string(&rewind_req).unwrap();
         assert_eq!(

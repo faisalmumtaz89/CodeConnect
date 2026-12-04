@@ -45,7 +45,7 @@ final class RewindTimelineTests: XCTestCase {
 
     /// A retried edit answered as a duplicate says whether its words went by the timeline: ccd sends them as
     /// `rewind-prompt:<op_id>` and files their row before it answers. With the row the edit closes; without it the edit
-    /// keeps the words and says they weren't sent.
+    /// keeps the words without claiming to know whether they went.
     func testADuplicateAnswerReadsWhetherTheWordsWentFromTheTimeline() async throws {
         for went in [true, false] {
             let model = AppModel(
@@ -70,8 +70,60 @@ final class RewindTimelineTests: XCTestCase {
                         result: .duplicate(opID: "op-1", rewindEpoch: 1, cut: RewindCut(fromSeq: 2, throughSeq: 2)!)))
             }
             let outcome = await model.rewind(sessionKey: uid, promptSeq: 2, editedPrompt: "turn 2 again")
-            XCTAssertEqual(outcome, .applied(sent: went), went ? "its row is there" : "no row, so not sent")
+            XCTAssertEqual(outcome, .applied(went ? .sent : .unknown), went ? "its row is there" : "no evidence of delivery")
+            if !went {
+                model.connection.sendStub = { frame in
+                    switch frame {
+                    case .compose, .sendText, .rewind: XCTFail("Unknown delivery must not send another mutation")
+                    default: break
+                    }
+                }
+                for _ in 0..<2 {
+                    let retry = await model.sendEdit(sessionKey: uid, promptSeq: 2, text: "turn 2 again")
+                    XCTAssertEqual(retry, .unknown)
+                }
+            }
         }
+    }
+
+    func testAnUnansweredEditRetryDoesNotClaimAnOrdinaryMessageWithTheSameWords() async throws {
+        let model = AppModel(cache: EventCache())
+        model.connection.simulateConnectedForTesting()
+        model.connection.simulateCapabilitiesForTesting(
+            Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind": .bool(true)]), minor: 78)
+        let summary = #"{"session_uid":"\#(uid)","session_id":"cc-1","cwd":"/tmp","lifecycle":"live","link":"attached","last_seq":0,"created_at":"2026-12-02T10:00:00Z","updated_at":"2026-12-02T10:00:00Z"}"#
+        model.connection.injectForTesting(.sessions([try JSONDecoder().decode(SessionSummary.self, from: Data(summary.utf8))]))
+        let pending = expectation(description: "another message is waiting for its reply")
+        var ids: [String] = []
+        model.connection.sendStub = { [weak c = model.connection] frame in
+            switch frame {
+            case .rewind(let session, let request, _, _, _):
+                c?.injectForTesting(.rewindResult(sessionID: session, requestID: request,
+                    result: .applied(opID: "op-1", sessionUID: session, rewindEpoch: 1,
+                        cut: RewindCut(fromSeq: 2, throughSeq: 2)!, delivery: .notSent)))
+            case .sendText(_, "another", _, _, _, _):
+                pending.fulfill()
+            case .sendText(let session, _, _, let id, _, _):
+                ids.append(try XCTUnwrap(id))
+                c?.injectForTesting(.sendTextResult(sessionID: session, result: .indeterminate(reason: "Lost reply")))
+            default: break
+            }
+        }
+        _ = await model.rewind(sessionKey: uid, promptSeq: 2, editedPrompt: "again")
+        let another = Task { await model.send(text: "another", to: uid) }
+        await fulfillment(of: [pending], timeout: 5)
+        let busy = await model.sendEdit(sessionKey: uid, promptSeq: 2, text: "again")
+        XCTAssertEqual(busy, .notSent)
+        model.connection.injectForTesting(.sendTextResult(sessionID: uid, result: .sent(matched: "")))
+        _ = await another.value
+        let empty = await model.sendEdit(sessionKey: uid, promptSeq: 2, text: " ")
+        XCTAssertEqual(empty, .notSent)
+        let retry = await model.sendEdit(sessionKey: uid, promptSeq: 2, text: "again")
+        XCTAssertEqual(retry, .unknown)
+        _ = await model.sendEdit(sessionKey: uid, promptSeq: 2, text: "again")
+        XCTAssertEqual(ids.count, 1)
+        _ = await model.send(text: "again", to: uid)
+        XCTAssertEqual(Set(ids).count, 2)
     }
 
 
@@ -95,7 +147,7 @@ final class RewindTimelineTests: XCTestCase {
                         sessionID: session, requestID: requestID,
                         result: .applied(
                             opID: "op-1", sessionUID: session, rewindEpoch: 1,
-                            cut: RewindCut(fromSeq: 2, throughSeq: 2)!, editedPromptSent: false)))
+                            cut: RewindCut(fromSeq: 2, throughSeq: 2)!, delivery: .notSent)))
             case .sendText:
                 sends += 1
             default:
@@ -103,13 +155,13 @@ final class RewindTimelineTests: XCTestCase {
             }
         }
         let outcome = await model.rewind(sessionKey: uid, promptSeq: 2, editedPrompt: "turn 2 again")
-        XCTAssertEqual(outcome, .applied(sent: false))
+        XCTAssertEqual(outcome, .applied(.notSent))
         // The computer's recovery sends them after all.
         model.connection.injectForTesting(.event(try event(
             4, "user_message",
             #"{"type":"user","request_id":"rewind-prompt:op-1","message":{"role":"user","content":"turn 2 again"}}"#)))
         let went = await model.sendEdit(sessionKey: uid, promptSeq: 2, text: "turn 2 again")
-        XCTAssertTrue(went, "the words are there")
+        XCTAssertEqual(went, .sent, "the words are there")
         XCTAssertEqual(sends, 0, "nothing sent a second time")
     }
 
@@ -143,7 +195,7 @@ final class RewindTimelineTests: XCTestCase {
                             sessionID: session, requestID: requestID,
                             result: .applied(
                                 opID: "op-1", sessionUID: session, rewindEpoch: 1,
-                                cut: RewindCut(fromSeq: 2, throughSeq: 2)!, editedPromptSent: false)))
+                                cut: RewindCut(fromSeq: 2, throughSeq: 2)!, delivery: .notSent)))
                 case .sendText(let session, let text, _, _, _, _):
                     texts.append(text)
                     connection?.injectForTesting(.sendTextResult(sessionID: session, result: .sent(matched: "")))
@@ -152,7 +204,7 @@ final class RewindTimelineTests: XCTestCase {
                 }
             }
             let outcome = await model.rewind(sessionKey: uid, promptSeq: 2, editedPrompt: edit)
-            XCTAssertEqual(outcome, .applied(sent: false))
+            XCTAssertEqual(outcome, .applied(.notSent))
             _ = await model.sendEdit(sessionKey: uid, promptSeq: 2, text: edit)
             XCTAssertEqual(prompts, [expected], "the rewind's edited prompt")
             XCTAssertEqual(texts, [expected], "the words sent again")

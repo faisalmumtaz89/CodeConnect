@@ -13,49 +13,48 @@ import SwiftUI
     /// Why the last send did not go, in the panel's one line.
     private(set) var note: String?
     /// The run went back, but the edited words did not go: Send now sends them as an ordinary message.
-    private(set) var rewound = false
+    private(set) var delivery: EditDelivery?
 
     func open(_ item: TimelineItem, text: String) {
         guard !sending else { return }
         self.item = item
         self.text = text
         note = nil
-        rewound = false
+        delivery = nil
     }
 
     /// Whether sending the edit removes the row at `seq`: it is the message or after it, and the run has not gone back yet.
     func removes(_ seq: UInt64?) -> Bool {
-        guard let item, !rewound, let seq else { return false }
+        guard let item, delivery == nil, let seq else { return false }
         return seq >= item.seq
     }
 
     func close() {
         item = nil
         note = nil
-        rewound = false
+        delivery = nil
     }
 
     /// Sends the edit: the run goes back to before the message with the edited words as the next one, or, once it has
     /// gone back and the words did not go, the words alone.
     func send(model: AppModel, key: String) {
-        guard let item, !sending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard let item, !sending, delivery != .unknown, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let words = text
         sending = true
         note = nil
         Task {
             defer { sending = false }
-            if rewound {
-                if await model.sendEdit(sessionKey: key, promptSeq: item.seq, text: words) { close() } else { note = RewindWords.notSent }
-                return
+            let outcome: RewindOutcome
+            if delivery == .notSent {
+                outcome = .applied(await model.sendEdit(sessionKey: key, promptSeq: item.seq, text: words))
+            } else {
+                outcome = await model.rewind(sessionKey: key, promptSeq: item.seq, editedPrompt: words)
             }
-            switch await model.rewind(sessionKey: key, promptSeq: item.seq, editedPrompt: words) {
-            case .applied(let sent):
-                if sent {
-                    close()
-                } else {
-                    rewound = true
-                    note = RewindWords.notSent
-                }
+            switch outcome {
+            case .applied(.sent): close()
+            case .applied(let receipt):
+                delivery = receipt
+                note = receipt == .notSent ? RewindWords.notSent : RewindWords.unconfirmed
             case .refused(let reason), .failed(let reason):
                 note = reason
             }
@@ -206,7 +205,7 @@ struct MessageEditPanel: View {
                     title: RewindWords.send, key: "⌘↩", prominent: true, id: "session.edit.send"
                 ) { edit.send(model: model, key: key) }
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(edit.sending || edit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(edit.sending || edit.delivery == .unknown || edit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.horizontal, Theme.size(28))
             .padding(.bottom, Theme.size(20))

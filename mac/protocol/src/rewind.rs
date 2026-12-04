@@ -99,10 +99,44 @@ pub struct SessionRewindState {
     pub available: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditDelivery {
+    Sent,
+    NotSent,
+    Unknown,
+}
+
+impl EditDelivery {
+    pub fn confirmed(self) -> Option<bool> {
+        match self {
+            Self::Sent => Some(true),
+            Self::NotSent => Some(false),
+            Self::Unknown => None,
+        }
+    }
+
+    pub fn from_confirmation(sent: Option<bool>) -> Self {
+        match sent {
+            Some(true) => Self::Sent,
+            Some(false) => Self::NotSent,
+            None => Self::Unknown,
+        }
+    }
+}
+
 /// Outcome of [`crate::ws::ClientMessage::Rewind`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RewindResult {
+    Committed {
+        op_id: String,
+        session_uid: String,
+        rewind_epoch: u64,
+        cut: RewindCut,
+        edited_prompt_delivery: EditDelivery,
+        replayed: bool,
+    },
     Applied {
         op_id: String,
         session_uid: String,
@@ -123,6 +157,23 @@ pub enum RewindResult {
     Failed {
         reason: String,
     },
+}
+
+impl RewindResult {
+    pub fn for_client(self, reports_delivery: bool) -> Self {
+        if reports_delivery {
+            return self;
+        }
+        match self {
+            Self::Committed {op_id,session_uid,rewind_epoch,cut,edited_prompt_delivery,..} => {
+                match edited_prompt_delivery.confirmed() {
+                    Some(edited_prompt_sent) => Self::Applied {op_id,session_uid,rewind_epoch,cut,edited_prompt_sent},
+                    None => Self::Failed {reason: "The conversation was rewound. We couldn’t confirm whether your edited message was sent.".into()},
+                }
+            }
+            other => other,
+        }
+    }
 }
 
 #[cfg(test)]

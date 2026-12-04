@@ -158,10 +158,13 @@ public struct SessionRewindState: Codable, Sendable, Hashable {
     }
 }
 
-/// The answer to a rewind (minor 77). `applied` carries whether the edited words went as the next turn; `duplicate`
-/// answers a retried request whose first answer was lost, and does not say (the timeline does: `AppModel.rewind`).
+public enum EditDelivery: String, Sendable {
+    case sent, notSent = "not_sent", unknown
+}
+
+/// A committed cut and its replacement delivery. Minor 77 cannot distinguish non-delivery from a lost reply.
 public enum RewindResult: Decodable, Sendable, Hashable {
-    case applied(opID: String, sessionUID: String, rewindEpoch: UInt64, cut: RewindCut, editedPromptSent: Bool)
+    case applied(opID: String, sessionUID: String, rewindEpoch: UInt64, cut: RewindCut, delivery: EditDelivery)
     case duplicate(opID: String, rewindEpoch: UInt64, cut: RewindCut)
     case refused(reason: String)
     case failed(reason: String)
@@ -174,6 +177,7 @@ public enum RewindResult: Decodable, Sendable, Hashable {
         case rewindEpoch = "rewind_epoch"
         case cut
         case editedPromptSent = "edited_prompt_sent"
+        case editedPromptDelivery = "edited_prompt_delivery"
         case reason
     }
 
@@ -181,13 +185,20 @@ public enum RewindResult: Decodable, Sendable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let status = try c.decode(String.self, forKey: .status)
         switch status {
+        case "committed":
+            let delivery = EditDelivery(rawValue: try c.decode(String.self, forKey: .editedPromptDelivery)) ?? .unknown
+            let op = try c.decode(String.self, forKey: .opID)
+            let epoch = try c.decode(UInt64.self, forKey: .rewindEpoch)
+            let cut = try c.decode(RewindCut.self, forKey: .cut)
+            self = .applied(opID: op, sessionUID: try c.decode(String.self, forKey: .sessionUID),
+                rewindEpoch: epoch, cut: cut, delivery: delivery)
         case "applied":
             self = .applied(
                 opID: try c.decode(String.self, forKey: .opID),
                 sessionUID: try c.decode(String.self, forKey: .sessionUID),
                 rewindEpoch: try c.decode(UInt64.self, forKey: .rewindEpoch),
                 cut: try c.decode(RewindCut.self, forKey: .cut),
-                editedPromptSent: try c.decode(Bool.self, forKey: .editedPromptSent))
+                delivery: try c.decode(Bool.self, forKey: .editedPromptSent) ? .sent : .unknown)
         case "duplicate":
             self = .duplicate(
                 opID: try c.decode(String.self, forKey: .opID),
@@ -205,8 +216,8 @@ public enum RewindResult: Decodable, Sendable, Hashable {
 
 /// How an edit-and-resend ended, as the edit shows it.
 public enum RewindOutcome: Equatable, Sendable {
-    /// The conversation went back; `sent` is whether the edited words went as the next turn.
-    case applied(sent: Bool)
+    /// The conversation went back. Only a confirmed refusal permits resending the edited words.
+    case applied(EditDelivery)
     /// The computer said why not: rewound elsewhere, a turn running or a card open, or an agent that can't.
     case refused(String)
     case failed(String)
@@ -222,7 +233,7 @@ public enum RewindWords {
     public static let cancel = "Cancel"
     /// The line a rewind leaves where the conversation was cut, on every device.
     public static let notice = "Conversation rewound"
-    /// The conversation was cut but the edited words did not go: the panel keeps them, and Send sends them as a message.
+    public static let unconfirmed = "The conversation was rewound. We couldn’t confirm whether your edited message was sent."
     public static let notSent = "The conversation was rewound, but this message wasn't sent. Send tries again."
     /// No answer came back, so nobody knows whether it went back: Send asks again under the same request.
     public static let noAnswer = "The computer didn't answer. Send tries again."
