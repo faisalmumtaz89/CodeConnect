@@ -37,7 +37,7 @@ final class Setup {
     }
 
     /// An agent as this Mac's service answers for it (its list of folders and agents), so the checklist and the start
-    /// form say the same: Checking… until it has answered, Ready, or why not (the computer's own sentence
+    /// form say the same: Checking until it has answered, Ready, or why not (the computer's own sentence
     /// for either agent). A later answer replaces it.
     func agent(_ agent: StartAgent, in machines: Machines) -> Row {
         #if DEBUG
@@ -107,7 +107,7 @@ final class Setup {
     }
 
     /// Installs or updates, then pairs with this Mac's daemon if it isn't yet, then answers the rows: the
-    /// optional ones only while the checklist is open. The service reads Checking… until it is answered.
+    /// optional ones only while the checklist is open. The service reads Checking until it is answered.
     func run(machines: Machines) async {
         settled = false
         service = .checking

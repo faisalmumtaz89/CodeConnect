@@ -12,8 +12,8 @@ enum SettingsPanel {
 /// (Kit's `HostedSettings`). The model button, with the run's agent mark and the setting's name, opens the models, one
 /// line each, and the selected model's efforts as one row of segments. The mode button names the run's mode at all
 /// times, a mode the menu marks `confirm` (one that lets the agent work without asking) in red; its list draws such a
-/// mode in red, ends it in "…", and asks first in the reply box's confirmation. On a Claude run "⋯" holds Compact… and
-/// Clear…, which type Claude Code's commands; a Codex run takes neither and has no "⋯". One panel is open at a time,
+/// mode in red and asks first in the reply box's confirmation. On a Claude run "⋯" holds Compact and
+/// Clear, which type Claude Code's commands; a Codex run takes neither and has no "⋯". One panel is open at a time,
 /// above the controls, its leading edge on the button that opened it and inside the reply box's content (`PanelPlace`);
 /// Esc or a click anywhere else closes it. The checks follow the run's facts, never a guess between a click and its
 /// answer; while one of its calls is in flight every control is disabled and a small spinner
@@ -147,14 +147,14 @@ struct HostedSettingsButton: View {
         case .mode: card(.mode) { modeRows }
         case .more:
             card(.more) {
-                PanelItem(index: 0, title: "Compact…", symbol: PanelSymbol.compact, id: "session.composer.compact") {
+                PanelItem(index: 0, title: "Compact", symbol: PanelSymbol.compact, id: "session.composer.compact") {
                     open = nil
                     compact()
                 }
-                // agy has no clear: Antigravity's "…" holds Compact… alone.
+                // agy has no clear: Antigravity's "…" holds Compact alone.
                 if agent == .claude {
                     PanelItem(
-                        index: 1, title: "Clear…", symbol: PanelSymbol.clear, destructive: true,
+                        index: 1, title: "Clear", symbol: PanelSymbol.clear, destructive: true,
                         id: "session.composer.clear"
                     ) {
                         open = nil
@@ -205,7 +205,7 @@ struct HostedSettingsButton: View {
 
     private var modeRows: some View {
         ForEach(Array(settings.modes.enumerated()), id: \.element.value) { index, mode in
-            row(index, mode.confirm ? "\(mode.label)…" : mode.label, marked: mode == settings.selectedMode,
+            row(index, mode.label, marked: mode == settings.selectedMode,
                 id: "session.composer.mode.\(mode.value)", asksFirst: mode.confirm) {
                 if mode.confirm {
                     confirmMode(mode)

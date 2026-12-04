@@ -114,7 +114,7 @@ struct MessageMore: ViewModifier {
         var items: [RowMenu.Item] = []
         if editable {
             items.append(
-                .init(id: "\(id).edit", title: RewindWords.editAction + "\u{2026}", symbol: "pencil", destructive: false) {
+                .init(id: "\(id).edit", title: RewindWords.editAction, symbol: "pencil", destructive: false) {
                     start()
                 })
         }

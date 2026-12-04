@@ -60,10 +60,10 @@ struct FleetList: View {
     @FocusedValue(\.windowCovered) private var covered
     /// The agents are on screen (not under Settings).
     @Environment(\.agentsShown) private var agentsShown
-    /// The session End Session… is asking about, and what its computer said when it did not end.
+    /// The session End Session is asking about, and what its computer said when it did not end.
     @State private var ending: FleetRow?
     @State private var endNote: String?
-    /// The session Remove… is asking about, and what its computer said when it was not removed.
+    /// The session Remove is asking about, and what its computer said when it was not removed.
     @State private var removing: FleetRow?
     @State private var removeNote: String?
     /// Choosing ended sessions to remove together (⌘-click on one): what is chosen, the batch asked about, whether it
@@ -185,7 +185,7 @@ struct FleetList: View {
                     .disabled(batchRunning)
                     Spacer(minLength: 0)
                     ActionButton(
-                        title: batchRunning ? "Removing…" : "Remove \(picked.count)…", key: nil, prominent: false,
+                        title: batchRunning ? "Removing" : "Remove \(picked.count)", key: nil, prominent: false,
                         destructive: true, id: "fleet.removeChosen"
                     ) { removingMany = picked }
                     .disabled(picked.isEmpty || batchRunning)
@@ -662,7 +662,7 @@ struct FleetList: View {
     }
 
     /// A session's menu (boards 14 and 46): Copy Working Directory, Copy Branch Name while it is on a branch, End
-    /// Session… while it is live or Remove… once it has ended, Pin to Top or Unpin unless it is archived; then for its project New Session in
+    /// Session while it is live or Remove once it has ended, Pin to Top or Unpin unless it is archived; then for its project New Session in
     /// <project>, Archive N Ended Sessions… while it has any, and Hide <project>.
     private func rowMenu(
         _ row: FleetRow, context: MenuContext, endable: Bool, removable: Bool, perform: @escaping () -> Void
@@ -1079,7 +1079,7 @@ private struct SessionsMenuPanel: View {
 /// takes the selection's fill while open, and opens the computer
 /// menu below itself, its leading edge on the button's, 6 pt down. The menu's rows: All computers, with every
 /// computer's runs; each computer, its mark, its name over its runs (or, not reached, when it was last seen), and its
-/// CPU, RAM and disk, read afresh while the menu is open; then Add Computer….
+/// CPU, RAM and disk, read afresh while the menu is open; then Add Computer.
 private struct ComputerFilter: View {
     @Environment(Machines.self) private var machines
     @Binding var filter: FleetFilter?
@@ -1152,7 +1152,7 @@ private struct ComputerFilter: View {
             Button(action: chooseAdd) {
                 MenuRow(chosen: false) {
                     Image(systemName: "plus").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
-                    Text("Add Computer…").font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
+                    Text("Add Computer").font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
                 }
             }
             .buttonStyle(.panelRow)
@@ -1754,13 +1754,13 @@ private struct SweepBand: NSViewRepresentable {
 }
 
 /// A session's "…", in its age's place on hover: it opens the window's row menu (`RowMenu`) below itself, holding the
-/// session's menu (`FleetList.rowMenu`), whose End Session… and Remove… ask before anything is sent. A right-click on
+/// session's menu (`FleetList.rowMenu`), whose End Session and Remove ask before anything is sent. A right-click on
 /// the row opens the same menu at the pointer. `Action` names the act on the session itself.
 struct RunMore: View {
     enum Action {
         case endRun, remove
 
-        var title: String { self == .endRun ? "End Session…" : "Remove…" }
+        var title: String { self == .endRun ? "End Session" : "Remove" }
         var id: String { self == .endRun ? "endRun" : "remove" }
         var symbol: String { self == .endRun ? PanelSymbol.endRun : PanelSymbol.remove }
     }

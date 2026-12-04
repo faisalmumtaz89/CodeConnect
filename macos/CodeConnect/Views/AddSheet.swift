@@ -12,7 +12,7 @@ enum AddKind: String, Identifiable, CaseIterable {
     var title: String {
         switch self {
         case .agent: "New Session"
-        case .computer: "Add Computer…"
+        case .computer: "Add Computer"
         case .iPhone: "Add iPhone"
         }
     }
@@ -417,7 +417,7 @@ private struct IPhoneSide: View {
             case .moving, .signedIn, .tagged: PairingWords.iPhoneReachesOnceMoved
             case .notInstalled, nil: PairingWords.iPhoneCantReach
             }
-        case .notAnswering: "The background service isn’t answering. Choose Set Up CodeConnect… to try again."
+        case .notAnswering: "The background service isn’t answering. Choose Set Up CodeConnect to try again."
         case .added(let name): "\(name) was added."
         case .shown, nil: "Scan this with your iPhone’s camera to pair it with this Mac."
         }

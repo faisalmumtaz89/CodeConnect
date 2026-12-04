@@ -31,7 +31,7 @@ import SwiftUI
         var items: [RowMenu.Item] = []
         if comments {
             items.append(RowMenu.Item(
-                id: "\(id).comment", title: "Comment to \(agent)…", symbol: PanelSymbol.comment, destructive: false
+                id: "\(id).comment", title: "Comment to \(agent)", symbol: PanelSymbol.comment, destructive: false
             ) { [self] in
                 sent = nil
                 commenting = hunkID
@@ -161,7 +161,7 @@ struct HunkCommentField: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(1...5)
                     .sendsOnReturn(send)
-                    // It appears because Comment to <agent>… was just chosen: what is typed next is the comment.
+                    // It appears because Comment to <agent> was just chosen: what is typed next is the comment.
                     .takesKeyboardWhenShown($focused)
                     .onExitCommand { actions.commenting = nil }
                     .accessibilityLabel(ChangesWords.commentPrompt(actions.agent))
@@ -171,7 +171,7 @@ struct HunkCommentField: View {
             } trailing: {
                 InputBoxSubmit(
                     enabled: canSend, id: "changes.comment.send", label: "Send",
-                    help: blocked ?? (sending ? "Sending…" : "Send"), action: send)
+                    help: blocked ?? (sending ? "Sending" : "Send"), action: send)
             }
             if let note { KitNote(text: note.text, tone: note.tone, id: "changes.comment.note") }
         }

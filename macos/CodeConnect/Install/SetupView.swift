@@ -150,7 +150,7 @@ struct SetupView: View {
 
     private func detail(_ state: Setup.Row) -> String {
         switch state {
-        case .checking: "Checking…"
+        case .checking: "Checking"
         case .ready(let text), .missing(let text): text
         }
     }

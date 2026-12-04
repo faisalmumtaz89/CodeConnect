@@ -10,7 +10,7 @@ struct CodeConnectApp: App {
     @State private var setup: Setup
     /// Sparkle's updater, shown as the list's update card alone: started with the app.
     @State private var updates: Updates?
-    /// Check for Updates… opens the window first, and its list, where the update card answers.
+    /// Check for Updates opens the window first, and its list, where the update card answers.
     @Environment(\.openWindow) private var openWindow
     @AppStorage(Panes.listHidden) private var listHidden = false
     /// Settings, in the main window in the sidebar's place, and its section: kept while the window is closed.
@@ -117,13 +117,13 @@ struct CodeConnectApp: App {
             }
             CommandGroup(after: .appInfo) {
                 if let updates {
-                    Button("Check for Updates\u{2026}") {
+                    Button("Check for Updates") {
                         openWindow(id: "main")
                         listHidden = false
                         updates.checkNow()
                     }
                 }
-                Button("Set Up CodeConnect\u{2026}") { setup.reopen(machines: machines) }
+                Button("Set Up CodeConnect") { setup.reopen(machines: machines) }
             }
             // The app ships no Help book, so Help › CodeConnect Help would only say help isn't available: Help holds
             // the support page instead.

@@ -7,7 +7,7 @@ import SwiftUI
 /// update is ready: Restart installs it and opens the new copy, and quitting installs it on the way out. A failed check
 /// or download says nothing and is tried again at the next check; a failed install turns the card red with Sparkle's
 /// own words.
-/// CodeConnect › Check for Updates… answers in the card's place: Checking…, then Up to date for four seconds, or the
+/// CodeConnect › Check for Updates answers in the card's place: Checking, then Up to date for four seconds, or the
 /// card. After an update the new copy opens with Updated to, once. Started with a Release app.
 @MainActor @Observable
 final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
@@ -98,7 +98,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
         defaults.set(current, forKey: Self.lastLaunchedKey)
     }
 
-    /// CodeConnect › Check for Updates… and Settings' button: a check that answers in the card's place. An update
+    /// CodeConnect › Check for Updates and Settings' button: a check that answers in the card's place. An update
     /// already ready stays as it is, and so does a check Sparkle already has under way, which it would not start again.
     func checkNow() {
         switch card {
@@ -132,7 +132,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
 
     /// Installs now, handing the new copy the open session and unsent replies: with Sparkle's answer or its immediate
     /// install in hand, at once; otherwise through a check, whose update is installed as soon as it is downloaded.
-    /// Restarting… is what says a press waits on that check. While Sparkle has a session under way and nothing in
+    /// Restarting is what says a press waits on that check. While Sparkle has a session under way and nothing in
     /// hand, the card stays as it was.
     private func install(_ version: String) {
         if reply == nil, immediateInstall == nil, updater?.canCheckForUpdates != true { return }
@@ -242,7 +242,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
                 UserDefaults.standard.set(checked, forKey: Self.lastCheckedKey)
             }
             if let error { failed(error as NSError) }
-            // A check that ended without an answer (an error unsaid) takes Checking… away.
+            // A check that ended without an answer (an error unsaid) takes Checking away.
             if card == .checking { card = nil }
             personsCheck = false
         }
@@ -257,7 +257,7 @@ final class Updates: NSObject, SPUUserDriver, SPUUpdaterDelegate {
 
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {}
 
-    /// A check found an update: downloaded at once if it isn't yet (Checking… or Restarting… stays until it is
+    /// A check found an update: downloaded at once if it isn't yet (Checking or Restarting stays until it is
     /// ready), installed at once when a press waits, or ready now.
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState,
                          reply: @escaping (SPUUserUpdateChoice) -> Void) {
@@ -434,7 +434,7 @@ struct UpdateCard: View {
 
     private var title: String {
         switch card {
-        case .checking: "Checking…"
+        case .checking: "Checking"
         case .upToDate: "Up to date"
         case .ready, .restarting: "Update ready"
         case .failed(let version, _): version.map { "Couldn’t install \($0)" } ?? "Couldn’t install the update"
@@ -487,14 +487,14 @@ private struct WhatsNew: View {
     }
 }
 
-/// Restart, in the theme's accent with the window's ink; Restarting…, dimmed, while Sparkle installs.
+/// Restart, in the theme's accent with the window's ink; Restarting, dimmed, while Sparkle installs.
 private struct RestartButton: View {
     let restarting: Bool
     let press: () -> Void
 
     var body: some View {
         Button(action: press) {
-            Text(restarting ? "Restarting…" : "Restart").font(Theme.ui(11.5, .medium)).foregroundStyle(Theme.window)
+            Text(restarting ? "Restarting" : "Restart").font(Theme.ui(11.5, .medium)).foregroundStyle(Theme.window)
                 .padding(.horizontal, Theme.size(9))
                 .frame(height: Theme.size(22))
                 .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.size(6)))

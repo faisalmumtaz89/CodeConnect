@@ -262,7 +262,7 @@ struct AppearanceSettings: View {
                                 .font(.system(size: Theme.size(11), weight: .regular))
                                 .foregroundStyle(Theme.text3)
                                 .accessibilityHidden(true)
-                            Text("New Custom Theme…")
+                            Text("New Custom Theme")
                                 .font(Theme.ui(13))
                                 .foregroundStyle(Theme.text2)
                         }
@@ -1011,7 +1011,7 @@ struct AppearancePreviewStage: View {
 
                     // Mini InputBox + Actions
                     HStack(spacing: Theme.size(6)) {
-                        Text("Reply to Claude…")
+                        Text("Reply to Claude")
                             .font(Theme.ui(10))
                             .foregroundStyle(p.text3)
                         Spacer()
@@ -1197,7 +1197,7 @@ struct ThemeTile: View {
         if !theme.isBuiltIn || canCreateCopy {
             items.append(
                 RowMenu.Item(
-                    id: "\(tileID).edit", title: theme.isBuiltIn ? "Customize as Copy…" : "Edit…",
+                    id: "\(tileID).edit", title: theme.isBuiltIn ? "Customize as Copy" : "Edit",
                     symbol: "slider.horizontal.3", destructive: false, perform: onCustomize))
         }
         if canCreateCopy {
@@ -1209,12 +1209,12 @@ struct ThemeTile: View {
         if let onRename {
             items.append(
                 RowMenu.Item(
-                    id: "\(tileID).rename", title: "Rename…", symbol: "pencil", destructive: false, perform: onRename))
+                    id: "\(tileID).rename", title: "Rename", symbol: "pencil", destructive: false, perform: onRename))
         }
         if let onDelete {
             items.append(
                 RowMenu.Item(
-                    id: "\(tileID).delete", title: "Delete…", symbol: PanelSymbol.remove, destructive: true,
+                    id: "\(tileID).delete", title: "Delete", symbol: PanelSymbol.remove, destructive: true,
                     perform: onDelete))
         }
         return items

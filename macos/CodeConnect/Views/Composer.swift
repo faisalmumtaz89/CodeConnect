@@ -425,7 +425,7 @@ private struct Composer: View {
     private var plainSendButton: some View {
         InputBoxSubmit(
             enabled: canSend, id: "session.composer.send", label: "Send",
-            help: blocked ?? (sending ? "Sending…" : "Send"), action: submit)
+            help: blocked ?? (sending ? "Sending" : "Send"), action: submit)
     }
 
     // MARK: The line above

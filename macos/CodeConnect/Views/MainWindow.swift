@@ -171,7 +171,7 @@ struct MainWindow: View {
                 return UpdateHandoff(opened: $opened.wrappedValue, replies: replies)
             }
         }
-        // While an ask or a sheet covers the window, Settings… waits for it.
+        // While an ask or a sheet covers the window, Settings waits for it.
         .focusedSceneValue(\.windowCovered, asks.isAsking || adding != nil || setup.shown)
         .background(Theme.window)
         .ignoresSafeArea()
@@ -393,9 +393,9 @@ struct AddCommands: Commands {
             Group {
                 Button("New Session") { add(.agent) }
                     .keyboardShortcut("n", modifiers: .command)
-                Button("Add Computer…") { add(.computer) }
+                Button("Add Computer") { add(.computer) }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
-                Button("Add iPhone…") { add(.iPhone) }
+                Button("Add iPhone") { add(.iPhone) }
             }
             .disabled(adding?.wrappedValue != nil)
         }

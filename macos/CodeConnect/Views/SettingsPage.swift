@@ -387,7 +387,7 @@ struct SettingsState: View {
 // MARK: - General
 
 /// Settings › General › Updates, mirroring the list's update card: the version and when Sparkle last checked, with
-/// Check for Updates…; with an update ready, that version and Restart to Update; with one that couldn't install,
+/// Check for Updates; with an update ready, that version and Restart to Update; with one that couldn't install,
 /// Sparkle's words and Try Again.
 private struct UpdatesRow: View {
     let version: String
@@ -413,7 +413,7 @@ private struct UpdatesRow: View {
             default:
                 SettingsRow(title: version, line: checkedLine(at: context.date)) {
                     if let updates {
-                        SettingsButton(title: "Check for Updates…", id: "settings.updates") {
+                        SettingsButton(title: "Check for Updates", id: "settings.updates") {
                             updates.checkNow()
                         }
                         .disabled(updates.card == .checking)
@@ -473,7 +473,7 @@ private struct GeneralSettings: View {
                     title: "CodeConnect’s service",
                     line: "Runs your agents here so your iPhone and other computers can reach them."
                 ) {
-                    SettingsButton(title: "Set Up…", id: "settings.setup") {
+                    SettingsButton(title: "Set Up", id: "settings.setup") {
                         setup.reopen(machines: machines)
                     }
                 }
@@ -617,7 +617,7 @@ private struct ComputerSettings: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: Theme.size(6), id: "settings.computers.add"))
-        .help("Add Computer… ⇧⌘N")
+        .help("Add Computer ⇧⌘N")
         .accessibilityLabel("Add Computer")
         .accessibilityIdentifier("settings.computers.add")
     }
@@ -725,7 +725,7 @@ private struct SettingsComputerRow<Control: View>: View {
 
 /// This Mac's agents and the accounts they start on. A service that keeps accounts per agent (minor 48) is asked for
 /// them each time the section opens: per agent its Default, then the accounts added, oldest first, a check on the one
-/// new runs use, a click on another to use it, and Add Account…. Only the account in use is known to be signed in or
+/// new runs use, a click on another to use it, and Add Account. Only the account in use is known to be signed in or
 /// not, by the agents' own answer; the others carry no such word. An older service shows which agents are signed in,
 /// and nothing it cannot change.
 private struct AccountSettings: View {
@@ -782,9 +782,9 @@ private struct AccountSettings: View {
                             }
                         }
                     } else if model == nil, setup.settled {
-                        SettingsRow(title: "This Mac isn’t set up yet", line: "Set Up… in General sets it up.") { EmptyView() }
+                        SettingsRow(title: "This Mac isn’t set up yet", line: "Set Up in General sets it up.") { EmptyView() }
                     } else {
-                        SettingsRow(title: "Asking this Mac…", line: nil) { EmptyView() }
+                        SettingsRow(title: "Asking this Mac", line: nil) { EmptyView() }
                     }
                 }
             }
@@ -830,7 +830,7 @@ private struct AgentSignInGroup: View {
                         choose: {}, acts: model.signsAgentsIn ? signIn?.acts ?? [] : [], remove: {},
                         signOut: { signingOut = true })
                 } else {
-                    Text("Asking this Mac…").font(Theme.ui(13)).foregroundStyle(Theme.text3)
+                    Text("Asking this Mac").font(Theme.ui(13)).foregroundStyle(Theme.text3)
                         .frame(maxWidth: .infinity, minHeight: Theme.size(60), alignment: .leading).padding(.horizontal, Theme.size(16))
                 }
             }
@@ -855,8 +855,8 @@ private struct AgentSignInGroup: View {
 /// One agent's accounts on this Mac, as design A draws them (decision 307): its Default, then the accounts added,
 /// each by the email its agent signs in as and its plan beneath; the share used of each window the agent names, in
 /// columns captioned on the group's title line; the row in use marked by a check at its leading edge; a click on
-/// another uses it. "…" on hover (and a right-click) holds Sign In Again… on a signed-out row and Remove… on an added
-/// one. "Add Account…" is the group's quiet last row: it adds an account and starts its sign-in in the browser at once,
+/// another uses it. "…" on hover (and a right-click) holds Sign In Again on a signed-out row and Remove on an added
+/// one. "Add Account" is the group's quiet last row: it adds an account and starts its sign-in in the browser at once,
 /// no name asked (the row reads its email once signed in). Under the group, a switch in progress in words. An agent with
 /// a sign-in of its own (Antigravity) shows it on its Default: its line, Sign In… and Sign Out…, the sign-out confirmed.
 private struct AgentAccounts: View {
@@ -907,7 +907,7 @@ private struct AgentAccounts: View {
                         HStack(spacing: Theme.size(14)) {
                             Image(systemName: "plus").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
                                 .frame(width: AccountRow.lead)
-                            Text("Add Account…").font(Theme.ui(13)).foregroundStyle(Theme.text2)
+                            Text("Add Account").font(Theme.ui(13)).foregroundStyle(Theme.text2)
                             Spacer()
                         }
                         .padding(.horizontal, Theme.size(16))
@@ -919,7 +919,7 @@ private struct AgentAccounts: View {
                     .accessibilityIdentifier("settings.accounts.\(agent.rawValue).add")
                 } else {
                     // Not yet answered: no account is shown as in use before the computer says which.
-                    Text("Asking this Mac…").font(Theme.ui(13)).foregroundStyle(Theme.text3)
+                    Text("Asking this Mac").font(Theme.ui(13)).foregroundStyle(Theme.text3)
                         .frame(maxWidth: .infinity, minHeight: Theme.size(60), alignment: .leading).padding(.horizontal, Theme.size(16))
                 }
             }
@@ -998,7 +998,7 @@ private struct AccountRow: View {
     let choose: () async -> Void
     /// What its "…" offers (`AccountRowAct.acts`); none, no "…".
     let acts: [AccountRowAct]
-    /// Remove…: asks first, by the page's card.
+    /// Remove: asks first, by the page's card.
     let remove: () -> Void
     /// Sign Out… of an agent's own sign-in: asks first, by its group's card.
     var signOut: () -> Void = {}
@@ -1252,7 +1252,7 @@ private enum AccountWords {
     }
 }
 
-/// CodeConnect › Settings… (⌘,): the main window on Settings, opening the window first when it is closed.
+/// CodeConnect › Settings (⌘,): the main window on Settings, opening the window first when it is closed.
 struct SettingsCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.windowCovered) private var windowCovered
@@ -1260,7 +1260,7 @@ struct SettingsCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
-            Button("Settings\u{2026}") {
+            Button("Settings") {
                 if settings == nil { settings = .general }
                 openWindow(id: "main")
             }
@@ -1271,7 +1271,7 @@ struct SettingsCommands: Commands {
 }
 
 extension EnvironmentValues {
-    /// The app's updater, for Settings' Updates row (CodeConnect › Check for Updates…); nil when this build has none.
+    /// The app's updater, for Settings' Updates row (CodeConnect › Check for Updates); nil when this build has none.
     @Entry var updates: Updates?
 }
 

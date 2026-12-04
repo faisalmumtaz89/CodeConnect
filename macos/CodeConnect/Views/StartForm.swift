@@ -444,7 +444,7 @@ struct StartForm: View {
             } else if context.starter.projects == nil {
                 HStack(spacing: Theme.size(8)) {
                     ProgressView().controlSize(.small)
-                    Text("Reading \(context.machineName)’s recent folders…").font(Theme.ui(12)).foregroundStyle(Theme.text2)
+                    Text("Reading \(context.machineName)’s recent folders").font(Theme.ui(12)).foregroundStyle(Theme.text2)
                 }
             } else if context.projects.isEmpty {
                 Text("No recent folders on \(context.machineName) yet.").font(Theme.ui(12)).foregroundStyle(Theme.text2)
@@ -488,7 +488,7 @@ struct StartForm: View {
         }
     }
 
-    /// A folder on one line, as screen 32 draws it: its mark, in line with Choose Folder…, its name, and its path after
+    /// A folder on one line, as screen 32 draws it: its mark, in line with Choose Folder, its name, and its path after
     /// it in grey, cut at its head; no check slot, the chip naming the folder chosen. Row `index` of the menu's light:
     /// ↓ ↑ move it, Return chooses.
     private func folderRow(_ project: StartProject, index: Int) -> some View {
@@ -510,7 +510,7 @@ struct StartForm: View {
         .accessibilityAddTraits(folderPath == project.path ? .isSelected : [])
     }
 
-    /// "Choose Folder…": this Mac's standard folder panel, or another computer's folders browsed in the menu (a
+    /// "Choose Folder": this Mac's standard folder panel, or another computer's folders browsed in the menu (a
     /// computer below minor 30 lists only its recent ones). The menu's last row.
     private func chooseRow(_ context: StartContext) -> some View {
         let index = context.projects.count + (picked(context) == nil ? 0 : 1)
@@ -523,7 +523,7 @@ struct StartForm: View {
             }
         }
         return Button(action: choose) {
-            MenuRow { Text(Self.chooseFolder + "\u{2026}").font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1) }
+            MenuRow { Text(Self.chooseFolder).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1) }
         }
         .buttonStyle(.panelRow)
         .panelRow(index, id: "start.choose", choose: choose)

@@ -347,7 +347,7 @@ struct ThemeEditor: View {
                     }
                     .fixedSize()
 
-                    Button("Remove \(polarity.label)…") {
+                    Button("Remove \(polarity.label)") {
                         activeModal = .removeVariant
                     }
                     .buttonStyle(.hover(bare: true, flush: .trailing, id: "settings.appearance.editor.removeVariant"))

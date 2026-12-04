@@ -344,7 +344,7 @@
         }
 
         /// `-CC_UPDATE_FEED <url>`: the updater starts, with this feed in place of the app's; it checks when asked
-        /// (Check for Updates…).
+        /// (Check for Updates).
         static var updateFeed: String? { UserDefaults.standard.string(forKey: "CC_UPDATE_FEED") }
         /// `-CC_UPDATE_CARD checking|uptodate|ready|restarting|failed|updated`: the list's foot shows that update card,
         /// for `-CC_UPDATE_VERSION <version>` (0.19.43 without it); a failed one gives Sparkle's words for a copy run
