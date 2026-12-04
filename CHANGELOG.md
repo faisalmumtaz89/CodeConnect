@@ -3,6 +3,28 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.51, with the iPhone app 1.1.51
+
+- On the Mac, text too long for its place fades out instead of ending in an ellipsis: in the session list, Settings,
+  the start form, the changes tab and the conversation.
+- A branch name, a folder path or a tool's name that is too long fades at its start instead, so its end stays in view.
+- In a session's header, the project, the branch and the computer each fade on their own, so a long one no longer
+  hides the others.
+- VoiceOver reads a faded line as text cut to fit and frames only the room it has.
+- When the Mac sees the branch change, the Changes panel clears the previous patch and waits for a fresh diff before
+  offering Commit again.
+- Before a worktree starts, the start form shows the branch the agent will create, after names already taken are
+  skipped, and says why a start is blocked.
+- When Git refuses to make a worktree, the start fails with Git's own reason.
+- The Theme Editor's buttons move to a second row when the window is too narrow for one.
+- `codeconnect sessions` counts stopping sessions in its totals, and `codeconnect sessions prune` keeps a session that
+  is still stopping.
+- A message that was stopped before it was sent keeps its card when the app trims history it has already shown.
+- A start card left open when the computer's service stopped closes when the next start begins.
+- On the iPhone, long lines fade out instead of ending in an ellipsis: at their end, or at their start for a path or a
+  name.
+- On the iPhone, the first screen scrolls to the address and code form when it opens.
+
 ## CodeConnect 0.19.50, with the iPhone app 1.1.50
 
 - Buttons, menus and right-click menus no longer end in an ellipsis on the Mac or the iPhone, and neither do placeholders
