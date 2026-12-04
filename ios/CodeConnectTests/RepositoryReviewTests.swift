@@ -103,6 +103,20 @@ final class RepositoryReviewTests: XCTestCase {
                 hunksComplete: true, note: nil)))
         }
 
+        func timeOutConflict(path: String?) async throws {
+            let connection = model.connection
+            connection.requestTimeoutForTesting = .zero
+            defer { connection.requestTimeoutForTesting = nil }
+            do {
+                if let path {
+                    _ = try await connection.conflict(session: "run", path: path, headOID: "head", baseOID: "a")
+                } else {
+                    _ = try await connection.conflicts(session: "run")
+                }
+                XCTFail("Expected an unanswered request")
+            } catch ConnectionError.sentButUnanswered {}
+        }
+
         var displayed: String? {
             guard case .loaded(let raw, _, _) = model.displayedDiff(for: "run") else { return nil }
             return raw.unified
@@ -166,6 +180,65 @@ final class RepositoryReviewTests: XCTestCase {
         try peer.list("away")
         XCTAssertNil(peer.model.conflicts(for: "run"))
         XCTAssertNil(peer.model.conflict(for: "run", path: newPath))
+    }
+
+    func testTimedOutConflictReadsReleaseOnlyTheLatestComparison() async throws {
+        for path in [nil, "shared.txt"] {
+            let peer = Peer()
+            var draining = false
+            peer.model.connection.onConflictDrainForTesting = { draining = true }
+            try peer.list("work")
+            try await peer.repository("A", panel: false)
+            try await peer.timeOutConflict(path: path)
+            for (index, ref) in ["B", "C"].enumerated() {
+                try await peer.repository(ref)
+                if let path {
+                    try await until { peer.conflictReads == index + 1 }
+                    try peer.compared(ref, oid: ref)
+                    try await until { peer.model.conflicts(for: "run")?.baseOID == ref }
+                    peer.model.loadConflict(key: "run", path: path)
+                }
+                if index == 0 { try await until { draining } }
+            }
+            if let path {
+                XCTAssertEqual(peer.fileReads, ["a"])
+                peer.hunk("late A")
+                try await until { peer.fileReads == ["a", "C"] }
+                XCTAssertNil(peer.model.conflict(for: "run", path: path))
+                peer.hunk("current C")
+                try await until { peer.model.conflict(for: "run", path: path)?.hunks?.first?.ours == "current C" }
+            } else {
+                XCTAssertEqual(peer.conflictReads, 1)
+                try peer.compared("A", oid: "a")
+                try await until { peer.conflictReads == 2 }
+                XCTAssertNil(peer.model.conflicts(for: "run"))
+                try peer.compared("C", oid: "C")
+                try await until { peer.model.conflicts(for: "run")?.baseOID == "C" }
+            }
+        }
+    }
+
+    func testDisconnectReleasesBothTimedOutConflictSlots() async throws {
+        for path in [nil, "shared.txt"] {
+            let peer = Peer()
+            let connection = peer.model.connection
+            try await peer.timeOutConflict(path: path)
+            var draining = false
+            var disconnected = false
+            connection.onConflictDrainForTesting = { draining = true }
+            let wait = Task {
+                do {
+                    try await connection.drainConflictReply(session: "run", path: path)
+                    XCTFail("A closed socket cannot deliver the old reply")
+                } catch ConnectionError.sentButUnanswered {
+                    disconnected = true
+                }
+            }
+            try await until { draining }
+            connection.simulateDisconnectForTesting()
+            try await until { disconnected }
+            try await wait.value
+        }
     }
 
     func testSwitchBeforeAndAfterTheFirstPatchAndBackToTheSameName() async throws {

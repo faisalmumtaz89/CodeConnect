@@ -1356,6 +1356,9 @@ public final class DaemonConnection {
         guard let pending = self[keyPath: store][key]?.first, pending.continuation == nil else { return }
         let _: T = try await withCheckedThrowingContinuation { continuation in
             self[keyPath: store][key]?[0].continuation = continuation
+            #if DEBUG
+                onConflictDrainForTesting?()
+            #endif
         }
     }
 
@@ -1560,6 +1563,9 @@ public final class DaemonConnection {
                         store: store, key: key, ticket: ticket, with: error, keepTombstone: false)
                     return
                 }
+                #if DEBUG
+                    let timeout = self.requestTimeoutForTesting ?? timeout
+                #endif
                 try? await Task.sleep(for: timeout)
                 // Sent but unanswered: a late reply must not be misread as the
                 // next request's — and the *caller* must not report this as
@@ -2022,6 +2028,8 @@ public final class DaemonConnection {
         /// for the socket and the framing both, so a test holding it proves what
         /// the app sends, not what goes on the wire.
         public var sendStub: ((ClientMessage) throws -> Void)?
+        var requestTimeoutForTesting: Duration?
+        var onConflictDrainForTesting: (() -> Void)?
 
         /// Test seam: claim a set of capabilities without a handshake.
         ///
