@@ -188,7 +188,7 @@ struct CCMachineLabel: View {
                 // word is the one fact the dot cannot say alone.
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     Text(verbatim: name ?? "").foregroundStyle(CC.text.secondary)
-                        .lineLimit(lineLimit)
+                        .ccFade(lines: lineLimit)
                     Text(Self.suffix(name: name, word: word ?? mark.word))
                         .foregroundStyle(CC.text.primary)
                         .fixedSize()

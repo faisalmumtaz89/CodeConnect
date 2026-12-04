@@ -372,6 +372,14 @@ extension View {
     func ccFadedEnd(_ fades: Bool = true) -> some View {
         mask { CCFadeMask(edge: .end, room: nil, cut: fades) }
     }
+
+    /// Text wrapped to at most `lines` lines that, when it runs longer, fades
+    /// out at the end of the last line shown — or, `.start`, keeps the text's
+    /// end and fades the start of the first line shown — in place of an
+    /// ellipsis. `nil` is no limit. It takes the height of the lines it shows.
+    func ccFade(lines: Int?, _ edge: CCFadeEdge = .end) -> some View {
+        modifier(CCFadeLines(lines: lines, edge: edge))
+    }
 }
 
 /// One text, laid out by `CCFadeLine` at the width it needs up to its room and
@@ -420,6 +428,51 @@ private struct CCFadeLine: Layout {
         let line = subviews[0].sizeThatFits(.unspecified)
         let x = edge == .end ? bounds.minX : bounds.maxX - line.width
         subviews[0].place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(line))
+    }
+}
+
+/// `CCFade` for wrapped text: the copy that is never seen holds `lines` lines
+/// and is what VoiceOver reads, and the whole text drawn over it fades at the
+/// end of the last of them.
+private struct CCFadeLines: ViewModifier {
+    let lines: Int?
+    let edge: CCFadeEdge
+    @State private var whole: CGFloat = 0
+    @State private var shown: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        if lines == 1 {
+            content.modifier(CCFade(edge: edge))
+        } else if let lines {
+            let text = content
+                .lineLimit(lines)
+                .hidden()
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
+                .overlay(alignment: edge == .end ? .topLeading : .bottomLeading) {
+                    content
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { whole = $0 }
+                }
+            // Text that fits is drawn as it is; only cut text is clipped and
+            // faded at the line it stops on. VoiceOver reads the drawn text,
+            // whole, from where it starts.
+            if whole > shown + 0.5 {
+                text
+                    .clipped()
+                    .mask {
+                        VStack(spacing: 0) {
+                            if edge == .end { Color.black }
+                            CCFadeMask(edge: edge, room: nil, cut: true).frame(height: shown / CGFloat(lines))
+                            if edge == .start { Color.black }
+                        }
+                    }
+            } else {
+                text
+            }
+        } else {
+            content.lineLimit(nil)
+        }
     }
 }
 

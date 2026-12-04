@@ -163,7 +163,7 @@ struct QuestionCardView: View {
             Text(verbatim: model.runLabel(for: approval.sessionKey).inline)
                 .ccType(CC.type.footnote)
                 .foregroundStyle(CC.text.secondary)
-                .lineLimit(2)
+                .ccFade(lines: 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if risk == .high { CCRiskTag(risk) }
         }

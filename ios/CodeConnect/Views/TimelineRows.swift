@@ -295,7 +295,7 @@ struct AgentMessageRow: View {
                     .ccType(CC.type.reading)
                     .foregroundStyle(CC.text.primary)
                     .textSelection(.enabled)
-                    .lineLimit(4)
+                    .ccFade(lines: 4)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
@@ -681,7 +681,7 @@ struct RunRow: View {
                     HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
                         sentence
                             .ccType(CC.type.reading)
-                            .lineLimit(2)
+                            .ccFade(lines: 2)
                             .opacity(run.isLive && dim ? 0.5 : 1)
                         // Settled with every call finished well: the Mac's check.
                         if !run.isLive && run.succeeded {
@@ -1136,8 +1136,7 @@ struct QuestionRow: View {
                 Text(questions.questions[0].text)
                     .ccType(CC.type.reading)
                     .foregroundStyle(CC.text.secondary)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
+                    .ccFade(lines: 2)
                     .fixedSize(horizontal: false, vertical: true)
                 footer
             }
@@ -1190,7 +1189,7 @@ struct QuestionRow: View {
                 Text(summary)
                     .ccType(CC.type.reading)
                     .foregroundStyle(CC.text.secondary)
-                    .lineLimit(2)
+                    .ccFade(lines: 2)
                     .fixedSize(horizontal: false, vertical: true)
                 CCAdaptiveSpacer(minLength: CC.space.xs)
                 if let outcome = approval.outcome {

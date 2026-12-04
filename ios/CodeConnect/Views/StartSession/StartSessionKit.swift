@@ -15,12 +15,11 @@ struct StartProjectRow: View {
     var body: some View {
         HStack(alignment: .center, spacing: CC.space.sm) {
             VStack(alignment: .leading, spacing: CC.space.xxs) {
-                // Two lines at most, then a cut in its middle that keeps the end.
+                // Two lines at most, then a fade at its start that keeps the end.
                 Text(project.name)
                     .ccType(CC.type.rowTitle)
                     .foregroundStyle(CC.text.primary)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
+                    .ccFade(lines: 2, .start)
                     .fixedSize(horizontal: false, vertical: true)
                 // One line at every size: the name above already says the
                 // tail, and wrapped at AX5 the path made a row half a screen.

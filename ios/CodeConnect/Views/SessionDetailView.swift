@@ -2330,7 +2330,7 @@ private struct SessionComposeBar: View {
                 Text(prompt)
                     .ccType(CC.type.callout)
                     .foregroundStyle(CC.text.placeholder)
-                    .lineLimit(lines)
+                    .ccFade(lines: lines)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }

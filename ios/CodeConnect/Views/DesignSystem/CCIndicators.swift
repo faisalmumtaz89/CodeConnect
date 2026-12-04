@@ -111,7 +111,7 @@ struct CCBadge: View {
             }
             Text(text.uppercased())
                 .ccType(CC.type.badgeLabel)
-                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                .ccFade(lines: typeSize.isAccessibilitySize ? 2 : 1)
             if let count, count > 1 {
                 Text("×\(count)")
                     .ccType(CC.type.badgeLabel)
@@ -315,7 +315,7 @@ private struct CCTagChrome: View {
             // `CCBadge`'s rule: one line and fixed width at normal sizes, two
             // lines and free to wrap at accessibility sizes, so a tag never
             // starves the line it leads.
-            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            .ccFade(lines: typeSize.isAccessibilitySize ? 2 : 1)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, inset)
             .padding(.vertical, padding)

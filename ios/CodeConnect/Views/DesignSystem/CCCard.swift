@@ -368,7 +368,7 @@ struct CCSectionHeader: View {
         Text(note?.uppercased() ?? "")
             .ccType(CC.type.micro)
             .foregroundStyle(CC.text.tertiary)
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            .ccFade(lines: typeSize.isAccessibilitySize ? nil : 1)
             .fixedSize(horizontal: false, vertical: true)
     }
 

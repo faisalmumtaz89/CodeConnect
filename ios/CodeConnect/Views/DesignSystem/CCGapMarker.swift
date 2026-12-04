@@ -42,7 +42,7 @@ struct CCGapMarker: View {
                 Text(label.uppercased())
                     .ccType(CC.type.badgeLabel)
                     .foregroundStyle(CC.color.warning)
-                    .lineLimit(2)
+                    .ccFade(lines: 2)
                     .multilineTextAlignment(.center)
                 if action != nil {
                     CCIcon("caret-right", size: 9, weight: .bold, relativeTo: .caption)
