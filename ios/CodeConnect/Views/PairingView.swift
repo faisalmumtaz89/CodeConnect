@@ -17,6 +17,8 @@ import UIKit
 struct PairingView: View {
     var isOnboarding = false
 
+    private static let manualEntryAnchor = "manual-entry"
+
     /// The machine paired most recently (`Machines.current`), or the one model
     /// with nothing paired. A pairing goes through `Machines`, which adds a
     /// machine rather than repointing this one.
@@ -38,7 +40,12 @@ struct PairingView: View {
     var body: some View {
         Group {
             if isOnboarding {
-                onboarding
+                ScrollViewReader { reader in
+                    onboarding
+                        .onChange(of: showManualEntry) { _, shown in
+                            if shown { reader.scrollTo(Self.manualEntryAnchor, anchor: .top) }
+                        }
+                }
             } else {
                 settings
             }
@@ -51,7 +58,7 @@ struct PairingView: View {
                 },
                 onManualEntry: {
                     showScanner = false
-                    withAnimation(CC.motion.small) { showManualEntry = true }
+                    showManualEntry = true
                 })
         }
     }
@@ -222,7 +229,7 @@ struct PairingView: View {
                     "Enter the address and code instead", variant: .ghost, size: .md,
                     fullWidth: true
                 ) {
-                    withAnimation(CC.motion.small) { showManualEntry = true }
+                    showManualEntry = true
                 }
                 .padding(.top, CC.space.md)
             }
@@ -239,14 +246,14 @@ struct PairingView: View {
                 .padding(.bottom, CC.space.sm)
 
             CCButton("Pair by hand", variant: .primary, size: .lg, fullWidth: true) {
-                withAnimation(CC.motion.small) { showManualEntry = true }
+                showManualEntry = true
             }
         }
 
         if showManualEntry {
             manualEntry
+                .id(Self.manualEntryAnchor)
                 .padding(.top, CC.space.xl)
-                .transition(.opacity)
         }
 
         CCProse(
