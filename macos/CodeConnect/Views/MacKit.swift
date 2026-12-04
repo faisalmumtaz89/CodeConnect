@@ -1200,9 +1200,11 @@ extension NSApplication {
 }
 
 /// Text on one line that, when the line is too short for it, fades out over 24 pt, clear for the last 4 pt before
-/// its edge, instead of ending in an ellipsis. It takes no more room than it needs; `fills` takes all the line offers it.
+/// its edge, instead of ending in an ellipsis. `start` fades its start instead and keeps its end in view, for a path
+/// or a branch. It takes no more room than it needs; `fills` takes all the line offers it.
 struct Fading<Label: View>: View {
     var fills = false
+    var start = false
     @ViewBuilder let label: Label
     @State private var whole: CGFloat = 0
     @State private var room: CGFloat = 0
@@ -1213,7 +1215,7 @@ struct Fading<Label: View>: View {
             .lineLimit(1)
             .fixedSize()
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { whole = $0 }
-            .frame(minWidth: 0, maxWidth: fills ? .infinity : whole, alignment: .leading)
+            .frame(minWidth: 0, maxWidth: fills ? .infinity : whole, alignment: start && cut ? .trailing : .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
             .clipped()
             .mask {
@@ -1223,7 +1225,7 @@ struct Fading<Label: View>: View {
                         .init(color: .black, location: cut ? max(0, 1 - Theme.size(28) / max(room, 1)) : 1),
                         .init(color: cut ? .clear : .black, location: cut ? max(0, 1 - Theme.size(4) / max(room, 1)) : 1),
                         .init(color: cut ? .clear : .black, location: 1),
-                    ], startPoint: .leading, endPoint: .trailing)
+                    ], startPoint: start ? .trailing : .leading, endPoint: start ? .leading : .trailing)
             }
     }
 }
