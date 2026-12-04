@@ -337,7 +337,8 @@ private struct ToolLine: View {
                 .frame(width: Theme.size(14))
                 // Hidden: a checkmark symbol in a button's label marks the button selected; the name carries the word.
                 .accessibilityHidden(true)
-            Text(tool.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
+            // A long name keeps its end, the tool, in view.
+            Text(tool.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fadingLine(start: true)
             if let argument = tool.argument, !argument.isEmpty {
                 // A command reads from its start; any other argument, a path most often, keeps its end in view.
                 Fading(start: !isCommandTool(tool.name)) {
