@@ -3,6 +3,18 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.50, with the iPhone app 1.1.50
+
+- Buttons, menus and right-click menus no longer end in an ellipsis on the Mac or the iPhone, and neither do placeholders
+  such as "Reply to Claude" or progress lines such as "Connecting".
+- A long command in a session row or the timeline shows on one line and fades at its end. The approval card still
+  shows the whole command before you can allow it. A file path fades at its start, so its file name stays in view.
+- Text cut to fit (short titles, notification titles, a cut diff) ends where it is cut, and a cut "don't ask again"
+  rule says how many bytes it left out.
+- Adding an account can no longer replace an account you already have.
+- On the iPhone, the same wording changes: no ellipsis on buttons, menus, placeholders or progress lines, and a long
+  command shows on one line and fades at its end while a file path keeps its file name in view.
+
 ## CodeConnect 0.19.49, with the iPhone app 1.1.49
 
 - The Mac app's session list is new. Sessions are kept together by project, with no project headings, the newest
