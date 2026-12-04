@@ -762,6 +762,10 @@ private struct AccountSettings: View {
                         AgentSignInGroup(model: model, agent: .antigravity)
                     }
                 }
+                // Every other agent installed on this Mac: its Default, and how it signs in today.
+                ForEach(StartAgent.allCases.filter { $0.signInLine != nil && model.starter.availableAgents.contains($0) }) {
+                    agent in AgentSignInGroup(model: model, agent: agent)
+                }
                 if let problem = model.accountsProblem {
                     Text(problem).font(Theme.ui(13)).foregroundStyle(Theme.red)
                         .fixedSize(horizontal: false, vertical: true)
@@ -826,7 +830,7 @@ private struct AgentSignInGroup: View {
                     AccountRow(
                         model: model, agent: agent, id: nil, facts: facts, label: "Default",
                         signedOut: signIn?.signedOut ?? false, signingIn: signIn?.signingIn ?? false,
-                        note: signIn?.line(plan: facts?.plan), columns: columns, inUse: true,
+                        note: signIn?.line(plan: facts?.plan) ?? agent.signInLine, columns: columns, inUse: true,
                         choose: {}, acts: model.signsAgentsIn ? signIn?.acts ?? [] : [], remove: {},
                         signOut: { signingOut = true })
                 } else {

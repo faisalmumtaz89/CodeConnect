@@ -48,6 +48,20 @@ public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
     public var runsWithoutAskingSentence: String? {
         runsWithoutAsking == nil ? nil : "\(displayName) runs commands without asking you first."
     }
+
+    /// How an agent whose accounts CodeConnect doesn't keep signs in on its computer today, as Settings › Accounts
+    /// says under its Default (each its own command, measured 12-04); nil for the agents whose accounts are kept.
+    public var signInLine: String? {
+        switch self {
+        case .claude, .codex, .antigravity: return nil
+        case .opencode: return "Signs in with opencode auth login in a terminal."
+        case .hermes: return "Signs in with hermes auth add in a terminal."
+        case .omp: return "Signs in with omp login in a terminal."
+        case .grok: return "Signs in with grok login in a terminal."
+        case .copilot: return "Signs in with copilot login in a terminal."
+        case .qwenCode: return "Signs in with /auth inside a Qwen Code session."
+        }
+    }
 }
 
 /// One checkout of a repository, as `project_git` lists it (minor 29): the
