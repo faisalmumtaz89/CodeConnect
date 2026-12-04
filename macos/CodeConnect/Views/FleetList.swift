@@ -1433,12 +1433,12 @@ private struct FleetLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.size(4)) {
             HStack(spacing: Theme.size(8)) {
-                // The name fills the row up to its age: no spacer of its own, which would cost the row's gap twice.
-                Fading(fills: true) {
-                    Shimmer(on: moving) {
-                        Text(lit).font(Theme.ui(13))
-                    } base: { offline ? Theme.text3 : (selected || bright) && !moving ? Theme.text : Theme.text2 }
-                }
+                // The name fills the row up to its age: no spacer of its own, which would cost the row's gap twice. The
+                // band sweeps the faded name, so it is never drawn inside the fade's canvas.
+                Shimmer(on: moving) {
+                    Text(lit).font(Theme.ui(13)).fadingLine()
+                } base: { offline ? Theme.text3 : (selected || bright) && !moving ? Theme.text : Theme.text2 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Text(time(now: AgeTick.renderTime(lastTick: lastTick)))
                     .font(Theme.ui(12))
                     .foregroundStyle(Theme.text3)

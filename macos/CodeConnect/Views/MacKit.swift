@@ -1201,38 +1201,61 @@ extension NSApplication {
 
 /// Text on one line that, when the line is too short for it, fades out over 24 pt, clear for the last 4 pt before
 /// its edge, instead of ending in an ellipsis. `start` fades its start instead and keeps its end in view, for a path
-/// or a branch. It takes no more room than it needs; `fills` takes all the line offers it.
+/// or a branch. It takes no more room than it needs.
 struct Fading<Label: View>: View {
-    var fills = false
     var start = false
     @ViewBuilder let label: Label
-    @State private var whole: CGFloat = 0
-    @State private var room: CGFloat = 0
 
     var body: some View {
-        let cut = whole > room + 0.5
-        label
-            .lineLimit(1)
-            .fixedSize()
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { whole = $0 }
-            .frame(minWidth: 0, maxWidth: fills ? .infinity : whole, alignment: start && cut ? .trailing : .leading)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
-            .clipped()
-            .mask {
-                LinearGradient(
-                    stops: fadeStops(cut: cut, room: room),
-                    startPoint: start ? .trailing : .leading, endPoint: start ? .leading : .trailing)
+        // What takes the room, what VoiceOver reads and what a drag selects: the label cut to the line at the end the
+        // fade hides, so its letters lie under the drawn ones, never drawn itself. The whole line is drawn over it in a
+        // canvas, outside the layout, so no frame reaches past what is drawn.
+        UpToWhole { label.lineLimit(1).truncationMode(start ? .head : .tail).colorMultiply(.clear) }
+            .overlay {
+                Canvas { context, size in
+                    guard let line = context.resolveSymbol(id: 0) else { return }
+                    let cut = line.size.width > size.width + 0.5
+                    let x = start && cut ? size.width - line.size.width : 0
+                    let room = CGRect(origin: .zero, size: size)
+                    context.clip(to: Path(room))
+                    if cut {
+                        context.clipToLayer { mask in
+                            mask.fill(Path(room), with: .linearGradient(
+                                Gradient(stops: fadeStops(room: size.width)),
+                                startPoint: CGPoint(x: start ? size.width : 0, y: 0),
+                                endPoint: CGPoint(x: start ? 0 : size.width, y: 0)))
+                        }
+                    }
+                    context.draw(line, at: CGPoint(x: x, y: size.height / 2), anchor: .leading)
+                } symbols: {
+                    label.lineLimit(1).fixedSize().tag(0)
+                }
+                .accessibilityHidden(true)
             }
     }
 }
 
-/// The stops that fade a line `room` wide over its last 28 pt, clear for the last 4, when `cut`.
-private func fadeStops(cut: Bool, room: CGFloat) -> [Gradient.Stop] {
+/// Takes the width offered, up to its label's whole width, and lays the label out in it: a cut label claims only what
+/// its ellipsis leaves, which would give the line's other parts the rest.
+private struct UpToWhole: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let label = subviews.first else { return .zero }
+        let whole = label.sizeThatFits(.unspecified)
+        return CGSize(width: min(proposal.width ?? whole.width, whole.width), height: whole.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+/// The stops that fade a line `room` wide over its last 28 pt, clear for the last 4.
+private func fadeStops(room: CGFloat) -> [Gradient.Stop] {
     [
         .init(color: .black, location: 0),
-        .init(color: .black, location: cut ? max(0, 1 - Theme.size(28) / max(room, 1)) : 1),
-        .init(color: cut ? .clear : .black, location: cut ? max(0, 1 - Theme.size(4) / max(room, 1)) : 1),
-        .init(color: cut ? .clear : .black, location: 1),
+        .init(color: .black, location: max(0, 1 - Theme.size(28) / max(room, 1))),
+        .init(color: .clear, location: max(0, 1 - Theme.size(4) / max(room, 1))),
+        .init(color: .clear, location: 1),
     ]
 }
 
@@ -1241,33 +1264,37 @@ private func fadeStops(cut: Bool, room: CGFloat) -> [Gradient.Stop] {
 struct FadingLines<Label: View>: View {
     let limit: Int
     @ViewBuilder let label: Label
-    @State private var shown: CGFloat = 0
-    @State private var line: CGFloat = 0
-    @State private var whole: CGFloat = 0
+    @State private var width: CGFloat = 0
 
     var body: some View {
-        let cut = whole > shown + 0.5
-        label.lineLimit(limit).hidden()
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
-            .background {
-                label.lineLimit(1).hidden().onGeometryChange(for: CGFloat.self) { $0.size.height } action: { line = $0 }
-            }
-            .overlay(alignment: .topLeading) {
-                label.lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { whole = $0 }
-                    .frame(height: shown, alignment: .top)
-                    .clipped()
-                    .mask(alignment: .top) {
-                        GeometryReader { space in
-                            VStack(spacing: 0) {
-                                Color.black.frame(height: max(0, shown - line))
-                                LinearGradient(
-                                    stops: fadeStops(cut: cut, room: space.size.width),
-                                    startPoint: .leading, endPoint: .trailing
-                                ).frame(height: line)
-                            }
+        // As `Fading`: the label over its lines takes the room and is what VoiceOver reads; the whole text is drawn
+        // over it in a canvas.
+        label.lineLimit(limit).colorMultiply(.clear)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .overlay {
+                Canvas { context, size in
+                    guard let text = context.resolveSymbol(id: 0), let line = context.resolveSymbol(id: 1) else {
+                        return
+                    }
+                    context.clip(to: Path(CGRect(origin: .zero, size: size)))
+                    if text.size.height > size.height + 0.5 {
+                        let last = max(0, size.height - line.size.height)
+                        context.clipToLayer { mask in
+                            mask.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: last)), with: .color(.black))
+                            mask.fill(
+                                Path(CGRect(x: 0, y: last, width: size.width, height: size.height - last)),
+                                with: .linearGradient(
+                                    Gradient(stops: fadeStops(room: size.width)),
+                                    startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)))
                         }
                     }
+                    context.draw(text, at: .zero, anchor: .topLeading)
+                } symbols: {
+                    label.lineLimit(nil).frame(width: width, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true).tag(0)
+                    label.lineLimit(1).fixedSize().tag(1)
+                }
+                .accessibilityHidden(true)
             }
     }
 }
