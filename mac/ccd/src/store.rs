@@ -7360,6 +7360,10 @@ refusing to file a second copy of it in the shared sessions table');
             ON events(session_uid, source, source_event_id)
             WHERE source_event_id IS NOT NULL;
 
+        CREATE INDEX IF NOT EXISTS events_report_replies
+            ON events(session_uid, seq)
+            WHERE kind IN ('agent_message', 'codex_plan', 'turn_complete');
+
         -- Keyed per run, not per request id alone: an approval answered in one
         -- `cc-1` must never be replayed as the answer to a card the *next*
         -- `cc-1` is showing.
