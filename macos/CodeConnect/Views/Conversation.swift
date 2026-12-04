@@ -329,9 +329,6 @@ private struct ToolLine: View {
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
-    /// The tools whose argument is a command: Claude Code's shell tools and Codex's command.
-    private static let commandTools: Set = ["Bash", "BashOutput", "command"]
-
     private func line(opens: Bool) -> some View {
         HStack(spacing: Theme.size(7)) {
             Image(systemName: Self.symbol(tool.status))
@@ -343,7 +340,7 @@ private struct ToolLine: View {
             Text(tool.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
             if let argument = tool.argument, !argument.isEmpty {
                 // A command reads from its start; any other argument, a path most often, keeps its end in view.
-                Fading(start: !Self.commandTools.contains(tool.name)) {
+                Fading(start: !isCommandTool(tool.name)) {
                     Text(argument.oneLine).font(Theme.mono(11.5)).foregroundStyle(Theme.text3)
                 }
             }
