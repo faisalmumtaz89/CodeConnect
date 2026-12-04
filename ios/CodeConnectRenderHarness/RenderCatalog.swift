@@ -349,7 +349,7 @@ struct RenderDriver {
     // MARK: Common routes
 
     func fleet(_ app: XCUIApplication) throws {
-        try require(app.navigationBars["Projects"], "the Fleet root")
+        try require(app.navigationBars["Sessions"], "the Fleet root")
     }
 
     func openFirstSession(_ app: XCUIApplication) throws {
@@ -406,7 +406,7 @@ struct RenderDriver {
     /// suites use. Navigates only if the Fleet is still on screen, so a
     /// scenario that arrived by deep link is not sent back to the root.
     func typeIntoComposer(_ app: XCUIApplication, _ text: String) throws {
-        if app.navigationBars["Projects"].exists { try openFirstSession(app) }
+        if app.navigationBars["Sessions"].exists { try openFirstSession(app) }
         let field =
             app.textViews.firstMatch.exists
             ? app.textViews.firstMatch : app.textFields.firstMatch

@@ -25,7 +25,7 @@ final class FolderTrustLiveUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-CC_HOST", host, "-CC_TOKEN", token, "-CC_RESET_CACHE", "YES"]
         app.launch()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 30), "reached the fleet (protocol-2 pairing accepted)")
+        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 30), "reached the fleet (protocol-2 pairing accepted)")
         return app
     }
 
@@ -39,11 +39,11 @@ final class FolderTrustLiveUITests: XCTestCase {
     /// Back up the navigation stack until Projects is showing again.
     private func backToProjects(_ app: XCUIApplication) {
         for _ in 0..<5 {
-            if app.navigationBars["Projects"].waitForExistence(timeout: 3) { return }
+            if app.navigationBars["Sessions"].waitForExistence(timeout: 3) { return }
             let back = app.navigationBars.buttons.firstMatch
             if back.exists { back.tap() } else { break }
         }
-        _ = app.navigationBars["Projects"].waitForExistence(timeout: 6)
+        _ = app.navigationBars["Sessions"].waitForExistence(timeout: 6)
     }
 
     /// Open the start sheet and reach the Ready step on a browsed folder under the

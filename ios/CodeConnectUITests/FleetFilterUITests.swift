@@ -27,16 +27,19 @@ final class FleetFilterUITests: XCTestCase {
 
         let summary = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "on \(second)")).firstMatch
         XCTAssertTrue(summary.waitForExistence(timeout: 20), "the summary narrowed to the second computer")
-        XCTAssertTrue(app.buttons["fleet-filter-clear"].exists, "the chip that shows every run again")
+        XCTAssertEqual(app.buttons["fleet-filter-menu"].label, second, "the header names the computer shown")
         XCTAssertTrue(card("ml-eval", in: app).exists, "the second computer's project")
         XCTAssertFalse(card("app-1", in: app).exists, "the first computer's project is not in the list")
         XCTAssertFalse(app.buttons["fleet-held-changes"].exists, "nothing is held back as ended")
 
-        app.buttons["fleet-filter-clear"].tap()
+        app.buttons["fleet-filter-menu"].tap()
+        let all = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "All computers")).firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 5), "the menu's All computers")
+        all.tap()
         XCTAssertTrue(card("app-1", in: app).waitForExistence(timeout: 5), "every run again")
     }
 
-    /// A computer with no runs, here one that is not answering: its empty line under the chip, and still none of the
+    /// A computer with no runs, here one that is not answering: its empty line under the header, and still none of the
     /// other computer's cards.
     func testANarrowedListOfNoRunsShowsNoOtherCards() {
         let app = XCUIApplication()
@@ -48,7 +51,7 @@ final class FleetFilterUITests: XCTestCase {
 
         let empty = app.staticTexts["Nothing running on \(second)"]
         XCTAssertTrue(empty.waitForExistence(timeout: 20), "the narrowed list's empty line")
-        XCTAssertTrue(app.buttons["fleet-filter-clear"].exists, "the chip that shows every run again")
+        XCTAssertEqual(app.buttons["fleet-filter-menu"].label, second, "the header names the computer shown")
         XCTAssertFalse(card("app-1", in: app).exists, "the first computer's project is not in the list")
         XCTAssertFalse(app.buttons["fleet-held-changes"].exists, "nothing is held back as ended")
     }

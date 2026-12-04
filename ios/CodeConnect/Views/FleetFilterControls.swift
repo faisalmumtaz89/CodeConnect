@@ -1,97 +1,125 @@
 import CodeConnectKit
 import SwiftUI
 
-/// What the fleet can be narrowed to: every computer the list names, then every project in `fleet`, each a
-/// `FleetFilter`. Offered only when there are two or more of either, the Mac's rule. Built with the screen, from the
-/// rows it already read, so a screen held behind a chat or the Deck reads no session for it.
+/// What the home can be narrowed to: every computer the list names, each with its mark and what it has for the
+/// person. Built with the screen, from the rows it already read, so a screen held behind a chat reads no session for it.
 struct FleetFilterChoices {
     struct Choice: Identifiable {
         let filter: FleetFilter
         let name: String
-        /// A project's computer, which tells two projects named alike apart; nil for a computer.
-        let computer: String?
+        /// `"macos"` or `"linux"` as the computer reported it when paired; nil draws no mark.
+        let os: String?
+        /// What it has for the person: "Offline", how many need them, or how many run; nil with none of those.
+        let note: String?
+        let offline: Bool
         var id: FleetFilter { filter }
     }
 
     let computers: [Choice]
-    let projects: [Choice]
+    /// Every computer's line in the menu's first row.
+    let allNote: String?
 
     @MainActor init(machines: Machines, fleet: [FleetRow]) {
         computers = machines.models.filter(\.showsFleet).compactMap { model in
-            model.machineName.map { Choice(filter: .computer(model.machineID ?? ""), name: $0, computer: nil) }
+            guard let name = model.machineName else { return nil }
+            let id = model.machineID ?? ""
+            let offline = model.linkHealth.level == .offline
+            return Choice(
+                filter: .computer(id), name: name, os: model.machineOS,
+                note: offline ? model.linkHealth.word : Self.note(fleet.filter { $0.machineID == id }),
+                offline: offline)
         }
-        projects = FleetGroup.groups(fleet.filter { $0.status != .ended }, by: .project).map {
-            Choice(filter: .project($0.id), name: $0.name, computer: $0.computer)
-        }
+        allNote = Self.note(fleet)
     }
 
-    var offered: Bool { computers.count > 1 || projects.count > 1 }
+    /// What needs the person among `rows`, else what runs, else nothing.
+    private static func note(_ rows: [FleetRow]) -> String? {
+        let needing = rows.count(where: SessionList.needsYou)
+        if needing > 0 { return RunListWords.needYou(needing) }
+        let running = rows.count { SessionList.bucket($0) == .running }
+        return running > 0 ? RunListWords.running(running) : nil
+    }
+
+    func choice(_ filter: FleetFilter?) -> Choice? { computers.first { $0.filter == filter } }
 }
 
-/// The title as a menu: All, every computer, then every project, each with a project's computer as its subtitle; the
-/// system's own checkmark marks the one shown, and the system scrolls a menu taller than the screen.
+/// The home's header: the computer menu, in the system's own menu style. All computers, each computer with what it has
+/// for the person or Offline, then Computers, which opens Settings at its Computers. The title names what the list
+/// shows: All computers, or the chosen computer with its mark.
 struct FleetFilterMenu: View {
     let choices: FleetFilterChoices
     @Binding var chosen: FleetFilter?
+    let openComputers: () -> Void
+
+    /// 20pt bold, the header's one title.
+    static let titleStyle = CCTextStyle(
+        size: 20, lineHeight: 25, weight: .bold, tracking: -0.3, design: .default, relativeTo: .title3,
+        documentedColor: CC.text.primary, maxSize: 28)
 
     var body: some View {
+        let shown = choices.choice(chosen)
         Menu {
-            item("All", nil, chosen: nil)
-            Section("Computers") {
-                ForEach(choices.computers) { item($0.name, nil, chosen: $0.filter) }
+            item(RunListWords.allTitle, os: nil, note: choices.allNote, filter: nil)
+            Section {
+                ForEach(choices.computers) { item($0.name, os: $0.os, note: $0.note, filter: $0.filter) }
             }
-            Section("Projects") {
-                ForEach(choices.projects) { item($0.name, $0.computer, chosen: $0.filter) }
+            Section {
+                Button(FleetWords.computers, action: openComputers)
             }
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: CC.space.xs) {
-                Text(FleetWords.projects)
-                    .ccType(CC.type.display)
+            HStack(spacing: CC.space.xs) {
+                if let shown { ComputerKindMark(os: shown.os, size: 16) }
+                Text(shown?.name ?? RunListWords.allTitle)
+                    .ccType(Self.titleStyle)
                     .foregroundStyle(CC.text.primary)
-                CCIcon("caret-down", size: 16, weight: .bold, relativeTo: .title)
-                    .foregroundStyle(CC.text.secondary)
+                    .lineLimit(1)
+                CCIcon("caret-down", size: 13, weight: .bold, relativeTo: .title3)
+                    .foregroundStyle(CC.text.tertiary)
             }
-            // Whole on one line beside the held-change pill, which gives way to its count instead.
-            .fixedSize()
             .ccHitTarget(minWidth: 0)
         }
-        .accessibilityLabel("\(FleetWords.projects), show")
+        .accessibilityLabel(shown?.name ?? RunListWords.allTitle)
+        .accessibilityHint(FleetWords.chooseComputer)
         .accessibilityIdentifier("fleet-filter-menu")
     }
 
-    /// One line of the menu, checked while it is the one shown: its name, and a project's computer as the line's
-    /// subtitle.
-    private func item(_ name: String, _ computer: String?, chosen filter: FleetFilter?) -> some View {
+    /// One line of the menu, checked while it is the one shown: the name, its mark, and what it has as the subtitle.
+    private func item(_ name: String, os: String?, note: String?, filter: FleetFilter?) -> some View {
         Toggle(isOn: Binding(get: { chosen == filter }, set: { if $0 { chosen = filter } })) {
             Text(name)
-            if let computer { Text(computer) }
+            if let note { Text(note) }
+            if let symbol = ComputerKindMark.symbol(os) { Image(systemName: symbol) }
         }
     }
 }
 
-/// The narrowed list's chip: what it is narrowed to, and its ×, which shows every run again.
-struct FleetFilterChip: View {
-    let name: String
-    let clear: () -> Void
+/// A computer's kind, from what it reported when paired: a Mac's display, a Linux server's rack. An unknown kind draws
+/// nothing.
+struct ComputerKindMark: View {
+    let os: String?
+    var size: CGFloat = 12
+
+    @ScaledMetric private var scaled: CGFloat
+
+    init(os: String?, size: CGFloat = 12) {
+        self.os = os
+        self.size = size
+        _scaled = ScaledMetric(wrappedValue: size, relativeTo: .footnote)
+    }
+
+    static func symbol(_ os: String?) -> String? {
+        switch os {
+        case "macos": "display"
+        case "linux": "server.rack"
+        default: nil
+        }
+    }
 
     var body: some View {
-        Button(action: clear) {
-            HStack(spacing: CC.space.xxs) {
-                Text(name)
-                    .ccType(CC.type.footnote)
-                    .foregroundStyle(CC.text.primary)
-                    .ccFade(.start)
-                CCIcon("x", size: 10, weight: .bold, relativeTo: .footnote)
-                    .foregroundStyle(CC.text.secondary)
-            }
-            .padding(.horizontal, CC.space.sm)
-            .frame(minHeight: CC.size.controlSm)
-            .background(CC.color.surfaceRaised, in: Capsule())
-            .overlay { Capsule().strokeBorder(CC.color.border, lineWidth: CC.stroke.hairline) }
-            .ccHitTarget(minWidth: 0)
+        if let symbol = Self.symbol(os) {
+            Image(systemName: symbol)
+                .font(.system(size: scaled))
+                .accessibilityHidden(true)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(name), show every agent")
-        .accessibilityIdentifier("fleet-filter-clear")
     }
 }

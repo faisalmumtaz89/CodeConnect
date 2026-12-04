@@ -45,8 +45,12 @@ public struct AskWords: Sendable, Hashable {
 /// The fleet list: its title, the way to start a run, the empty states and the
 /// questions asked before a run ends or goes.
 public enum FleetWords {
-    public static let projects = "Projects"
-    public static let newSession = "New session"
+    public static let newSession = "New Session"
+    public static let settings = "Settings"
+    /// The computer menu's way to Settings › Computers.
+    public static let computers = "Computers"
+    /// The home's header, as VoiceOver hints it.
+    public static let chooseComputer = "Chooses which computer's sessions to show"
     public static let startAnAgent = "Start an agent"
     /// Under the launch's mark once it has waited a second for its computers (`LaunchMark`).
     public static func connecting(to computers: [String]) -> String {

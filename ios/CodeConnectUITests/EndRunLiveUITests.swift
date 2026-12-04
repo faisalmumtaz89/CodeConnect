@@ -23,7 +23,7 @@ final class EndRunLiveUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-CC_HOST", host, "-CC_TOKEN", token, "-CC_RESET_CACHE", "YES"]
         app.launch()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 20))
         return app
     }
 

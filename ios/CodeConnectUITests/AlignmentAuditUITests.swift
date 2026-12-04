@@ -121,9 +121,9 @@ final class AlignmentAuditUITests: XCTestCase {
         sleep(3)
         let all = edges(app)
         guard let footer = all.first(where: { $0.label.hasSuffix(" ended") })?.x,
-            let headline = all.first(where: { $0.label == "Projects" })?.x
+            let headline = all.first(where: { $0.label == "All computers" })?.x
         else {
-            XCTFail("expected the Ended footer and the Projects title on the fleet screen")
+            XCTFail("expected the Ended footer and the computer menu on the fleet screen")
             return
         }
         XCTAssertEqual(

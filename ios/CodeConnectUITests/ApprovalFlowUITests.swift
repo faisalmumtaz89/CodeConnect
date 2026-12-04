@@ -44,7 +44,7 @@ final class ApprovalFlowUITests: XCTestCase {
         let app = try launchApp(resetCache: true)
 
         XCTAssertTrue(
-            app.navigationBars["Projects"].waitForExistence(timeout: 20),
+            app.navigationBars["Sessions"].waitForExistence(timeout: 20),
             "Fleet should be the root screen once a token is present")
 
         // A live link is the only state that produces session rows.
@@ -65,7 +65,7 @@ final class ApprovalFlowUITests: XCTestCase {
     /// The money path: a real pending approval, answered by a real tap.
     func testAnswerBlockedApproval() throws {
         let app = try launchApp()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 20))
 
         let review = deckBar(app)
         try XCTSkipUnless(
@@ -142,7 +142,7 @@ final class ApprovalFlowUITests: XCTestCase {
     /// Mac, since a keyboard answer settles the card too; no pending decision skips.
     func testAnswerCodexApproval() throws {
         let app = try launchApp()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 20))
 
         let review = deckBar(app)
         try XCTSkipUnless(
@@ -214,7 +214,7 @@ final class ApprovalFlowUITests: XCTestCase {
     /// phone" case this has to survive.
     func testDuplicateAnswerShowsOriginalOutcome() throws {
         let app = try launchApp()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 20))
 
         let review = deckBar(app)
         try XCTSkipUnless(review.waitForExistence(timeout: 45), "no approval is pending")
@@ -247,7 +247,7 @@ final class ApprovalFlowUITests: XCTestCase {
     /// trips that both have to be confirmed before the card claims success.
     func testDenyWithReason() throws {
         let app = try launchApp()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 20))
 
         let review = deckBar(app)
         try XCTSkipUnless(review.waitForExistence(timeout: 45), "no approval is pending")
@@ -290,7 +290,7 @@ final class ApprovalFlowUITests: XCTestCase {
     /// Typing into the agent's composer from the phone.
     func testComposeSendsText() throws {
         let app = try launchApp()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 20))
 
         // `cells.firstMatch` is the section header, not a session — rows carry
         // an explicit identifier so the query cannot drift.
@@ -300,7 +300,7 @@ final class ApprovalFlowUITests: XCTestCase {
         try XCTSkipUnless(firstSession.waitForExistence(timeout: 30), "no sessions")
         firstSession.tap()
         XCTAssertFalse(
-            app.navigationBars["Projects"].exists, "tapping a session must push the detail stack")
+            app.navigationBars["Sessions"].exists, "tapping a session must push the detail stack")
 
         // A vertical-axis TextField is backed by a text view, not a text field.
         let field = app.textViews.firstMatch.exists

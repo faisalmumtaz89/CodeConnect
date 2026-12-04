@@ -25,7 +25,7 @@ final class LiveDaemonUITests: XCTestCase {
     }
 
     private func openFirstSession(_ app: XCUIApplication) throws {
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 20))
         let session = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'session-'")
         ).firstMatch
@@ -50,7 +50,7 @@ final class LiveDaemonUITests: XCTestCase {
     /// that skips.
     func testDiffFromTheLiveDaemon() throws {
         let app = try launchApp()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 20))
 
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-'"))
         try XCTSkipUnless(
@@ -107,7 +107,7 @@ final class LiveDaemonUITests: XCTestCase {
             if done.exists { done.tap() }
             let back = app.navigationBars.buttons.firstMatch
             if back.exists { back.tap() }
-            _ = app.navigationBars["Projects"].waitForExistence(timeout: 15)
+            _ = app.navigationBars["Sessions"].waitForExistence(timeout: 15)
         }
 
         attach(app, "live-diff-none")
@@ -120,7 +120,7 @@ final class LiveDaemonUITests: XCTestCase {
     /// on, so the trust screen has to show what actually arrived.
     func testDaemonAdvertisesItsCapabilities() throws {
         let app = try launchApp()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 20))
         // What a daemon advertises is in Link health, under the computer in the
         // session bar's menu.
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'session-'"))
@@ -198,7 +198,7 @@ final class LiveDaemonUITests: XCTestCase {
         let finder = XCUIApplication()
         finder.launchArguments = ["-CC_HOST", host, "-CC_TOKEN", token, "-CC_RESET_CACHE", "YES"]
         finder.launch()
-        XCTAssertTrue(finder.navigationBars["Projects"].waitForExistence(timeout: 20))
+        XCTAssertTrue(finder.navigationBars["Sessions"].waitForExistence(timeout: 20))
         let row = finder.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'session-'")
         ).firstMatch
@@ -278,7 +278,7 @@ final class PairingLiveUITests: XCTestCase {
         // the device token came back — the app never stores the code, so a
         // second connection could only succeed with the token.
         XCTAssertTrue(
-            app.navigationBars["Projects"].waitForExistence(timeout: 30),
+            app.navigationBars["Sessions"].waitForExistence(timeout: 30),
             "a pairing code must buy a working, durable pairing")
         app.buttons["Settings"].tap()
         let machine = app.buttons.matching(NSPredicate(format: "label ENDSWITH 'Live'")).firstMatch

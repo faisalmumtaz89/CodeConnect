@@ -15,7 +15,7 @@ final class DiffCopyUITests: XCTestCase {
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
         ]
         app.launch()
-        XCTAssertTrue(app.navigationBars["Projects"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 30))
         let session = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'session-'")
         ).firstMatch

@@ -95,16 +95,6 @@ struct FleetView: View {
     /// note is drawn from whichever of them are still ended rows, so it shrinks
     /// as they go and is gone when they are.
     @State private var batchRefused: [String: String] = [:]
-    /// Whether the scroll header's title has travelled far enough for the
-    /// inline one to take over, so the screen never shows its name twice.
-    ///
-    /// Deliberately a `Bool` and not a continuous opacity: this view's `body`
-    /// re-reads `machines.fleet`, and on a soak-tested daemon that walks two dozen
-    /// event logs. A per-frame opacity turned a flick into two dozen full fleet
-    /// rebuilds and hung the main thread — measured, on a 24-session daemon.
-    /// One state change per direction, cross-faded by the animation, is
-    /// indistinguishable and free.
-    @State private var titleVisible = false
     /// When this screen first appeared, so the loading state can tick an honest
     /// elapsed counter instead of a spinner with no scale.
     @State private var appearedAt = Date()
@@ -149,8 +139,6 @@ struct FleetView: View {
 
     /// Where every line of text on this screen starts: 52 at reading sizes.
     private var textColumn: CGFloat { ContentColumn.text(dot: gutterDot) }
-
-    private static let scrollSpace = "cc.fleet.scroll"
 
     var body: some View {
         #if DEBUG
@@ -216,24 +204,10 @@ struct FleetView: View {
             // that height triples at AX5 — a hard-coded 76 would leave the
             // last row under the bar exactly when the rows are tallest.
             .padding(.bottom, CC.space.xl)
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.preference(
-                        key: FleetScrollKey.self,
-                        value: proxy.frame(in: .named(Self.scrollSpace)).minY)
-                }
-            }
-        }
-        .coordinateSpace(name: Self.scrollSpace)
-        .onPreferenceChange(FleetScrollKey.self) { minY in
-            // 24pt of travel, with a 4pt dead band so a bounce at the top
-            // cannot flap the title.
-            let next = titleVisible ? (-minY > 20) : (-minY > 24)
-            if next != titleVisible { titleVisible = next }
         }
         // Scrolling stands an open swipe row down, the way a `List` would.
         // A simultaneous gesture, not the scroll-offset preference:
-        // measured on this OS, `FleetScrollKey` delivers its value once at
+        // measured on this OS, a scroll-offset preference delivers its value once at
         // setup and never again mid-drag, so an offset-diffing close signal
         // simply never fired. It recognises alongside the scroll without
         // claiming the touch — the guard tests in `SwipeToRemoveUITests`
@@ -305,12 +279,12 @@ struct FleetView: View {
             // Opaque `bg` *and* a hard scroll edge, welded together in the kit
             // because either one alone is a different wrong bar.
             .ccNavigationChrome()
-            .navigationTitle(FleetWords.projects)
+            .navigationTitle(RunListWords.sessions)
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: SessionRoute.self) { route in
-                destination(route).ccBackButton(to: "Projects")
+                destination(route).ccBackButton(to: RunListWords.sessions)
             }
-            .toolbar { toolbarItems }
+            .toolbar { toolbarItems(screen) }
             // The bar prints the header's own number, not its own count of the
             // cards it happens to hold — see `FleetCount`.
             .safeAreaInset(edge: .bottom, spacing: 0) { footer(screen) }
@@ -346,57 +320,20 @@ struct FleetView: View {
         }
     }
 
+    /// The header: the computer menu alone, which stays put while the list scrolls.
     @ToolbarContentBuilder
-    private var toolbarItems: some ToolbarContent {
+    private func toolbarItems(_ screen: FleetScreen) -> some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button {
-                CCHaptic.light.fire()
-                openStart()
-            } label: {
-                HStack(spacing: CC.space.xxs) {
-                    CCIcon("plus", size: 16)
-                    Text(FleetWords.newSession)
-                        .ccType(CC.type.body)
-                }
-                .foregroundStyle(CC.text.primary)
-                .fixedSize()
-                .ccHitTarget()
-            }
-            .buttonStyle(.plain)
-            // On the button itself, not only its label: the bar sizes a
-            // leading item from the button, and sized from its label alone
-            // it gave a slot an icon's width, so a title longer than "New"
-            // spilled past the screen's left edge.
+            FleetFilterMenu(
+                choices: screen.choices, chosen: Binding(get: { filter }, set: { narrow(to: $0) }),
+                openComputers: { showSettings = true }
+            )
             .fixedSize()
-            .accessibilityLabel(FleetWords.newSession)
-            .accessibilityIdentifier("start-entry")
         }
         .ccPlainToolbarItem()
-        ToolbarItem(placement: .principal) {
-            // The same word the scroll header carries, arriving only as
-            // that header leaves. Two titles at once is the bug this
-            // fade exists to prevent.
-            Text(FleetWords.projects)
-                .ccType(CC.type.headline)
-                .foregroundStyle(CC.text.primary)
-                .opacity(titleVisible ? 1 : 0)
-                .ccAnimation(CC.motion.small, value: titleVisible)
-                .accessibilityHidden(true)
-        }
-        .ccPlainToolbarItem()
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                CCHaptic.light.fire()
-                showSettings = true
-            } label: {
-                Text("Settings")
-                    .ccType(CC.type.body)
-                    .foregroundStyle(CC.text.primary)
-                    .ccHitTarget()
-            }
-            .buttonStyle(.plain)
-        }
-        .ccPlainToolbarItem()
+        // The bar's title names the screen to the back button and the tests, never drawn: the menu is the header.
+        ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
+            .ccPlainToolbarItem()
     }
 
     private func footer(_ screen: FleetScreen) -> some View {
@@ -413,6 +350,13 @@ struct FleetView: View {
                 selectionBar(screen.selectable)
             } else {
                 deckBar(screen)
+            }
+            HomeTabBar(current: .sessions, dimmed: [.search]) { tab in
+                switch tab {
+                case .sessions, .search: break
+                case .newSession: openStart()
+                case .settings: showSettings = true
+                }
             }
         }
     }
@@ -480,12 +424,11 @@ struct FleetView: View {
                 if case .computer(let id) = filter, !ids.contains(where: { ($0 ?? "") == id }) { narrow(to: nil) }
             }
             #if DEBUG
-                // `-CC_FILTER <name>`: the list narrowed to the computer, or failing that the project, of that name,
+                // `-CC_FILTER <name>`: the list narrowed to the computer of that name,
                 // once the fleet has it.
-                .onChange(of: screen.choices.computers.count + screen.choices.projects.count, initial: true) { _, _ in
+                .onChange(of: screen.choices.computers.count, initial: true) { _, _ in
                     guard filter == nil, let wanted = UserDefaults.standard.string(forKey: "CC_FILTER") else { return }
-                    let choices = screen.choices
-                    if let choice = (choices.computers + choices.projects).first(where: { $0.name == wanted }) {
+                    if let choice = screen.choices.computers.first(where: { $0.name == wanted }) {
                         narrow(to: choice.filter)
                     }
                 }
@@ -687,9 +630,8 @@ struct FleetView: View {
     /// block is as tall with the count as without it.
     private func scrollHeader(_ screen: FleetScreen) -> some View {
         VStack(alignment: .leading, spacing: CC.space.xxs) {
-            CCAdaptiveStack(horizontalSpacing: CC.space.sm, verticalSpacing: CC.space.xs) {
-                title(screen)
-                CCAdaptiveSpacer(minLength: CC.space.sm)
+            HStack {
+                Spacer(minLength: 0)
                 // The pill is always in its place, unseen and inert while the list
                 // holds nothing back, and always one line: the whole change where
                 // it fits, its count where it does not. So it comes and goes
@@ -715,35 +657,11 @@ struct FleetView: View {
                 .foregroundStyle(CC.text.secondary)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 .fixedSize(horizontal: false, vertical: true)
-            filterControl
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, CC.space.md)
         .padding(.top, CC.space.xs)
         .padding(.bottom, CC.space.xl)
-    }
-
-    /// The large title: a menu of what the list can be narrowed to, when there is a choice.
-    @ViewBuilder
-    private func title(_ screen: FleetScreen) -> some View {
-        let choices = screen.choices
-        if choices.offered {
-            FleetFilterMenu(choices: choices, chosen: Binding(get: { filter }, set: { narrow(to: $0) }))
-        } else {
-            Text(FleetWords.projects)
-                .ccType(CC.type.display)
-                .foregroundStyle(CC.text.primary)
-                .accessibilityAddTraits(.isHeader)
-        }
-    }
-
-    /// Under the summary, while the list is narrowed: what to, and the way back to every run.
-    @ViewBuilder
-    private var filterControl: some View {
-        if let filter {
-            FleetFilterChip(name: filter.name(in: machines)) { narrow(to: nil) }
-                .padding(.top, CC.space.xs)
-        }
     }
 
     /// Narrow the list, or show every run again, and let the cards it now holds in.
@@ -1578,12 +1496,6 @@ struct FleetView: View {
 private struct CapabilityReason: Identifiable {
     let text: String
     var id: String { text }
-}
-
-/// The scroll offset the inline title fades against.
-private struct FleetScrollKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 // MARK: - The screen's two left edges

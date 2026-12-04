@@ -250,7 +250,6 @@ final class FleetApprovalLineTests: XCTestCase {
         let headings = found.filter { $0.accessibilityTraits.contains(.header) }
             .map { $0.accessibilityLabel ?? "" }
         window.isHidden = true
-        XCTAssertTrue(headings.contains("Projects"), spoken)
         XCTAssertTrue(
             headings.contains { $0.contains("~/work") && $0.contains("Jordan’s Mac Studio") }, spoken)
     }

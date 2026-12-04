@@ -75,6 +75,10 @@ public enum RunListWords {
     /// The list with nothing in it while it is narrowed to one computer.
     public static func noneOn(_ computer: String) -> String { "None on \(computer)" }
 
+    /// What a computer has for the person in the iPhone's computer menu: how many need them, or how many run.
+    public static func needYou(_ count: Int) -> String { count == 1 ? "1 needs you" : "\(count) need you" }
+    public static func running(_ count: Int) -> String { "\(count) running" }
+
     /// The head menu's first row, every computer's runs.
     public static let allTitle = "All computers"
 
