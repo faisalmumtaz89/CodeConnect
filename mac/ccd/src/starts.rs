@@ -5,7 +5,8 @@
 //! it. Start commits the asking run's work with the Changes panel's own Commit, branches every started session from
 //! that commit in a worktree of its own, copies the files `.worktreeinclude` names, and starts each with its brief as
 //! its first message. Keep in This Session, or the person's own words, start nothing. The ask closes when its call
-//! does or the asking run's turn ends, and the call is told what became of it.
+//! does or the asking run's turn ends, and the call is told what became of it; one a stopped daemon left open closes
+//! when the next one starts.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +25,9 @@ pub(crate) const TOOL: &str = "sessions_start";
 /// What the call is told when its ask closes because the turn or the session that asked ended first.
 pub(crate) const TURN_ENDED: &str =
     "The turn ended before the person answered; nothing was started.";
+
+/// What an ask says it closed with when the daemon that held it stopped first.
+const RESTARTED: &str = "CodeConnect restarted before the person answered; nothing was started.";
 
 /// How long one git read for the ask may take.
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -169,6 +173,29 @@ pub(crate) async fn start_sessions(
 /// Close the run `uid`'s open ask, if it has one, its call told `why`: its turn ended, or the run did.
 pub(crate) async fn close(daemon: &Daemon, uid: &str, why: &str) {
     close_where(daemon, |(owner, _)| owner == uid, why).await;
+}
+
+/// Close the asks a daemon that stopped left open (recovery): their calls ended with it, so no answer can reach them.
+pub(crate) async fn close_abandoned(daemon: &Daemon) {
+    let open = match daemon.db.open_start_asks().await {
+        Ok(open) => open,
+        Err(err) => {
+            crate::log_error!("recovery: could not read open session-start asks: {err:#}");
+            return;
+        }
+    };
+    for (uid, request_id) in open {
+        daemon
+            .close_start_card(
+                &SessionKey::new(&uid, &uid),
+                &request_id,
+                AnswerDecision::Deny,
+                ResolvedBy::Timeout,
+                None,
+                Some(RESTARTED.into()),
+            )
+            .await;
+    }
 }
 
 /// Close the open asks `which` picks, each one's call told `why`.

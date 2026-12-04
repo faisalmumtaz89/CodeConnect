@@ -5615,6 +5615,23 @@ impl Store {
         Ok(out)
     }
 
+    /// Every `sessions_start` ask filed and never closed, as (run, request id): only ccd's memory held them open, so
+    /// after a restart these are the ones no call waits on.
+    pub fn open_start_asks(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare(
+            "SELECT e.session_uid, substr(e.source_event_id, 6) FROM events AS e
+              WHERE e.source = ?1 AND e.source_event_id GLOB 'perm:start-*'
+                AND NOT EXISTS (SELECT 1 FROM events AS r
+                                 WHERE r.session_uid = e.session_uid AND r.source = ?1
+                                   AND r.source_event_id = 'resolved:' || substr(e.source_event_id, 6))",
+        )?;
+        let rows = stmt.query_map([Source::Daemon.as_str()], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     // --------------------------------------------------------- answer claims
 
     /// Claim an answer durably, before a single key is sent.

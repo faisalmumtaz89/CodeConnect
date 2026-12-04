@@ -930,6 +930,7 @@ impl Daemon {
         self.recover_codex_interrupts().await;
         self.recover_codex_composes().await;
         self.recover_session_facts().await;
+        crate::starts::close_abandoned(self).await;
     }
 
     /// Rebuild every run's summary facts from the newest event that decided each,
@@ -11100,6 +11101,59 @@ mod tests {
         assert_eq!(card.tool_input["trail"], json!({"from": "cc/settings"}));
         crate::starts::close(&daemon, uid, crate::starts::TURN_ENDED).await;
         let _ = tokio::time::timeout(Duration::from_secs(10), call).await;
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    /// **A restart closes the ask the last daemon left open**: its call ended with that daemon, so no answer can reach
+    /// it. Recovery files the receipt a call that ended gets, once, and the apps stop offering Start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restart_closes_the_ask_the_last_daemon_left_open() {
+        let _env = crate::ProcessEnvRead::take();
+        let store = shared_store();
+        let daemon = daemon_on(Arc::clone(&store), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA9R";
+        let main = asking_run(&daemon, uid);
+        let call = {
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move {
+                crate::starts::start_sessions(
+                    &daemon,
+                    uid,
+                    vec![protocol::ipc::SessionToStart {
+                        title: "Devices pane".into(),
+                        brief: "Build the devices pane.".into(),
+                    }],
+                    std::future::pending(),
+                )
+                .await
+            })
+        };
+        let card = start_card(&daemon, uid).await;
+        call.abort();
+        drop(daemon);
+        let closed = || {
+            store
+                .events_after(uid, 0, 1000)
+                .unwrap()
+                .into_iter()
+                .filter(|event| {
+                    event.kind == EventKind::ApprovalResolved
+                        && event.payload["request_id"] == card.request_id.as_str()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(closed().is_empty());
+        for _ in 0..2 {
+            daemon_on(Arc::clone(&store), Config::default())
+                .recover()
+                .await;
+        }
+        let closed = closed();
+        assert_eq!(closed.len(), 1, "closed once, by the first restart");
+        let outcome: AnswerOutcome = serde_json::from_value(closed[0].payload.clone()).unwrap();
+        assert_eq!(outcome.decision, AnswerDecision::Deny);
+        assert_eq!(outcome.resolved_by, ResolvedBy::Timeout);
         let _ = std::fs::remove_dir_all(&main);
     }
 
