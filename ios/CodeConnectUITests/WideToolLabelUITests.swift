@@ -122,24 +122,6 @@ final class WideToolLabelUITests: XCTestCase {
             file: file, line: line)
     }
 
-    /// Whether `line` draws `name` cut in the middle: at least three of its
-    /// first characters run up to the ellipsis and at least three of its last
-    /// run on from it. Measured that way rather than word by word, because
-    /// recognition splits `mcp__fil` into `mcp_ fil`.
-    private func showsBothEnds(_ line: String, of name: String) -> Bool {
-        // The ellipsis as `draws` reads it: `…`, two or three dots, or one dot
-        // opening a word or a path's segment.
-        let line = line.replacingOccurrences(
-            of: #"\.{2,3}|(?<=[\s/])\.(?=[^./\s])"#, with: "…", options: .regularExpression)
-        guard let ellipsis = line.firstIndex(of: "…") else { return false }
-        let whole = comparable(name[...])
-        let before = comparable(line[..<ellipsis])
-        let after = comparable(line[line.index(after: ellipsis)...])
-        let head = (0...min(before.count, whole.count)).last { before.hasSuffix(whole.prefix($0)) } ?? 0
-        let tail = (0...min(after.count, whole.count)).last { whole.hasSuffix(after.prefix($0)) } ?? 0
-        return head >= 3 && tail >= 3
-    }
-
     private func assertInside(
         _ element: XCUIElement, _ screen: CGRect, _ what: String,
         file: StaticString = #filePath, line: UInt = #line
@@ -235,13 +217,16 @@ final class WideToolLabelUITests: XCTestCase {
         XCTAssertTrue(
             app.staticTexts["mcp__filesystem__list_directory_with_sizes"].exists,
             "the MCP tool's name is still spoken in full")
-        // Drawn, it is cut in the middle: how it starts names the server, how
-        // it ends names the tool, and a cut at either end loses one of them.
+        // Drawn, it fades at its start: its end names the tool, which is what
+        // the row is doing; the server is in the name spoken above.
         let name = "mcp__filesystem__list_directory_with_sizes"
         let lines = drawnLines(mcp)
+        // The argument follows the name on its line, so the name's end is
+        // looked for anywhere on it.
+        let end = comparable(name.suffix(recognisable))
         XCTAssertTrue(
-            lines.contains { showsBothEnds($0, of: name) },
-            "the MCP row's name is not cut in the middle; recognised \(lines)")
+            lines.contains { comparable($0[...]).contains(end) },
+            "the MCP row's name does not show its end; recognised \(lines)")
         assertDraws(mcp, "/Users/dev/app", .head, "the MCP row")
     }
 
