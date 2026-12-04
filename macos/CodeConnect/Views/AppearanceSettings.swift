@@ -931,8 +931,7 @@ struct AppearancePreviewStage: View {
                         .foregroundStyle(p.text3)
                         .fadingLine()
                     Spacer()
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: Theme.size(9)))
+                    Image("nut").resizable().frame(width: Theme.size(9) * 1.25, height: Theme.size(9) * 1.25)
                         .foregroundStyle(p.text3)
                 }
                 .padding(.horizontal, Theme.size(10))
