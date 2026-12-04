@@ -668,7 +668,14 @@ impl Facts {
                     (account.signed_in, account.not_separate),
                 );
             }
-            signed_at.0 = Some(std::time::Instant::now());
+            // An account whose sign-in runs in Terminal and is still signed out is read again on the next call: the
+            // person comes back from Terminal to the app, and that call is the one that should find it signed in.
+            let waiting = accounts.iter().any(|account| {
+                account.signed_in == Some(false)
+                    && account_spec(account.agent.as_str())
+                        .is_some_and(|spec| spec.account_login_in_terminal)
+            });
+            signed_at.0 = (!waiting).then(std::time::Instant::now);
         }
     }
 
@@ -3730,6 +3737,20 @@ done
                 .is_symlink(),
             "T2: linked"
         );
+        let facts = super::Facts::default();
+        let before =
+            super::with_signed_in(&environment, agents(), super::listing(&store, None)).await;
+        assert_eq!(
+            serde_json::to_value(&before).unwrap()["accounts"][0]["signed_in"],
+            false,
+            "T6"
+        );
+        let asked = facts.signed_stale().unwrap();
+        facts.keep_signed(&before, asked);
+        assert!(
+            facts.signed_stale().is_some(),
+            "T6: signed out in Terminal, read again on the next call"
+        );
         let ran = std::process::Command::new("/bin/sh")
             .arg(&script)
             .env("OPENAI_API_KEY", "ambient")
@@ -3764,6 +3785,12 @@ done
             serde_json::to_value(&told).unwrap()["accounts"][0]["signed_in"],
             true,
             "T4"
+        );
+        let asked = facts.signed_stale().unwrap();
+        facts.keep_signed(&told, asked);
+        assert!(
+            facts.signed_stale().is_none(),
+            "T7: signed in, held as fresh"
         );
         use protocol::acp::spec::AccountStatus;
         let reads = |provider: protocol::acp::AcpProvider| match provider.spec().account_status {
