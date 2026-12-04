@@ -1093,13 +1093,13 @@ private struct ComputerFilter: View {
 
     var body: some View {
         Button { open.toggle() } label: {
-            HStack(spacing: Theme.size(6)) {
+            HStack(spacing: Theme.size(5)) {
                 // A mark only for the one computer the list is narrowed to (S14a).
                 if let chosen { ComputerMark(os: chosen.machineOS, size: 12).foregroundStyle(Theme.text2) }
                 // The name cut at its end.
                 Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13)).foregroundStyle(Theme.text2)
                     .fadingLine()
-                Image(systemName: "chevron.down").font(.system(size: Theme.size(7), weight: .semibold)).foregroundStyle(Theme.faint)
+                Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold)).foregroundStyle(Theme.faint)
             }
             .padding(.horizontal, Theme.size(6))
             .frame(height: Theme.size(28))
