@@ -3347,9 +3347,13 @@ mod tests {
             crate::PROTOCOL_MINOR >= 77,
             "prompt rewind (`rewind` capability, `active_cuts`, `rewind_epoch`, `skip_cut`) is minor 77"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 78,
+            "exact Git path identity (`byte_paths` on `get_diff`) is minor 78"
+        );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 77);
+        assert_eq!(crate::PROTOCOL_MINOR, 78);
     }
 
     /// **The tags, pinned on this side too.**
