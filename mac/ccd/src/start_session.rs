@@ -62,9 +62,32 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
             Ok(daemon.config.agent_bin(agent))
         }
     };
-    let (codex, claude, agy) = if runs_agent {
+    let (codex, claude, agy, acp) = if runs_agent {
         let login_path = login_shell_path(&environment).await;
         let login_path = login_path.as_deref();
+        // Each other ACP provider that keeps accounts and signs in by a command of its own, where a start finds it.
+        let acp: Vec<(protocol::acp::AcpProvider, std::path::PathBuf)> =
+            protocol::acp::AcpProvider::ALL
+                .iter()
+                .filter(|provider| {
+                    let spec = provider.spec();
+                    spec.capabilities.supports_accounts && !spec.account_login.is_empty()
+                })
+                .filter_map(|provider| {
+                    configured_for(&AgentKind::Acp(*provider))
+                        .ok()
+                        .and_then(|bin| {
+                            crate::acp_probe::binary_path_in(
+                                provider.spec(),
+                                &environment,
+                                bin,
+                                login_path,
+                                None,
+                            )
+                        })
+                        .map(|path| (*provider, path))
+                })
+                .collect();
         (
             configured_for(&AgentKind::Codex)
                 .ok()
@@ -83,14 +106,16 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
                         None,
                     )
                 }),
+            acp,
         )
     } else {
-        (None, None, None)
+        (None, None, None, Vec::new())
     };
     let agents = crate::accounts::Agents {
         codex: codex.as_deref(),
         claude: claude.as_deref(),
         agy: agy.as_deref(),
+        acp: &acp,
     };
     let changes = !matches!(message, ClientMessage::ListAccounts { .. });
     // An account added or removed: the sign-ins are read again behind the answer.
@@ -336,6 +361,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
             codex: codex.as_deref(),
             claude: claude.as_deref(),
             agy: agy.as_deref(),
+            acp: &[],
         };
         let store = daemon.store.clone();
         if let Ok(listing) =

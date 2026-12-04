@@ -29,10 +29,26 @@ use protocol::agent::AgentKind;
 
 use crate::store::Account;
 
+/// `agent`'s ACP provider when it keeps accounts (`supports_accounts`), its account facts read from its spec.
+fn account_spec(agent: &str) -> Option<&'static protocol::acp::spec::AcpSpec> {
+    protocol::acp::AcpProvider::from_wire(agent)
+        .map(|provider| provider.spec())
+        .filter(|spec| spec.capabilities.supports_accounts)
+}
+
 /// `program`'s argv for its own `what` (`login`, `logout`): Codex's `login` / `logout`, Claude Code's
-/// `auth login` / `auth logout`.
+/// `auth login` / `auth logout`, an ACP provider's `account_login` / `account_logout`.
 fn login_args<'a>(agent: &str, program: &'a Path, what: &'static str) -> Vec<&'a std::ffi::OsStr> {
     let mut args = vec![program.as_os_str()];
+    if let Some(spec) = account_spec(agent) {
+        let own = if what == "login" {
+            spec.account_login
+        } else {
+            spec.account_logout
+        };
+        args.extend(own.iter().map(std::ffi::OsStr::new));
+        return args;
+    }
     if agent == "claude" {
         args.push(std::ffi::OsStr::new("auth"));
     }
@@ -40,14 +56,13 @@ fn login_args<'a>(agent: &str, program: &'a Path, what: &'static str) -> Vec<&'a
     args
 }
 
-/// The variable that points `agent` at an account's folder.
+/// The variable that points `agent` at an account's folder: Claude Code's and Codex's, else its provider's
+/// `account_env_var` (Antigravity's whole home, which the host gives agy as its `--gemini-dir`; Grok's `GROK_HOME`).
 fn variable(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
         "codex" => Some("CODEX_HOME"),
-        // agy's whole home, its sign-in and conversations, which the host gives agy as its `--gemini-dir`.
-        "antigravity" => Some("CODECONNECT_GEMINI_DIR"),
-        _ => None,
+        _ => account_spec(agent).and_then(|spec| spec.account_env_var),
     }
 }
 
@@ -64,7 +79,7 @@ fn outranking(agent: &str) -> &'static [&'static str] {
             "ANTHROPIC_PROFILE",
             "ANTHROPIC_FEDERATION_RULE_ID",
         ],
-        _ => &[],
+        _ => account_spec(agent).map_or(&[], |spec| spec.account_outranking),
     }
 }
 
@@ -91,26 +106,28 @@ pub(crate) struct Agents<'a> {
     pub(crate) claude: Option<&'a Path>,
     /// Antigravity's `agy`, which signs its accounts in and out by its own ACP calls, never by a command of its own.
     pub(crate) agy: Option<&'a Path>,
+    /// Each other ACP provider that keeps accounts and signs in by a command of its own (`account_login`), found.
+    pub(crate) acp: &'a [(protocol::acp::AcpProvider, PathBuf)],
 }
 
 impl Agents<'_> {
-    /// The program of the agent `agent` names (`codex`, `claude`).
+    /// The program of the agent `agent` names (`codex`, `claude`, or an ACP provider in `acp`).
     pub(crate) fn path(&self, agent: &str) -> Option<&Path> {
         match agent {
             "codex" => self.codex,
             "claude" => self.claude,
-            _ => None,
+            _ => self
+                .acp
+                .iter()
+                .find(|(provider, _)| provider.wire_name() == agent)
+                .map(|(_, path)| path.as_path()),
         }
     }
 }
 
 /// An agent's name as a person reads it.
-fn product(agent: &str) -> &'static str {
-    match agent {
-        "claude" => "Claude Code",
-        "antigravity" => "Antigravity",
-        _ => "Codex",
-    }
+fn product(agent: &str) -> String {
+    AgentKind::from_str_lossy(agent).product_name().to_string()
 }
 
 impl AccountEnv {
@@ -157,14 +174,25 @@ impl AccountEnv {
     /// it. Accepted misses: a `CODEX_HOME` the person sets only in a shell file is not seen here (the home linked is
     /// the environment's, else `~/.codex`); and any other entry codex makes in the account's home before the person's
     /// home has it stays the account's own.
+    /// An ACP provider's home is linked the same way, its spec naming the person's home (`account_home_default`) and
+    /// the entries that stay the account's own (`account_own`): Grok's sign-in and service socket (measured on grok
+    /// 1.0.98, 2026-12-04: a session records itself under `sessions/`).
     pub(crate) fn link_shared(&self, environment: &HashMap<OsString, OsString>) {
-        if self.variable != "CODEX_HOME" {
-            return;
-        }
-        let own = match environment.get(std::ffi::OsStr::new("CODEX_HOME")) {
+        let (default, kept): (&str, &[&str]) = match self.variable {
+            "CODEX_HOME" => (".codex", &["auth.json"]),
+            variable => match protocol::acp::AcpProvider::ALL
+                .iter()
+                .map(|provider| provider.spec())
+                .find(|spec| spec.account_env_var == Some(variable) && !spec.account_own.is_empty())
+            {
+                Some(spec) => (spec.account_home_default, spec.account_own),
+                None => return,
+            },
+        };
+        let own = match environment.get(std::ffi::OsStr::new(self.variable)) {
             Some(home) => PathBuf::from(home),
             None => match environment.get(std::ffi::OsStr::new("HOME")) {
-                Some(home) => Path::new(home).join(".codex"),
+                Some(home) => Path::new(home).join(default),
                 None => return,
             },
         };
@@ -173,7 +201,7 @@ impl AccountEnv {
             .mode(0o700)
             .create(own.join("sessions"))
         {
-            crate::log_error!("could not make the Codex home's sessions folder: {err}");
+            crate::log_error!("could not make the person's own home's sessions folder: {err}");
         }
         let Ok(entries) = std::fs::read_dir(&own) else {
             return;
@@ -181,7 +209,7 @@ impl AccountEnv {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let here = self.folder.join(&name);
-            if name == "auth.json" || here.symlink_metadata().is_ok() {
+            if kept.iter().any(|kept| name == *kept) || here.symlink_metadata().is_ok() {
                 continue;
             }
             if let Err(err) = std::os::unix::fs::symlink(entry.path(), &here) {
@@ -425,7 +453,14 @@ pub(crate) fn listing(
         }
     };
     let mut active = Vec::new();
-    for agent in [AgentKind::Claude, AgentKind::Codex, AgentKind::ANTIGRAVITY] {
+    let keeping = protocol::acp::AcpProvider::ALL
+        .iter()
+        .filter(|provider| provider.spec().capabilities.supports_accounts)
+        .map(|provider| AgentKind::Acp(*provider));
+    for agent in [AgentKind::Claude, AgentKind::Codex]
+        .into_iter()
+        .chain(keeping)
+    {
         match store.active_account(agent.as_str()) {
             Ok(Some(account)) => active.push(protocol::ws::ActiveAccount {
                 agent,
@@ -1436,12 +1471,19 @@ pub(crate) async fn remove_with(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let _ = crate::start_session::agent_output(logout, LOGOUT_WAIT).await;
-    // Signed out: Codex's credential gone from the home; Claude Code's own status says so with the folder.
+    // Signed out: Codex's credential gone from the home, a provider's from the registry gone or left an empty `{}` (as
+    // Grok's logout leaves it); Claude Code's own status says so with the folder.
+    let credential = home.folder().join("auth.json");
     let signed_out = if account.agent == "claude" {
         crate::start_session::claude_signed_in(environment, Some(&home), program).await
             == Some(false)
+    } else if account_spec(&account.agent).is_some() {
+        match std::fs::read_to_string(&credential) {
+            Ok(kept) => kept.trim() == "{}",
+            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        }
     } else {
-        home.folder().join("auth.json").symlink_metadata().is_err()
+        credential.symlink_metadata().is_err()
     };
     if !signed_out {
         return refused_as(
@@ -1690,6 +1732,7 @@ pub(crate) mod tests {
                 codex: Some(&codex),
                 claude: None,
                 agy: None,
+                acp: &[],
             },
             "s1".into(),
             a.id.clone(),
@@ -1721,6 +1764,7 @@ pub(crate) mod tests {
                         codex: Some(&codex),
                         claude: None,
                         agy: None,
+                        acp: &[],
                     },
                     super::listing(&store, None),
                 )
@@ -1949,6 +1993,7 @@ pub(crate) mod tests {
             codex: None,
             claude: Some(&claude),
             agy: None,
+            acp: &[],
         };
         let environment: HashMap<OsString, OsString> = HashMap::from([
             (OsString::from("HOME"), home.clone().into_os_string()),
@@ -2216,6 +2261,7 @@ pub(crate) mod tests {
                 codex: Some(&codex),
                 claude: None,
                 agy: None,
+                acp: &[],
             },
             "s1".into(),
             a.id.clone(),
@@ -2230,6 +2276,7 @@ pub(crate) mod tests {
                     codex: Some(&codex),
                     claude: None,
                     agy: None,
+                    acp: &[],
                 },
                 super::listing(&store, None),
             )
@@ -2351,6 +2398,7 @@ done
                     codex: None,
                     claude: None,
                     agy: Some(&agy),
+                    acp: &[],
                 },
                 super::listing(&store, None),
             )
@@ -2408,6 +2456,7 @@ done
                 codex: None,
                 claude: None,
                 agy: Some(&agy),
+                acp: &[],
             },
             "s1".into(),
             a.id.clone(),
@@ -2499,6 +2548,7 @@ done
             codex: None,
             claude: None,
             agy: Some(&agy),
+            acp: &[],
         };
         let remove = |id: &str| {
             let (environment, store) = (&environment, &store);
@@ -2874,6 +2924,7 @@ done
                     codex: Some(&codex),
                     claude: None,
                     agy: None,
+                    acp: &[],
                 },
                 super::listing(&store, None),
             )
@@ -2918,6 +2969,7 @@ done
                 codex: Some(&codex),
                 claude: None,
                 agy: None,
+                acp: &[],
             },
             "s1".into(),
             a.id.clone(),
@@ -2962,6 +3014,7 @@ done
                 codex: Some(&codex),
                 claude: None,
                 agy: None,
+                acp: &[],
             },
             "s2".into(),
             a.id.clone(),
@@ -2985,6 +3038,7 @@ done
                 codex: Some(&codex),
                 claude: None,
                 agy: None,
+                acp: &[],
             },
             "s3".into(),
             a.id.clone(),
@@ -3053,6 +3107,7 @@ done
                 codex: Some(&codex),
                 claude: None,
                 agy: None,
+                acp: &[],
             },
             "s1".into(),
             a.id.clone(),
@@ -3072,6 +3127,7 @@ done
                     codex: Some(&codex),
                     claude: None,
                     agy: None,
+                    acp: &[],
                 },
                 "r1".into(),
                 a.id.clone(),
@@ -3100,6 +3156,7 @@ done
                     codex: Some(&codex),
                     claude: None,
                     agy: None,
+                    acp: &[],
                 },
                 "r2".into(),
                 a.id.clone(),
@@ -3186,6 +3243,7 @@ done
                 codex: Some(&codex),
                 claude: None,
                 agy: None,
+                acp: &[],
             },
             "s1".into(),
             a.id.clone(),
@@ -3204,6 +3262,7 @@ done
                 codex: Some(&codex),
                 claude: None,
                 agy: None,
+                acp: &[],
             },
             "r1".into(),
             a.id.clone(),
@@ -3299,6 +3358,183 @@ done
                 own.join(name)
             );
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A Grok account's home is the person's but for its sign-in and service socket**: its start drops XAI_API_KEY
+    /// and points GROK_HOME at its folder; `sessions/` and the config are the person's own `~/.grok`'s, linked;
+    /// `auth.json` and `leader.sock` stay the account's; its sign-in and sign-out are Grok's own commands.
+    #[test]
+    fn a_grok_accounts_home_is_the_persons_but_for_its_sign_in() {
+        let root =
+            std::env::temp_dir().join(format!("ccs-grok.{}", &protocol::uid::new().unwrap()[20..]));
+        let own = root.join("own-grok");
+        std::fs::create_dir_all(own.join("sessions")).unwrap();
+        std::fs::write(own.join("config.toml"), "model = \"x\"\n").unwrap();
+        std::fs::write(own.join("auth.json"), "{\"token\":\"person\"}").unwrap();
+        std::fs::write(own.join("leader.sock"), "").unwrap();
+        let environment: HashMap<OsString, OsString> =
+            HashMap::from([(OsString::from("GROK_HOME"), own.clone().into_os_string())]);
+        let account = crate::store::Account {
+            id: protocol::uid::new().unwrap(),
+            agent: "grok".into(),
+            label: "Work".into(),
+        };
+        let env = super::AccountEnv::for_account(&root, &account)
+            .unwrap()
+            .unwrap();
+        let argv: Vec<String> = env
+            .argv()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let home = env.folder().to_path_buf();
+        assert_eq!(
+            argv,
+            [
+                "/usr/bin/env",
+                "-u",
+                "XAI_API_KEY",
+                &format!("GROK_HOME={}", home.display())
+            ],
+            "G1: the account's home, and the key that would outrank its sign-in dropped"
+        );
+        env.link_shared(&environment);
+        for name in ["config.toml", "sessions"] {
+            assert_eq!(
+                std::fs::read_link(home.join(name)).unwrap(),
+                own.join(name),
+                "G2: {name} is the person's"
+            );
+        }
+        for name in ["auth.json", "leader.sock"] {
+            assert!(
+                home.join(name).symlink_metadata().is_err(),
+                "G3: {name} is the account's own"
+            );
+        }
+        let grok = Path::new("/bin/grok");
+        assert_eq!(
+            super::login_args("grok", grok, "login"),
+            [grok.as_os_str(), "login".as_ref(), "--oauth".as_ref()]
+        );
+        assert_eq!(
+            super::login_args("grok", grok, "logout"),
+            [grok.as_os_str(), "logout".as_ref()]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A Grok account signs in and out with Grok's own commands, in its own home**: Add's sign-in runs `grok login
+    /// --oauth` with GROK_HOME the account's folder, so the token lands there; Remove runs `grok logout`, which leaves
+    /// `{}`, and only then drops the row; a logout that leaves the token keeps the account.
+    #[tokio::test]
+    async fn a_grok_account_signs_in_and_out_in_its_own_home() {
+        let _env = crate::ProcessEnvRead::take();
+        let root = std::env::temp_dir().join(format!(
+            "ccs-grok-in.{}",
+            &protocol::uid::new().unwrap()[20..]
+        ));
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join(".grok").join("sessions")).unwrap();
+        let grok = root.join("grok");
+        std::fs::write(
+            &grok,
+            "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$* $GROK_HOME\" >> \"$here/runs\"\n\
+             if [ \"$1\" = login ]; then echo '{\"token\":\"t\"}' > \"$GROK_HOME/auth.json\"; fi\n\
+             if [ \"$1\" = logout ] && [ ! -e \"$here/keep\" ]; then echo '{}' > \"$GROK_HOME/auth.json\"; fi\n",
+        )
+        .unwrap();
+        std::process::Command::new("chmod")
+            .arg("755")
+            .arg(&grok)
+            .status()
+            .unwrap();
+        let environment: HashMap<OsString, OsString> = HashMap::from([
+            (OsString::from("HOME"), home.clone().into_os_string()),
+            (OsString::from("SHELL"), OsString::from("/bin/sh")),
+            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+        ]);
+        let store = crate::store::Store::open_temp("ccd-grok-in");
+        let _db = store.temp_db();
+        let a = store.add_account("grok", "Work").unwrap();
+        let folder = protocol::root_dir()
+            .join("accounts")
+            .join("grok")
+            .join(&a.id);
+        let acp = [(protocol::acp::AcpProvider::Grok, grok.clone())];
+        let agents = || super::Agents {
+            codex: None,
+            claude: None,
+            agy: None,
+            acp: &acp,
+        };
+        let (_, running) = super::sign_in(
+            &store,
+            &Arc::new(super::SignIns::default()),
+            || {},
+            &environment,
+            agents(),
+            "s1".into(),
+            a.id.clone(),
+            std::time::Duration::from_secs(20),
+        )
+        .await;
+        running.unwrap().await.unwrap();
+        assert!(
+            std::fs::read_to_string(folder.join("auth.json"))
+                .unwrap()
+                .contains("token"),
+            "S1: the token is in the account's own home"
+        );
+        let runs = std::fs::read_to_string(root.join("runs")).unwrap();
+        assert_eq!(
+            runs.lines().next().unwrap(),
+            format!("login --oauth {}", folder.display()),
+            "S2"
+        );
+        assert!(
+            folder
+                .join("sessions")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "S3"
+        );
+
+        std::fs::write(root.join("keep"), "").unwrap();
+        let kept = serde_json::to_value(
+            super::remove_with(
+                &store,
+                &super::SignIns::default(),
+                &environment,
+                agents(),
+                "r1".into(),
+                a.id.clone(),
+            )
+            .await,
+        )
+        .unwrap();
+        assert_eq!(
+            kept["type"], "accounts_refused",
+            "R1: still signed in, kept: {kept}"
+        );
+        std::fs::remove_file(root.join("keep")).unwrap();
+        let gone = serde_json::to_value(
+            super::remove_with(
+                &store,
+                &super::SignIns::default(),
+                &environment,
+                agents(),
+                "r2".into(),
+                a.id.clone(),
+            )
+            .await,
+        )
+        .unwrap();
+        assert_eq!(gone["type"], "accounts", "R2: {gone}");
+        assert!(store.accounts().unwrap().is_empty(), "R2: its row is gone");
         let _ = std::fs::remove_dir_all(&root);
     }
 

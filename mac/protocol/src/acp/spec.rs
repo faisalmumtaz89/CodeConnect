@@ -46,6 +46,18 @@ pub struct AcpSpec {
     pub account_env_var: Option<&'static str>,
     /// CLI flag used when passing an account home directory (e.g. `Some("--gemini-dir")` for `agy`).
     pub account_home_flag: Option<&'static str>,
+    /// Environment credentials that outrank the provider's stored login (Grok's `XAI_API_KEY`): unset for a start on
+    /// a named account, so the account's own sign-in is what pays.
+    pub account_outranking: &'static [&'static str],
+    /// The person's own home of the provider, under `$HOME`, when `account_env_var` is not set (Grok's `.grok`).
+    pub account_home_default: &'static str,
+    /// The entries of an account's home that are the account's own (its sign-in and anything bound to it); every
+    /// other entry of the person's own home is linked into the account's, so conversations resume on any account.
+    pub account_own: &'static [&'static str],
+    /// The provider's own sign-in, run in an account's home with no terminal (empty: none from Settings).
+    pub account_login: &'static [&'static str],
+    /// The provider's own sign-out, run in an account's home before it is removed (empty: none).
+    pub account_logout: &'static [&'static str],
     /// Optional `clientInfo` sent in ACP `initialize` (`None` omits `clientInfo`).
     pub client_info: Option<(&'static str, &'static str)>,
     /// Wire capabilities advertised on `initialize` and behavioral toggles for `cc-agent-host` & `ccd`.
@@ -93,6 +105,11 @@ impl AcpSpec {
             scrub_env: &[],
             account_env_var: None,
             account_home_flag: None,
+            account_outranking: &[],
+            account_home_default: "",
+            account_own: &[],
+            account_login: &[],
+            account_logout: &[],
             client_info: None,
             capabilities: AcpCapabilities::DEFAULT,
             not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
