@@ -1114,9 +1114,10 @@ private struct AccountRow: View {
     /// Its share used of each column's window, right-aligned, on the name's line, and beneath it, on the plan's, how long
     /// until that window resets (`AccountSwitchWords.resets`, kept current each minute while the page is shown); an
     /// empty cell where it names no such window. Or, in their place, "No plan limits" where its agent says none apply
-    /// (`limitsAvailable` false), else "Not reported yet"; nothing for a signed-out row.
+    /// (`limitsAvailable` false), else "Not reported yet"; nothing for a signed-out row, nor for an agent CodeConnect
+    /// reads nothing of (`StartAgent.signInLine`).
     @ViewBuilder private var figures: some View {
-        if signedOut {
+        if signedOut || agent.signInLine != nil {
             EmptyView()
         } else if let facts, !ReplyBar.limits(facts, now: .now).isEmpty {
             // Redrawn each minute while shown; each countdown is from the time of that drawing, since the schedule's own
