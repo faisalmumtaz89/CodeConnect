@@ -1913,7 +1913,7 @@ fn fit_diff_in_a_frame(unified: String, truncated: bool, reserved: usize) -> (St
         }
         text.truncate(end);
     }
-    text.push_str("\n… diff truncated by CodeConnect to fit one message\n");
+    text.push_str("\nDiff truncated by CodeConnect to fit one message\n");
     (text, true)
 }
 

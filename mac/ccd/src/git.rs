@@ -2198,7 +2198,7 @@ async fn collect_inner(
         truncate_on_char_boundary(&mut unified, max_bytes);
     }
     if truncated {
-        unified.push_str("\n… diff truncated by CodeConnect\n");
+        unified.push_str("\nDiff truncated by CodeConnect\n");
     }
 
     let files_truncated = listed.as_ref().is_some_and(|listed| {

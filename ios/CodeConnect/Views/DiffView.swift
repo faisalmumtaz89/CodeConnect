@@ -409,7 +409,7 @@ enum DiffDesignState {
                 lines.append(
                     "+    let value_\(index) = recompute(index: \(index), factor: \(index % 17))")
             }
-            lines.append("… diff truncated by CodeConnect")
+            lines.append("Diff truncated by CodeConnect")
             return lines.joined(separator: "\n")
         }
     #endif

@@ -30,9 +30,9 @@ final class UntrackedReportTests: XCTestCase {
     func testTheLineAfterTheNamesIsNotAName() {
         XCTAssertEqual(
             shown([
-                "# 1 untracked file(s), not shown as a diff:", "#   notes.txt", "… diff truncated by CodeConnect",
+                "# 1 untracked file(s), not shown as a diff:", "#   notes.txt", "Diff truncated by CodeConnect",
             ]),
-            ["notes.txt [untracked]", "… diff truncated by CodeConnect"])
+            ["notes.txt [untracked]", "Diff truncated by CodeConnect"])
     }
 
     /// With no untracked files ccd writes no header, and every line stays as it came.
