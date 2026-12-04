@@ -78,6 +78,9 @@ struct FleetView: View {
     /// A removal waiting on its confirmation. One question for the screen,
     /// asked the same way whichever route raised it.
     @State private var pendingRemoval: PendingRemoval?
+    /// A session whose End Session waits on its confirmation, and what its computer said when ending it failed.
+    @State private var ending: FleetRow?
+    @State private var endNote: String?
     /// When this screen first appeared, so the loading state can tick an honest
     /// elapsed counter instead of a spinner with no scale.
     @State private var appearedAt = Date()
@@ -327,6 +330,23 @@ struct FleetView: View {
             .sheet(item: $diffRoute) { route in
                 DiffSheet(key: route.key)
                     .environment(owner(route.key))
+            }
+            .ccConfirmation($ending) { row in
+                let ask = FleetWords.endAsk(row.title, agent: row.summary.agent.displayName)
+                return CCConfirmation(
+                    title: ask.title, message: ask.message,
+                    answers: [
+                        .init(title: ask.cancel, kind: .cancel, id: "endRun.cancel"),
+                        .init(title: ask.confirm, kind: .destructive, id: "endRun.confirm") {
+                            let owner = owner(of: row)
+                            Task { endNote = await owner.endRun(row.summary) }
+                        },
+                    ])
+            }
+            .ccConfirmation($endNote) { note in
+                CCConfirmation(
+                    title: FleetWords.endFailedTitle, message: note,
+                    answers: [.init(title: "OK", kind: .ok, id: "endRun.ok")])
             }
             // An alert, not a confirmation dialog: on iOS 26 a dialog pops out of
             // whatever it is attached to, and this one is attached to the screen.
@@ -677,6 +697,16 @@ struct FleetView: View {
         let confirm: (@escaping () -> Void) -> Void = { removal in
             pendingRemoval = PendingRemoval(row: summary, model: owner, remove: removal)
         }
+        // No button shows a refusal here, so it is spoken.
+        let removeAsking = {
+            confirm {
+                Task {
+                    if let refusal = await remove() {
+                        UIAccessibility.post(notification: .announcement, argument: refusal)
+                    }
+                }
+            }
+        }
         return CCSwipeToRemove(
             isEnabled: removable, title: "Remove", action: remove, confirm: confirm, rowID: cell.row.id,
             coordinator: swipeCloses
@@ -684,27 +714,43 @@ struct FleetView: View {
             HomeRow(content: cell, fold: cell.subSessions.map { _ in { fold(row.id) } }) {
                 path.append(SessionRoute(key: cell.row.id))
             }
+                .contextMenu { actions(row, removable: removable, remove: removeAsking) }
                 .accessibilityActions {
                     if let subSessions = cell.subSessions {
                         Button(RunListWords.subSessions(shown: subSessions.open)) { fold(row.id) }
                     }
-                    Button("Copy working directory") {
-                        CCPasteboard.copy(row.summary.cwd)
-                    }
-                    if removable {
-                        Button("Remove from CodeConnect") {
-                            confirm {
-                                Task {
-                                    // No button shows a refusal here, so it is spoken.
-                                    if let refusal = await remove() {
-                                        UIAccessibility.post(notification: .announcement, argument: refusal)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    actions(row, removable: removable, remove: removeAsking)
                 }
         }
+    }
+
+    /// A session's own actions, the same from its long press and from VoiceOver: copy its branch's name and its
+    /// working directory, start a new session in its project, then End Session in red, which asks first; a finished
+    /// one its computer will remove offers Remove instead.
+    @ViewBuilder
+    private func actions(_ row: FleetRow, removable: Bool, remove: @escaping () -> Void) -> some View {
+        if let branch = row.summary.gitBranch {
+            Button(RunListWords.copyBranchName) { CCPasteboard.copy(branch) }
+        }
+        Button(RunListWords.copyWorkingDirectory) {
+            CCPasteboard.copy(row.summary.cwd)
+        }
+        Button(RunListWords.newSession(in: SessionList.projectName(row))) { newSession(like: row) }
+        if owner(of: row).canEndRun(row.summary) {
+            Button(RunListWords.endSession, role: .destructive) { ending = row }
+        } else if removable {
+            Button("Remove from CodeConnect", role: .destructive, action: remove)
+        }
+    }
+
+    /// The start flow with this session's computer, project folder and agent chosen.
+    private func newSession(like row: FleetRow) {
+        guard let agent = StartAgent(rawValue: row.summary.agent.rawValue) else { return openStart() }
+        let context = StartContext(model: owner(of: row))
+        startNew(
+            StartSeed(
+                context: context, project: context.project(at: SessionList.home(row)), place: .folder, agent: agent,
+                model: nil, trustPath: nil))
     }
 
     /// Opens a parent's sub-sessions under it, or folds them again.

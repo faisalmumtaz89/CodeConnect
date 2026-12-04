@@ -74,6 +74,10 @@ public enum RunListWords {
 
     /// A session's right-click, for its project.
     public static func newSession(in project: String) -> String { "New Session in \(project)" }
+    /// A session's own actions, in its menu and as VoiceOver's.
+    public static let copyBranchName = "Copy Branch Name"
+    public static let copyWorkingDirectory = "Copy Working Directory"
+    public static let endSession = "End Session"
     public static func hide(project: String) -> String { "Hide \(project)" }
 
     /// Search's field and its count.
