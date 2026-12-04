@@ -336,8 +336,10 @@ struct FleetView: View {
     /// the model when they run.
     private struct FleetScreen {
         let rows: [FleetRow]
-        /// The sessions by status: Needs you, Running, Done.
+        /// The sessions by status: Needs you, Running, Done; narrowed to a computer, only its own.
         let list: SessionList
+        /// Narrowed to a computer, how many sessions need the person on the others.
+        let elsewhere: Int
         /// What each row the list holds draws, by session.
         let cells: [String: HomeRow.Content]
         /// The rows Remove is offered on, by session: finished, and removable by their computer.
@@ -380,7 +382,9 @@ struct FleetView: View {
         // One sort per screen: `machines.fleet` re-sorts on every access.
         let every = machines.fleet
         let computer: String? = if case .computer(let id) = filter { id } else { nil }
-        let list = SessionList(every, grouping: .status, computer: computer, revealed: revealed)
+        // Narrowed, the list holds that computer's sessions alone; what needs the person elsewhere is one count.
+        let list = SessionList(
+            computer.map { id in every.filter { $0.machineID == id } } ?? every, grouping: .status, revealed: revealed)
         // Read once for the same reason, and for a sharper one: `machines.deck`
         // flat-maps `pendingApprovals` across every session, which walks every
         // event log the app holds. Read on every layout pass it took the main
@@ -390,6 +394,7 @@ struct FleetView: View {
         return FleetScreen(
             rows: every,
             list: list,
+            elsewhere: computer.map { id in every.count { $0.machineID != id && SessionList.needsYou($0) } } ?? 0,
             cells: Dictionary(
                 entries.map { ($0.id, cell($0, narrowed: computer != nil)) }, uniquingKeysWith: { first, _ in first }),
             removable: Set(entries.map(\.row).filter { $0.status == .ended && canRemove($0) }.map(\.id)),
@@ -460,6 +465,7 @@ struct FleetView: View {
                     .frame(minHeight: 30, alignment: .leading)
                     .padding(.top, CC.space.xxs)
                     .padding(.bottom, CC.space.sm)
+                elsewhere(screen)
             }
             ForEach(groups) { group in
                 section(group, screen)
@@ -488,12 +494,37 @@ struct FleetView: View {
         ForEach(group.entries) { entry in
             if let cell = screen.cells[entry.id] { rowView(cell, removable: screen.removable.contains(entry.id)) }
         }
+        if group.bucket == .needsYou { elsewhere(screen) }
         if group.more > 0 {
             reveal(RunListWords.moreIn(group.more, group.name)) {
                 revealed[group.id, default: 0] += 1
             }
         } else if group.showsFewer {
             reveal(RunListWords.showFewer) { revealed[group.id] = nil }
+        }
+    }
+
+    /// Narrowed to a computer, what needs the person on the others: one amber line with no mark, which shows every
+    /// computer again.
+    @ViewBuilder
+    private func elsewhere(_ screen: FleetScreen) -> some View {
+        if screen.elsewhere > 0 {
+            Button { narrow(to: nil) } label: {
+                HStack(spacing: CC.space.xs) {
+                    Text(RunListWords.needYouElsewhere(screen.elsewhere))
+                        .ccType(CC.type.callout)
+                        .foregroundStyle(CC.color.warning)
+                    Spacer(minLength: CC.space.xs)
+                    CCIcon("caret-right", size: 11, weight: .bold, relativeTo: .callout)
+                        .foregroundStyle(CC.text.disabled)
+                }
+                .padding(.horizontal, CC.space.md)
+                .frame(maxWidth: .infinity, minHeight: CC.size.hitTarget, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(FleetWords.showsEveryComputer)
+            .accessibilityIdentifier("fleet-elsewhere")
         }
     }
 

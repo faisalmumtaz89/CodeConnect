@@ -49,6 +49,8 @@ public enum FleetWords {
     public static let settings = "Settings"
     /// The computer menu's way to Settings › Computers.
     public static let computers = "Computers"
+    /// The home's line for what needs the person on other computers, as VoiceOver hints it.
+    public static let showsEveryComputer = "Shows every computer's sessions"
     /// The home's header, as VoiceOver hints it.
     public static let chooseComputer = "Chooses which computer's sessions to show"
     public static let startAnAgent = "Start an agent"

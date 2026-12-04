@@ -42,6 +42,10 @@ public enum RunListWords {
     public static func more(_ count: Int) -> String { "\(count) more ›" }
     /// The iPhone home's way to a status group's rows not yet shown: "8 more in Done".
     public static func moreIn(_ count: Int, _ group: String) -> String { "\(count) more in \(group)" }
+    /// The iPhone home, narrowed to one computer: what needs the person on the others, a tap from the whole list.
+    public static func needYouElsewhere(_ count: Int) -> String {
+        count == 1 ? "1 needs you on another computer" : "\(count) need you on other computers"
+    }
     /// The iPhone home's line where Needs you would be, when nothing needs the person.
     public static let nothingNeedsYou = "Nothing needs you"
 

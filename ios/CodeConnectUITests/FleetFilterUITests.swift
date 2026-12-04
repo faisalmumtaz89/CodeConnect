@@ -28,11 +28,17 @@ final class FleetFilterUITests: XCTestCase {
         XCTAssertTrue(card("ml-eval", in: app).exists, "the second computer's project")
         XCTAssertFalse(card("app-1", in: app).exists, "the first computer's project is not in the list")
 
-        app.buttons["fleet-filter-menu"].tap()
-        let all = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "All computers")).firstMatch
-        XCTAssertTrue(all.waitForExistence(timeout: 5), "the menu's All computers")
-        all.tap()
+        let elsewhere = app.buttons["fleet-elsewhere"]
+        XCTAssertEqual(elsewhere.label, "3 need you on other computers", "what waits elsewhere, counted")
+        elsewhere.tap()
         XCTAssertTrue(card("app-1", in: app).waitForExistence(timeout: 5), "every session again")
+        XCTAssertEqual(app.buttons["fleet-filter-menu"].label, "All computers")
+
+        app.buttons["fleet-filter-menu"].tap()
+        let second = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", self.second)).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 5), "the menu's second computer")
+        second.tap()
+        XCTAssertFalse(card("app-1", in: app).waitForExistence(timeout: 3), "narrowed again from the menu")
     }
 
     /// A computer with no sessions, here one that is not answering: its empty line under the header, and still none of
@@ -49,5 +55,6 @@ final class FleetFilterUITests: XCTestCase {
         XCTAssertTrue(empty.waitForExistence(timeout: 20), "the narrowed list's empty line")
         XCTAssertEqual(app.buttons["fleet-filter-menu"].label, second, "the header names the computer shown")
         XCTAssertFalse(card("app-1", in: app).exists, "the first computer's project is not in the list")
+        XCTAssertTrue(app.buttons["fleet-elsewhere"].exists, "what waits elsewhere still shows")
     }
 }
