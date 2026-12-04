@@ -95,26 +95,10 @@
       "label": "  Work "
     },
     "reply": {
-      "type": "accounts",
+      "type": "accounts_refused",
       "request_id": "fx-a5",
-      "accounts": [
-        {
-          "id": "01M819ZZBWN5WKAR3CW4NA96W3",
-          "agent": "codex",
-          "label": "Work"
-        },
-        {
-          "id": "01M819ZZBXW67HTAX1G373CC1D",
-          "agent": "claude",
-          "label": "Personal"
-        }
-      ],
-      "active": [
-        {
-          "agent": "codex",
-          "account_id": "01M819ZZBWN5WKAR3CW4NA96W3"
-        }
-      ]
+      "code": "bad_request",
+      "message": "Codex already has an account named Work on this computer."
     }
   },
   "refused_label_too_long": {

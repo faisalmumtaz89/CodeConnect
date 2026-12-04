@@ -610,7 +610,8 @@ pub enum ClientMessage {
         request_id: String,
     },
     /// **Adds an account for `agent`**, labelled `label`, with an id the computer makes; it is not made the active
-    /// one. Answered with one [`ServerMessage::Accounts`].
+    /// one. Answered with one [`ServerMessage::Accounts`]; a label one of `agent`'s accounts already has is refused, and
+    /// nothing changes.
     AddAccount {
         request_id: String,
         agent: crate::agent::AgentKind,

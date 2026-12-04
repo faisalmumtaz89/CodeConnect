@@ -3981,19 +3981,21 @@ impl Store {
     }
 
     /// A new account for `agent` (`claude` or `codex`), labelled `label`, with an id of ccd's own making: the only
-    /// name its folder is given. Not yet the active one.
+    /// name its folder is given. Not yet the active one. One label per agent: a label one of its accounts has is
+    /// refused ([`LabelTaken`]), so an add never resolves to an account already there, whose sign-in a sign-in that
+    /// follows would replace.
     pub fn add_account(&self, agent: &str, label: &str) -> Result<Account> {
         let conn = self.write();
-        // One label per agent: the same label again (a retry after a lost reply) is the account it made.
-        if let Some(account) = conn
+        if conn
             .query_row(
-                "SELECT id, agent, label FROM accounts WHERE agent = ?1 AND label = ?2",
+                "SELECT 1 FROM accounts WHERE agent = ?1 AND label = ?2",
                 params![agent, label],
-                account_from,
+                |_| Ok(()),
             )
             .optional()?
+            .is_some()
         {
-            return Ok(account);
+            return Err(LabelTaken.into());
         }
         let account = Account {
             id: protocol::uid::new()?,
@@ -7870,6 +7872,18 @@ pub struct Account {
     pub agent: String,
     pub label: String,
 }
+
+/// [`Store::add_account`]'s refusal of a label one of the agent's accounts already has.
+#[derive(Debug)]
+pub struct LabelTaken;
+
+impl std::fmt::Display for LabelTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the agent already has an account with this label")
+    }
+}
+
+impl std::error::Error for LabelTaken {}
 
 fn account_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     Ok(Account {

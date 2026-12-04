@@ -8636,13 +8636,19 @@ mod tests {
         let unchanged = ask(&mut phone, list("a5"), "a5").await;
         assert_eq!(unchanged["active"], chosen["active"], "{unchanged}");
 
-        // One label per agent: the same label again is the account it made, not a twin; a name is 1 to 64 characters.
+        // One label per agent: the same label again is refused, never the account already there, and nothing changes;
+        // a name is 1 to 64 characters.
         let again = ask(&mut phone, add("a7", AgentKind::Codex, "  Work "), "a7").await;
-        // The same account, its row as held now (its sign-in read since the add).
-        assert_eq!(again["accounts"].as_array().unwrap().len(), 1, "{again}");
         assert_eq!(
-            again["accounts"][0]["id"], added["accounts"][0]["id"],
+            (again["type"].as_str(), again["code"].as_str()),
+            (Some("accounts_refused"), Some("bad_request")),
             "{again}"
+        );
+        let after = ask(&mut phone, list("a7b"), "a7b").await;
+        assert_eq!(after["accounts"].as_array().unwrap().len(), 1, "{after}");
+        assert_eq!(
+            after["accounts"][0]["id"], added["accounts"][0]["id"],
+            "{after}"
         );
         for label in ["   ", &"x".repeat(65)] {
             let refused = ask(&mut phone, add("a8", AgentKind::Codex, label), "a8").await;

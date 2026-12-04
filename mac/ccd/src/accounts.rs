@@ -357,8 +357,18 @@ pub(crate) fn answer(
                     format!("An account's name is 1 to {LABEL_MAX} characters."),
                 );
             }
-            if let Err(err) = store.add_account(agent.as_str(), label) {
-                return unavailable(request_id, "keep the account", err);
+            match store.add_account(agent.as_str(), label) {
+                Ok(_) => {}
+                Err(err) if err.is::<crate::store::LabelTaken>() => {
+                    return refused(
+                        request_id,
+                        format!(
+                            "{} already has an account named {label} on this computer.",
+                            product(agent.as_str())
+                        ),
+                    )
+                }
+                Err(err) => return unavailable(request_id, "keep the account", err),
             }
         }
         ClientMessage::ActivateAccount { agent, .. } if variable(agent.as_str()).is_none() => {

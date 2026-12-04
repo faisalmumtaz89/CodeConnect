@@ -7,7 +7,7 @@ import XCTest
 ///
 /// `fixtures/accounts/minor-48-wire.json` is what a ccd built at the engine's slice answered one paired device, read
 /// from the source file: an empty list, an account added for each agent, Codex's made active, the same label again
-/// (the account already made, no twin), a name too long (refused, naming its request), and Default chosen again.
+/// (refused, nothing changed), a name too long (refused, naming its request), and Default chosen again.
 @MainActor
 final class AccountsWireTests: XCTestCase {
 
@@ -120,7 +120,11 @@ final class AccountsWireTests: XCTestCase {
         XCTAssertEqual(chosen.activeID(for: .codex), work.id)
         XCTAssertNil(chosen.activeID(for: .claude), "Claude Code is on its Default")
 
-        XCTAssertEqual(try book("add_codex_work_again"), chosen, "the same label is the account already made")
+        guard case .accountsRefused(_, let againCode, let againMessage) = try reply("add_codex_work_again") else {
+            return XCTFail("the same label again is refused, never the account already made")
+        }
+        XCTAssertEqual(againCode, "bad_request")
+        XCTAssertEqual(againMessage, "Codex already has an account named Work on this computer.")
         XCTAssertNil(try book("activate_codex_default").activeID(for: .codex), "Default again")
         XCTAssertEqual(try book("list_after").accounts, both.accounts, "Default keeps the accounts")
 
