@@ -1089,7 +1089,11 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     ([`rewind::SessionRewindState`]); [`ws::ClientMessage::History`] adds `skip_cut` so pages skip excised
 ///     spans cleanly while keeping the SQLite event log strictly append-only. A daemon below 77
 ///     sends none of these.
-pub const PROTOCOL_MINOR: u32 = 77;
+///
+///   * `78` — `get_diff` can opt in to `byte_paths`. A file with a non-UTF-8 path on
+///     either side carries its exact key and its captured patch in [`ws::BytePath`].
+///     Without the opt-in, those files and their blocks are omitted.
+pub const PROTOCOL_MINOR: u32 = 78;
 
 #[cfg(test)]
 mod ledger_tests {

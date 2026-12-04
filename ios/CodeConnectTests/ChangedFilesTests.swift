@@ -91,4 +91,25 @@ final class ChangedFilesTests: XCTestCase {
         XCTAssertEqual(rows.map(\.removed), [1, 0, 1])
         XCTAssertEqual(rows.map { $0.diff?.status }, [.deleted, .renamed, .modified])
     }
+
+    func testDuplicateLegacyPathsCannotSelectOrCommentButExactUTF8SiblingsCan() throws {
+        let names = ["note-�", "note-�", "café", "cafe\u{301}"]
+        for order in [Array(names.indices), Array(names.indices.reversed())] {
+            let text = order.map { i in
+                "diff --git a/\(names[i]) b/\(names[i])\n--- a/\(names[i])\n+++ b/\(names[i])\n@@ -0,0 +1 @@\n+marker-\(i)\n"
+            }.joined()
+            let raw = SessionDiff(sessionID: "s", unified: text, truncated: false, capturedAt: "", note: nil,
+                                  files: try diff(files: "[" + names.map { #"{"path":"\#($0)","status":"modified"}"# }.joined(separator: ",") + "]").files)
+            let parsed = raw.parsed
+            let rows = ChangedFile.rows(raw, parsed)
+            XCTAssertEqual(Set(rows.map(\.id)).count, 4)
+            XCTAssertEqual(Set(parsed.files.map(\.id)).count, 4)
+            XCTAssertEqual(rows.filter { $0.path == "note-�" && $0.diff == nil }.count, 2)
+            XCTAssertEqual(parsed.files.filter(\.pathIsAmbiguous).count, 2)
+            for i in 2..<4 {
+                let row = try XCTUnwrap(rows.first { $0.path.utf8.elementsEqual(names[i].utf8) })
+                XCTAssertEqual(row.diff?.hunks.first?.lines.first?.text, "marker-\(i)")
+            }
+        }
+    }
 }

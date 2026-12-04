@@ -87,6 +87,9 @@ public struct UnifiedDiff: Sendable, Hashable {
         }
 
         public var id: String
+        public var pathIsAmbiguous = false
+        var pathKey: Data { byteKey ?? Data((newPath ?? oldPath ?? id).utf8) }
+        var byteKey: Data?
         public var oldPath: String?
         public var newPath: String?
         public var status: Status
@@ -205,14 +208,14 @@ public struct UnifiedDiff: Sendable, Hashable {
 
     // MARK: - Parsing
 
-    public static func parse(_ text: String) -> UnifiedDiff {
+    public static func parse(_ text: String, startingLineID: Int = 0) -> UnifiedDiff {
         var files: [FileDiff] = []
         var preamble: [String] = []
         var trailing: [String] = []
 
         var current: FileDiff?
         var hunk: Hunk?
-        var lineID = 0
+        var lineID = startingLineID
         var oldNumber = 0
         var newNumber = 0
         var oldRemaining = 0

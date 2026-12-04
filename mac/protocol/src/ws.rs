@@ -276,6 +276,8 @@ pub enum ClientMessage {
         /// so only of a daemon whose [`RunGit`] carried `from_base`. False: against `HEAD`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_base: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        byte_paths: bool,
     },
     /// **A run's repository as its Changes panel shows it** (minor 58, `changes`), answered
     /// with one [`ServerMessage::RunGit`]: branch, head, base, the changed files' lines, how
@@ -1477,6 +1479,8 @@ pub struct DiffFile {
     /// Where a renamed or copied file came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_path: Option<BytePath>,
     pub status: DiffFileStatus,
     /// Lines added and removed, as `git diff --numstat` counts them; an untracked file's
     /// every line is added. Absent for a binary file, for an untracked one that is not a
@@ -1487,6 +1491,17 @@ pub struct DiffFile {
     pub removed: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BytePath {
+    /// Standard base64 of the exact repository-relative pathname bytes.
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_key: Option<String>,
+    /// This file's captured patch, with readable path labels. None if not captured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
 }
 
 /// What happened to a [`DiffFile`], from git's own status letter.
@@ -5225,7 +5240,11 @@ mod tests {
             ClientMessage::GetDiff {
                 session_id,
                 from_base,
-            } => assert_eq!((session_id.as_str(), from_base), ("cc-1", false)),
+                byte_paths,
+            } => assert_eq!(
+                (session_id.as_str(), from_base, byte_paths),
+                ("cc-1", false, false)
+            ),
             other => panic!("wrong message: {other:?}"),
         }
 
@@ -5264,6 +5283,7 @@ mod tests {
             DiffFile {
                 path: "b.txt".into(),
                 old_path: Some("a.txt".into()),
+                byte_path: None,
                 status: DiffFileStatus::Renamed,
                 added: Some(0),
                 removed: Some(0),
@@ -5272,6 +5292,7 @@ mod tests {
             DiffFile {
                 path: "img.png".into(),
                 old_path: None,
+                byte_path: None,
                 status: DiffFileStatus::TypeChanged,
                 added: None,
                 removed: None,

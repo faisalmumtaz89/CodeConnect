@@ -2765,6 +2765,10 @@ public struct SessionDiff: Sendable, Hashable {
 
 /// One changed file of a `diff` (minor 53), from the repository's top folder.
 public struct DiffFile: Decodable, Sendable, Hashable {
+    public struct BytePath: Decodable, Sendable, Hashable {
+        public let key: Data
+        public let patch: String?
+    }
     public enum Status: String, Decodable, Sendable {
         case added, modified, deleted, renamed, copied, untracked
         case typeChanged = "type_changed"
@@ -2773,6 +2777,7 @@ public struct DiffFile: Decodable, Sendable, Hashable {
     public let path: String
     /// Where a renamed or copied file came from.
     public let oldPath: String?
+    public let bytePath: BytePath?
     public let status: Status
     /// Lines added and removed; an untracked file's every line is added. Nil for a binary file, an untracked one
     /// that is not a regular file, and one past the daemon's reading budget.
@@ -2783,12 +2788,14 @@ public struct DiffFile: Decodable, Sendable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case path, status, added, removed, binary
         case oldPath = "old_path"
+        case bytePath = "byte_path"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         path = try c.decode(String.self, forKey: .path)
         oldPath = try c.decodeIfPresent(String.self, forKey: .oldPath)
+        bytePath = try c.decodeIfPresent(BytePath.self, forKey: .bytePath)
         status = try c.decode(Status.self, forKey: .status)
         added = try c.decodeIfPresent(UInt64.self, forKey: .added)
         removed = try c.decodeIfPresent(UInt64.self, forKey: .removed)
@@ -3065,6 +3072,7 @@ extension ClientMessage: Encodable {
         case bytes
         case headOID = "head_oid"
         case fromBase = "from_base"
+        case bytePaths = "byte_paths"
         case baseOID = "base_oid"
         case promptSeq = "prompt_seq"
         case editedPrompt = "edited_prompt"
@@ -3104,6 +3112,7 @@ extension ClientMessage: Encodable {
             #endif
         case .getDiff(let session, let fromBase):
             try c.encode("get_diff", forKey: .type)
+            try c.encode(true, forKey: .bytePaths)
             try c.encode(session, forKey: .sessionID)
             if fromBase { try c.encode(true, forKey: .fromBase) }
         case .getRunGit(let session):

@@ -772,11 +772,11 @@ where
 
                 // Off the loop: a run's diff waits its turn at the folder's git gate, behind a
                 // commit whose hooks may take minutes.
-                if let ClientMessage::GetDiff { session_id, from_base } = parsed {
+                if let ClientMessage::GetDiff { session_id, from_base, byte_paths } = parsed {
                     let daemon = daemon.clone();
                     let replies = replies_tx.clone();
                     tokio::spawn(async move {
-                        let _ = replies.send(diff_reply(&daemon, session_id, from_base).await);
+                        let _ = replies.send(diff_reply(&daemon, session_id, from_base, byte_paths).await);
                     });
                     continue;
                 }
@@ -2707,7 +2707,12 @@ async fn conflict_reply(
 /// The answer to a `get_diff`: the run's diff fitted to one frame. Everything git could
 /// not do, and an unknown run, is the diff's `note`, so the reply always names the run it
 /// answers.
-async fn diff_reply(daemon: &Arc<Daemon>, session_id: String, from_base: bool) -> ServerMessage {
+async fn diff_reply(
+    daemon: &Arc<Daemon>,
+    session_id: String,
+    from_base: bool,
+    byte_paths: bool,
+) -> ServerMessage {
     let diff = daemon
         .diff(&session_id, from_base)
         .await
@@ -2718,9 +2723,61 @@ async fn diff_reply(daemon: &Arc<Daemon>, session_id: String, from_base: bool) -
             files: None,
             files_truncated: false,
         });
-    let (files, files_truncated) = fit_files_in_a_frame(diff.files, diff.files_truncated);
-    let (unified, truncated) =
-        fit_diff_in_a_frame(diff.unified, diff.truncated, encoded_len(&files));
+    diff_message(session_id, diff, byte_paths)
+}
+
+fn diff_message(session_id: String, mut diff: crate::git::Diff, byte_paths: bool) -> ServerMessage {
+    if !byte_paths {
+        if let Some(files) = &mut diff.files {
+            let all = files.len();
+            files.retain(|file| file.byte_path.is_none());
+            if files.len() != all {
+                diff.note
+                    .get_or_insert_with(|| "Some filenames require an updated app.".into());
+                diff.files_truncated = true;
+            }
+        }
+    }
+    let mut patches = std::collections::HashMap::new();
+    for key in diff
+        .files
+        .iter_mut()
+        .flatten()
+        .filter_map(|f| f.byte_path.as_mut())
+    {
+        if let Some(patch) = key.patch.take() {
+            patches.insert(key.key.clone(), patch);
+        }
+    }
+    let (mut files, files_truncated) = fit_files_in_a_frame(diff.files, diff.files_truncated);
+    let reserved = encoded_len(&files);
+    let (unified, mut truncated) = fit_diff_in_a_frame(diff.unified, diff.truncated, reserved);
+    if !patches.is_empty() {
+        let mut room =
+            MAX_CLIENT_MESSAGE_BYTES.saturating_sub(4096 + reserved + encoded_len(&unified));
+        for key in files
+            .iter_mut()
+            .flatten()
+            .filter_map(|f| f.byte_path.as_mut())
+        {
+            let Some(mut patch) = patches.remove(&key.key) else {
+                continue;
+            };
+            while !patch.is_empty() && encoded_len(&patch) + 9 > room {
+                let mut end = patch.len() / 2;
+                while !patch.is_char_boundary(end) {
+                    end -= 1;
+                }
+                patch.truncate(end);
+                truncated = true;
+            }
+            if !patch.is_empty() {
+                room -= encoded_len(&patch) + 9;
+                key.patch = Some(patch);
+            }
+        }
+        truncated |= !patches.is_empty();
+    }
     ServerMessage::Diff {
         session_id,
         unified,
@@ -5013,6 +5070,7 @@ mod tests {
         let deep = |n: usize| protocol::ws::DiffFile {
             path: format!("{}/{n}", "\\\"/".repeat(400)),
             old_path: Some("\n".repeat(400)),
+            byte_path: None,
             status: protocol::ws::DiffFileStatus::Renamed,
             added: Some(u64::MAX),
             removed: Some(u64::MAX),
