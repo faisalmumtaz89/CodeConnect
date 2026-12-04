@@ -12,11 +12,15 @@ import XCTest
 /// drawn, so its accessibility label proves nothing about what is visible. Each
 /// row's own screenshot is read back with text recognition, and the command has
 /// to be there whole or cut the way its preview cuts it — `.head` keeps the
-/// tail, `.middle` keeps both ends — with enough of it left to recognise: an
-/// ellipsis alone is not a command.
+/// tail, `.middle` keeps both ends, a fade keeps the end of a path and the start
+/// of a command — with enough of it left to recognise: an ellipsis alone is not
+/// a command.
 final class WideToolLabelUITests: XCTestCase {
 
-    private enum Cut { case head, middle }
+    /// How a line too long for its room is cut: by an ellipsis at its head or
+    /// in its middle, or by a fade at its start (a path, whose end shows) or at
+    /// its end (a command, whose start shows), which draws no mark at all.
+    private enum Cut { case head, middle, fadedStart, fadedEnd }
 
     /// Characters of a command that must survive its cut, counted after
     /// `comparable` drops what recognition reads unreliably.
@@ -72,7 +76,17 @@ final class WideToolLabelUITests: XCTestCase {
     /// why the command's ellipsis is the line's last.
     private func draws(_ line: String, _ command: String, _ cut: Cut) -> Bool {
         let whole = comparable(command[...])
-        if comparable(line[...]).hasSuffix(whole) { return true }
+        let drawn = comparable(line[...])
+        if drawn.hasSuffix(whole) { return true }
+        switch cut {
+        case .fadedStart:
+            let shown = (0...min(drawn.count, whole.count)).last { drawn.hasSuffix(whole.suffix($0)) } ?? 0
+            return shown >= recognisable
+        case .fadedEnd:
+            return drawn.contains(whole.prefix(recognisable))
+        case .head, .middle:
+            break
+        }
         // Recognition reads an ellipsis as `…`, as two or three dots, or as one
         // dot opening a word or a path's segment (Menlo's `…` is three tight
         // dots in one cell, read as `/.es`) — never a path's own `./`.
@@ -92,6 +106,8 @@ final class WideToolLabelUITests: XCTestCase {
                 before.hasSuffix(whole.prefix($0))
             } ?? 0
             return head > 0 && head + tail.count >= recognisable
+        case .fadedStart, .fadedEnd:
+            return false
         }
     }
 
@@ -237,7 +253,7 @@ final class WideToolLabelUITests: XCTestCase {
         let screen = app.windows.firstMatch.frame
 
         // The tail the timeline opens on: the approval the turn is held on, a
-        // `.head` preview, under the last soak pass, a `.middle` one.
+        // path, under the last soak pass, a command.
         let approval = app.descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH 'Pending approval' AND label CONTAINS 'mcp__'")
         ).firstMatch
@@ -292,7 +308,8 @@ final class WideToolLabelUITests: XCTestCase {
                 "the \(tool) row reached the open list: row \(row.frame), shown \(shown), list \(list.frame)")
             XCTAssertTrue(row.exists, "the \(tool) row")
             assertInside(row, screen, "the \(tool) row")
-            assertDraws(row, argument, .middle, "the \(tool) row")
+            // A command fades at its end and a path at its start, so the file shows.
+            assertDraws(row, argument, tool == "Bash" ? .fadedEnd : .fadedStart, "the \(tool) row")
         }
     }
 }
