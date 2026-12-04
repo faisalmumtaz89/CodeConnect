@@ -374,6 +374,11 @@ extension View {
     }
 }
 
+/// Laid out, and read by VoiceOver, as the system's own cut text is: by a copy
+/// that is never seen, so a row is the same size on its first pass as on every
+/// later one, and the element VoiceOver frames is the room the line has. The
+/// whole line drawn over it is clipped to that room and fades where it goes on
+/// past it; what is measured only decides whether it fades.
 private struct CCFade: ViewModifier {
     let edge: CCFadeEdge
     @State private var whole: CGFloat = 0
@@ -382,12 +387,17 @@ private struct CCFade: ViewModifier {
     func body(content: Content) -> some View {
         content
             .lineLimit(1)
-            .fixedSize()
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { whole = $0 }
-            .frame(minWidth: 0, maxWidth: whole, alignment: edge == .end ? .leading : .trailing)
+            .opacity(0)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
+            .overlay(alignment: edge == .end ? .leading : .trailing) {
+                content
+                    .lineLimit(1)
+                    .fixedSize()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { whole = $0 }
+            }
             .clipped()
             .mask { CCFadeMask(edge: edge, room: room, cut: whole > room + 0.5) }
+            .accessibilityRepresentation { content.lineLimit(1) }
     }
 }
 
