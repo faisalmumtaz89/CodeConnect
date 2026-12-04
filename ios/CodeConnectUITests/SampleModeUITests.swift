@@ -102,6 +102,8 @@ final class SampleModeUITests: XCTestCase {
 
         let allow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Allow this '")).firstMatch
         XCTAssertTrue(allow.waitForExistence(timeout: 20), "the top card's Allow")
+        XCTAssertTrue(app.staticTexts["Matches the sample data."].exists)
+        XCTAssertFalse(app.staticTexts["Matches what your computer sent."].exists)
         allow.tap()
 
         let notice = app.staticTexts.matching(

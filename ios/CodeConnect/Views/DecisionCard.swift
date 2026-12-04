@@ -991,7 +991,7 @@ struct DecisionCardView: View {
                 // Deliberately its own element rather than combined with the
                 // glyph: this sentence is the one a reader — and the approval
                 // test — goes looking for by name.
-                Text(verification.summary)
+                Text(model.sampleFleetActive ? "Matches the sample data." : verification.summary)
                     .ccType(CC.type.footnote)
                     .foregroundStyle(CC.color.success)
                     .fixedSize(horizontal: false, vertical: true)
