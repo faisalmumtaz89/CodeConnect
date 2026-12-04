@@ -155,7 +155,7 @@ final class FleetRowHeightTests: XCTestCase {
                                     let blocked = state.risk.map {
                                         BlockedCard(
                                             activity: FleetActivity(tool: "Bash", argument: "git push --force origin main"),
-                                            risk: $0, truncation: .head)
+                                            risk: $0)
                                     }
                                     let name =
                                         "\(state.status)\(state.risk.map { " \($0)" } ?? "") ×\(state.cards), "
