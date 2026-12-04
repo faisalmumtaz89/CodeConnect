@@ -3,6 +3,21 @@ import Network
 import os
 import Observation
 
+#if DEBUG
+    private final class OfflineDialProtocol: URLProtocol, @unchecked Sendable {
+        static let errorCode = ProcessInfo.processInfo.environment["CC_DIAL_ERROR"].flatMap(Int.init) ?? 0
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            client?.urlProtocol(self, didFailWithError: URLError(.init(rawValue: Self.errorCode)))
+        }
+
+        override func stopLoading() {}
+    }
+#endif
+
 public enum ConnectionError: LocalizedError, Sendable {
     case notConnected
     case timedOut
@@ -764,6 +779,11 @@ public final class DaemonConnection {
     /// task's own cancellation included.
     private func runConnection(url: URL, credential: HelloCredential) async throws {
         let configuration = URLSessionConfiguration.ephemeral
+        #if DEBUG
+            if [NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost].contains(OfflineDialProtocol.errorCode) {
+                configuration.protocolClasses = [OfflineDialProtocol.self]
+            }
+        #endif
         // Bounds how long a dead tailnet host takes to report itself dead; the
         // 10s app-level ping keeps a live link well inside it.
         configuration.timeoutIntervalForRequest = 30

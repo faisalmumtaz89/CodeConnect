@@ -149,12 +149,12 @@ Tests that need a pending approval skip rather than fail when the fleet is clear
 
 ### Test seams
 
-All `#if DEBUG`, all driven from the launch command line, none present in a
-release build:
+All are selected at launch and compiled only in Debug builds:
 
-| Argument | What it does |
+| Launch option | What it does |
 |---|---|
 | `-CC_HOST -CC_TOKEN` | pairs without typing, with that machine alone |
+| `CC_DIAL_ERROR` (app launch environment) | fails each daemon WebSocket request with URL error `-1003` (host not found) or `-1004` (cannot connect); the app classifies the error and retries normally |
 | `-CC_PAIR_HOST -CC_PAIR_CODE` | runs the real pairing-code exchange without a camera, adding a machine as a scan does (`-CC_PAIR_PORT` for a port other than 8787) |
 | `-CC_FIXTURE deck` | replays daemon frames for three blocked agents at three risk classes |
 | `-CC_FIXTURE stacked` | the same fleet plus a **second decision on one agent** and a fifth agent **running a tool**. With one card per agent, "count the agents" and "count the cards" return the same number, so the count under the fleet's title and its accessory bar agreed by coincidence while counting different things; and with no Running band, a shell command set in proportional type could not be reached from a fixture at all |

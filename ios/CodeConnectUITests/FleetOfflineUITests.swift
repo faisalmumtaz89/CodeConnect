@@ -7,10 +7,9 @@ import XCTest
 /// countdown re-rendered each second — a flicker at exactly the moment the
 /// user needs one steady instruction.
 ///
-/// The pairing seam points the app at a guaranteed-unresolvable tailnet name,
-/// so this exercises the real dial path, the real DNS failure and the real
-/// banner. It is the *integration* proof: XCUITest cannot sample fast enough
-/// to certify no sub-100ms frame ever blanked, so the frame-level rules —
+/// Each test supplies a URL loading error for the same paired tailnet name.
+/// The WebSocket, failure classification, retries and banner are the app's.
+/// XCUITest cannot certify that no sub-100ms frame ever blanked, so the frame-level rules —
 /// redial stickiness, no countdown in the detail — are pinned deterministically
 /// in `LinkOfflineTests`, and this file proves the assembled behavior a human
 /// would see.
@@ -20,7 +19,7 @@ final class FleetOfflineUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launchUnresolvable() -> XCUIApplication {
+    private func launch(failingWith code: URLError.Code) -> XCUIApplication {
         // The paired boot path requests notification permission; the system
         // alert must be answered or it sits over every query.
         addUIInterruptionMonitor(withDescription: "notification permission") { alert in
@@ -30,6 +29,7 @@ final class FleetOfflineUITests: XCTestCase {
             return true
         }
         let app = XCUIApplication()
+        app.launchEnvironment["CC_DIAL_ERROR"] = String(code.rawValue)
         app.launchArguments = [
             "-CC_HOST", "bogus-mac.tail9999.ts.net",
             "-CC_TOKEN", "junktoken",
@@ -43,7 +43,7 @@ final class FleetOfflineUITests: XCTestCase {
     }
 
     func testTheOfflineBannerHoldsSteadyInsteadOfFlickering() {
-        let app = launchUnresolvable()
+        let app = launch(failingWith: .cannotFindHost)
 
         // The banner must arrive once the first dial has failed.
         let banner = app.staticTexts["CONNECT TAILSCALE"]
@@ -51,11 +51,8 @@ final class FleetOfflineUITests: XCTestCase {
             banner.waitForExistence(timeout: 15),
             "an unresolvable tailnet host must produce the Tailscale banner")
 
-        // And then it must *stay*. Sampled at 4Hz across a window that spans
-        // the fast attempts and the first calm-cadence redial: the pre-fix
-        // behavior blanked the banner on every re-dial and ticked its text
-        // every second, which this catches at the granularity a human eye
-        // does. (The per-frame rule is `LinkOfflineTests`' to enforce.)
+        // Sample the visible banner while the connection retries.
+        // LinkOfflineTests covers the connecting phase between samples.
         var absences = 0
         for _ in 0..<56 {
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
@@ -68,7 +65,7 @@ final class FleetOfflineUITests: XCTestCase {
     }
 
     func testTheBannerTellsTheUserWhatToDoWithoutACountdown() {
-        let app = launchUnresolvable()
+        let app = launch(failingWith: .cannotFindHost)
         XCTAssertTrue(
             app.staticTexts["CONNECT TAILSCALE"].waitForExistence(timeout: 15))
 
@@ -91,5 +88,13 @@ final class FleetOfflineUITests: XCTestCase {
             app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'trying ws'"))
                 .firstMatch.exists,
             "scheme alternation cannot fix DNS and must not narrate")
+    }
+
+    func testAnUnreachableComputerOffersRetryInsteadOfTailscaleGuidance() {
+        let app = launch(failingWith: .cannotConnectToHost)
+        XCTAssertTrue(app.staticTexts["OFFLINE"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Can’t reach your computer. Retrying automatically."].exists)
+        XCTAssertTrue(app.buttons["Try again"].isHittable)
+        XCTAssertFalse(app.staticTexts["CONNECT TAILSCALE"].exists)
     }
 }
