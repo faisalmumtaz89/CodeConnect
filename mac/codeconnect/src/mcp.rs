@@ -200,7 +200,7 @@ fn tools(starts: bool) -> Value {
         tools.as_array_mut().expect("a list").push(json!({
             "name": "sessions_start",
             "description": "Start new sessions for separate parts of your work, each on its own branch from the \
-                reviewed commit. If the checkout has changes, leave them untouched and ask the person to review \
+                reviewed commit. If Git reports changes, leave them untouched and ask the person to review \
                 and commit them before requesting a fresh start. Each gets its title and its brief, the first message it is sent; \
                 the person approves first, and may edit them. The answer says which started and where, or why \
                 none did. A started session reports to you as a message when its turn ends.",

@@ -1808,8 +1808,10 @@ shared `/tmp` is not yours to change.
 * **A Claude Code or Codex run no other session started may ask to start sessions** (`>= 73`):
   its `codeconnect mcp` gets `--starts`, which adds the `sessions_start` tool (`{sessions:
   [{title, brief}]}`) and opens the server's instructions with when to use it. Start never
-  commits the run's work. If the checkout has uncommitted changes, no card is raised: the
+  stages or commits the run's work. If Git status reports changes, no card is raised: the
   call returns "Nothing was started. Review and commit your changes, then ask again to start sessions."
+  Start respects Git's index flags, including sparse checkout. Local edits that Git status
+  does not report stay in the parent checkout; the child branches from the reviewed commit.
   On a clean checkout the call raises
   an `approval_request` card on the run (`tool_name` `sessions_start`, `tool_input {sessions:
   [StartRow], trail}`; `trail` is `{from: branch, oid: full_commit_id}`), each row
