@@ -323,10 +323,18 @@ impl Family {
             return Some(generic.to_string());
         }
         match amendment_words(payload) {
-            AmendmentWords::Naming(argv) => Some(format!(
-                "Yes, and don't ask again for commands that start with `{}`",
-                elided(&argv, MAX_LABEL_ARGV_BYTES)
-            )),
+            AmendmentWords::Naming(argv) => {
+                let shown = elided(&argv, MAX_LABEL_ARGV_BYTES);
+                let cut = argv.len() - shown.len();
+                let note = match cut {
+                    0 => String::new(),
+                    1 => " (1 byte elided)".to_string(),
+                    _ => format!(" ({cut} bytes elided)"),
+                };
+                Some(format!(
+                    "Yes, and don't ask again for commands that start with `{shown}`{note}"
+                ))
+            }
             AmendmentWords::Generic => Some(generic.to_string()),
             AmendmentWords::Withhold => None,
         }
@@ -502,7 +510,7 @@ fn shell_spelling(token: &str) -> Option<String> {
     Some(format!("'{token}'"))
 }
 
-/// Cut on a character boundary, nothing more.
+/// Cut on a character boundary. The caller says how many bytes the cut took.
 ///
 /// Unlike [`bounded`], this needs no digest: what it cuts is a projection of a
 /// value that is already on the card whole and already hashed, so the hash
@@ -1769,6 +1777,27 @@ mod tests {
             .unwrap();
         assert!(label.len() < MAX_LABEL_ARGV_BYTES + 128);
         assert!(!label.contains(&"\u{e9}".repeat(MAX_LABEL_ARGV_BYTES)));
+        // The cut says so: one byte over the cap and the cap itself read
+        // differently, and only the one that was cut says how much it lost.
+        let label_of = |len: usize| {
+            Family::Command
+                .label_for(
+                    AMENDMENT_DECISION,
+                    Some(&json!({ AMENDMENT_ARGV: ["e".repeat(len)] })),
+                )
+                .unwrap()
+        };
+        let (whole, cut) = (
+            label_of(MAX_LABEL_ARGV_BYTES),
+            label_of(MAX_LABEL_ARGV_BYTES + 1),
+        );
+        assert_ne!(whole, cut);
+        assert!(!whole.contains("elided"), "{whole}");
+        assert!(
+            cut.ends_with("` (1 byte elided)") && !cut.contains('\u{2026}'),
+            "{cut}"
+        );
+        assert!(label_of(MAX_LABEL_ARGV_BYTES + 2).ends_with("` (2 bytes elided)"));
     }
 
     /// **The content rides the preceding `item/started`, and without it there
