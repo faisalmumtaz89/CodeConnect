@@ -54,6 +54,7 @@ private struct HomeRowFace: View, Equatable {
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var lastTick = Date()
     @ScaledMetric(relativeTo: .body) private var height: CGFloat = 62
     @ScaledMetric(relativeTo: .footnote) private var markSize: CGFloat = 13
@@ -86,6 +87,8 @@ private struct HomeRowFace: View, Equatable {
                 }
             }
             .padding(.horizontal, CC.space.md)
+            // Inside the 62pt the board draws at reading sizes; rows that grow past it keep apart.
+            .padding(.vertical, CC.space.xs)
             .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -112,8 +115,31 @@ private struct HomeRowFace: View, Equatable {
     }
 
     /// Computer · what it asks or does, or for a finished session project · computer. The words give way before the
-    /// computer's name.
+    /// computer's name; at the accessibility sizes the line wraps instead, so the words are never cut to a letter.
     @ViewBuilder private var second: some View {
+        if typeSize.isAccessibilitySize {
+            wrapped.ccType(CC.type.reading).fixedSize(horizontal: false, vertical: true)
+        } else {
+            faded
+        }
+    }
+
+    /// The second line as one text that wraps.
+    private var wrapped: Text {
+        let dot = Text(verbatim: " · ").foregroundStyle(CC.text.disabled)
+        let place = content.computer.map { name in
+            (ComputerKindMark.symbol(content.os).map { Text(Image(systemName: $0)) + Text(verbatim: " ") }
+                ?? Text(verbatim: "")) + Text(name) + (offline ? Text(verbatim: " \(RunListWords.offline)") : Text(verbatim: ""))
+        }
+        if let line = content.line {
+            let said = Text(line).foregroundStyle(lineColour)
+            return place.map { ($0 + dot).foregroundStyle(CC.text.tertiary) + said } ?? said
+        }
+        let project = Text(content.project).foregroundStyle(CC.text.tertiary)
+        return place.map { project + dot + $0.foregroundStyle(CC.text.tertiary) } ?? project
+    }
+
+    private var faded: some View {
         HStack(spacing: 4) {
             if let line = content.line {
                 computer

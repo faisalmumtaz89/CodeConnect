@@ -1,8 +1,8 @@
 import Foundation
 
 /// The iPhone home row's second line, by state: what a session that needs the person asks, in amber (red when it
-/// failed or is at its limit); what a running one is doing; nothing for a finished one, whose line is its project and
-/// computer.
+/// failed or is at its limit); the tool a running one is using, else its state; nothing for a finished one, whose line
+/// is its project and computer.
 public enum HomeLine {
     public enum Tone: Sendable, Equatable {
         /// Amber: an ask or the person's turn.
@@ -29,7 +29,8 @@ public enum HomeLine {
                 if isCommandTool(activity.tool), let argument { return (argument, .quiet) }
                 return ([activity.tool, argument].compactMap { $0 }.joined(separator: " "), .quiet)
             }
-            return (row.line.isEmpty ? FleetStatus.running.label : row.line.firstLine, .quiet)
+            // With no tool under way it says its state: the row's last line may be the person's own words.
+            return (FleetStatus.running.label, .quiet)
         case .done, .doneUnreviewed, .ended: return nil
         }
     }

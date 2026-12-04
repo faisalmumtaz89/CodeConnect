@@ -2,8 +2,8 @@ import XCTest
 
 @testable import CodeConnectKit
 
-/// The home row's second line says, by state, what a session asks (amber), what failed (red), what a running one is
-/// doing (grey), and nothing for a finished one, whose line is its project and computer.
+/// The home row's second line says, by state, what a session asks (amber), what failed (red), the tool a running one
+/// is using or else its state (grey), and nothing for a finished one, whose line is its project and computer.
 final class HomeLineTests: XCTestCase {
     private func row(_ status: FleetStatus, subtitle: String = "", activity: FleetActivity? = nil) -> FleetRow {
         let json = """
@@ -73,7 +73,8 @@ final class HomeLineTests: XCTestCase {
     }
 
     func testARunningSessionSaysWhatItIsDoing() {
-        XCTAssertEqual(line(row(.running, subtitle: "Patching the retry budget")), "Patching the retry budget")
+        // Its last line may be the person's own words: with no tool under way it says its state.
+        XCTAssertEqual(line(row(.running, subtitle: "you: and update the changelog")), FleetStatus.running.label)
         XCTAssertEqual(line(row(.running, activity: FleetActivity(tool: "Bash", argument: "swift test"))), "swift test")
         XCTAssertEqual(
             line(row(.running, activity: FleetActivity(tool: "Read", argument: "README.md"))), "Read README.md")
