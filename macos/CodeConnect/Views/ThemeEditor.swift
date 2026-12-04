@@ -268,6 +268,21 @@ struct ThemeEditor: View {
     // MARK: - Header & Metadata
 
     private func headerBar(palette: ThemePalette) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Theme.size(10)) {
+                headerNavigation
+                Spacer()
+                headerActions(palette: palette)
+            }
+            VStack(alignment: .leading, spacing: Theme.size(10)) {
+                headerNavigation
+                headerActions(palette: palette)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+    }
+
+    private var headerNavigation: some View {
         HStack(spacing: Theme.size(10)) {
             Button(action: requestClose) {
                 HStack(spacing: Theme.size(5)) {
@@ -286,9 +301,12 @@ struct ThemeEditor: View {
             .accessibilityIdentifier("settings.appearance.editor.back")
 
             PreviewModePicker(mode: $previewMode, idPrefix: "settings.appearance.editor.previewMode")
+        }
+        .fixedSize()
+    }
 
-            Spacer()
-
+    private func headerActions(palette: ThemePalette) -> some View {
+        HStack(spacing: Theme.size(10)) {
             if palette != basePalette {
                 ActionButton(title: "Reset", key: nil, prominent: false, id: "settings.appearance.editor.reset") {
                     activeModal = .reset
@@ -305,6 +323,7 @@ struct ThemeEditor: View {
             .keyboardShortcut("s", modifiers: .command)
             .disabled(!canSave || asks.isAsking)
         }
+        .fixedSize()
     }
 
     private var nameAndPolarityRow: some View {
