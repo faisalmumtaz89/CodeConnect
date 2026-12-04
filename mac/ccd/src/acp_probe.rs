@@ -408,7 +408,7 @@ fn binary_fingerprint(path: &Path, version: Option<&str>) -> String {
 
 /// Return the slice strictly after the first exact `sentinel` line, discarding any earlier
 /// login-shell startup banners.
-fn after_sentinel<'a>(text: &'a str, sentinel: &str) -> Option<&'a str> {
+pub(crate) fn after_sentinel<'a>(text: &'a str, sentinel: &str) -> Option<&'a str> {
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\r', '\n']);

@@ -48,6 +48,7 @@ mod store;
 mod store_rewind;
 mod switch;
 mod terminal;
+mod titler;
 mod tls;
 mod uploads;
 mod ws_server;

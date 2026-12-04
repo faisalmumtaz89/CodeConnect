@@ -2596,6 +2596,11 @@ public final class AppModel {
             // The new session reaches the fleet on its own; asking now shortens
             // the Starting it waits behind.
             if case .started = outcome { refreshFleet() }
+        case .sessionTitle(let sessionUID, let title):
+            guard let index = summaries.firstIndex(where: { $0.sessionUID == sessionUID }) else { return }
+            summaries[index].title = title
+            enqueueCacheWork { [summaries] in await $0.saveFleet(summaries) }
+            publishList()
         case .sessions(let list):
             let answersCatchUp = takeSessionsReply()
             if answersCatchUp {

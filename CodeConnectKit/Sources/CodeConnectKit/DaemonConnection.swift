@@ -1852,9 +1852,9 @@ public final class DaemonConnection {
             unreadableFrame =
                 "This \(HostDevice.current.noun) cannot read a “\(Self.boundedType(type))” message from \(HostDevice.current.computer("the computer", named: helloAck?.machineName))."
             unreadableFrameAt = Date()
-        case .pong, .sessions, .event, .historyEnd, .projects, .startSessionResult, .projectGit, .folderListing,
-            .createFolderResult, .machineStats, .peers, .terminalOpened, .terminalOutput, .terminalCredit,
-            .terminalClosed:
+        case .pong, .sessions, .sessionTitle, .event, .historyEnd, .projects, .startSessionResult, .projectGit,
+            .folderListing, .createFolderResult, .machineStats, .peers, .terminalOpened, .terminalOutput,
+            .terminalCredit, .terminalClosed:
             break
         }
         onMessage?(message)

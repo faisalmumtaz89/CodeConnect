@@ -1460,7 +1460,7 @@ fn run_title(pending: &PendingEvent) -> Option<String> {
 
 /// A person's message's title ([`run_title`]), from its payload: none for a command, a mail wake, or a message of
 /// only files, whose first line is [`crate::uploads::ATTACHED`].
-fn title_of(payload: &serde_json::Value) -> Option<String> {
+pub(crate) fn title_of(payload: &serde_json::Value) -> Option<String> {
     let text = payload["text"].as_str()?;
     if payload.get("command").is_some() || protocol::ipc::is_mail_nudge(text) {
         return None;
@@ -1590,6 +1590,8 @@ impl Store {
             table_exists(&tx, "devices")? && !column_exists(&tx, "devices", "tailnet_node")?;
         // Asked before the schema makes it: a store without `run_titles` has its runs' titles filled from history once.
         let titles_kept = table_exists(&tx, "run_titles")?;
+        // Asked before the column is added: the titles kept before it are first messages', but a started run's.
+        let titles_predate_sources = titles_kept && !column_exists(&tx, "run_titles", "source")?;
         create_schema(&tx)?;
         if !titles_kept {
             fill_run_titles(&tx)?;
@@ -1625,6 +1627,13 @@ impl Store {
         // missing column.
         if needs_column_additions(&tx)? {
             add_missing_columns(&tx)?;
+        }
+        if titles_predate_sources {
+            tx.execute(
+                "UPDATE run_titles SET source = 'started'
+                  WHERE session_uid IN (SELECT session_uid FROM started_sessions)",
+                [],
+            )?;
         }
         // Every row, revoked or not: a device paired before this release and
         // revoked after it, before it ever connected through Tailscale, has no
@@ -1944,6 +1953,28 @@ impl Store {
         Ok(titles)
     }
 
+    /// The run `session_uid`'s title while it is still its first message's own (`seed`).
+    pub fn seed_title(&self, session_uid: &str) -> Result<Option<String>> {
+        Ok(self
+            .read()
+            .query_row(
+                "SELECT title FROM run_titles WHERE session_uid = ?1 AND source = 'seed'",
+                params![session_uid],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Put `title`, written by an AI from the run `session_uid`'s first message, in place of that message's own
+    /// title: only over that one (`seed`), never over a started run's nor over one already written. Whether it was.
+    pub fn set_ai_title(&self, session_uid: &str, title: &str) -> Result<bool> {
+        let changed = self.write().execute(
+            "UPDATE run_titles SET title = ?2, source = 'ai' WHERE session_uid = ?1 AND source = 'seed'",
+            params![session_uid, title],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Keep `repo` as the repository of the run `session_uid` read in its folder `cwd`, in place of any before.
     pub fn keep_run_repo(
         &self,
@@ -1975,7 +2006,7 @@ impl Store {
             params![session_uid, main_uid, branch],
         )?;
         tx.execute(
-            "INSERT OR REPLACE INTO run_titles(session_uid, title) VALUES(?1, ?2)",
+            "INSERT OR REPLACE INTO run_titles(session_uid, title, source) VALUES(?1, ?2, 'started')",
             params![session_uid, title],
         )?;
         tx.commit()?;
@@ -7601,11 +7632,13 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         -- a repeated request finds the run instead of starting another. `start`
         -- is the run's `start` line, as ccd sends it, kept so a restarted ccd can
         -- send it again to a host it never reached.
-        -- A run's title (`run_title`): kept with the first message that gives it one, never changed after. A run
-        -- filed before this table has none.
+        -- A run's title (`run_title`): kept with the first message that gives it one (`seed`), replaced once by the
+        -- title an AI writes from that message (`ai`); a started run's is the one the person approved (`started`),
+        -- never replaced. A run filed before this table has none.
         CREATE TABLE IF NOT EXISTS run_titles(
             session_uid TEXT PRIMARY KEY,
-            title       TEXT NOT NULL
+            title       TEXT NOT NULL,
+            source      TEXT NOT NULL DEFAULT 'seed'
         );
 
         -- The repository a run's folder was last read in (`RepoFact`), with that folder: kept from the read, so an
@@ -7969,6 +8002,8 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     ("mail_sent", "noticed", "TEXT"),
     // The kind of device, by the app its hello names (minor 68).
     ("devices", "kind", "TEXT"),
+    // Where a run's title came from (minor 78): its first message (`seed`), an AI (`ai`), or a start (`started`).
+    ("run_titles", "source", "TEXT NOT NULL DEFAULT 'seed'"),
 ];
 
 /// Repair push tuples a rollback or a pre-tuple build could have left incoherent.
@@ -12624,6 +12659,80 @@ mod tests {
                 .get(&run.uid)
                 .map(String::as_str),
             Some("Original task")
+        );
+    }
+
+    /// **An AI's title replaces a run's first-message title once, and never a started run's**, which keeps the title
+    /// the person approved; a store from before titles had sources marks its started runs' so as it opens.
+    ///
+    /// **Mutation:** write an AI's title over any source, and the started run loses its approved title.
+    #[test]
+    fn an_ai_title_replaces_only_a_first_messages_title_once() {
+        let (store, path) = temp_store();
+        let said = |store: &Store, session: &SessionKey, text: &str| {
+            let mut message = PendingEvent::new(
+                session,
+                EventKind::UserMessage,
+                json!({"text": text}),
+                Source::Daemon,
+            );
+            message.source_event_id = Some(format!("{}-1", session.uid));
+            store.append_event(&message).unwrap();
+        };
+        let run = key("AA", "cc-1");
+        begin(&store, &run);
+        said(&store, &run, "Add a dark mode toggle to the settings page");
+        assert_eq!(
+            store.seed_title(&run.uid).unwrap().as_deref(),
+            Some("Add a dark mode toggle to the settings page")
+        );
+        assert!(store
+            .set_ai_title(&run.uid, "Settings dark mode toggle")
+            .unwrap());
+        assert_eq!(
+            store.seed_title(&run.uid).unwrap(),
+            None,
+            "no longer its first message's"
+        );
+        assert!(
+            !store.set_ai_title(&run.uid, "A second try").unwrap(),
+            "written once"
+        );
+        let main = key("MM", "cc-main");
+        begin(&store, &main);
+        let started = key("BB", "cc-2");
+        begin(&store, &started);
+        said(&store, &started, "the brief the agent wrote");
+        store
+            .keep_started_session(&started.uid, &main.uid, "cc/branch", "Approved title")
+            .unwrap();
+        assert!(!store.set_ai_title(&started.uid, "An AI's title").unwrap());
+        let title = |store: &Store, uid: &str| store.run_titles().unwrap().get(uid).cloned();
+        assert_eq!(
+            title(&store, &run.uid).as_deref(),
+            Some("Settings dark mode toggle")
+        );
+        assert_eq!(
+            title(&store, &started.uid).as_deref(),
+            Some("Approved title")
+        );
+
+        // A store from before sources: its started run's title is marked as one as the column is added.
+        {
+            let conn = store.write();
+            conn.execute_batch(
+                "CREATE TABLE old_titles AS SELECT session_uid, title FROM run_titles;
+                 DROP TABLE run_titles;
+                 ALTER TABLE old_titles RENAME TO run_titles;",
+            )
+            .unwrap();
+        }
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert!(!store.set_ai_title(&started.uid, "An AI's title").unwrap());
+        assert_eq!(
+            title(&store, &started.uid).as_deref(),
+            Some("Approved title")
         );
     }
 

@@ -770,6 +770,13 @@ pub enum ServerMessage {
     Sessions {
         sessions: Vec<SessionSummary>,
     },
+    /// The run `session_uid`'s new title (minor 78): the one an AI wrote from its first message, in place of that
+    /// message's first line. Sent once, at once, to every connection that has read the session list; the list says
+    /// it as the run's `title` from then on.
+    SessionTitle {
+        session_uid: String,
+        title: String,
+    },
     Event {
         event: Event,
     },
@@ -3332,9 +3339,13 @@ mod tests {
             crate::PROTOCOL_MINOR >= 77,
             "prompt rewind (`rewind` capability, `active_cuts`, `rewind_epoch`, `skip_cut`) is minor 77"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 78,
+            "a run's AI-written title (`session_title`) is minor 78"
+        );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 77);
+        assert_eq!(crate::PROTOCOL_MINOR, 78);
     }
 
     /// **The tags, pinned on this side too.**
