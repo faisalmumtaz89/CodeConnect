@@ -844,6 +844,9 @@ pub enum ServerMessage {
         /// not list them, outside a repository, and from an older daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         files: Option<Vec<DiffFile>>,
+        /// This response used byte-aware path handling, even if every name was UTF-8.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        byte_paths: bool,
         /// `files` stops short of the tree's changes: more than [`MAX_DIFF_FILES`], more
         /// untracked names than the daemon lists at once, or more than one message carries.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -5259,12 +5262,14 @@ mod tests {
             captured_at: "2026-07-31T10:00:00.000Z".into(),
             note: None,
             files: None,
+            byte_paths: false,
             files_truncated: false,
         };
         let encoded = serde_json::to_string(&reply).unwrap();
         assert!(encoded.contains("\"type\":\"diff\""), "{encoded}");
         assert!(!encoded.contains("note"), "an absent note must not be sent");
         assert!(!encoded.contains("files"), "{encoded}");
+        assert!(!encoded.contains("byte_paths"), "{encoded}");
         match serde_json::from_str(&encoded).unwrap() {
             ServerMessage::Diff {
                 files,
@@ -5310,6 +5315,7 @@ mod tests {
             captured_at: "t".into(),
             note: None,
             files: Some(files),
+            byte_paths: true,
             files_truncated: true,
         };
         let encoded = serde_json::to_value(&reply).unwrap();
@@ -5321,6 +5327,7 @@ mod tests {
             ])
         );
         assert_eq!(encoded["files_truncated"], true);
+        assert_eq!(encoded["byte_paths"], true);
         let decoded: ServerMessage = serde_json::from_value(encoded.clone()).unwrap();
         assert_eq!(serde_json::to_value(&decoded).unwrap(), encoded);
     }
@@ -5512,6 +5519,7 @@ mod tests {
             captured_at: "t".into(),
             note: Some("not a git repository".into()),
             files: None,
+            byte_paths: false,
             files_truncated: false,
         })
         .unwrap();

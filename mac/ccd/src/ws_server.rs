@@ -2787,6 +2787,7 @@ fn diff_message(session_id: String, mut diff: crate::git::Diff, byte_paths: bool
         captured_at: protocol::time::now_rfc3339(),
         note: diff.note,
         files,
+        byte_paths,
         files_truncated,
     }
 }
@@ -5062,6 +5063,24 @@ mod tests {
         assert!(fit_diff_in_a_frame(diff, true, 0).1);
     }
 
+    #[test]
+    fn each_diff_acknowledges_its_own_byte_path_opt_in() {
+        for opted in [false, true, false] {
+            let diff = crate::git::Diff {
+                unified: "diff --git a/plain b/plain\n".into(),
+                files: Some(Vec::new()),
+                truncated: true,
+                note: None,
+                files_truncated: false,
+            };
+            let response = serde_json::to_value(diff_message("s".into(), diff, opted)).unwrap();
+            assert_eq!(
+                response.get("byte_paths").and_then(|v| v.as_bool()),
+                opted.then_some(true)
+            );
+        }
+    }
+
     /// **A diff with the most files and the largest diff still fits one frame**: a
     /// thousand deep, escape-heavy paths are cut to the files' budget and say so, and
     /// the diff fits beside them, so the whole message stays under the frame limit.
@@ -5097,6 +5116,7 @@ mod tests {
             captured_at: protocol::time::now_rfc3339(),
             note: Some("n".repeat(200)),
             files,
+            byte_paths: true,
             files_truncated: cut,
         };
         let encoded = serde_json::to_string(&message).unwrap().len();

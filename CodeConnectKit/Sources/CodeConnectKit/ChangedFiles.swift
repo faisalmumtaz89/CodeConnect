@@ -8,9 +8,7 @@ private func pathID(_ bytes: Data) -> String {
 }
 
 extension SessionDiff {
-    public var parsed: UnifiedDiff { parsed(legacyPaths: true) }
-
-    public func parsed(legacyPaths: Bool) -> UnifiedDiff {
+    public var parsed: UnifiedDiff {
         var result = UnifiedDiff.parse(unified)
         var nextLine = result.files.reduce(0) { $0 + $1.hunks.reduce(0) { $0 + $1.lines.count } }
         let untracked = (files ?? []).filter { $0.status == .untracked && $0.bytePath != nil }
@@ -39,7 +37,7 @@ extension SessionDiff {
         let rows = Dictionary(grouping: files ?? [], by: \.pathKey)
         for i in result.files.indices {
             let key = result.files[i].pathKey
-            let partialLossyName = legacyPaths && (truncated || filesTruncated) && result.files[i].byteKey == nil
+            let partialLossyName = !bytePaths && (truncated || filesTruncated) && result.files[i].byteKey == nil
                 && key.range(of: Data("�".utf8)) != nil
             let ambiguous = partialLossyName || (blocks[key]?.count ?? 0) > 1 || (rows[key]?.count ?? 0) > 1
             result.files[i].pathIsAmbiguous = ambiguous

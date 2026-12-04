@@ -2746,6 +2746,7 @@ public struct SessionDiff: Sendable, Hashable {
     public let files: [DiffFile]?
     /// `files` stops short of the tree's changes.
     public let filesTruncated: Bool
+    let bytePaths: Bool
 
     public init(
         sessionID: String, unified: String, truncated: Bool, capturedAt: String, note: String?,
@@ -2758,6 +2759,7 @@ public struct SessionDiff: Sendable, Hashable {
         self.note = note
         self.files = files
         self.filesTruncated = filesTruncated
+        bytePaths = false
     }
 
     public var capturedDate: Date? { ISO8601.parse(capturedAt) }
@@ -2812,6 +2814,7 @@ extension SessionDiff: Decodable {
         case note
         case files
         case filesTruncated = "files_truncated"
+        case bytePaths = "byte_paths"
     }
 
     public init(from decoder: Decoder) throws {
@@ -2823,6 +2826,7 @@ extension SessionDiff: Decodable {
         note = try c.decodeIfPresent(String.self, forKey: .note)
         files = try c.decodeIfPresent([DiffFile].self, forKey: .files)
         filesTruncated = try c.decodeIfPresent(Bool.self, forKey: .filesTruncated) ?? false
+        bytePaths = try c.decodeIfPresent(Bool.self, forKey: .bytePaths) ?? false
     }
 }
 

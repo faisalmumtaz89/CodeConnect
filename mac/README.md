@@ -1317,7 +1317,7 @@ to probe credentials.
   `SendTextResult` gains `duplicate` and `indeterminate`, neither of which can
   reach a client that did not send a `request_id`.
 
-* **`get_diff{session_id, from_base?, byte_paths?}`** → `diff{session_id, unified, truncated, captured_at, note, files?, files_truncated?}`.
+* **`get_diff{session_id, from_base?, byte_paths?}`** → `diff{session_id, unified, truncated, captured_at, note, files?, files_truncated?, byte_paths?}`.
   `git -C <session cwd> diff HEAD` plus a listing of untracked file names, capped
   at 512KB. From `>= 53`, `files` lists every changed file from the repository's
   top, with its status and lines (an untracked file's from the file itself, regular
@@ -1338,9 +1338,13 @@ to probe credentials.
   not for evaluating in a shell or accessing a file. `byte_path.key`
   and the optional `old_key` are the exact repository-relative bytes in standard
   base64. Its captured block, if any, is in `byte_path.patch` instead of
-  `unified`. No path from the response is accepted as a diff request. Without the
-  opt-in, the daemon omits those rows and blocks rather than linking to a
-  different file; ordinary UTF-8 files retain their existing representation.
+  `unified`. The response acknowledges the opt-in with `byte_paths: true`, even
+  when all filenames are UTF-8. Without this acknowledgement, a client cannot
+  assume an incomplete capture preserved the distinction between an invalid byte
+  and a literal replacement character. No path from the response is accepted as
+  a diff request. Without the opt-in, the daemon omits those rows and blocks
+  rather than linking to a different file; ordinary UTF-8 files retain their
+  existing representation.
 
   The cap is applied **at the read**, not after it. `Command::output()` reads a
   child to EOF into memory and only then lets the caller trim, so the cap bounded

@@ -113,11 +113,26 @@ final class ChangedFilesTests: XCTestCase {
         }
     }
 
-    func testAPartialLegacyCaptureCannotProveWhichReplacementNameItContains() {
-        let raw = SessionDiff(
-            sessionID: "s", unified: "diff --git a/� b/�\n", truncated: true, capturedAt: "", note: nil)
-        XCTAssertEqual(raw.parsed(legacyPaths: true).files.first?.pathIsAmbiguous, true)
-        XCTAssertEqual(raw.parsed(legacyPaths: false).files.first?.pathIsAmbiguous, false)
+    func testAPartialLegacyCaptureCannotProveWhichReplacementNameItContains() throws {
+        let paths = ["plain.txt", "note-�"]
+        let text = paths.map { "diff --git a/\($0) b/\($0)\n" }.joined()
+        for cut in ["truncated", "files_truncated"] {
+            for acknowledgement: Bool? in [nil, true, nil, false] {
+                var frame: [String: Any] = [
+                    "session_id": "test", "unified": text, cut: true,
+                    "files": paths.map { ["path": $0, "status": "modified"] },
+                ]
+                if let acknowledgement { frame["byte_paths"] = acknowledgement }
+                let data = try JSONSerialization.data(withJSONObject: frame)
+                let raw = try JSONDecoder().decode(SessionDiff.self, from: data)
+                let parsed = raw.parsed
+                let rows = ChangedFile.rows(raw, parsed)
+                XCTAssertNotNil(rows.first { $0.path == "plain.txt" }?.diff)
+                let literal = try XCTUnwrap(rows.first { $0.path == "note-�" })
+                XCTAssertEqual(literal.diff != nil, acknowledgement == true)
+                XCTAssertEqual(parsed.files.first { $0.newPath == "note-�" }?.pathIsAmbiguous, acknowledgement != true)
+            }
+        }
     }
 
     func testBytePathBlocksUseTheirOwnKeysAndKeepLabelsInComments() throws {
