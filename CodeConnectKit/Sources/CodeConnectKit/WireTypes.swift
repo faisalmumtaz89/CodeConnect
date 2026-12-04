@@ -876,7 +876,7 @@ public struct SessionSummary: Codable, Sendable, Hashable, Identifiable {
     /// diff's `files`' counted lines, untracked files' included; tracked files only before. `nil` outside a
     /// repository, before the first read, when there were more untracked files than the daemon lists at once, and
     /// from an older daemon.
-    public let diffStat: DiffStat?
+    public internal(set) var diffStat: DiffStat?
     /// The run's title (minor 63): the first line of the first message the person sent it through CodeConnect. `nil`
     /// for a run with none yet (one started at its computer) and from an older daemon; read through `FleetRow.title`.
     public let title: String?

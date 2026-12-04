@@ -244,6 +244,21 @@ final class SampleFleetTests: XCTestCase {
         XCTAssertTrue(paired.listsAsComputer, "a paired computer is listed")
     }
 
+    func testEachSampleRunReportsTheSizeOfItsLoadedPatch() {
+        let model = makeModel()
+        model.startSampleFleet()
+        XCTAssertTrue(model.summaries.contains { $0.projectLabel == "app-4" })
+        for run in model.summaries {
+            let key = run.sessionKey
+            guard case .loaded(_, let patch, _) = model.diffState(for: key) else {
+                return XCTFail("Missing sample patch for \(key)")
+            }
+            XCTAssertEqual(
+                model.shownSummary(for: key)?.diffStat,
+                DiffStat(added: UInt64(patch.additions), removed: UInt64(patch.deletions)), key)
+        }
+    }
+
     /// A fleet with agents on it, and a link that is still reported as absent —
     /// the whole claim the banner makes, in the state the app is actually in.
     func testTheSampleFleetLoadsWithoutClaimingALink() async {
