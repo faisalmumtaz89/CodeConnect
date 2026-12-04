@@ -502,7 +502,7 @@ fn shell_spelling(token: &str) -> Option<String> {
     Some(format!("'{token}'"))
 }
 
-/// Cut on a character boundary and say so with an ellipsis, nothing more.
+/// Cut on a character boundary, nothing more.
 ///
 /// Unlike [`bounded`], this needs no digest: what it cuts is a projection of a
 /// value that is already on the card whole and already hashed, so the hash
@@ -515,7 +515,7 @@ fn elided(text: &str, max: usize) -> String {
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}…", &text[..end])
+    text[..end].to_string()
 }
 
 /// One decision a human is being offered.
@@ -749,7 +749,7 @@ fn bounded(text: &str, max: usize) -> String {
         end -= 1;
     }
     format!(
-        "{}… ({} bytes elided; sha256 of the whole text {})",
+        "{} ({} bytes elided; sha256 of the whole text {})",
         &text[..end],
         text.len() - end,
         protocol::hash::sha256_hex(text.as_bytes())
@@ -1760,13 +1760,15 @@ mod tests {
         let label = Family::Command
             .label_for(AMENDMENT_DECISION, Some(&long))
             .unwrap();
-        assert!(label.contains('\u{2026}') && label.len() < MAX_LABEL_ARGV_BYTES + 128);
+        assert!(label.len() < MAX_LABEL_ARGV_BYTES + 128);
+        assert!(!label.contains(&"e".repeat(MAX_LABEL_ARGV_BYTES + 1)));
         // On a character boundary, with multi-byte text.
         let wide = json!({ AMENDMENT_ARGV: ["\u{e9}".repeat(MAX_LABEL_ARGV_BYTES)] });
         let label = Family::Command
             .label_for(AMENDMENT_DECISION, Some(&wide))
             .unwrap();
-        assert!(label.contains('\u{2026}') && label.len() < MAX_LABEL_ARGV_BYTES + 128);
+        assert!(label.len() < MAX_LABEL_ARGV_BYTES + 128);
+        assert!(!label.contains(&"\u{e9}".repeat(MAX_LABEL_ARGV_BYTES)));
     }
 
     /// **The content rides the preceding `item/started`, and without it there

@@ -11424,7 +11424,7 @@ mod tests {
             serde_json::from_value(card.tool_input["sessions"][0].clone()).unwrap();
         assert_eq!(
             row.brief,
-            "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane as you go; “Rebuild Settings…” \
+            "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane as you go; “Rebuild Settings” \
              merges it from there. Your last message is your report."
         );
         call.abort();

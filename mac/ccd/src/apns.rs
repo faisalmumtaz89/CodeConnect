@@ -469,15 +469,14 @@ pub fn alert(hint: &PushHint) -> (String, String) {
 /// end of a notification title.
 const TITLE_MAX_CHARS: usize = 40;
 
-/// The project's name as a push title: whole up to [`TITLE_MAX_CHARS`], else cut
-/// with "…". Counted in `char`s rather than sliced by byte, so a multi-byte name
+/// The project's name as a push title: whole up to [`TITLE_MAX_CHARS`], else its
+/// first [`TITLE_MAX_CHARS`]. Counted in `char`s rather than sliced by byte, so a multi-byte name
 /// is cut between characters instead of through one.
 fn title_of(label: &str) -> String {
     if label.chars().count() <= TITLE_MAX_CHARS {
         return label.to_string();
     }
-    let kept: String = label.chars().take(TITLE_MAX_CHARS - 1).collect();
-    format!("{kept}…")
+    label.chars().take(TITLE_MAX_CHARS).collect()
 }
 
 #[cfg(test)]
@@ -504,11 +503,9 @@ mod tests {
         let mut long = hint(1);
         long.project_label = "é".repeat(60);
         let (title, _) = alert(&long);
-        assert_eq!(title.chars().count(), TITLE_MAX_CHARS);
-        assert!(title.ends_with('…'));
-        // The point of counting chars: a byte slice at 39 would have split a
+        // The point of counting chars: a byte slice at 40 would have split a
         // two-byte character and produced invalid UTF-8.
-        assert!(title.chars().take(TITLE_MAX_CHARS - 1).all(|c| c == 'é'));
+        assert_eq!(title, "é".repeat(TITLE_MAX_CHARS));
         assert_eq!(long.project_label.chars().count(), 60);
     }
 

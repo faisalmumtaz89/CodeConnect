@@ -357,11 +357,11 @@ async fn title_of(daemon: &Daemon, uid: &str, name: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
-/// The longest a run's title is in its short form ([`short_title`]), in characters before its "…".
+/// The longest a run's title is in its short form ([`short_title`]), in characters.
 const SHORT_TITLE_CHARS: usize = 16;
 
 /// A run's title in its short form, as the header draws it: the whole title when it is 16 characters or fewer; else
-/// its first words while they fit in 16, then "…"; else its first word cut at 16, then "…". The apps follow the same
+/// its first words while they fit in 16; else its first word cut at 16. The apps follow the same
 /// rule, and `fixtures/wire/short-titles.json` holds the examples all of them are tested against.
 fn short_title(title: &str) -> String {
     let title = title.trim();
@@ -383,7 +383,7 @@ fn short_title(title: &str) -> String {
     if short.is_empty() {
         short = title.chars().take(SHORT_TITLE_CHARS).collect();
     }
-    short + "…"
+    short
 }
 
 /// Each session in a worktree of its own, branched from `oid`, started on its agent: what the asking run's call is

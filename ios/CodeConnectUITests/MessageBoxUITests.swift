@@ -38,7 +38,7 @@ final class MessageBoxUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'Done: the devices pane.'")).count, 1)
         let sent = any(app, "identifier == %@", "session.sent.01K1B3XQ8ZC0DE5FGH7JKMS003")
         XCTAssertTrue(sent.waitForExistence(timeout: 5), "the sent message's row")
-        XCTAssertTrue(sent.label.hasPrefix("Message to “Retry the router…” · Delivered "), sent.label)
+        XCTAssertTrue(sent.label.hasPrefix("Message to “Retry the router” · Delivered "), sent.label)
         // Its recipient and state don't fit one line, so the state goes under the recipient: the row is a line taller
         // than one whose recipient and state do ("Message to a session · Not sent"), each with a one-line text.
         let oneLine = any(app, "identifier == %@", "session.sent.01K1B3XQ8ZC0DE5FGH7JKMS005")
@@ -82,7 +82,7 @@ final class MessageBoxUITests: XCTestCase {
         XCTAssertTrue(line.waitForExistence(timeout: 25), "the opening line")
         XCTAssertTrue(line.label.hasPrefix("Started by “KIT-MAIN pass 3: start two sessions.” · you approved at "), line.label)
         // The sender by its short title, as the Mac's brief box names it.
-        XCTAssertTrue(any(app, "label BEGINSWITH %@", "From “KIT-MAIN pass 3:…”").exists, "the brief")
+        XCTAssertTrue(any(app, "label BEGINSWITH %@", "From “KIT-MAIN pass 3:”").exists, "the brief")
         XCTAssertFalse(app.staticTexts["YOU"].exists, "no YOU on the brief")
     }
 }

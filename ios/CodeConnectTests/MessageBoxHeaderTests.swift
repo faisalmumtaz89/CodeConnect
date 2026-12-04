@@ -22,7 +22,7 @@ final class MessageBoxHeaderTests: XCTestCase {
 
     func testAHeaderThatCantShareItsLineMovesTheEndingUnderIt() {
         let short = height("From “alpha”")
-        let long = height("From “Claude: parse…”")
+        let long = height("From “Claude: parse”")
         XCTAssertGreaterThan(long, short + 10, "the ending goes under a title that can't share its line")
     }
 

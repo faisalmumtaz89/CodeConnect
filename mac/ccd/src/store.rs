@@ -1442,13 +1442,13 @@ pub enum MutationClaim {
 /// (`None` once the account is removed).
 pub type RecordedAccount = Option<(String, Option<String>)>;
 
-/// The longest a run's title is ([`run_title`]), in characters, its ellipsis included.
+/// The longest a run's title is ([`run_title`]), in characters.
 pub const RUN_TITLE_MAX_CHARS: usize = 80;
 
 /// The run's title `event` gives it, if it is the kind that does: the first line of a message the person sent the
 /// run through CodeConnect, its start's prompt or a later send, as ccd files it
 /// ([`crate::claude_host::person_row`]) or, for a Codex run, as its app-server files it (`text` alike); never a
-/// command to the agent or a mail wake. Cut to [`RUN_TITLE_MAX_CHARS`] with an ellipsis.
+/// command to the agent or a mail wake. Cut to [`RUN_TITLE_MAX_CHARS`].
 fn run_title(pending: &PendingEvent) -> Option<String> {
     if pending.kind != EventKind::UserMessage
         || !matches!(pending.source, Source::Daemon | Source::Codex)
@@ -1472,10 +1472,7 @@ fn title_of(payload: &serde_json::Value) -> Option<String> {
     Some(if line.chars().count() <= RUN_TITLE_MAX_CHARS {
         line.to_string()
     } else {
-        line.chars()
-            .take(RUN_TITLE_MAX_CHARS - 1)
-            .chain(['…'])
-            .collect()
+        line.chars().take(RUN_TITLE_MAX_CHARS).collect()
     })
 }
 
@@ -12600,7 +12597,7 @@ mod tests {
     }
 
     /// **A run's title is the first line of the first message the person sent it through CodeConnect**, as ccd or a
-    /// Codex run's app-server filed it: not Claude's transcript lines, a command, or a mail wake filed before it; cut at 80 characters with an ellipsis. A run
+    /// Codex run's app-server filed it: not Claude's transcript lines, a command, or a mail wake filed before it; cut at 80 characters. A run
     /// with no such message has none.
     #[test]
     fn a_runs_title_is_the_first_line_of_the_persons_first_message() {
@@ -12679,7 +12676,7 @@ mod tests {
         );
         assert_eq!(
             titles.get(&long.uid).map(String::as_str),
-            Some(format!("{}…", "x".repeat(79)).as_str())
+            Some("x".repeat(80).as_str())
         );
         assert_eq!(
             titles.get(&codex.uid).map(String::as_str),

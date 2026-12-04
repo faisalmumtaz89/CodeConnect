@@ -467,7 +467,7 @@ public enum StartAskWords {
     public static func startedByHeader(_ title: String) -> String { "Started by “\(title)”" }
     /// A main's title where a started session names it (its header, its brief, its End card; boards 49, 52, 53), as
     /// ccd writes it in the brief (`starts::short_title`, the shared `fixtures/wire/short-titles.json`): trimmed, whole
-    /// at 16 characters or fewer; longer, its whole words while they fit in 16, else its first word's first 16, then "…".
+    /// at 16 characters or fewer; longer, its whole words while they fit in 16, else its first word's first 16.
     public static func shortTitle(_ title: String) -> String {
         let limit = 16
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -479,7 +479,7 @@ public enum StartAskWords {
             kept = longer
         }
         if kept.isEmpty { kept = String(String.UnicodeScalarView(title.unicodeScalars.prefix(limit))) }
-        return kept + "…"
+        return kept
     }
     /// Above the block of what the main's ask started.
     public static let startedFrom = "Started from this session"
