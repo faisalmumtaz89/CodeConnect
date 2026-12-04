@@ -1649,23 +1649,27 @@ public final class AppModel {
         closeCatchUp()
         sampleFleetActive = true
         fixturesActive = true
+        // Every sample session gets the fixture's one diff, and the line counts
+        // its row shows: the replayed ack advertises diff support, so the ±
+        // control appears on all of them, and a tap that answers "Not paired
+        // with a computer." inside the sample fleet would be a dead end. The
+        // banner has already said none of it is real.
         for message in Fixtures.sampleFrames() {
-            connection.ingest(message)
+            guard case .sessions(var runs) = message, let diff = Fixtures.diff() else {
+                connection.ingest(message)
+                continue
+            }
+            let parsed = UnifiedDiff.parse(diff.unified)
+            let stat = DiffStat(added: UInt64(parsed.additions), removed: UInt64(parsed.deletions))
+            let changes = DiffState.loaded(diff, parsed: parsed, fetchedAt: Date())
+            for index in runs.indices {
+                runs[index].diffStat = stat
+                diffs[runs[index].sessionKey] = changes
+            }
+            connection.ingest(.sessions(runs))
         }
         // The sample is the whole fleet already; there is no Mac to wait for.
         settleLaunch()
-        // Every sample session, not just the diff's own: the replayed ack
-        // advertises diff support, so the ± control appears on all of them, and
-        // a tap that answers "Not paired with a computer." inside the sample
-        // fleet would be a dead end in the link's vocabulary. One shared diff
-        // is what the fixture has; the banner has already said none of it is
-        // real.
-        if let diff = Fixtures.diff() {
-            let parsed = UnifiedDiff.parse(diff.unified)
-            for key in states.keys {
-                diffs[key] = .loaded(diff, parsed: parsed, fetchedAt: Date())
-            }
-        }
     }
 
     /// Leave the sample fleet and go back to pairing.
