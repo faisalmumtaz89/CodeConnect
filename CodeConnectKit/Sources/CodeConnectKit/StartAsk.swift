@@ -194,7 +194,8 @@ public struct StartAsk: Sendable, Hashable {
 
     /// What an ask that started nothing says where its trail was, once closed; nil when it started its sessions.
     public static func closedLine(_ outcome: AnswerOutcome) -> String? {
-        switch outcome.decision {
+        if outcome.resolvedBy == .restart { return "Request closed after restart." }
+        return switch outcome.decision {
         case .start: outcome.detail.map(StartAskWords.nothingStarted)
         case .deny:
             StartAskWords.nothingStarted(

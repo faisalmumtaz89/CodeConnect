@@ -184,6 +184,9 @@ async fn run() -> Result<()> {
     // Before a single socket is open: a phone that connects during recovery
     // would otherwise be told a card it can still see is unknown, and a
     // mutation left in flight by the last process could be typed a second time.
+    starts::close_abandoned(&daemon.db)
+        .await
+        .context("closing abandoned child start requests")?;
     daemon.recover().await;
     // Stage 1 rewind recovery: settle in-flight ProviderRewound ops and fail interrupted ones whose
     // provider never rewound, before re-attaching hosts or binding sockets.

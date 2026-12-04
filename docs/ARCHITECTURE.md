@@ -44,7 +44,7 @@ Each run's agent host or app server starts in a session of its own, so killing t
 
 ## Approving something, safely
 
-Every answer to a Claude card goes back through the agent host Claude runs under, and nothing is ever typed into a permission prompt. The one card no agent holds is a session start's: `ccd` raised it, and its answer goes back to the waiting `sessions_start` call. That call ends with the daemon, so a start card a stopped daemon left open closes unanswered, with nothing started, when the next one starts. Every daemon the apps can connect to advertises `hook_only_approvals`; one of an earlier protocol is refused before any card reaches the phone.
+Every answer to a Claude card goes back through the agent host Claude runs under, and nothing is ever typed into a permission prompt. The one card no agent holds is a session start's: `ccd` raised it, and its answer goes back to the waiting `sessions_start` call. That call ends with the daemon. Before serving clients, the next daemon closes each abandoned start card with “Request closed after restart.” This records neither a human decision nor whether an earlier start took effect. Recovery does not retry it. Every daemon the apps can connect to advertises `hook_only_approvals`; one of an earlier protocol is refused before any card reaches the phone.
 
 Every answer carries the request ID and the hash of the card text the phone checked before drawing it; a mismatch is refused. The intent to answer is recorded durably before the host is handed anything, and resolved after: an answer whose outcome has not come is never sent again.
 

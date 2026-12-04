@@ -2231,6 +2231,8 @@ pub const MAX_HISTORY_PAGE: u32 = 500;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnswerPath {
+    /// A receipt filed by recovery; no answer was delivered by this daemon.
+    None,
     /// Returned to Claude through a channel that confirms it: the hook Claude
     /// holds for the call, or, for a run started in an agent host, the host's
     /// return to the SDK's `canUseTool` request. The value names the
@@ -2361,6 +2363,7 @@ impl QuestionHold {
 pub enum ResolvedBy {
     Phone,
     Timeout,
+    Restart,
 }
 
 /// The kind of paired device an answer came from (minor 34), by the
@@ -2391,10 +2394,10 @@ impl AnsweredOn {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AnswerOutcome {
+pub struct AnswerOutcome<D = AnswerDecision> {
     pub request_id: String,
     pub session_id: String,
-    pub decision: AnswerDecision,
+    pub decision: D,
     pub resolved_by: ResolvedBy,
     /// Which kind of device sent an answer from a paired device
     /// (`resolved_by: phone`), from minor 34. Absent on every other outcome, from
@@ -2406,7 +2409,9 @@ pub struct AnswerOutcome {
     pub resolved_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// True when the daemon knows *what* was decided but not whether it landed:
+    /// True when delivery is unknown. On a restart closure even the decision
+    /// is unknown ([`UnrecordedDecision`]). For ordinary answers the daemon
+    /// knows *what* was decided but not whether it landed:
     /// it was killed between claiming the answer and recording its outcome, or
     /// (from minor 22, on an earlier daemon) it is a phone answer to a Claude
     /// approval, sent to the call's own hook, which Claude may not use because it
@@ -2420,6 +2425,13 @@ pub struct AnswerOutcome {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// An outcome only, never accepted in a client's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UnrecordedDecision {
+    Unrecorded,
 }
 
 /// Who answered a Codex approval: an app, whose answer the daemon wrote to Codex. A
@@ -3331,9 +3343,13 @@ mod tests {
             crate::PROTOCOL_MINOR >= 77,
             "prompt rewind (`rewind` capability, `active_cuts`, `rewind_epoch`, `skip_cut`) is minor 77"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 78,
+            "a child start request closed by restart has an unrecorded decision at minor 78"
+        );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 77);
+        assert_eq!(crate::PROTOCOL_MINOR, 78);
     }
 
     /// **The tags, pinned on this side too.**

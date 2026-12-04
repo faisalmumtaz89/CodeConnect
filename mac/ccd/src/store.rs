@@ -5618,19 +5618,52 @@ impl Store {
 
     /// Every `sessions_start` ask filed and never closed, as (run, request id): only ccd's memory held them open, so
     /// after a restart these are the ones no call waits on.
-    pub fn open_start_asks(&self) -> Result<Vec<(String, String)>> {
+    pub fn open_start_asks(&self) -> Result<Vec<(protocol::event::SessionKey, String)>> {
         let conn = self.read();
         let mut stmt = conn.prepare(
-            "SELECT e.session_uid, substr(e.source_event_id, 6) FROM events AS e
-              WHERE e.source = ?1 AND e.source_event_id GLOB 'perm:start-*'
+            "SELECT e.session_uid, e.session_id, substr(e.source_event_id, 6)
+               FROM all_sessions s CROSS JOIN events e ON e.session_uid = s.session_uid
+              WHERE e.source = ?1 AND e.kind = ?2 AND e.source_event_id GLOB 'perm:start-*'
+                AND json_valid(e.payload)
+                AND json_extract(e.payload, '$.card.tool_name') = ?3
+                AND json_extract(e.payload, '$.card.request_id') = substr(e.source_event_id, 6)
+                AND json_extract(e.payload, '$.card.identity_bound') = 1
+                AND json_type(e.payload, '$.card.risk') IS NULL
+                AND json_type(e.payload, '$.card.question_hold') IS NULL
+                AND NOT EXISTS (SELECT 1 FROM all_pending_approvals p WHERE p.session_uid = e.session_uid
+                                 AND p.request_id = substr(e.source_event_id, 6))
                 AND NOT EXISTS (SELECT 1 FROM events AS r
                                  WHERE r.session_uid = e.session_uid AND r.source = ?1
-                                   AND r.source_event_id = 'resolved:' || substr(e.source_event_id, 6))",
+                                   AND r.source_event_id = 'resolved:' || substr(e.source_event_id, 6))
+              ORDER BY e.session_uid, e.seq",
         )?;
-        let rows = stmt.query_map([Source::Daemon.as_str()], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let rows = stmt.query_map(
+            params![
+                Source::Daemon.as_str(),
+                EventKind::ApprovalRequest.as_str(),
+                crate::starts::TOOL
+            ],
+            |row| {
+                Ok((
+                    protocol::event::SessionKey::new(
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                    ),
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )?;
+        let mut asks = Vec::new();
+        for row in rows {
+            let (session, id) = row?;
+            if id
+                .strip_prefix("start-")
+                .is_some_and(protocol::uid::is_well_formed)
+            {
+                asks.push((session, id));
+            }
+        }
+        Ok(asks)
     }
 
     // --------------------------------------------------------- answer claims

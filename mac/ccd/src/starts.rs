@@ -27,7 +27,7 @@ pub(crate) const TURN_ENDED: &str =
     "The turn ended before the person answered; nothing was started.";
 
 /// What an ask says it closed with when the daemon that held it stopped first.
-const RESTARTED: &str = "CodeConnect restarted before the person answered; nothing was started.";
+const RESTARTED: &str = "Request closed after restart.";
 
 /// How long one git read for the ask may take.
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -176,26 +176,33 @@ pub(crate) async fn close(daemon: &Daemon, uid: &str, why: &str) {
 }
 
 /// Close the asks a daemon that stopped left open (recovery): their calls ended with it, so no answer can reach them.
-pub(crate) async fn close_abandoned(daemon: &Daemon) {
-    let open = match daemon.db.open_start_asks().await {
-        Ok(open) => open,
-        Err(err) => {
-            crate::log_error!("recovery: could not read open session-start asks: {err:#}");
-            return;
-        }
-    };
-    for (uid, request_id) in open {
-        daemon
-            .close_start_card(
-                &SessionKey::new(&uid, &uid),
-                &request_id,
-                AnswerDecision::Deny,
-                ResolvedBy::Timeout,
-                None,
-                Some(RESTARTED.into()),
+pub(crate) async fn close_abandoned(db: &crate::db::Db) -> anyhow::Result<()> {
+    use protocol::ws::{AnswerOutcome, AnswerPath, UnrecordedDecision};
+
+    for (session, request_id) in db.open_start_asks().await? {
+        let outcome = AnswerOutcome {
+            session_id: session.name.clone(),
+            request_id: request_id.clone(),
+            decision: UnrecordedDecision::Unrecorded,
+            resolved_by: ResolvedBy::Restart,
+            applied_via: AnswerPath::None,
+            answered_on: None,
+            indeterminate: true,
+            resolved_at: protocol::time::now_rfc3339(),
+            detail: Some(RESTARTED.into()),
+        };
+        db.append_event(
+            PendingEvent::new(
+                &session,
+                EventKind::ApprovalResolved,
+                serde_json::to_value(outcome)?,
+                Source::Daemon,
             )
-            .await;
+            .with_source_event_id(format!("resolved:{request_id}")),
+        )
+        .await?;
     }
+    Ok(())
 }
 
 /// Close the open asks `which` picks, each one's call told `why`.

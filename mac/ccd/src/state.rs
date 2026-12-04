@@ -930,7 +930,6 @@ impl Daemon {
         self.recover_codex_interrupts().await;
         self.recover_codex_composes().await;
         self.recover_session_facts().await;
-        crate::starts::close_abandoned(self).await;
     }
 
     /// Rebuild every run's summary facts from the newest event that decided each,
@@ -11105,7 +11104,7 @@ mod tests {
     }
 
     /// **A restart closes the ask the last daemon left open**: its call ended with that daemon, so no answer can reach
-    /// it. Recovery files the receipt a call that ended gets, once, and the apps stop offering Start.
+    /// it. Recovery files a closure once, without claiming to know the decision.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_restart_closes_the_ask_the_last_daemon_left_open() {
@@ -11145,15 +11144,17 @@ mod tests {
         };
         assert!(closed().is_empty());
         for _ in 0..2 {
-            daemon_on(Arc::clone(&store), Config::default())
-                .recover()
-                .await;
+            let restarted = daemon_on(Arc::clone(&store), Config::default());
+            crate::starts::close_abandoned(&restarted.db).await.unwrap();
+            restarted.recover().await;
         }
         let closed = closed();
         assert_eq!(closed.len(), 1, "closed once, by the first restart");
-        let outcome: AnswerOutcome = serde_json::from_value(closed[0].payload.clone()).unwrap();
-        assert_eq!(outcome.decision, AnswerDecision::Deny);
-        assert_eq!(outcome.resolved_by, ResolvedBy::Timeout);
+        let outcome: AnswerOutcome<protocol::ws::UnrecordedDecision> =
+            serde_json::from_value(closed[0].payload.clone()).unwrap();
+        assert_eq!(outcome.resolved_by, ResolvedBy::Restart);
+        assert_eq!(outcome.applied_via, AnswerPath::None);
+        assert!(outcome.indeterminate);
         let _ = std::fs::remove_dir_all(&main);
     }
 

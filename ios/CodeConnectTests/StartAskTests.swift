@@ -151,6 +151,18 @@ final class StartAskTests: XCTestCase {
         XCTAssertEqual(StartAsk.closedLine(unanswered), "Nothing started · closed unanswered")
     }
 
+    func testRestartClosesTheAskWithoutInventingADecision() throws {
+        let wire = """
+        {"session_id":"s","request_id":"r","decision":{"type":"unrecorded"},"resolved_by":"restart",
+         "applied_via":"none","resolved_at":"2026-11-28T12:00:00.000Z","indeterminate":true}
+        """
+        let outcome = try JSONDecoder().decode(AnswerOutcome.self, from: Data(wire.utf8))
+        for device in [HostDevice.mac, .iPhone] {
+            XCTAssertEqual(StartAsk.receipt(outcome, on: device), "Request closed after restart.")
+        }
+        XCTAssertFalse(DecisionCard.actionBarAvailable(outcome: outcome, codex: nil, attempt: nil, isBacked: true))
+    }
+
     /// Where it was asked, a closed ask says why nothing started and on which device a person answered it (pick 4 B).
     func testAClosedAsksReceiptNamesTheDeviceThatAnsweredIt() throws {
         func receipt(_ key: String) throws -> String? {

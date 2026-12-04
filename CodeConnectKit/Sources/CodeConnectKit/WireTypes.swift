@@ -185,7 +185,7 @@ public enum Link: String, Codable, Sendable, Hashable {
 }
 
 public enum ResolvedBy: String, Codable, Sendable, Hashable {
-    case phone, timeout
+    case phone, timeout, restart
     /// A resolver this build does not name, from a newer daemon or an earlier
     /// one's record. Said so, never read as one of the others.
     case unknown
@@ -1720,7 +1720,7 @@ public struct AnswerOutcome: Codable, Sendable, Hashable {
     /// was stopped: its `deny` is nobody's decision, so it is "Closed".
     public var decisionLabel: String {
         if case .start = decision, let detail { return StartAskWords.nothingStarted(detail) }
-        return resolvedBy == .timeout ? "Closed" : decision.label
+        return resolvedBy == .timeout || resolvedBy == .restart ? "Closed" : decision.label
     }
 
     /// The device a paired answer came from, by its kind, or nil where the
@@ -1751,6 +1751,7 @@ public struct AnswerOutcome: Codable, Sendable, Hashable {
         switch resolvedBy {
         case .phone: return Self.answeringDevice(answeredOn, on: host).map { "from \($0)" } ?? "from a phone"
         case .unknown: return "by an answerer this app does not recognise"
+        case .restart: return "after restart"
         case .timeout where detail == Self.sessionEnded: return "when the session ended"
         case .timeout where detail == Self.turnStopped: return "when the turn was stopped"
         case .timeout: return "by timeout - nobody answered"

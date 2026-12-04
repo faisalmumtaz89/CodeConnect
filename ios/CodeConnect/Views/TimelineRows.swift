@@ -1068,7 +1068,9 @@ struct ApprovalRow: View {
     /// this label, never the tool name and command drawn inside it.
     var accessibilityLabel: String {
         if let outcome = approval.outcome {
-            if startAsk != nil, let receipt = StartAsk.receipt(outcome) { return "\(spokenCall) \(receipt)." }
+            if startAsk != nil, let receipt = StartAsk.receipt(outcome) {
+                return "\(spokenCall) \(receipt)" + (receipt.hasSuffix(".") ? "" : ".")
+            }
             return Self.resolvedAccessibilityLabel(for: outcome, call: spokenCall)
         }
         if let resolution = approval.codexResolution {
