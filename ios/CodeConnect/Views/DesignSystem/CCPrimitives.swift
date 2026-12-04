@@ -455,10 +455,12 @@ private struct CCFadeLines: ViewModifier {
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { whole = $0 }
                 }
             // Text that fits is drawn as it is; only cut text is clipped and
-            // faded at the line it stops on. VoiceOver reads the drawn text,
-            // whole, from where it starts.
+            // faded at the line it stops on. VoiceOver reads it whole. Cut at
+            // its end, it is framed from where it starts; cut at its start, the
+            // whole text runs up past its room, so VoiceOver frames it to the
+            // room, as a cut single line is.
             if whole > shown + 0.5 {
-                text
+                let faded = text
                     .clipped()
                     .mask {
                         VStack(spacing: 0) {
@@ -467,6 +469,11 @@ private struct CCFadeLines: ViewModifier {
                             if edge == .start { Color.black }
                         }
                     }
+                if edge == .start {
+                    faded.accessibilityRepresentation { content.lineLimit(lines) }
+                } else {
+                    faded
+                }
             } else {
                 text
             }
