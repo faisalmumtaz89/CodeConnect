@@ -391,12 +391,14 @@ private struct CCFade: ViewModifier {
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { whole = $0 }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
-        .clipped()
-        .mask { CCFadeMask(edge: edge, room: room, cut: cut) }
-        // Only a cut line runs on past its room, so only a cut line needs its
-        // VoiceOver element framed to the room rather than to the whole text.
+        // Only a cut line runs on past its room: only it is clipped, faded, and
+        // framed for VoiceOver to the room rather than to the whole text. A
+        // line that fits is drawn as it is.
         if cut {
-            line.accessibilityRepresentation { content.lineLimit(1) }
+            line
+                .clipped()
+                .mask { CCFadeMask(edge: edge, room: room, cut: true) }
+                .accessibilityRepresentation { content.lineLimit(1) }
         } else {
             line
         }
