@@ -1727,8 +1727,9 @@ pub(crate) async fn add_started_worktree(
 
 /// `git worktree add <args>` in `path`, through the user's login shell as the
 /// launcher runs: a checkout runs the repository's filters and hooks (Git LFS
-/// among them), and they need the PATH a terminal has. Git's own last line is
-/// the reason when it refuses.
+/// among them), and they need the PATH a terminal has. When it refuses, the
+/// reason is git's last `fatal:` or `error:` line, not the `hint:` lines git may
+/// print after it; failing those, the last line.
 async fn add_worktree(
     environment: &HashMap<OsString, OsString>,
     path: &str,
@@ -1764,7 +1765,12 @@ async fn add_worktree(
         .kill_on_drop(true);
     match tokio::time::timeout(START_TIMEOUT, crate::spawn::output(&mut command)).await {
         Ok(Ok(output)) if output.status.success() => Ok(()),
-        Ok(Ok(output)) => Err(last_line(&output.stderr)
+        Ok(Ok(output)) => Err(String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .rev()
+            .find(|line| line.starts_with("fatal:") || line.starts_with("error:"))
+            .map(str::to_string)
+            .or_else(|| last_line(&output.stderr))
             .unwrap_or_else(|| format!("git worktree add ended ({})", output.status))),
         Ok(Err(err)) => Err(format!("could not run the login shell: {err}")),
         Err(_) => Err(format!(
@@ -5798,6 +5804,26 @@ mod tests {
         assert_eq!(rig.runs(), 0);
         assert!(!Path::new(&rig.main()).join(".claude").exists());
         assert_eq!(git(&rig.project, &["branch", "--list"]), branches);
+    }
+
+    /// **Git's refusal reads as git's reason, never its hint**: a name ccd lets through but git refuses as a branch
+    /// fails with git's `fatal:` line, not the `hint:` lines git prints after it, coloured or not.
+    #[tokio::test]
+    async fn a_worktree_git_refuses_fails_with_gits_reason_not_its_hint() {
+        let rig = recording("git-refuses");
+        git(&rig.project, &["config", "color.ui", "always"]);
+        let detail = refusal(
+            rig.start_in(
+                &rig.project(),
+                AgentKind::Codex,
+                StartWorktree::New {
+                    name: "release.lock".into(),
+                },
+            )
+            .await,
+        );
+        assert_eq!(detail, "fatal: 'release.lock' is not a valid branch name");
+        assert_eq!(rig.runs(), 0);
     }
 
     /// **Outside a repository there is no worktree to pick**, and it says so.
