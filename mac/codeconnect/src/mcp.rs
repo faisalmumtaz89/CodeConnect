@@ -17,7 +17,10 @@
 //! agent, which is what makes the messages read.
 
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::Duration;
 
 use anyhow::{bail, Result};
@@ -33,41 +36,131 @@ pub fn run(args: &[String]) -> Result<()> {
         .ok()
         .filter(|uid| !uid.is_empty());
     let (session_uid, socket, starts) = parse(args, launcher)?;
-    let stdin = std::io::stdin();
+    let (lines, input) = crossbeam_channel::bounded(0);
+    thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
     let mut stdout = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let line = line?;
+    let idle = crossbeam_channel::never();
+    let mut pending: Option<PendingStart> = None;
+    let mut deferred = None;
+    loop {
+        if pending.is_none() {
+            if let Some((id, frame)) = deferred.take() {
+                let mut link = None;
+                let acts = protocol::ipc::mail_acts(socket.parent().unwrap_or(&socket));
+                let reply = ask_daemon(&socket, &frame, &mut link);
+                let answer = mail_reply(&id, &frame, acts, reply);
+                write_reply(&mut stdout, &answer.reply)?;
+                if let (Some(offer), Some(mut daemon)) = (answer.offer, link) {
+                    let _ = daemon.request(&ClientFrame::MailRead { offer });
+                }
+            }
+        }
+        let completion = pending.as_ref().map_or(&idle, |p| &p.completion);
+        let line = crossbeam_channel::select_biased! {
+            recv(completion) -> reply => {
+                let start = pending.take().expect("a pending start");
+                write_reply(&mut stdout, &start_reply(&start.id, reply?))?;
+                continue;
+            }
+            recv(input) -> line => match line {
+                Ok(line) => line?,
+                Err(_) => return Ok(()),
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
-        let mut link = None;
-        let ask = |frame: &ClientFrame| ask_daemon(&socket, frame, &mut link);
-        // Read at every call, so a changed answer reaches agents already running.
-        let acts = protocol::ipc::mail_acts(socket.parent().unwrap_or(&socket));
-        if let Some(Answer { reply, offer }) = answer(&line, &session_uid, acts, starts, ask) {
-            serde_json::to_writer(&mut stdout, &reply)?;
-            stdout.write_all(b"\n")?;
-            stdout.flush()?;
-            // Only now has the agent been given what it read. A confirmation that
-            // fails leaves the messages unread, and the next read offers them again.
-            if let (Some(offer), Some(mut daemon)) = (offer, link) {
-                let _ = daemon.request(&ClientFrame::MailRead { offer });
+        match dispatch(&line, &session_uid, starts) {
+            Some(Action::Reply(reply)) => write_reply(&mut stdout, &reply)?,
+            Some(Action::Mail { id, frame }) if deferred.is_none() => deferred = Some((id, frame)),
+            Some(Action::Mail { id, .. }) => write_reply(
+                &mut stdout,
+                &rpc_result(
+                    &id,
+                    text(
+                        "A mail call is already waiting for the session start to finish.".into(),
+                        true,
+                    ),
+                ),
+            )?,
+            Some(Action::Start { id, frame }) => {
+                let opened = if pending.is_some() {
+                    Err(anyhow::anyhow!(
+                        "A session start is already waiting for your person's answer."
+                    ))
+                } else {
+                    PendingStart::open(&socket, id.clone(), frame)
+                };
+                match opened {
+                    Ok(start) => pending = Some(start),
+                    Err(err) => write_reply(&mut stdout, &start_reply(&id, Err(err)))?,
+                }
             }
+            Some(Action::Cancel(id)) if pending.as_ref().is_some_and(|p| p.id == id) => {
+                pending = None;
+            }
+            Some(Action::Cancel(id))
+                if deferred.as_ref().is_some_and(|(queued, _)| queued == &id) =>
+            {
+                deferred = None;
+            }
+            _ => {}
         }
     }
+}
+
+fn write_reply(out: &mut impl Write, reply: &Value) -> Result<()> {
+    serde_json::to_writer(&mut *out, reply)?;
+    out.write_all(b"\n")?;
+    out.flush()?;
     Ok(())
 }
 
-/// The daemon's answer to `frame`, its link kept in `link` for what is said after on it. A session start's answer
-/// waits on the person, as long as they take: no read timeout.
+struct PendingStart {
+    id: Value,
+    socket: UnixStream,
+    completion: crossbeam_channel::Receiver<Result<DaemonFrame>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl PendingStart {
+    fn open(socket: &Path, id: Value, frame: ClientFrame) -> Result<Self> {
+        let mut link = crate::daemon::DaemonLink::waiting(socket)?;
+        let socket = link.shutdown_handle()?;
+        let (send, completion) = crossbeam_channel::bounded(1);
+        let worker = thread::Builder::new().spawn(move || {
+            let _ = send.send(link.request(&frame));
+        })?;
+        Ok(Self {
+            id,
+            socket,
+            completion,
+            worker: Some(worker),
+        })
+    }
+}
+
+impl Drop for PendingStart {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(Shutdown::Both);
+        if let Some(worker) = self.worker.take() {
+            worker.join().expect("session start worker");
+        }
+    }
+}
+
+/// The daemon's answer to `frame`, its link kept in `link` for what is said after on it.
 fn ask_daemon(
     socket: &std::path::Path,
     frame: &ClientFrame,
     link: &mut Option<crate::daemon::DaemonLink>,
 ) -> Result<DaemonFrame> {
-    if matches!(frame, ClientFrame::StartSessions { .. }) {
-        return crate::daemon::request_waiting_at(socket, frame);
-    }
     let mut daemon = crate::daemon::DaemonLink::connect(socket, DAEMON_TIMEOUT)?;
     let reply = daemon.request(frame);
     *link = Some(daemon);
@@ -112,16 +205,15 @@ struct Answer {
     offer: Option<String>,
 }
 
-/// The answer to one JSON-RPC line, or `None` for a notification. `acts` is the
-/// computer's mail switch ([`crate::mail_trust`]); `starts`, whether `sessions_start` is offered.
-fn answer(
-    line: &str,
-    session_uid: &str,
-    acts: bool,
-    starts: bool,
-    ask: impl FnMut(&ClientFrame) -> Result<DaemonFrame>,
-) -> Option<Answer> {
-    let replied = |reply: Value| Some(Answer { reply, offer: None });
+enum Action {
+    Reply(Value),
+    Mail { id: Value, frame: ClientFrame },
+    Start { id: Value, frame: ClientFrame },
+    Cancel(Value),
+}
+
+fn dispatch(line: &str, session_uid: &str, starts: bool) -> Option<Action> {
+    let replied = |reply| Some(Action::Reply(reply));
     let Ok(message) = serde_json::from_str::<Value>(line) else {
         return replied(json!({
             "jsonrpc": "2.0",
@@ -129,23 +221,77 @@ fn answer(
             "error": {"code": -32700, "message": "not JSON"},
         }));
     };
-    let id = message.get("id")?.clone();
     let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+    if method == "notifications/cancelled" && message.get("id").is_none() {
+        return message
+            .pointer("/params/requestId")
+            .cloned()
+            .map(Action::Cancel);
+    }
+    let id = message.get("id")?.clone();
     let params = message.get("params").cloned().unwrap_or(Value::Null);
-    let (result, offer) = match method {
-        "initialize" => (
-            json!({
-                "protocolVersion": params.get("protocolVersion").cloned()
-                    .unwrap_or_else(|| json!("2025-06-18")),
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "codeconnect", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": instructions(starts),
-            }),
-            None,
-        ),
-        "ping" => (json!({}), None),
-        "tools/list" => (json!({"tools": tools(starts)}), None),
-        "tools/call" => call(&params, session_uid, acts, starts, ask),
+    let result = match method {
+        "initialize" => json!({
+            "protocolVersion": params.get("protocolVersion").cloned()
+                .unwrap_or_else(|| json!("2025-06-18")),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "codeconnect", "version": env!("CARGO_PKG_VERSION")},
+            "instructions": instructions(starts),
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": tools(starts)}),
+        "tools/call" if starts && params["name"] == "sessions_start" => {
+            let sessions: Option<Vec<protocol::ipc::SessionToStart>> = params
+                .pointer("/arguments/sessions")
+                .and_then(|sessions| serde_json::from_value(sessions.clone()).ok())
+                .filter(|sessions: &Vec<_>| !sessions.is_empty());
+            match sessions {
+                Some(sessions) => {
+                    return Some(Action::Start {
+                        id,
+                        frame: ClientFrame::StartSessions {
+                            from_uid: session_uid.to_string(),
+                            sessions,
+                        },
+                    })
+                }
+                None => text(
+                    "sessions_start needs `sessions`: a title and a brief for each.".into(),
+                    true,
+                ),
+            }
+        }
+        "tools/call" => {
+            let from_uid = session_uid.to_string();
+            let arguments = &params["arguments"];
+            let frame = match params["name"].as_str() {
+                Some("msg_sessions") => ClientFrame::ListAgents { from_uid },
+                Some("msg_read") => ClientFrame::ReadAgentMessages { from_uid },
+                Some("msg_send") => {
+                    let (Some(to), Some(body)) =
+                        (arguments["to"].as_str(), arguments["text"].as_str())
+                    else {
+                        return replied(rpc_result(
+                            &id,
+                            text("msg_send needs `to` and `text`.".into(), true),
+                        ));
+                    };
+                    ClientFrame::SendAgentMessage {
+                        from_uid,
+                        to: to.to_string(),
+                        text: body.to_string(),
+                        reply_to: arguments["reply_to"].as_str().map(str::to_string),
+                    }
+                }
+                other => {
+                    return replied(rpc_result(
+                        &id,
+                        text(format!("no such tool: {}", other.unwrap_or("")), true),
+                    ))
+                }
+            };
+            return Some(Action::Mail { id, frame });
+        }
         _ => {
             return replied(json!({
                 "jsonrpc": "2.0",
@@ -154,10 +300,27 @@ fn answer(
             }))
         }
     };
-    Some(Answer {
-        reply: json!({"jsonrpc": "2.0", "id": id, "result": result}),
-        offer,
-    })
+    replied(rpc_result(&id, result))
+}
+
+fn rpc_result(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn start_reply(id: &Value, reply: Result<DaemonFrame>) -> Value {
+    let result = match reply {
+        Ok(DaemonFrame::SessionsStarted {
+            text: said,
+            refused,
+        }) => text(said, refused),
+        Ok(other) => text(unexpected(&other), true),
+        Err(err) => text(format!("{err:#}"), true),
+    };
+    rpc_result(id, result)
+}
+
+fn text(s: String, error: bool) -> Value {
+    json!({"content": [{"type": "text", "text": s}], "isError": error})
 }
 
 fn tools(starts: bool) -> Value {
@@ -226,130 +389,78 @@ fn tools(starts: bool) -> Value {
 }
 
 /// One tool call's result, and the offer of messages it carries.
-fn call(
-    params: &Value,
-    session_uid: &str,
-    acts: bool,
-    starts: bool,
-    mut ask: impl FnMut(&ClientFrame) -> Result<DaemonFrame>,
-) -> (Value, Option<String>) {
-    let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-    let text = |s: String, error: bool| json!({"content": [{"type": "text", "text": s}], "isError": error});
-    let result = match params.get("name").and_then(Value::as_str) {
-        Some("msg_sessions") => {
-            match ask(&ClientFrame::ListAgents {
-                from_uid: session_uid.to_string(),
-            }) {
-                Ok(DaemonFrame::Agents {
-                    you,
-                    agents,
-                    unreachable,
-                }) => {
-                    let mut lines = vec![format!(
-                        "You are {}{}.",
-                        you.address,
-                        differing(&you.label, &you.address, " (", ")")
-                    )];
-                    if agents.is_empty() && unreachable.is_empty() {
-                        lines.push("No other sessions are running.".into());
-                    }
-                    lines.extend(agents.iter().map(|a| {
-                        format!(
-                            "{}{} · {} · project {}",
-                            a.address,
-                            differing(&a.label, &a.address, " · ", ""),
-                            one_line(&a.agent),
-                            one_line(&a.project)
-                        )
-                    }));
-                    lines.extend(unreachable.iter().map(|computer| {
-                        format!("Could not list the sessions on {}.", one_line(computer))
-                    }));
-                    text(lines.join("\n"), false)
-                }
-                Ok(other) => text(unexpected(&other), true),
-                Err(err) => text(format!("{err:#}"), true),
+fn mail_reply(id: &Value, frame: &ClientFrame, acts: bool, reply: Result<DaemonFrame>) -> Answer {
+    let result = match (frame, reply) {
+        (
+            ClientFrame::ListAgents { .. },
+            Ok(DaemonFrame::Agents {
+                you,
+                agents,
+                unreachable,
+            }),
+        ) => {
+            let mut lines = vec![format!(
+                "You are {}{}.",
+                you.address,
+                differing(&you.label, &you.address, " (", ")")
+            )];
+            if agents.is_empty() && unreachable.is_empty() {
+                lines.push("No other sessions are running.".into());
             }
+            lines.extend(agents.iter().map(|a| {
+                format!(
+                    "{}{} · {} · project {}",
+                    a.address,
+                    differing(&a.label, &a.address, " · ", ""),
+                    one_line(&a.agent),
+                    one_line(&a.project)
+                )
+            }));
+            lines.extend(
+                unreachable.iter().map(|computer| {
+                    format!("Could not list the sessions on {}.", one_line(computer))
+                }),
+            );
+            text(lines.join("\n"), false)
         }
-        Some("msg_send") => {
-            let (Some(to), Some(body)) = (
-                arguments.get("to").and_then(Value::as_str),
-                arguments.get("text").and_then(Value::as_str),
-            ) else {
-                return (text("msg_send needs `to` and `text`.".into(), true), None);
-            };
-            match ask(&ClientFrame::SendAgentMessage {
-                from_uid: session_uid.to_string(),
-                to: to.to_string(),
-                text: body.to_string(),
-                reply_to: arguments
-                    .get("reply_to")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-            }) {
-                Ok(DaemonFrame::AgentMessageResult { status }) => {
-                    text(status_sentence(&status, to), false)
-                }
-                Ok(other) => text(unexpected(&other), true),
-                Err(err) if err.is::<crate::daemon::NoAnswer>() => text(
-                    format!(
-                        "{err:#}, so the message may have been delivered. Before sending it \
+        (
+            ClientFrame::SendAgentMessage { to, .. },
+            Ok(DaemonFrame::AgentMessageResult { status }),
+        ) => text(status_sentence(&status, to), false),
+        (ClientFrame::SendAgentMessage { .. }, Err(err)) if err.is::<crate::daemon::NoAnswer>() => {
+            text(
+                format!(
+                    "{err:#}, so the message may have been delivered. Before sending it \
                          again, call msg_read: it says where the message stands once \
                          that changes."
-                    ),
-                    true,
                 ),
-                Err(err) => text(format!("{err:#}"), true),
+                true,
+            )
+        }
+        (
+            ClientFrame::ReadAgentMessages { .. },
+            Ok(DaemonFrame::AgentMessages {
+                offer,
+                messages,
+                updates,
+                more_pending,
+            }),
+        ) => {
+            return Answer {
+                reply: rpc_result(
+                    id,
+                    text(mail_text(&messages, &updates, more_pending, acts), false),
+                ),
+                offer: Some(offer),
             }
         }
-        Some("msg_read") => {
-            match ask(&ClientFrame::ReadAgentMessages {
-                from_uid: session_uid.to_string(),
-            }) {
-                Ok(DaemonFrame::AgentMessages {
-                    offer,
-                    messages,
-                    updates,
-                    more_pending,
-                }) => {
-                    return (
-                        text(mail_text(&messages, &updates, more_pending, acts), false),
-                        Some(offer),
-                    )
-                }
-                Ok(other) => text(unexpected(&other), true),
-                Err(err) => text(format!("{err:#}"), true),
-            }
-        }
-        Some("sessions_start") if starts => {
-            let sessions: Option<Vec<protocol::ipc::SessionToStart>> = arguments
-                .get("sessions")
-                .and_then(|sessions| serde_json::from_value(sessions.clone()).ok())
-                .filter(|sessions: &Vec<_>| !sessions.is_empty());
-            let Some(sessions) = sessions else {
-                return (
-                    text(
-                        "sessions_start needs `sessions`: a title and a brief for each.".into(),
-                        true,
-                    ),
-                    None,
-                );
-            };
-            match ask(&ClientFrame::StartSessions {
-                from_uid: session_uid.to_string(),
-                sessions,
-            }) {
-                Ok(DaemonFrame::SessionsStarted {
-                    text: said,
-                    refused,
-                }) => text(said, refused),
-                Ok(other) => text(unexpected(&other), true),
-                Err(err) => text(format!("{err:#}"), true),
-            }
-        }
-        other => text(format!("no such tool: {}", other.unwrap_or("")), true),
+        (_, Ok(other)) => text(unexpected(&other), true),
+        (_, Err(err)) => text(format!("{err:#}"), true),
     };
-    (result, None)
+    Answer {
+        reply: rpc_result(id, result),
+        offer: None,
+    }
 }
 
 /// What `msg_send` tells the agent.
@@ -513,6 +624,24 @@ mod tests {
     use protocol::ipc::AgentEntry;
     use std::cell::RefCell;
     use std::path::Path;
+
+    fn answer(
+        line: &str,
+        session_uid: &str,
+        acts: bool,
+        starts: bool,
+        mut ask: impl FnMut(&ClientFrame) -> Result<DaemonFrame>,
+    ) -> Option<Answer> {
+        match dispatch(line, session_uid, starts)? {
+            Action::Reply(reply) => Some(Answer { reply, offer: None }),
+            Action::Mail { id, frame } => Some(mail_reply(&id, &frame, acts, ask(&frame))),
+            Action::Start { id, frame } => Some(Answer {
+                reply: start_reply(&id, ask(&frame)),
+                offer: None,
+            }),
+            Action::Cancel(_) => None,
+        }
+    }
 
     fn reply(line: &str, daemon: impl FnMut(&ClientFrame) -> Result<DaemonFrame>) -> Value {
         answer(line, "01K1B3XQ8ZC0DE5FGH7JKMNPQR", true, false, daemon)
@@ -1112,7 +1241,8 @@ mod tests {
                     brief: "Build it.".into(),
                 }],
             };
-            ask_daemon(&start_path, &frame, &mut None).map(|reply| (reply, start_path))
+            let start = PendingStart::open(&start_path, json!(1), frame)?;
+            start.completion.recv()?.map(|reply| (reply, start_path))
         });
         let other = ask_daemon(
             &other_path,

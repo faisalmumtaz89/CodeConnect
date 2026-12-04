@@ -37,6 +37,11 @@ this computer or, carried over Tailscale to that computer's `ccd`, on another of
 Tailscale user's computers. See
 [docs/codex.md](../docs/codex.md#codeconnect-messages).
 
+While a `sessions_start` call waits for a person, the MCP server still answers pings and
+lists tools. One mail call can wait behind Start; further mail calls and a second Start
+receive a tool error. Review has no time limit. Cancelling the pending Start request or
+closing the client's stdin withdraws the unanswered card.
+
 **[`docs/codex.md`](../docs/codex.md) is the operator page.**
 
 What the phone is *allowed* to offer on a Codex session is decided by the daemon's

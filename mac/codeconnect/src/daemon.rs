@@ -40,14 +40,12 @@ pub fn request_waiting(frame: &ClientFrame) -> Result<DaemonFrame> {
     request_waiting_at(&protocol::socket_path(), frame)
 }
 
-/// The same, to the daemon at `socket`: also `start_sessions`, answered once the person answers its ask.
+#[cfg(target_os = "macos")]
 pub(crate) fn request_waiting_at(
     socket: &std::path::Path,
     frame: &ClientFrame,
 ) -> Result<DaemonFrame> {
-    let mut link = DaemonLink::connect(socket, TIMEOUT)?;
-    link.stream.get_ref().set_read_timeout(None)?;
-    link.request(frame)
+    DaemonLink::waiting(socket)?.request(frame)
 }
 
 /// The same, to the daemon at `socket`.
@@ -80,6 +78,16 @@ pub struct DaemonLink {
 }
 
 impl DaemonLink {
+    pub fn waiting(socket: &std::path::Path) -> Result<Self> {
+        let link = Self::connect(socket, TIMEOUT)?;
+        link.stream.get_ref().set_read_timeout(None)?;
+        Ok(link)
+    }
+
+    pub fn shutdown_handle(&self) -> std::io::Result<UnixStream> {
+        self.stream.get_ref().try_clone()
+    }
+
     pub fn connect(socket: &std::path::Path, timeout: Duration) -> Result<DaemonLink> {
         let stream = UnixStream::connect(socket).with_context(|| {
             // With no systemd, `daemon install` refuses: name the line that starts it by hand.
