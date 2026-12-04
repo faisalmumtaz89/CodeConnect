@@ -66,7 +66,7 @@ struct DiffSheet: View {
             "Changes · \(model.runLabel(for: key).project)",
             onClose: { dismiss() },
             closeLabel: "Done",
-            trailing: { DiffRefreshButton(isLoading: state.isLoading) { start(force: true) } }
+            trailing: { DiffRefreshButton(isLoading: state.isLoading) { start() } }
         ) {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -81,8 +81,8 @@ struct DiffSheet: View {
                 }
             }
         #endif
-        .task {
-            if case .idle = state, !cancelled { start(force: false) }
+        .task(id: model.branchGeneration(for: key)) {
+            if case .idle = state, !cancelled { start() }
         }
         // A deep link at cold launch beats the socket: the sheet's `.task` fires
         // while the connection is still being made, `loadDiff` refuses, and the
@@ -94,9 +94,9 @@ struct DiffSheet: View {
         .onChange(of: model.daemonProfile.isConnected) { _, isConnected in
             guard isConnected, !cancelled else { return }
             if case .idle = state {
-                start(force: false)
+                start()
             } else if state.failedOnTheLink {
-                start(force: true)
+                start()
             }
         }
     }
@@ -108,7 +108,7 @@ struct DiffSheet: View {
         if let sample = DiffDesignState.sample {
             DiffDocumentView(
                 key: key, raw: sample.raw, diff: sample.parsed, fetchedAt: Date(),
-                refresh: { start(force: true) })
+                refresh: { start() })
         } else {
             liveContent
         }
@@ -127,7 +127,7 @@ struct DiffSheet: View {
                 title: "Stopped asking",
                 message: "Your computer never answered, so nothing was rendered. Nothing was changed.",
                 actionTitle: ChangesWords.checkAgain,
-                action: { start(force: true) })
+                action: { start() })
         case .idle, .loading:
             if model.daemonProfile.isConnected || state.isLoading {
                 loading
@@ -150,7 +150,7 @@ struct DiffSheet: View {
         case .loaded(let raw, let parsed, let fetchedAt):
             DiffDocumentView(
                 key: key, raw: raw, diff: parsed, fetchedAt: fetchedAt,
-                refresh: { start(force: true) })
+                refresh: { start() })
         }
     }
 
@@ -186,7 +186,7 @@ struct DiffSheet: View {
             message: "Not connected. Your computer can’t be asked for the changes.",
             tone: .warning,
             actionTitle: ChangesWords.checkAgain,
-            action: { start(force: true) }
+            action: { start() }
         ) {
             // The link's own account of itself, so the reader does not have to
             // leave the screen to learn why.
@@ -213,7 +213,7 @@ struct DiffSheet: View {
                 message: ChangesWords.itsReason,
                 tone: .danger,
                 actionTitle: ChangesWords.checkAgain,
-                action: { start(force: true) }
+                action: { start() }
             ) {
                 // Verbatim, monospace, selectable, never truncated, never
                 // paraphrased.
@@ -224,7 +224,7 @@ struct DiffSheet: View {
         }
     }
 
-    /// The link was up, the request went out, and nothing came back.
+    /// The link was up, but the app has no diff to show.
     ///
     /// Not `failed(_:)`: there is no daemon sentence to quote, so the screen
     /// says who is speaking and states what it actually observed. Not
@@ -238,11 +238,10 @@ struct DiffSheet: View {
                 glyph: "question",
                 title: "No answer from your computer",
                 message:
-                    "The link is up and the request went out. Nothing came back, and your computer "
-                    + "gave no reason. This is the app’s own account of what it saw.",
+                    "The link is up, but no diff came back. This is the app’s own account of what it saw.",
                 tone: .warning,
                 actionTitle: ChangesWords.checkAgain,
-                action: { start(force: true) }
+                action: { start() }
             ) {
                 Text(reason)
                     .ccType(CC.type.footnote)
@@ -271,10 +270,10 @@ struct DiffSheet: View {
         }
     }
 
-    private func start(force: Bool) {
+    private func start() {
         cancelled = false
         askedAt = Date()
-        model.loadDiff(key: key, force: force)
+        model.loadDiff(key: key)
     }
 }
 

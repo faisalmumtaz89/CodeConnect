@@ -378,7 +378,7 @@ final class DiffAndPairingTests: XCTestCase {
     /// captioned "the daemon's own reason follows, verbatim".**
     ///
     /// Cold-launching `codeconnect://session/<uid>/diff` beats the socket: the
-    /// sheet's `.task` fires `start(force:false)` while the connection is still
+    /// sheet's `.task` fires `start()` while the connection is still
     /// being made, `loadDiff` refuses, and what the reader saw was
     /// `The Mac could not read the diff` over `No diff was produced. The
     /// daemon's own reason follows, verbatim.` over **`Connecting to the
