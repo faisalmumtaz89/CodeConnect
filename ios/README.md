@@ -70,7 +70,8 @@ sample data", for someone without a computer to pair with. It opens a **sample
 fleet**: recorded frames replayed through the real decoders, labelled "Sample fleet"
 where they appear, and connected to nothing. It takes an explicit tap, creates no
 pairing and opens no socket, and nothing in it reports a link
-(`AppModel.startSampleFleet`).
+(`AppModel.startSampleFleet`). Its approval cards say their text matches the sample
+data, not a computer.
 
 ## Layout
 
