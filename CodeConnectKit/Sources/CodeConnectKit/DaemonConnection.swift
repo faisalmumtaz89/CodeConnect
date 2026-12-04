@@ -29,6 +29,7 @@ public enum ConnectionError: LocalizedError, Sendable {
     case invalidEndpoint
     case server(code: String, message: String)
     case transport(String)
+    case requestInFlight
     /// DNS could not resolve the daemon's name — classified at the throw site
     /// because both transport wrappers otherwise reduce a `URLError` to its
     /// sentence, and the sentence cannot be matched honestly.
@@ -64,6 +65,7 @@ public enum ConnectionError: LocalizedError, Sendable {
         case .invalidEndpoint: return "That address could not be turned into a URL"
         case .server(let code, let message): return "\(message) (\(code))"
         case .transport(let message): return message
+        case .requestInFlight: return "A request for this is already in flight"
         case .hostUnresolvable: return "\(HostDevice.current.pairingComputer("Your computer"))’s address can’t be found"
         case .sentButUnanswered:
             return "This left the \(HostDevice.current.noun) and \(HostDevice.current.computer("the computer")) never answered."
@@ -1520,7 +1522,7 @@ public final class DaemonConnection {
         // Sequential re-answers are unaffected, which is what the idempotent
         // duplicate-answer path depends on.
         if self[keyPath: store][key]?.contains(where: { $0.continuation != nil }) == true {
-            throw ConnectionError.transport("A request for this is already in flight")
+            throw ConnectionError.requestInFlight
         }
         nextTicket += 1
         let ticket = nextTicket

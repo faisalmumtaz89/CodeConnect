@@ -376,8 +376,12 @@ impl Db {
             .await
     }
 
-    pub async fn clear_rewind_op_edited_prompt(&self, op_id: String) -> Result<()> {
-        self.run(move |store| store.clear_rewind_op_edited_prompt(&op_id))
+    pub async fn finish_rewind_edit(
+        &self,
+        op_id: String,
+        sent: Option<bool>,
+    ) -> Result<Option<bool>> {
+        self.run(move |store| store.finish_rewind_edit(&op_id, sent))
             .await
     }
 

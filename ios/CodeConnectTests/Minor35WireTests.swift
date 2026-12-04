@@ -234,7 +234,7 @@ final class RewindTests: XCTestCase {
             rewind,
             [
                 "type": .string("rewind"), "session_id": .string(uid), "request_id": .string("r-1"),
-                "prompt_seq": .int(7), "expected_epoch": .int(2), "edited_prompt": .string("Try again"),
+                "prompt_seq": .int(7), "expected_epoch": .int(2), "edited_prompt": .string("Try again"), "report_edit_delivery": .bool(true),
             ])
     }
 
@@ -260,7 +260,7 @@ final class RewindTests: XCTestCase {
         XCTAssertEqual(opID, "op-1")
         XCTAssertEqual(epoch, 3)
         XCTAssertEqual(cut, RewindCut(fromSeq: 5, throughSeq: 18))
-        XCTAssertFalse(sent)
+        XCTAssertEqual(sent, .unknown)
 
         let duplicateFrame = try decodeServer("""
         {"type":"rewind_result","session_id":"\(uid)","request_id":"r-1",\
@@ -327,12 +327,12 @@ final class RewindTests: XCTestCase {
                             sessionID: session, requestID: requestID,
                             result: .applied(
                                 opID: "op-1", sessionUID: session, rewindEpoch: 1,
-                                cut: RewindCut(fromSeq: promptSeq, throughSeq: promptSeq + 1)!, editedPromptSent: true)))
+                                cut: RewindCut(fromSeq: promptSeq, throughSeq: promptSeq + 1)!, delivery: .sent)))
                 }
             }
             let outcome = await model.rewind(sessionKey: uid, promptSeq: 2, editedPrompt: "again")
             if advertised {
-                XCTAssertEqual(outcome, .applied(sent: true))
+                XCTAssertEqual(outcome, .applied(.sent))
                 XCTAssertEqual(rewinds, 1, "one rewind frame (an applied one then asks for the session list again)")
             } else {
                 XCTAssertEqual(outcome, .failed(RewindWords.noAnswer))
@@ -512,13 +512,13 @@ final class RewindTests: XCTestCase {
                     sessionID: session, requestID: requestID,
                     result: .applied(
                         opID: "op-\(epoch)", sessionUID: session, rewindEpoch: epoch,
-                        cut: RewindCut(fromSeq: promptSeq, throughSeq: promptSeq)!, editedPromptSent: epoch != 1)))
+                        cut: RewindCut(fromSeq: promptSeq, throughSeq: promptSeq)!, delivery: epoch == 1 ? .notSent : .sent)))
         }
         let first = await model.rewind(sessionKey: uid, promptSeq: 2, editedPrompt: "Keep this draft")
-        XCTAssertEqual(first, .applied(sent: false))
+        XCTAssertEqual(first, .applied(.notSent))
         XCTAssertEqual(model.currentRewindEpoch(for: uid), 1)
         let second = await model.rewind(sessionKey: uid, promptSeq: 1, editedPrompt: "Sent cleanly")
-        XCTAssertEqual(second, .applied(sent: true))
+        XCTAssertEqual(second, .applied(.sent))
         XCTAssertEqual(observedEpochs, [0, 1])
         XCTAssertEqual(model.currentRewindEpoch(for: uid), 2)
     }
@@ -539,12 +539,12 @@ final class RewindTests: XCTestCase {
                     sessionID: session, requestID: requestID,
                     result: .applied(
                         opID: "op-1", sessionUID: session, rewindEpoch: 1,
-                        cut: RewindCut(fromSeq: promptSeq, throughSeq: promptSeq)!, editedPromptSent: true)))
+                        cut: RewindCut(fromSeq: promptSeq, throughSeq: promptSeq)!, delivery: .sent)))
         }
         let lost = await model.rewind(sessionKey: uid, promptSeq: 2, editedPrompt: "again")
         XCTAssertEqual(lost, .failed(RewindWords.noAnswer))
         let retried = await model.rewind(sessionKey: uid, promptSeq: 2, editedPrompt: "again")
-        XCTAssertEqual(retried, .applied(sent: true))
+        XCTAssertEqual(retried, .applied(.sent))
         XCTAssertEqual(seenIDs.count, 2)
         XCTAssertEqual(seenIDs[0], seenIDs[1], "the retry is the same request")
         XCTAssertNotNil(model.connection.unreadableFrame, "a reply for another session is reported")

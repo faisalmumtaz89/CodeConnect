@@ -2656,7 +2656,7 @@ private struct MessageEditor: View {
     @State private var error: String?
     @State private var sending = false
     /// The conversation already went back: Send now only sends the words.
-    @State private var rewound = false
+    @State private var delivery: EditDelivery?
     @FocusState private var focused: Bool
 
     private var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -2695,6 +2695,7 @@ private struct MessageEditor: View {
                     CCButton(RewindWords.cancel, variant: .ghost, size: .sm, action: onClose)
                     CCButton(RewindWords.send, size: .md, isLoading: sending, action: send)
                         .accessibilityIdentifier("edit-message-send")
+                        .disabled(delivery == .unknown || words.isEmpty || sending)
                 }
                 .frame(height: 56)
                 .padding(.horizontal, 8)
@@ -2710,21 +2711,22 @@ private struct MessageEditor: View {
     }
 
     private func send() {
+        guard !sending, delivery != .unknown else { return }
         sending = true
         error = nil
         Task {
             defer { sending = false }
-            if rewound {
-                if await model.sendEdit(sessionKey: key, promptSeq: seq, text: words) { onClose() } else {
-                    error = RewindWords.notSent
-                }
-                return
+            let outcome: RewindOutcome
+            if delivery == .notSent {
+                outcome = .applied(await model.sendEdit(sessionKey: key, promptSeq: seq, text: words))
+            } else {
+                outcome = await model.rewind(sessionKey: key, promptSeq: seq, editedPrompt: words)
             }
-            switch await model.rewind(sessionKey: key, promptSeq: seq, editedPrompt: words) {
-            case .applied(sent: true): onClose()
-            case .applied(sent: false):
-                rewound = true
-                error = RewindWords.notSent
+            switch outcome {
+            case .applied(.sent): onClose()
+            case .applied(let receipt):
+                delivery = receipt
+                error = receipt == .notSent ? RewindWords.notSent : RewindWords.unconfirmed
             case .refused(let reason), .failed(let reason): error = reason
             }
         }

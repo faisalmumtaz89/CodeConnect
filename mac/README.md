@@ -1870,9 +1870,12 @@ shared `/tmp` is not yours to change.
   `--fork-session`), or fresh for its first prompt; a live Codex run is reverted in place
   (`thread/revert`). No file on disk changes. It is refused while a turn runs or a card is open,
   for any other agent, and when `expected_epoch` is not the run's `rewind_epoch` (another device
-  rewound it first). The result is `applied {op_id, session_uid, rewind_epoch, cut,
-  edited_prompt_sent}`, `duplicate`, `refused` or `failed`; a send that fails after the cut
-  leaves the cut and says `edited_prompt_sent: false`. Nothing is deleted from the log: a
+  rewound it first). With `report_edit_delivery: true` (minor 78), a committed cut returns
+  `committed {op_id, session_uid, rewind_epoch, cut, edited_prompt_delivery, replayed}`.
+  Delivery is `sent`, `not_sent`, or `unknown`; only confirmed non-delivery offers a resend.
+  An old client receives `applied` for a confirmed outcome, or `failed` with a reason that
+  says the cut stands and delivery is unknown. An older daemon's `edited_prompt_sent: false`
+  or bare `duplicate` does not prove non-delivery. Nothing is deleted from the log: a
   committed rewind adds a cut, the run's summary carries `active_cuts`, `rewind_epoch` and
   `rewind {available}`, a `rewound` notice is filed, and `history` with `skip_cut` pages past
   cuts. If Codex loses the reply to a rewind, ccd checks the same thread on reconnect or

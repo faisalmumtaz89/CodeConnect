@@ -1089,7 +1089,9 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     ([`rewind::SessionRewindState`]); [`ws::ClientMessage::History`] adds `skip_cut` so pages skip excised
 ///     spans cleanly while keeping the SQLite event log strictly append-only. A daemon below 77
 ///     sends none of these.
-pub const PROTOCOL_MINOR: u32 = 77;
+///   * `78` — a rewind with `report_edit_delivery: true` returns a committed cut with the
+///     replacement's delivery receipt, including on replay. Older daemons ignore the request field.
+pub const PROTOCOL_MINOR: u32 = 78;
 
 #[cfg(test)]
 mod ledger_tests {

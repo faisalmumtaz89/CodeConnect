@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime};
 use protocol::agent::AgentKind;
 use protocol::event::{notice, EventKind, Lifecycle, PendingEvent, SessionKey, Source};
 use protocol::proc_identity::{boot_identity, liveness, Liveness};
-use protocol::rewind::{is_seq_cut, RewindCut, RewindResult};
+use protocol::rewind::{is_seq_cut, EditDelivery, RewindCut, RewindResult};
 use protocol::ws::{ComposeResult, SendTextResult, StopRunResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,8 +36,7 @@ use tokio::time::Instant;
 
 use crate::claude_host::{self, RelaunchRewindError, RewindLaunchSpec};
 use crate::codex_host::{
-    CodexRecoverOutcome, CodexRewindCmd, CodexRewindError, CodexRewindPlan, ComposeReport,
-    LinkCommand,
+    CodexRecoverOutcome, CodexRewindCmd, CodexRewindError, CodexRewindPlan, LinkCommand,
 };
 use crate::state::Daemon;
 use crate::store::SessionRow;
@@ -597,17 +596,14 @@ impl Daemon {
         uid: &str,
         op_id: &str,
         edited_prompt: String,
-    ) -> bool {
+    ) -> EditDelivery {
         let prompt_req_id = format!("rewind-prompt:{op_id}");
         if *agent == AgentKind::Codex {
             let hash = protocol::hash::compose_hash(uid, &edited_prompt);
             let res = self
                 .compose(uid, &prompt_req_id, edited_prompt, &hash, 0, &[])
                 .await;
-            matches!(
-                res,
-                ComposeResult::Started { .. } | ComposeResult::Steered { .. }
-            )
+            edit_delivery(res)
         } else {
             let hash = protocol::hash::send_text_hash_with(uid, &edited_prompt, true, &[]);
             let res = self
@@ -621,10 +617,13 @@ impl Daemon {
                     &[],
                 )
                 .await;
-            matches!(
-                res,
-                SendTextResult::Sent { .. } | SendTextResult::Duplicate { .. }
-            )
+            match res {
+                SendTextResult::Sent { .. } | SendTextResult::Duplicate { .. } => {
+                    EditDelivery::Sent
+                }
+                SendTextResult::Refused { .. } => EditDelivery::NotSent,
+                SendTextResult::Indeterminate { .. } => EditDelivery::Unknown,
+            }
         }
     }
 
@@ -1106,18 +1105,26 @@ impl Daemon {
     async fn finish_committed_rewind(
         self: &Arc<Self>,
         committed: RewindOpRow,
-        edited_prompt_sent: bool,
+        mut delivery: EditDelivery,
     ) -> RewindResult {
         let uid = committed.session_uid.clone();
-        if let Err(err) = self
+        match self
             .db
-            .clear_rewind_op_edited_prompt(committed.op_id.clone())
+            .finish_rewind_edit(committed.op_id.clone(), delivery.confirmed())
             .await
         {
-            crate::log_error!("{uid}: could not mark the rewind's edited message done: {err:#}");
+            Ok(sent) => delivery = EditDelivery::from_confirmation(sent),
+            Err(err) => {
+                crate::log_error!(
+                    "{uid}: could not mark the rewind's edited message done: {err:#}"
+                );
+                if delivery == EditDelivery::NotSent {
+                    delivery = EditDelivery::Unknown;
+                }
+            }
         }
 
-        RewindResult::Applied {
+        RewindResult::Committed {
             op_id: committed.op_id,
             session_uid: uid,
             rewind_epoch: committed.rewind_epoch,
@@ -1125,7 +1132,8 @@ impl Daemon {
                 from_seq: committed.cut_from_seq,
                 through_seq: committed.cut_through_seq,
             },
-            edited_prompt_sent,
+            edited_prompt_delivery: delivery,
+            replayed: false,
         }
     }
 
@@ -1353,12 +1361,7 @@ impl Daemon {
                 hash,
             )
             .await;
-        let sent = matches!(
-            sent,
-            ComposeReport::Started { .. }
-                | ComposeReport::Steered { .. }
-                | ComposeReport::Duplicate { .. }
-        );
+        let sent = edit_delivery(Self::compose_result(sent));
         crate::mail::waiter_registered(self, &op.session_uid);
         Ok(self.finish_committed_rewind(committed, sent).await)
     }
@@ -1402,9 +1405,9 @@ impl Daemon {
                 .send_edited_prompt(&row.agent, &uid, &op_id, edited_prompt)
                 .await;
             crate::log_info!(
-                "{uid}: the edited message of rewind {op_id}, after the restart: sent {sent}"
+                "{uid}: the edited message of rewind {op_id}, after the restart: {sent:?}"
             );
-            if let Err(err) = self.db.clear_rewind_op_edited_prompt(op_id).await {
+            if let Err(err) = self.db.finish_rewind_edit(op_id, sent.confirmed()).await {
                 crate::log_error!("{uid}: could not mark a rewind's edited message done: {err:#}");
             }
         }
@@ -1962,6 +1965,16 @@ impl Daemon {
     }
 }
 
+fn edit_delivery(result: ComposeResult) -> EditDelivery {
+    match result {
+        ComposeResult::Started { .. }
+        | ComposeResult::Steered { .. }
+        | ComposeResult::Duplicate { .. } => EditDelivery::Sent,
+        ComposeResult::Rejected { .. } => EditDelivery::NotSent,
+        ComposeResult::Indeterminate { .. } => EditDelivery::Unknown,
+    }
+}
+
 fn replay_existing_rewind_op(existing: &RewindOpRow, prompt_seq: u64) -> RewindResult {
     if existing.target_prompt_seq != prompt_seq {
         return RewindResult::Refused {
@@ -1969,7 +1982,10 @@ fn replay_existing_rewind_op(existing: &RewindOpRow, prompt_seq: u64) -> RewindR
         };
     }
     match existing.state {
-        RewindOpState::Committed => RewindResult::Duplicate {
+        RewindOpState::Committed => RewindResult::Committed {
+            session_uid: existing.session_uid.clone(),
+            edited_prompt_delivery: EditDelivery::from_confirmation(existing.edited_prompt_sent),
+            replayed: true,
             op_id: existing.op_id.clone(),
             rewind_epoch: existing.rewind_epoch,
             cut: RewindCut {
@@ -2046,6 +2062,7 @@ mod tests {
             foreign_revert_thread: false,
             duplicate_cursor: false,
             drop_revert_reply: false,
+            drop_start_reply: false,
             revert_calls: 0,
             pause_list: None,
             reverted_before: Vec::new(),
@@ -2112,6 +2129,7 @@ mod tests {
         foreign_revert_thread: bool,
         duplicate_cursor: bool,
         drop_revert_reply: bool,
+        drop_start_reply: bool,
         revert_calls: usize,
         pause_list: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
         reverted_before: Vec<String>,
@@ -2237,6 +2255,9 @@ mod tests {
                     }
                 };
                 if method == "thread/revert" && state.lock().unwrap().drop_revert_reply {
+                    break;
+                }
+                if method == "turn/start" && state.lock().unwrap().drop_start_reply {
                     break;
                 }
                 if ws.send(Message::Text(reply.to_string())).await.is_err() {
@@ -2385,6 +2406,48 @@ mod tests {
         (daemon, uid, prompts[0], prompts[1])
     }
 
+    #[tokio::test]
+    async fn accepted_edit_without_a_reply_is_unknown_on_first_answer_and_replay() {
+        let tmp = TestDir::new("edit");
+        let mock = codex_mock("thread", &["turn-2", "turn-1"]);
+        mock.lock().unwrap().drop_start_reply = true;
+        let (daemon, uid, _, target) =
+            codex_run_with_two_turns(&tmp, "edit", "run-edit", mock.clone()).await;
+        for replay in [false, true] {
+            let result = daemon
+                .execute_rewind(uid, "edit", target, 0, "replacement".into())
+                .await;
+            assert!(matches!(result, RewindResult::Committed {
+                edited_prompt_delivery: EditDelivery::Unknown, replayed, ..
+            } if replayed == replay));
+            assert!(
+                matches!(result.for_client(false), RewindResult::Failed { reason }
+                if reason.contains("conversation was rewound"))
+            );
+        }
+        let op = daemon
+            .store
+            .get_rewind_op_by_request(uid, "edit")
+            .unwrap()
+            .unwrap();
+        daemon
+            .store
+            .set_rewind_op_edited_prompt(&op.op_id, "replacement")
+            .unwrap();
+        assert_eq!(
+            daemon
+                .store
+                .finish_rewind_edit(&op.op_id, Some(false))
+                .unwrap(),
+            None,
+            "a refused recovery attempt cannot disprove the original compose claim"
+        );
+        let provider = mock.lock().unwrap();
+        assert_eq!(provider.revert_calls, 1);
+        assert_eq!(provider.started_prompts, ["replacement"]);
+        assert_eq!(daemon.store.active_cuts(uid).unwrap().len(), 1);
+    }
+
     async fn rewind_offered(daemon: &Arc<Daemon>, uid: &str) -> bool {
         daemon
             .sessions()
@@ -2522,14 +2585,16 @@ mod tests {
             if applied {
                 assert!(matches!(
                     retry,
-                    RewindResult::Applied {
-                        edited_prompt_sent: true,
+                    RewindResult::Committed {
+                        edited_prompt_delivery: EditDelivery::Sent,
+                        replayed: false,
                         ..
                     }
                 ));
                 assert!(matches!(
                     repeated,
-                    RewindResult::Duplicate {
+                    RewindResult::Committed {
+                        replayed: true,
                         rewind_epoch: 1,
                         ..
                     }
@@ -2598,15 +2663,16 @@ mod tests {
             .execute_rewind(uid, "req-rewind-1", p2, 0, "better turn 2".into())
             .await;
         match applied {
-            RewindResult::Applied {
+            RewindResult::Committed {
+                replayed: false,
                 rewind_epoch,
                 cut,
-                edited_prompt_sent,
+                edited_prompt_delivery,
                 ..
             } => {
                 assert_eq!(rewind_epoch, 1);
                 assert_eq!(cut.from_seq, p2);
-                assert!(edited_prompt_sent);
+                assert_eq!(edited_prompt_delivery, EditDelivery::Sent);
             }
             other => panic!("expected Applied, got {other:?}"),
         }
@@ -2626,7 +2692,8 @@ mod tests {
             daemon
                 .execute_rewind(uid, "req-rewind-1", p2, 0, "again".into())
                 .await,
-            RewindResult::Duplicate {
+            RewindResult::Committed {
+                replayed: true,
                 rewind_epoch: 1,
                 ..
             }

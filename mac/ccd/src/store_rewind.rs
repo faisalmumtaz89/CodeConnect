@@ -100,6 +100,7 @@ pub struct RewindOpRow {
     pub cut_through_seq: u64,
     pub provider_state_json: Option<String>,
     pub edited_prompt: Option<String>,
+    pub edited_prompt_sent: Option<bool>,
     pub error: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -154,11 +155,12 @@ fn rewind_op_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RewindOpRow> 
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
         edited_prompt: row.get(12)?,
+        edited_prompt_sent: row.get(13)?,
     })
 }
 
 const REWIND_OP_COLUMNS: &str = "op_id, session_uid, request_id, target_prompt_seq, state, \
-    rewind_epoch, cut_from_seq, cut_through_seq, provider_state_json, error, created_at, updated_at, edited_prompt";
+    rewind_epoch, cut_from_seq, cut_through_seq, provider_state_json, error, created_at, updated_at, edited_prompt, edited_prompt_sent";
 
 const CHECKPOINT_COLUMNS: &str = "prompt_seq, request_uuid, claude_user_uuid, codex_turn_id";
 
@@ -449,6 +451,7 @@ impl Store {
             cut_through_seq: cut.through_seq,
             provider_state_json: None,
             edited_prompt: None,
+            edited_prompt_sent: None,
             error: None,
             created_at: now.to_string(),
             updated_at: now.to_string(),
@@ -683,7 +686,7 @@ impl Store {
     }
 
     /// The person's edited message an op sends as the next turn once its cut is committed, kept with the op until it
-    /// has been sent ([`Self::clear_rewind_op_edited_prompt`]), so a rewind a restart completes still sends it.
+    /// has been sent ([`Self::finish_rewind_edit`]), so a rewind a restart completes still sends it.
     pub fn set_rewind_op_edited_prompt(&self, op_id: &str, edited_prompt: &str) -> Result<()> {
         let conn = self.write();
         let updated = conn
@@ -694,11 +697,28 @@ impl Store {
     }
 
     /// The op's edited message has been sent, or its send answered: nothing is left to send.
-    pub fn clear_rewind_op_edited_prompt(&self, op_id: &str) -> Result<()> {
+    pub fn finish_rewind_edit(&self, op_id: &str, sent: Option<bool>) -> Result<Option<bool>> {
         let conn = self.write();
-        conn.prepare_cached("UPDATE rewind_ops SET edited_prompt = NULL WHERE op_id = ?1")?
-            .execute(params![op_id])?;
-        Ok(())
+        let mut finish = conn.prepare_cached(
+            "UPDATE rewind_ops SET edited_prompt = NULL, edited_prompt_sent = CASE
+               WHEN ?2 = 0 AND (
+                 EXISTS (SELECT 1 FROM mutation_ledger m WHERE m.session_uid = rewind_ops.session_uid
+                   AND m.operation_kind = ?3 AND m.client_request_id = ?4) OR
+                 EXISTS (SELECT 1 FROM text_mutations t WHERE t.session_uid = rewind_ops.session_uid
+                   AND t.request_id = ?4)
+               ) THEN NULL ELSE ?2 END
+             WHERE op_id = ?1 AND state = 'committed' AND edited_prompt IS NOT NULL
+             RETURNING edited_prompt_sent",
+        )?;
+        Ok(finish.query_row(
+            params![
+                op_id,
+                sent,
+                crate::store::OPERATION_COMPOSE,
+                format!("rewind-prompt:{op_id}")
+            ],
+            |row| row.get(0),
+        )?)
     }
 
     /// Committed ops whose edited message is still to be sent, as `(op_id, session_uid, edited_prompt)`: a restart

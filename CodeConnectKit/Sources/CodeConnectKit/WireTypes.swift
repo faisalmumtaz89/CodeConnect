@@ -3069,6 +3069,7 @@ extension ClientMessage: Encodable {
         case promptSeq = "prompt_seq"
         case editedPrompt = "edited_prompt"
         case expectedEpoch = "expected_epoch"
+        case reportEditDelivery = "report_edit_delivery"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -3350,6 +3351,7 @@ extension ClientMessage: Encodable {
             try c.encode(promptSeq, forKey: .promptSeq)
             try c.encode(expectedEpoch, forKey: .expectedEpoch)
             try c.encode(editedPrompt, forKey: .editedPrompt)
+            try c.encode(true, forKey: .reportEditDelivery)
         case .ping:
             try c.encode("ping", forKey: .type)
         }

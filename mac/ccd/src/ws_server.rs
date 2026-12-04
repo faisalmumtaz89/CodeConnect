@@ -830,6 +830,7 @@ where
                     prompt_seq,
                     expected_epoch,
                     edited_prompt,
+                    report_edit_delivery,
                 } = parsed
                 {
                     if device_id.is_none() {
@@ -865,6 +866,7 @@ where
                                 edited_prompt,
                             )
                             .await;
+                        let result = result.for_client(report_edit_delivery);
                         let _ = replies.send(ServerMessage::RewindResult {
                             session_id,
                             request_id,
@@ -1783,6 +1785,7 @@ where
             prompt_seq,
             expected_epoch,
             edited_prompt,
+            report_edit_delivery,
         } => {
             let reply = if device_id.is_none() {
                 refused_rewind(session_id, request_id, REWIND_UNPAIRED)
@@ -1796,6 +1799,7 @@ where
                         edited_prompt,
                     )
                     .await;
+                let result = result.for_client(report_edit_delivery);
                 ServerMessage::RewindResult {
                     session_id,
                     request_id,
@@ -8844,6 +8848,7 @@ mod tests {
             prompt_seq: 1,
             expected_epoch: 0,
             edited_prompt: "again".into(),
+            report_edit_delivery: false,
         };
         let refused_with = |sink: &CollectSink, words: &str| {
             assert_eq!(sink.0.len(), 1);

@@ -3329,7 +3329,9 @@ impl Daemon {
         })
     }
 
-    fn compose_result(report: crate::codex_host::ComposeReport) -> protocol::ws::ComposeResult {
+    pub(crate) fn compose_result(
+        report: crate::codex_host::ComposeReport,
+    ) -> protocol::ws::ComposeResult {
         use protocol::ws::ComposeResult;
         match report {
             crate::codex_host::ComposeReport::Started { turn_id } => {

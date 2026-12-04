@@ -3845,6 +3845,8 @@ public final class AppModel {
             listAgainAfterAMove(moving)
             states[key]?.codexTurnsChanged()
             return Self.commentAttempt(for: result, matched: runLabel(for: key).project)
+        } catch ConnectionError.requestInFlight {
+            return .refused(ConnectionError.requestInFlight.localizedDescription)
         } catch let refusal as DaemonConnection.CodexRefusal {
             listAgainAfterAMove(moving)
             return .refused(Self.sentence(for: refusal, verb: card == nil ? "carry this comment" : "send your words"))
@@ -4592,6 +4594,8 @@ public final class AppModel {
             // kept, so the next attempt is the recognisable retry.
             if let mutation { retainIdentityIfListed(mutation, requestID) }
             return .indeterminate(ConnectionError.sentButUnanswered.localizedDescription)
+        } catch ConnectionError.requestInFlight {
+            return .refused(ConnectionError.requestInFlight.localizedDescription)
         } catch {
             // The transport died before an answer. The mutation may have been
             // claimed, so the identity is kept for the same reason as above.
@@ -5000,7 +5004,7 @@ public final class AppModel {
     /// The request id of an edit not yet answered, by session, message and words: a retry of the same edit reuses it, so
     /// the computer answers it as a duplicate instead of going back twice.
     @ObservationIgnored private var rewindRequestIDs: [String: String] = [:]
-    /// Each session's last rewind, by its op id, for the words it did not send (`sendEdit`).
+    /// Rewinds with confirmed non-delivery, by session and prompt sequence.
     @ObservationIgnored private var rewoundOps: [String: String] = [:]
     /// The files an edited message was sent with, by session and message: an edit changes the words and keeps the files,
     /// read before the rewind cuts the message.
@@ -5027,15 +5031,15 @@ public final class AppModel {
                 sessionKey: key, promptSeq: promptSeq, editedPrompt: prompt, requestID: requestID)
         else { return .failed(RewindWords.noAnswer) }
         switch result {
-        case .applied(let opID, _, _, _, let sent):
+        case .applied(let opID, _, _, _, let delivery):
             rewindRequestIDs[edit] = nil
-            rewoundOps[key] = opID
-            return .applied(sent: sent)
+            let receipt = editWent(opID, in: key) ? EditDelivery.sent : delivery
+            rewoundOps["\(key)\n\(promptSeq)"] = receipt == .notSent ? opID : nil
+            return .applied(receipt)
         case .duplicate(let opID, _, _):
-            // A retry whose first answer was lost: the timeline says whether the words went.
             rewindRequestIDs[edit] = nil
-            rewoundOps[key] = opID
-            return .applied(sent: editWent(opID, in: key))
+            rewoundOps["\(key)\n\(promptSeq)"] = nil
+            return .applied(editWent(opID, in: key) ? .sent : .unknown)
         case .refused(let reason):
             rewindRequestIDs[edit] = nil
             return .refused(reason)
@@ -5059,19 +5063,26 @@ public final class AppModel {
     /// session's agent. Words the computer sent late (its recovery after a crash, as `rewind-prompt:<op_id>`) are not
     /// sent again. A Codex compose carries an identity of its own (`rewind-retry:<op_id>`): one made from the words
     /// alone is the original message's too, which ccd answers as already sent.
-    public func sendEdit(sessionKey key: String, promptSeq: UInt64, text: String) async -> Bool {
-        if let op = rewoundOps[key], editWent(op, in: key) { return true }
+    public func sendEdit(sessionKey key: String, promptSeq: UInt64, text: String) async -> EditDelivery {
+        let message = "\(key)\n\(promptSeq)"
+        guard let op = rewoundOps[message] else { return .unknown }
+        guard connection.phase.isConnected, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .notSent }
+        rewoundOps[message] = nil
+        if editWent(op, in: key) { return .sent }
         let text = keepingFiles(text, ofMessageAt: promptSeq, in: key)
         let attempt: ComposeAttempt
         if summary(for: key)?.isCodex == true {
             attempt = await composeComment(
-                text: text, to: key, card: "rewind-retry:" + (rewoundOps[key] ?? "\(promptSeq)"))
+                text: text, to: key, card: "rewind-retry:" + op)
         } else {
-            attempt = await send(text: text, to: key)
+            attempt = await send(text: text, to: key, identity: "edit-" + CodexHash.afterDeny(card: op + "\n" + text))
         }
         switch attempt {
-        case .sent, .alreadyApplied: return true
-        default: return false
+        case .sent, .alreadyApplied: return .sent
+        case .refused:
+            rewoundOps[message] = op
+            return .notSent
+        case .failed, .indeterminate: return .unknown
         }
     }
 
