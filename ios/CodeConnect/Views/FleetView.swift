@@ -24,6 +24,8 @@ struct SessionRoute: Hashable {
 private struct PendingRemoval {
     let title: String
     let message: String
+    /// The answer that acts, and what a driver finds it by; nil for a notice, whose one answer is OK.
+    var confirm: (title: String, id: String)? = ("Remove", "remove.confirm")
     let remove: () -> Void
 
     @MainActor
@@ -37,6 +39,22 @@ private struct PendingRemoval {
         title = FleetWords.removeManyTitle(count)
         message = FleetWords.removeManyKeeps
         self.remove = remove
+    }
+
+    /// Archiving one run, in the Mac's words (artboard n-11).
+    init(archive ask: AskWords, run: @escaping () -> Void) {
+        title = ask.title
+        message = ask.message
+        confirm = (ask.confirm, "archive.confirm")
+        remove = run
+    }
+
+    /// Why a run stays, where Archive was asked of one that cannot go.
+    init(stays reason: String) {
+        title = FleetWords.archiveEndedNone
+        message = reason
+        confirm = nil
+        remove = {}
     }
 }
 
@@ -353,10 +371,12 @@ struct FleetView: View {
             .ccConfirmation($pendingRemoval) { removal in
                 CCConfirmation(
                     title: removal.title, message: removal.message,
-                    answers: [
-                        .init(title: "Cancel", kind: .cancel, id: "remove.cancel"),
-                        .init(title: "Remove", kind: .destructive, id: "remove.confirm", perform: removal.remove),
-                    ])
+                    answers: removal.confirm.map { confirm in
+                        [
+                            .init(title: "Cancel", kind: .cancel, id: "remove.cancel"),
+                            .init(title: confirm.title, kind: .destructive, id: confirm.id, perform: removal.remove),
+                        ]
+                    } ?? [.init(title: "OK", kind: .ok, id: "archive.stays.ok")])
             }
     }
 
@@ -687,8 +707,8 @@ struct FleetView: View {
         .buttonStyle(.plain)
     }
 
-    /// One row, opening its session on a tap; a finished one its computer will remove swipes to Remove, and offers it
-    /// to VoiceOver as a named action, asking first either way. VoiceOver can copy its working directory.
+    /// One row, opening its session on a tap, with its long-press menu. Its swipe is `swipeActions`'; an approval's
+    /// Allow and Deny, and the menu's actions, are also named actions for VoiceOver.
     private func rowView(_ cell: HomeRow.Content, removable: Bool) -> some View {
         let row = cell.row
         let summary = row.summary
@@ -707,9 +727,9 @@ struct FleetView: View {
                 }
             }
         }
-        return CCSwipeToRemove(
-            isEnabled: removable, title: "Remove", action: remove, confirm: confirm, rowID: cell.row.id,
-            coordinator: swipeCloses
+        return HomeSwipeRow(
+            rowID: cell.row.id, coordinator: swipeCloses,
+            actions: { swipeActions(cell, removable: removable, lineCut: $0) }
         ) {
             HomeRow(content: cell, fold: cell.subSessions.map { _ in { fold(row.id) } }) {
                 path.append(SessionRoute(key: cell.row.id))
@@ -719,6 +739,20 @@ struct FleetView: View {
                     if let subSessions = cell.subSessions {
                         Button(RunListWords.subSessions(shown: subSessions.open)) { fold(row.id) }
                     }
+                    // VoiceOver reads the row's whole label, the ask with it, so an approval's Allow and Deny are
+                    // offered as for a line shown whole.
+                    let answers = row.status == .blocked ? swipeActions(cell, removable: removable, lineCut: false) : []
+                    ForEach(answers.indices, id: \.self) { index in
+                        let action = answers[index]
+                        Button(action.spoken) {
+                            Task {
+                                // No button shows a refusal here, so it is spoken.
+                                if let refusal = await action.action() {
+                                    UIAccessibility.post(notification: .announcement, argument: refusal)
+                                }
+                            }
+                        }
+                    }
                     actions(row, removable: removable, remove: removeAsking)
                 }
         }
@@ -726,7 +760,7 @@ struct FleetView: View {
 
     /// A session's own actions, the same from its long press and from VoiceOver: copy its branch's name and its
     /// working directory, start a new session in its project, then End Session in red, which asks first; a finished
-    /// one its computer will remove offers Remove instead.
+    /// one offers Archive instead where `archivable`, else Remove where its computer will remove it.
     @ViewBuilder
     private func actions(_ row: FleetRow, removable: Bool, remove: @escaping () -> Void) -> some View {
         if let branch = row.summary.gitBranch {
@@ -738,6 +772,8 @@ struct FleetView: View {
         Button(RunListWords.newSession(in: SessionList.projectName(row))) { newSession(like: row) }
         if owner(of: row).canEndRun(row.summary) {
             Button(RunListWords.endSession, role: .destructive) { ending = row }
+        } else if archivable(row) {
+            Button("Archive", role: .destructive) { archive(row) }
         } else if removable {
             Button("Remove from CodeConnect", role: .destructive, action: remove)
         }
@@ -756,6 +792,100 @@ struct FleetView: View {
     /// Opens a parent's sub-sessions under it, or folds them again.
     private func fold(_ parent: String) {
         if opened.contains(parent) { opened.remove(parent) } else { opened.insert(parent) }
+    }
+
+    /// A finished session in a worktree of its own, on a computer that archives runs.
+    private func archivable(_ row: FleetRow) -> Bool {
+        row.status == .ended && row.summary.inWorktree && owner(of: row).archivesRuns
+    }
+
+    /// Archives `row` as Archive Session does: asks once its branch, head and pull request are read, then archives,
+    /// saying why where it could not. The long-press menu's Archive.
+    func archive(_ row: FleetRow) {
+        askArchive(row) {
+            Task {
+                if let why = await archiveNow(row) { pendingRemoval = PendingRemoval(stays: why) }
+            }
+        }
+    }
+
+    /// Asks to archive `row` once its branch, head and pull request are read, as the Mac asks, and runs `archive` on
+    /// yes; one that cannot go says why instead.
+    private func askArchive(_ row: FleetRow, then archive: @escaping () -> Void) {
+        let owner = owner(of: row)
+        Task {
+            let plan = ArchiveEnded([row], gits: await owner.readRunGit(key: row.id).map { [row.id: $0] } ?? [:])
+            pendingRemoval =
+                plan.going.isEmpty
+                ? PendingRemoval(stays: plan.staying.joined(separator: " "))
+                : PendingRemoval(
+                    archive: FleetWords.archiveAsk(row.title, agent: row.summary.agent.displayName), run: archive)
+        }
+    }
+
+    /// Archives `row`, reading its repository again so the branch goes only while it is where it was read: nil once
+    /// archived, else why not.
+    private func archiveNow(_ row: FleetRow) async -> String? {
+        let owner = owner(of: row)
+        let plan = ArchiveEnded([row], gits: await owner.readRunGit(key: row.id).map { [row.id: $0] } ?? [:])
+        guard let going = plan.going.first else { return plan.staying.first ?? ChangesWords.actionUnknown }
+        return await owner.archive(key: going.key, branch: going.branch, headOID: going.headOID)
+    }
+
+    /// What a row swipes to. An approval whose whole ask its second line shows: Allow, nearest the row, then Deny, each
+    /// on a tap (B6); one whose line is cut opens its card instead, and a question, a failure or a start has no swipe.
+    /// A finished one: Archive or Remove, as `rowView` says.
+    private func swipeActions(_ cell: HomeRow.Content, removable: Bool, lineCut: Bool) -> [CCSwipeAction] {
+        let row = cell.row
+        let summary = row.summary
+        let owner = owner(of: row)
+        if row.status == .blocked {
+            guard !cell.asksQuestion, let item = frontCard(row), StartAsk.verified(item.card) == nil else { return [] }
+            guard !lineCut else {
+                return [
+                    CCSwipeAction(
+                        title: "Open", working: "Open", spoken: "Open", fill: CC.color.borderStrong,
+                        label: CC.color.accent, width: 80,
+                        action: {
+                            path.append(SessionRoute(key: row.id))
+                            return nil
+                        })
+                ]
+            }
+            let answer: (AnswerDecision) async -> String? = { decision in
+                switch await owner.answer(item: item, decision: decision) {
+                case .staleCard(let why), .rejected(let why), .failed(let why): why
+                default: nil
+                }
+            }
+            return [
+                CCSwipeAction(
+                    title: "Allow", working: "Allowing", spoken: "Allow", fill: CC.color.accent,
+                    label: CC.color.onAccent, width: 80, action: { await answer(.allow) }),
+                CCSwipeAction(
+                    title: "Deny", working: "Denying", spoken: "Deny", fill: CC.color.borderStrong,
+                    label: CC.color.accent, width: 80, action: { await answer(.deny) }),
+            ]
+        }
+        if archivable(row) {
+            return [
+                CCSwipeAction(
+                    title: "Archive", working: "Archiving", spoken: "Archive", fill: CC.color.danger,
+                    label: CC.color.accent, width: 96,
+                    action: { await archiveNow(row) },
+                    confirm: { archive in askArchive(row, then: archive) })
+            ]
+        }
+        guard removable else { return [] }
+        return [
+            CCSwipeAction(
+                title: "Remove", working: "Removing", spoken: "Remove from CodeConnect", fill: CC.color.danger,
+                label: CC.color.onAccent, width: 112,
+                action: { await owner.removeSession(summary).refusal },
+                confirm: { removal in
+                    pendingRemoval = PendingRemoval(row: summary, model: owner, remove: removal)
+                })
+        ]
     }
 
     /// One value that changes whenever the screen is taken over — a push, or

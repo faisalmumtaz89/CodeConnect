@@ -377,6 +377,12 @@ enum Fixtures {
             ackJSON = ackJSON.replacingOccurrences(of: #""send_text":true,"#, with: #""send_text":true,"uploads":true,"#)
         }
         #if DEBUG
+            // `-CC_FIXTURE_ARCHIVE YES|stays`: the computer reads a run's repository and archives runs, and the
+            // second ended run is in a worktree of its own, so its swipe is Archive (B9). `AppModel` answers both.
+            if UserDefaults.standard.string(forKey: "CC_FIXTURE_ARCHIVE") != nil {
+                ackJSON = ackJSON.replacingOccurrences(
+                    of: #""browse_folders":true"#, with: #""browse_folders":true,"changes":true,"git_actions":["archive"]"#)
+            }
             // `-CC_FIXTURE_REWIND YES|rewound|ended`: the computer rewinds (minor 77) and `fx-7` can be rewound; `rewound`
             // also files a rewind of its second turn (seq 12 through 15), as ccd notifies one; under `ended` `fx-7` has
             // exited and takes no reply, as a hosted Claude run ccd still rewinds.
@@ -1099,7 +1105,7 @@ enum Fixtures {
             #endif
             return """
                 {"session_uid":"01K1B3XQ8ZC0DE5FGH7JKMNP\(String(format: "%02d", offset))",\
-                "session_id":"fx-\(index)",\(relaunchable)\(resumable)\(model)\
+                "session_id":"fx-\(index)",\(relaunchable)\(resumable)\(model)\(archivable(offset))\
                 "cwd":"\(folder)","project_label":"\(projectLabel(index))",\
                 "lifecycle":"exited","link":"detached",\
                 "last_seq":10,"created_at":"\(stamp)","updated_at":"\(stamp)",\
@@ -1108,6 +1114,28 @@ enum Fixtures {
         }
         let all = (summaries + endedRuns).joined(separator: ",")
         return "{\"type\":\"sessions\",\"sessions\":[\(all)]}"
+    }
+
+    /// The second ended run in a worktree of its own, on its own branch, under `-CC_FIXTURE_ARCHIVE`.
+    private static func archivable(_ offset: Int) -> String {
+        #if DEBUG
+            if offset == 1, UserDefaults.standard.string(forKey: "CC_FIXTURE_ARCHIVE") != nil {
+                return #""in_worktree":true,"git_branch":"fix/swipe-archive","#
+            }
+        #endif
+        return ""
+    }
+
+    /// What `-CC_FIXTURE_ARCHIVE` reads in that run's repository: clean and on its base, so it goes; or, `stays`, two
+    /// commits not on its base.
+    static func archiveGit(stays: Bool) -> RunGit? {
+        let json = """
+            {"branch":"fix/swipe-archive","head_oid":"5e1f00d",\
+            "base":{"name":"main","remote":"origin","ref":"refs/remotes/origin/main"},\
+            "changed":{"files":0,"added":0,"removed":0,"complete":true},"ahead":\(stays ? 2 : 0),\
+            "pushed":false,"unmerged":false,"read_at":"2026-07-31T09:14:00Z"}
+            """
+        return try? JSONDecoder().decode(RunGit.self, from: Data(json.utf8))
     }
 
     /// The folder's branch and uncommitted +N −M, as ccd sends them

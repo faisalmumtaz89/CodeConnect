@@ -1157,6 +1157,14 @@ public final class AppModel {
                     throw ConnectionError.sentButUnanswered
                 }
             }
+            // **`-CC_FIXTURE_ARCHIVE YES|stays`** answers the archived run's repository read, clean and on its base
+            // (`stays`: with commits not on it), and archives it, so a swipe's Archive can be driven to both answers.
+            if let archive = UserDefaults.standard.string(forKey: "CC_FIXTURE_ARCHIVE") {
+                connection.runGitStub = { session in
+                    RunGitReply(sessionID: session, git: Fixtures.archiveGit(stays: archive == "stays"), note: nil)
+                }
+                connection.archiveStub = { _ in .done(sha: nil) }
+            }
             if UserDefaults.standard.bool(forKey: "CC_FIXTURE_LINK_DROP"), let ack = connection.helloAck {
                 Task { @MainActor [weak connection] in
                     await FixtureSignal.wait("link-drop")

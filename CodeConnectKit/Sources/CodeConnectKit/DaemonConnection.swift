@@ -1282,6 +1282,9 @@ public final class DaemonConnection {
                 "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) can’t archive a session on this connection."
             )
         }
+        #if DEBUG
+            if let archiveStub { return try await archiveStub(sessionUID) }
+        #endif
         return try await request(
             key: requestID,
             store: \.gitActionWaiters,
@@ -1299,6 +1302,9 @@ public final class DaemonConnection {
                 "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) can't show a session's branch on this connection."
             )
         }
+        #if DEBUG
+            if let runGitStub { return try await runGitStub(session) }
+        #endif
         return try await request(
             key: session,
             store: \.runGitWaiters,
@@ -1978,6 +1984,10 @@ public final class DaemonConnection {
         /// that was never sent is a different fact from one that was sent and
         /// refused, and only that distinction tests a gate.
         public var deleteStub: ((String) async throws -> DeleteSessionResult)?
+        /// Test seam: answer `runGit` locally, so a fixture can say what a run's repository holds.
+        public var runGitStub: ((String) async throws -> RunGitReply)?
+        /// Test seam: answer `archiveRun` locally, so a fixture can archive a run, or refuse to.
+        public var archiveStub: ((String) async throws -> GitActionResult)?
         /// Test seam: answer `testPush` locally.
         var testPushStub: ((String) async throws -> TestPushResult)?
         /// Uids passed to `deleteSession`, in order, whether stubbed or not.

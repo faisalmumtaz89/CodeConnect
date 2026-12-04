@@ -208,7 +208,7 @@ private struct HomeRowFace: View, Equatable {
             if let line = content.line {
                 computer
                 if content.computer != nil { separator }
-                Text(line).ccType(CC.type.reading).foregroundStyle(lineColour).ccFade()
+                Text(line).ccType(CC.type.reading).foregroundStyle(lineColour).ccFade(reportsCut: true)
             } else {
                 Text(content.project).ccType(CC.type.reading).foregroundStyle(CC.text.tertiary).ccFade()
                 if content.computer != nil {
