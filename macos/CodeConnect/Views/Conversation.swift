@@ -339,7 +339,7 @@ private struct ToolLine: View {
                 .accessibilityHidden(true)
             Text(tool.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
             if let argument = tool.argument, !argument.isEmpty {
-                Text(argument).font(Theme.mono(11.5)).foregroundStyle(Theme.text3).lineLimit(1).truncationMode(.middle)
+                Fading { Text(argument.oneLine).font(Theme.mono(11.5)).foregroundStyle(Theme.text3) }
             }
             if let ms = tool.durationMS {
                 Text(Format.duration(ms: ms)).font(Theme.mono(11)).foregroundStyle(Theme.text3)
@@ -399,7 +399,7 @@ struct ToolRunLine: View {
                         .accessibilityHidden(true)
                 }
                 if toolRun.isLive, let latest {
-                    Text(latest).font(Theme.ui(11)).foregroundStyle(Theme.text3).lineLimit(1).truncationMode(.tail)
+                    Fading { Text(latest.oneLine).font(Theme.ui(11)).foregroundStyle(Theme.text3) }
                 }
                 Image(systemName: toolRun.isOpen ? "chevron.down" : "chevron.right")
                     .font(.system(size: Theme.size(8.5), weight: .semibold)).foregroundStyle(Theme.text3).accessibilityHidden(true)

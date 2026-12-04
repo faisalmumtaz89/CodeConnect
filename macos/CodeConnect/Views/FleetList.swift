@@ -1584,34 +1584,6 @@ private struct ProjectThenComputer: Layout {
     }
 }
 
-/// Text on one line that, when the line is too short for it, fades out over its last 24 pt instead of ending in an
-/// ellipsis. It takes no more room than it needs; `fills` takes all the line offers it.
-private struct Fading<Label: View>: View {
-    var fills = false
-    @ViewBuilder let label: Label
-    @State private var whole: CGFloat = 0
-    @State private var room: CGFloat = 0
-
-    var body: some View {
-        let cut = whole > room + 0.5
-        label
-            .lineLimit(1)
-            .fixedSize()
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { whole = $0 }
-            .frame(minWidth: 0, maxWidth: fills ? .infinity : whole, alignment: .leading)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
-            .clipped()
-            .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: cut ? max(0, 1 - Theme.size(24) / max(room, 1)) : 1),
-                        .init(color: cut ? .clear : .black, location: 1),
-                    ], startPoint: .leading, endPoint: .trailing)
-            }
-    }
-}
-
 /// A session's state in the list, in a 10 pt slot at its second line's end: an amber dot when it needs the person,
 /// an amber ring when it is their turn, a red × when it failed, a red ring at its usage limit. A session that runs
 /// (its title shimmers) or is done draws none, and its row gives it no room (`shows`). Read as the word it stands for.
