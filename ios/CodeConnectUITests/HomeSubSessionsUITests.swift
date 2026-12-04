@@ -1,0 +1,45 @@
+import XCTest
+
+/// A session that started sessions folds them under itself on the home: "↳ N" opens them, indented under it, each
+/// without the computer its parent already shows, and a second tap folds them again. `msgLog` is ccd's recording of a
+/// main (`Rebuild Settings to the new design`) with one sub-session (`Devices pane`).
+final class HomeSubSessionsUITests: XCTestCase {
+    private let parent = "session-01K1B3XQ8ZC0DE5FGH7JKMR3B0"
+    private let child = "session-01K1B3XQ8ZC0DE5FGH7JKMR3B1"
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    private func row(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    /// The parent's "↳ N" control, on its second line just before its state mark: the row is one element for
+    /// VoiceOver (which opens it with the row's own action), so the control is pressed where it is drawn.
+    private func tapSubSessions(_ app: XCUIApplication) {
+        let frame = row(app, parent).frame
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.maxX - 58, dy: frame.minY + frame.height * 0.68)).tap()
+    }
+
+    func testSubSessionsOpenUnderTheirParentAndFoldAgain() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_FIXTURE", "msgLog", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+
+        let main = row(app, parent)
+        XCTAssertTrue(main.waitForExistence(timeout: 25), "the main session's row")
+        XCTAssertTrue(main.label.contains("1 sub-session"), "the parent counts its sub-session: \(main.label)")
+        XCTAssertFalse(row(app, child).exists, "folded by default")
+
+        tapSubSessions(app)
+        let devices = row(app, child)
+        XCTAssertTrue(devices.waitForExistence(timeout: 5), "the sub-session opens under its parent")
+        XCTAssertGreaterThan(devices.frame.minY, main.frame.minY, "under its parent")
+        XCTAssertFalse(devices.label.contains(", on "), "it drops the computer its parent shows: \(devices.label)")
+
+        tapSubSessions(app)
+        XCTAssertTrue(devices.waitForNonExistence(timeout: 5), "a second tap folds it again")
+    }
+}

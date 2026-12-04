@@ -11,12 +11,14 @@ import SwiftUI
 struct HomeRow: View {
     @Environment(Machines.self) private var machines
     let content: Content
+    /// A parent's "↳ N" control: opens or folds its sub-sessions.
+    var fold: (() -> Void)?
     let action: () -> Void
 
     var body: some View {
         HomeRowFace(
             content: content, offline: machines.model(for: content.row.machineID)?.linkHealth.level == .offline,
-            action: action
+            fold: fold, action: action
         )
         .equatable()
     }
@@ -39,6 +41,15 @@ extension HomeRow {
         let asksQuestion: Bool
         /// When it last did anything, or for a waiting one when it began to wait.
         let since: Date
+        /// A parent's sub-sessions: how many, and whether they are open under it.
+        var subSessions: SubSessions? = nil
+        /// A sub-session open under its parent: whether it is the last, where the guide line ends.
+        var lastChild: Bool? = nil
+    }
+
+    struct SubSessions: Equatable {
+        let count: Int
+        let open: Bool
     }
 }
 
@@ -47,6 +58,7 @@ private struct HomeRowFace: View, Equatable {
     let content: HomeRow.Content
     /// Its computer is not reached: nothing of it moves, and its times are the last known.
     let offline: Bool
+    let fold: (() -> Void)?
     let action: () -> Void
 
     nonisolated static func == (lhs: HomeRowFace, rhs: HomeRowFace) -> Bool {
@@ -58,6 +70,8 @@ private struct HomeRowFace: View, Equatable {
     @State private var lastTick = Date()
     @ScaledMetric(relativeTo: .body) private var height: CGFloat = 62
     @ScaledMetric(relativeTo: .footnote) private var markSize: CGFloat = 13
+    /// A sub-session's guide: its line 20pt in, its tick into the title's middle, its text 40pt in.
+    @ScaledMetric(relativeTo: .body) private var tickY: CGFloat = 22
 
     private var row: FleetRow { content.row }
     private var needsYou: Bool { SessionList.needsYou(content.mark) }
@@ -82,14 +96,17 @@ private struct HomeRowFace: View, Equatable {
                     second
                     Spacer(minLength: CC.space.xs)
                     AgentIcon(row.summary.agent, size: 14).foregroundStyle(CC.text.tertiary)
+                    if let subSessions = content.subSessions { subSessionsControl(subSessions) }
                     HomeStateMark(status: content.mark.status, limited: content.mark.summary.atLimit, question: content.asksQuestion)
                         .frame(width: markSize, height: markSize)
                 }
             }
-            .padding(.horizontal, CC.space.md)
+            .padding(.leading, content.lastChild == nil ? CC.space.md : 40)
+            .padding(.trailing, CC.space.md)
             // Inside the 62pt the board draws at reading sizes; rows that grow past it keep apart.
             .padding(.vertical, CC.space.xs)
             .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
+            .overlay(alignment: .topLeading) { guide }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -102,6 +119,40 @@ private struct HomeRowFace: View, Equatable {
         #if DEBUG
             .onAppear { FleetRowRenders.mounted(row.id) }
         #endif
+    }
+
+    /// A parent's "↳ N ›": opens its sub-sessions under it, and folds them again (its chevron turns down while open).
+    private func subSessionsControl(_ subSessions: HomeRow.SubSessions) -> some View {
+        Button { fold?() } label: {
+            HStack(spacing: CC.space.xxs) {
+                CCIcon("arrow-elbow-down-right", size: 10, weight: .regular, relativeTo: .footnote)
+                Text("\(subSessions.count)").ccType(CC.type.reading).monospacedDigit()
+                CCIcon(subSessions.open ? "caret-down" : "caret-right", size: 8, weight: .bold, relativeTo: .footnote)
+                    .foregroundStyle(CC.text.tertiary)
+            }
+            .foregroundStyle(CC.text.secondary)
+            .padding(.leading, 6)
+            .padding(.trailing, 7)
+            .frame(minHeight: 22)
+            .background(Color.white.opacity(0.12), in: Capsule())
+            .fixedSize()
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// A sub-session's guide line from the margin, with its tick into the title; the last one's line ends there.
+    @ViewBuilder private var guide: some View {
+        if let last = content.lastChild {
+            Path { path in
+                path.move(to: CGPoint(x: 20, y: 0))
+                path.addLine(to: CGPoint(x: 20, y: last ? tickY : 400))
+                path.move(to: CGPoint(x: 20, y: tickY))
+                path.addLine(to: CGPoint(x: 32, y: tickY))
+            }
+            .stroke(Color.white.opacity(0.16), lineWidth: 1)
+            .clipped()
+            .accessibilityHidden(true)
+        }
     }
 
     /// The title, bright while it needs the person, shimmering while it runs, quieter once it is done.
@@ -189,6 +240,7 @@ private struct HomeRowFace: View, Equatable {
         let ago = now.timeIntervalSince(content.since)
         return [
             row.title, state, content.line ?? content.project, content.computer.map { "on \($0)" },
+            content.subSessions.map { RunListWords.subSessionCount($0.count) },
             offline ? "Offline" : nil,
             needsYou ? "waiting \(Format.spokenDuration(ago))" : "last activity \(Format.spokenAge(ago))",
         ]

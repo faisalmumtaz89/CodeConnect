@@ -21,6 +21,8 @@ public enum RunListWords {
     public static func pin(_ pinned: Bool) -> String { pinned ? "Unpin" : "Pin to Top" }
     /// A parent's chevron, as VoiceOver names it: what pressing it does to its sub-sessions.
     public static func subSessions(shown: Bool) -> String { shown ? "Hide Sub-sessions" : "Show Sub-sessions" }
+    /// A parent's sub-sessions, as VoiceOver counts them on its row.
+    public static func subSessionCount(_ count: Int) -> String { count == 1 ? "1 sub-session" : "\(count) sub-sessions" }
 
     /// The list's headings: Pinned, while anything is pinned, then Sessions.
     public static let pinned = "Pinned"

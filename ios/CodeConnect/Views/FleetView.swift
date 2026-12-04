@@ -69,6 +69,8 @@ struct FleetView: View {
     /// How many times each status group has shown 25 more (`SessionList`'s `revealed`). Not kept: a fresh launch is
     /// a fresh glance.
     @State private var revealed: [String: Int] = [:]
+    /// The parents whose sub-sessions are open under them (`SessionList`'s `opened`). Not kept across a launch.
+    @State private var opened: Set<String> = []
     /// A removal waiting on its confirmation. One question for the screen,
     /// asked the same way whichever route raised it.
     @State private var pendingRemoval: PendingRemoval?
@@ -384,20 +386,30 @@ struct FleetView: View {
         let computer: String? = if case .computer(let id) = filter { id } else { nil }
         // Narrowed, the list holds that computer's sessions alone; what needs the person elsewhere is one count.
         let list = SessionList(
-            computer.map { id in every.filter { $0.machineID == id } } ?? every, grouping: .status, revealed: revealed)
+            computer.map { id in every.filter { $0.machineID == id } } ?? every, grouping: .status, revealed: revealed,
+            opened: opened)
         // Read once for the same reason, and for a sharper one: `machines.deck`
         // flat-maps `pendingApprovals` across every session, which walks every
         // event log the app holds. Read on every layout pass it took the main
         // thread down on a 24-session daemon. Measured.
         let deck = machines.deck
         let entries = list.groups.flatMap(\.entries)
+        // An open parent's sub-sessions are drawn under it, each a row of its own.
+        let children = entries.filter(\.open).flatMap { entry in
+            entry.children.enumerated().map { index, child in
+                (child.id, childCell(child, last: index == entry.children.count - 1))
+            }
+        }
         return FleetScreen(
             rows: every,
             list: list,
             elsewhere: computer.map { id in every.count { $0.machineID != id && SessionList.needsYou($0) } } ?? 0,
             cells: Dictionary(
-                entries.map { ($0.id, cell($0, narrowed: computer != nil)) }, uniquingKeysWith: { first, _ in first }),
-            removable: Set(entries.map(\.row).filter { $0.status == .ended && canRemove($0) }.map(\.id)),
+                entries.map { ($0.id, cell($0, narrowed: computer != nil)) } + children,
+                uniquingKeysWith: { first, _ in first }),
+            removable: Set(
+                (entries.map(\.row) + entries.filter(\.open).flatMap(\.children))
+                    .filter { $0.status == .ended && canRemove($0) }.map(\.id)),
             // Every computer's, narrowed or not: a decision waiting elsewhere is never hidden by a filter.
             decisions: FleetCount.decisions(in: every),
             // Each card at the risk its own card shows.
@@ -423,7 +435,20 @@ struct FleetView: View {
             computer: narrowed ? nil : SessionList.everydayName(row.machineName ?? ""),
             os: owner.machineOS,
             asksQuestion: ask.map { DecisionCard.questionCard(card: $0.card, agent: mark.summary.agent) != nil } ?? false,
-            since: mark.status == .blocked ? ask?.requestedAt ?? mark.lastActive : row.lastActive)
+            since: mark.status == .blocked ? ask?.requestedAt ?? mark.lastActive : row.lastActive,
+            subSessions: entry.children.isEmpty ? nil : HomeRow.SubSessions(count: entry.children.count, open: entry.open))
+    }
+
+    /// A sub-session open under its parent: its own state, without its computer, which the parent shows.
+    private func childCell(_ row: FleetRow, last: Bool) -> HomeRow.Content {
+        let ask = row.status == .blocked ? frontCard(row) : nil
+        let line = HomeLine.line(row, ask: ask?.card)
+        return HomeRow.Content(
+            row: row, mark: row, line: line?.text, tone: line?.tone ?? .quiet,
+            project: SessionList.projectName(row), computer: nil, os: nil,
+            asksQuestion: ask.map { DecisionCard.questionCard(card: $0.card, agent: row.summary.agent) != nil } ?? false,
+            since: row.status == .blocked ? ask?.requestedAt ?? row.lastActive : row.lastActive,
+            lastChild: last)
     }
 
     /// The card a waiting session is held on: the one the Deck would show first. Nil while `blocked_on` has arrived
@@ -493,6 +518,13 @@ struct FleetView: View {
         .accessibilityElement(children: .combine)
         ForEach(group.entries) { entry in
             if let cell = screen.cells[entry.id] { rowView(cell, removable: screen.removable.contains(entry.id)) }
+            if entry.open {
+                ForEach(entry.children) { child in
+                    if let cell = screen.cells[child.id] {
+                        rowView(cell, removable: screen.removable.contains(child.id))
+                    }
+                }
+            }
         }
         if group.bucket == .needsYou { elsewhere(screen) }
         if group.more > 0 {
@@ -560,8 +592,13 @@ struct FleetView: View {
             isEnabled: removable, title: "Remove", action: remove, confirm: confirm, rowID: cell.row.id,
             coordinator: swipeCloses
         ) {
-            HomeRow(content: cell) { path.append(SessionRoute(key: cell.row.id)) }
+            HomeRow(content: cell, fold: cell.subSessions.map { _ in { fold(row.id) } }) {
+                path.append(SessionRoute(key: cell.row.id))
+            }
                 .accessibilityActions {
+                    if let subSessions = cell.subSessions {
+                        Button(RunListWords.subSessions(shown: subSessions.open)) { fold(row.id) }
+                    }
                     Button("Copy working directory") {
                         CCPasteboard.copy(row.summary.cwd)
                     }
@@ -579,6 +616,11 @@ struct FleetView: View {
                     }
                 }
         }
+    }
+
+    /// Opens a parent's sub-sessions under it, or folds them again.
+    private func fold(_ parent: String) {
+        if opened.contains(parent) { opened.remove(parent) } else { opened.insert(parent) }
     }
 
     /// One value that changes whenever the screen is taken over — a push, or
