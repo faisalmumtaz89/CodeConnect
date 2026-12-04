@@ -886,12 +886,22 @@ async fn link(
 ) {
     let (answers, mut asked) = answer_channel();
     let (commands, mut commanded) = tokio::sync::mpsc::unbounded_channel();
+    let rewind_pending = daemon.codex_rewind_blocks_input(&uid).await.unwrap_or(true);
     if let Some(ask) = first {
-        let _ = commands.send(LinkCommand::Compose(ask));
+        if rewind_pending {
+            let _ = ask.reply.send(ComposeReport::NotApplied(
+                crate::rewind::CODEX_REWIND_PENDING.into(),
+            ));
+        } else {
+            let _ = commands.send(LinkCommand::Compose(ask));
+        }
     }
     daemon
         .host_link_attached(&uid, HostLink::Codex(answers, commands))
         .await;
+    if rewind_pending {
+        tokio::spawn(Arc::clone(&daemon).check_attached_codex_rewind(uid.clone()));
+    }
     // Linked on the account it was launched on: a switch is over, or due again when another was chosen meanwhile.
     crate::switch::settle(&daemon, &uid, false).await;
     let session = SessionKey::new(&uid, &uid);
@@ -2168,25 +2178,17 @@ async fn handle_codex_rewind(
                     return Err(CodexRewindError::InvalidTarget);
                 }
                 preflight_codex_rewind(client, thread, locally_busy, deadline).await?;
-                let mut turns = 0usize;
-                let verdict = walk_codex_turns_desc(client, thread, deadline, |turn_id, index| {
-                    turns += 1;
-                    if turn_id == before_turn_id {
-                        return Some(CodexRecoverOutcome::Unapplied);
+                let mut retained_tip = kept_turn_id.is_none();
+                let target = walk_codex_turns_desc(client, thread, deadline, |turn_id, index| {
+                    if index == 0 {
+                        retained_tip = kept_turn_id.as_deref() == Some(turn_id);
                     }
-                    if kept_turn_id.as_deref() == Some(turn_id) {
-                        return Some(if index == 0 {
-                            CodexRecoverOutcome::Applied
-                        } else {
-                            CodexRecoverOutcome::Unknown
-                        });
-                    }
-                    None
+                    (turn_id == before_turn_id).then_some(())
                 })
                 .await?;
-                let outcome = match verdict {
-                    Some(v) => v,
-                    None if kept_turn_id.is_none() && turns == 0 => CodexRecoverOutcome::Applied,
+                let outcome = match target {
+                    Some(()) => CodexRecoverOutcome::Unapplied,
+                    None if retained_tip => CodexRecoverOutcome::Applied,
                     None => CodexRecoverOutcome::Unknown,
                 };
                 if outcome == CodexRecoverOutcome::Applied {

@@ -436,6 +436,13 @@ impl Db {
         self.run(|store| store.list_inflight_rewind_ops()).await
     }
 
+    pub async fn inflight_rewind(
+        &self,
+        uid: String,
+    ) -> Result<Option<crate::store_rewind::RewindOpRow>> {
+        self.run(move |store| store.inflight_rewind(&uid)).await
+    }
+
     pub async fn set_lifecycle(&self, session_uid: String, lifecycle: Lifecycle) -> Result<()> {
         self.run(move |store| store.set_lifecycle(&session_uid, lifecycle))
             .await

@@ -1112,6 +1112,13 @@ impl Daemon {
         // A wake put on Codex's queue during a turn runs after it even when that turn
         // read the mail itself (R-10): its turn's end decides instead.
         if !claude {
+            if self
+                .codex_rewind_blocks_input(run_uid)
+                .await
+                .unwrap_or(true)
+            {
+                return;
+            }
             match self.db.codex_turn_running(run_uid.to_string()).await {
                 Ok(false) => {}
                 Ok(true) => return,

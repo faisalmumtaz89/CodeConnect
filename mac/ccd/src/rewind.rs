@@ -36,7 +36,8 @@ use tokio::time::Instant;
 
 use crate::claude_host::{self, RelaunchRewindError, RewindLaunchSpec};
 use crate::codex_host::{
-    CodexRecoverOutcome, CodexRewindCmd, CodexRewindError, CodexRewindPlan, LinkCommand,
+    CodexRecoverOutcome, CodexRewindCmd, CodexRewindError, CodexRewindPlan, ComposeReport,
+    LinkCommand,
 };
 use crate::state::Daemon;
 use crate::store::SessionRow;
@@ -66,6 +67,7 @@ const STOP_POLL: Duration = Duration::from_millis(50);
 /// The refusal for a rewind while the session is working or waiting on the person.
 const BUSY: &str =
     "Wait for the current turn to finish and every open card to be answered before rewinding.";
+pub(crate) const CODEX_REWIND_PENDING: &str = "Codex has not confirmed the earlier rewind. Messages and rewinds are paused for this session. Restart the daemon to reconnect to Codex, or retry the edit on a connected session to check its history. If it cannot be verified, start a new session in the same folder.";
 
 // ---------------------------------------------------------------------------
 // Persisted provider_state_json schemas (stored on `rewind_ops`)
@@ -676,13 +678,46 @@ impl Daemon {
             .get_rewind_op_by_request(uid.clone(), request_id.to_string())
             .await
         {
-            Ok(Some(existing)) => {
+            Ok(Some(existing))
+                if initial_row.agent != AgentKind::Codex
+                    || existing.target_prompt_seq != prompt_seq
+                    || !existing.state.is_in_flight() =>
+            {
                 return replay_existing_rewind_op(&existing, prompt_seq);
             }
-            Ok(None) => {}
+            Ok(_) => {}
             Err(err) => {
                 crate::log_error!("{uid}: rewind idempotency lookup failed: {err:#}");
                 return fail("Could not check rewind operation history.".into());
+            }
+        }
+
+        if initial_row.agent == AgentKind::Codex {
+            match self.db.inflight_rewind(uid.clone()).await {
+                Ok(Some(op)) => {
+                    let same_request = op.request_id == request_id;
+                    if same_request
+                        && op
+                            .edited_prompt
+                            .as_ref()
+                            .is_some_and(|edit| edit != &edited_prompt)
+                    {
+                        return refuse(
+                            "request_id was already used for a different rewind request.".into(),
+                        );
+                    }
+                    let result = self.reconcile_codex_rewind(&op).await;
+                    return match result {
+                        Ok(result) if same_request => result,
+                        Ok(_) => refuse("The earlier rewind has been checked. Refresh the session before trying another edit.".into()),
+                        Err(why) => refuse(why),
+                    };
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    crate::log_error!("{uid}: could not check for a pending rewind: {err:#}");
+                    return fail("Could not check rewind operation history.".into());
+                }
             }
         }
 
@@ -1006,18 +1041,20 @@ impl Daemon {
                             // `thread/revert` applied before deciding whether to commit the cut.
                             Err(err) => {
                                 let probe_deadline = Instant::now() + CODEX_RECOVER_ATTACH_WAIT;
-                                match self
-                                    .codex_recover_rewind(
-                                        &uid,
-                                        &plan.thread_id,
-                                        &plan.before_turn_id,
-                                        plan.kept_turn_id.as_deref(),
-                                        probe_deadline,
-                                    )
-                                    .await
+                                match Self::codex_recover_rewind(
+                                    self.codex_link_commands(&uid).await.as_ref(),
+                                    &plan.thread_id,
+                                    &plan.before_turn_id,
+                                    plan.kept_turn_id.as_deref(),
+                                    probe_deadline,
+                                )
+                                .await
                                 {
                                     Ok(CodexRecoverOutcome::Applied) => Ok(()),
-                                    _ => Err(err.user_message()),
+                                    Ok(CodexRecoverOutcome::Unapplied) => Err(err.user_message()),
+                                    Ok(CodexRecoverOutcome::Unknown) | Err(_) => {
+                                        return refuse(CODEX_REWIND_PENDING.into());
+                                    }
                                 }
                             }
                         }
@@ -1060,9 +1097,18 @@ impl Daemon {
         //     shared, and the gate is not re-entrant.
         drop(control_guard);
 
-        let edited_prompt_sent = self
+        let sent = self
             .send_edited_prompt(&row.agent, &uid, &committed.op_id, edited_prompt)
             .await;
+        self.finish_committed_rewind(committed, sent).await
+    }
+
+    async fn finish_committed_rewind(
+        self: &Arc<Self>,
+        committed: RewindOpRow,
+        edited_prompt_sent: bool,
+    ) -> RewindResult {
+        let uid = committed.session_uid.clone();
         if let Err(err) = self
             .db
             .clear_rewind_op_edited_prompt(committed.op_id.clone())
@@ -1185,59 +1231,17 @@ impl Daemon {
         for op in inflight {
             match PersistedProviderState::parse(op.provider_state_json.as_deref()) {
                 Some(PersistedProviderState::Codex {
-                    thread_id,
-                    before_turn_id,
-                    kept_turn_id,
                     codex_revert_dispatched: true,
+                    ..
                 }) => {
-                    let attach_deadline = Instant::now() + CODEX_RECOVER_ATTACH_WAIT;
-                    let commands = self
-                        .wait_for_codex_link_on_recovery(&op.session_uid, attach_deadline)
+                    self.wait_for_codex_link_on_recovery(
+                        &op.session_uid,
+                        Instant::now() + CODEX_RECOVER_ATTACH_WAIT,
+                    )
+                    .await;
+                    Arc::clone(self)
+                        .check_attached_codex_rewind(op.session_uid)
                         .await;
-                    let Some(commands) = commands else {
-                        self.mark_rewind_failed(
-                            &op.op_id,
-                            "daemon restarted during Codex rewind and the Codex session could not be re-attached",
-                        )
-                        .await;
-                        continue;
-                    };
-                    let (tx, rx) = oneshot::channel();
-                    let sent = commands.send(LinkCommand::Rewind(CodexRewindCmd::Recover {
-                        expected_thread_id: thread_id,
-                        before_turn_id,
-                        kept_turn_id,
-                        deadline: Instant::now() + REWIND_PROVIDER_TIMEOUT,
-                        reply: tx,
-                    }));
-                    if sent.is_err() {
-                        self.mark_rewind_failed(
-                            &op.op_id,
-                            "Codex link disconnected during post-crash rewind verification",
-                        )
-                        .await;
-                        continue;
-                    }
-                    match rx.await {
-                        Ok(Ok(CodexRecoverOutcome::Applied)) => {
-                            self.extend_cut_to_tail(&op).await;
-                            self.commit_recovered_op(&op).await;
-                        }
-                        Ok(Ok(CodexRecoverOutcome::Unapplied)) => {
-                            self.mark_rewind_failed(
-                                &op.op_id,
-                                "daemon restarted and confirmed Codex revert did not apply",
-                            )
-                            .await;
-                        }
-                        Ok(Ok(CodexRecoverOutcome::Unknown)) | Ok(Err(_)) | Err(_) => {
-                            self.mark_rewind_failed(
-                                &op.op_id,
-                                "daemon restarted during Codex rewind and provider state was inconclusive",
-                            )
-                            .await;
-                        }
-                    }
                 }
                 Some(PersistedProviderState::Claude {
                     launched_start_uuid: Some(start_uuid),
@@ -1254,6 +1258,109 @@ impl Daemon {
             }
         }
         self.send_pending_rewind_edits().await;
+    }
+
+    pub(crate) async fn codex_rewind_blocks_input(&self, uid: &str) -> Result<bool, &'static str> {
+        match self.db.inflight_rewind(uid.to_owned()).await {
+            Ok(op) => Ok(op.is_some()),
+            Err(err) => {
+                crate::log_error!("{uid}: could not check the pending rewind: {err:#}");
+                Err("Could not check rewind operation history.")
+            }
+        }
+    }
+
+    pub(crate) async fn check_attached_codex_rewind(self: Arc<Self>, uid: String) {
+        let _guard = self.session_control_gate(&uid).await.write_owned().await;
+        match self.db.inflight_rewind(uid.to_owned()).await {
+            Ok(Some(op)) => {
+                if let Err(why) = self.reconcile_codex_rewind(&op).await {
+                    crate::log_info!("{uid}: {why}");
+                }
+            }
+            Ok(None) => {}
+            Err(err) => crate::log_error!("{uid}: could not check the pending rewind: {err:#}"),
+        }
+    }
+
+    async fn reconcile_codex_rewind(
+        self: &Arc<Self>,
+        op: &RewindOpRow,
+    ) -> Result<RewindResult, String> {
+        let commands = self
+            .codex_link_commands(&op.session_uid)
+            .await
+            .ok_or(CODEX_REWIND_PENDING)?;
+        if op.state == RewindOpState::Prepared {
+            let Some(PersistedProviderState::Codex {
+                thread_id,
+                before_turn_id,
+                kept_turn_id,
+                codex_revert_dispatched: true,
+            }) = PersistedProviderState::parse(op.provider_state_json.as_deref())
+            else {
+                return Err(CODEX_REWIND_PENDING.into());
+            };
+            let (state, reason) = match Self::codex_recover_rewind(
+                Some(&commands),
+                &thread_id,
+                &before_turn_id,
+                kept_turn_id.as_deref(),
+                Instant::now() + REWIND_PROVIDER_TIMEOUT,
+            )
+            .await
+            {
+                Ok(CodexRecoverOutcome::Applied) => (RewindOpState::ProviderRewound, None),
+                Ok(CodexRecoverOutcome::Unapplied) => (
+                    RewindOpState::Failed,
+                    Some("Codex confirmed that the rewind did not apply.".to_string()),
+                ),
+                Ok(CodexRecoverOutcome::Unknown) | Err(_) => {
+                    return Err(CODEX_REWIND_PENDING.into())
+                }
+            };
+            self.db
+                .update_rewind_op_state(
+                    op.op_id.clone(),
+                    state,
+                    reason.clone(),
+                    protocol::time::now_rfc3339(),
+                )
+                .await
+                .map_err(|err| {
+                    crate::log_error!(
+                        "{}: could not record the verified rewind: {err:#}",
+                        op.session_uid
+                    );
+                    "Could not record the verified rewind.".to_owned()
+                })?;
+            if let Some(reason) = reason {
+                crate::mail::waiter_registered(self, &op.session_uid);
+                return Ok(RewindResult::Failed { reason });
+            }
+        }
+        let mut committed = self.finalize_provider_rewound_op(&op.op_id).await?;
+        let Some(edit) = committed.edited_prompt.take() else {
+            return Ok(replay_existing_rewind_op(&committed, op.target_prompt_seq));
+        };
+        let hash = protocol::hash::compose_hash(&op.session_uid, &edit);
+        let sent = self
+            .compose_on_engine(
+                &commands,
+                &op.session_uid,
+                &format!("rewind-prompt:{}", op.op_id),
+                edit,
+                hash,
+            )
+            .await;
+        let sent = matches!(
+            sent,
+            ComposeReport::Started { .. }
+                | ComposeReport::Steered { .. }
+                | ComposeReport::Duplicate { .. }
+        );
+        crate::mail::waiter_registered(self, &op.session_uid);
+        Ok(self.finish_committed_rewind(committed, sent).await)
     }
 
     /// The edited messages of rewinds whose cut a restart committed before the message went: each goes as its run's
@@ -1275,6 +1382,17 @@ impl Daemon {
             let deadline = Instant::now() + CODEX_RECOVER_ATTACH_WAIT;
             if row.agent == AgentKind::Codex {
                 self.wait_for_codex_link_on_recovery(&uid, deadline).await;
+                let _control = self.session_control_gate(&uid).await.read_owned().await;
+                match self.db.get_rewind_op(op_id.clone()).await {
+                    Ok(Some(op)) if op.edited_prompt.is_some() => {}
+                    Ok(_) => continue,
+                    Err(err) => {
+                        crate::log_error!(
+                            "{uid}: could not check the rewind's saved edit: {err:#}"
+                        );
+                        continue;
+                    }
+                }
             } else {
                 while !self.has_host_link(&uid).await && Instant::now() < deadline {
                     tokio::time::sleep(STOP_POLL).await;
@@ -1570,14 +1688,13 @@ impl Daemon {
     }
 
     async fn codex_recover_rewind(
-        &self,
-        uid: &str,
+        commands: Option<&tokio::sync::mpsc::UnboundedSender<LinkCommand>>,
         expected_thread_id: &str,
         before_turn_id: &str,
         kept_turn_id: Option<&str>,
         deadline: Instant,
     ) -> Result<CodexRecoverOutcome, CodexRewindError> {
-        let Some(commands) = self.codex_link_commands(uid).await else {
+        let Some(commands) = commands else {
             return Err(CodexRewindError::Disconnected);
         };
         let (tx, rx) = oneshot::channel();
@@ -1928,6 +2045,9 @@ mod tests {
             revert_error: None,
             foreign_revert_thread: false,
             duplicate_cursor: false,
+            drop_revert_reply: false,
+            revert_calls: 0,
+            pause_list: None,
             reverted_before: Vec::new(),
             started_prompts: Vec::new(),
         }))
@@ -1991,6 +2111,9 @@ mod tests {
         revert_error: Option<(i64, String)>,
         foreign_revert_thread: bool,
         duplicate_cursor: bool,
+        drop_revert_reply: bool,
+        revert_calls: usize,
+        pause_list: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
         reverted_before: Vec<String>,
         started_prompts: Vec<String>,
     }
@@ -2022,6 +2145,13 @@ mod tests {
                 };
                 let method = frame["method"].as_str().unwrap_or_default();
                 let params = &frame["params"];
+                if method == "thread/turns/list" {
+                    let pause = state.lock().unwrap().pause_list.take();
+                    if let Some((observed, resume)) = pause {
+                        observed.notify_one();
+                        resume.notified().await;
+                    }
+                }
                 let reply = {
                     let mut st = state.lock().unwrap();
                     match method {
@@ -2063,6 +2193,7 @@ mod tests {
                             })
                         }
                         "thread/revert" => {
+                            st.revert_calls += 1;
                             if let Some((code, ref message)) = st.revert_error {
                                 json!({
                                     "id": id,
@@ -2105,6 +2236,9 @@ mod tests {
                         }),
                     }
                 };
+                if method == "thread/revert" && state.lock().unwrap().drop_revert_reply {
+                    break;
+                }
                 if ws.send(Message::Text(reply.to_string())).await.is_err() {
                     break;
                 }
@@ -2261,6 +2395,174 @@ mod tests {
             .unwrap()
             .rewind
             .available
+    }
+
+    #[tokio::test]
+    async fn a_lost_revert_reply_is_settled_only_by_complete_history_on_the_original_thread() {
+        for applied in [false, true] {
+            let tmp = TestDir::new("t");
+            let mock = codex_mock("thread", &["turn-2", "turn-1"]);
+            {
+                let mut provider = mock.lock().unwrap();
+                provider.drop_revert_reply = true;
+                if !applied {
+                    provider.revert_error = Some((-32601, "Method not found".into()));
+                }
+            }
+            let (daemon, uid, first, target) =
+                codex_run_with_two_turns(&tmp, "lost", "01CODEXREWIND0000000000001", mock.clone())
+                    .await;
+            let initial = daemon
+                .execute_rewind(uid, "edit", target, 0, "replacement".into())
+                .await;
+            assert!(
+                matches!(initial, RewindResult::Refused { reason } if reason == CODEX_REWIND_PENDING)
+            );
+            let retained = mock.lock().unwrap().turns_desc.clone();
+            assert_eq!(
+                retained,
+                if applied {
+                    vec!["turn-1"]
+                } else {
+                    vec!["turn-2", "turn-1"]
+                }
+            );
+            let fresh = Daemon::new(
+                protocol::config::Config::default(),
+                Arc::new(crate::store::Store::open(daemon.store.temp_db().path()).unwrap()),
+                Arc::new(crate::apns::LoggingPushSender::new()),
+                crate::state::Endpoint {
+                    host: "127.0.0.1".into(),
+                    port: 0,
+                    tls: false,
+                },
+            );
+            fresh.recover_rewinds_pre_attach().await;
+            fresh.recover_rewinds_post_attach().await;
+            let replay = || {
+                fresh
+                    .store
+                    .events_after_visible_with_watermark(uid, 0, 100)
+                    .unwrap()
+                    .0
+                    .into_iter()
+                    .filter(|event| event.kind == EventKind::UserMessage)
+                    .map(|event| event.payload["text"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+            };
+            mock.lock().unwrap().turns_desc = vec!["another-tip".into(), "turn-1".into()];
+            let socket = tmp.path().join("again.sock");
+            spawn_mock_codex_server(socket.clone(), mock.clone()).await;
+            crate::codex_host::attach_test_link(
+                fresh.clone(),
+                uid.into(),
+                "thread".into(),
+                &socket,
+            )
+            .await;
+            fresh.recover_rewinds_post_attach().await;
+            for (key, seq) in [("edit", target), ("edit", first), ("different", first)] {
+                let result = fresh.execute_rewind(uid, key, seq, 0, "other".into()).await;
+                assert!(matches!(result, RewindResult::Refused { .. }));
+            }
+            let send = fresh
+                .compose(
+                    uid,
+                    "message",
+                    "no".into(),
+                    &protocol::hash::compose_hash(uid, "no"),
+                    0,
+                    &[],
+                )
+                .await;
+            assert!(
+                matches!(send, ComposeResult::Rejected { reason } if reason == CODEX_REWIND_PENDING)
+            );
+            assert_eq!(
+                fresh.store.inflight_rewind(uid).unwrap().unwrap().state,
+                RewindOpState::Prepared
+            );
+            assert_eq!(replay(), ["turn 1", "turn 2"]);
+            assert_eq!(fresh.store.rewind_epoch(uid).unwrap(), 0);
+            assert!(fresh.store.active_cuts(uid).unwrap().is_empty());
+            assert_eq!(mock.lock().unwrap().revert_calls, 1);
+            assert!(mock.lock().unwrap().started_prompts.is_empty());
+            mock.lock().unwrap().turns_desc = if applied {
+                retained
+            } else {
+                vec!["turn-1".into(), "other".into(), "turn-2".into()]
+            };
+            let retry = fresh.execute_rewind(uid, "edit", target, 0, "replacement".into());
+            let retry = if applied {
+                let observed = Arc::new(tokio::sync::Notify::new());
+                let resume = Arc::new(tokio::sync::Notify::new());
+                mock.lock().unwrap().pause_list = Some((observed.clone(), resume.clone()));
+                let (result, ()) = tokio::join!(retry, async {
+                    observed.notified().await;
+                    let next_writer = fresh.session_control_gate(uid).await.read_owned();
+                    tokio::pin!(next_writer);
+                    tokio::select! {
+                        biased;
+                        _ = &mut next_writer => panic!("input admitted during verification"),
+                        _ = std::future::ready(()) => {}
+                    }
+                    resume.notify_one();
+                    let _reader = next_writer.await;
+                    assert_eq!(mock.lock().unwrap().started_prompts, ["replacement"]);
+                });
+                result
+            } else {
+                retry.await
+            };
+            fresh.recover_rewinds_post_attach().await;
+            let repeated = fresh
+                .execute_rewind(uid, "edit", target, 0, "replacement".into())
+                .await;
+            assert!(fresh.store.inflight_rewind(uid).unwrap().is_none());
+            if applied {
+                assert!(matches!(
+                    retry,
+                    RewindResult::Applied {
+                        edited_prompt_sent: true,
+                        ..
+                    }
+                ));
+                assert!(matches!(
+                    repeated,
+                    RewindResult::Duplicate {
+                        rewind_epoch: 1,
+                        ..
+                    }
+                ));
+                assert_eq!(mock.lock().unwrap().started_prompts, ["replacement"]);
+                assert_eq!(replay(), ["turn 1", "replacement"]);
+                assert!(fresh
+                    .store
+                    .events_after_visible_with_watermark(uid, target, 100)
+                    .unwrap()
+                    .0
+                    .iter()
+                    .any(|e| e.kind == EventKind::LinkState && e.payload["link"] == "attached"));
+            } else {
+                assert!(matches!(retry, RewindResult::Failed { .. }));
+                assert_eq!(retry, repeated);
+                assert!(fresh
+                    .store
+                    .get_rewind_op_by_request(uid, "edit")
+                    .unwrap()
+                    .unwrap()
+                    .edited_prompt
+                    .is_none());
+                assert!(mock.lock().unwrap().started_prompts.is_empty());
+                assert_eq!(replay(), ["turn 1", "turn 2"]);
+            }
+            assert_eq!(mock.lock().unwrap().revert_calls, 1);
+            assert_eq!(
+                fresh.store.active_cuts(uid).unwrap().len(),
+                usize::from(applied)
+            );
+            assert_eq!(fresh.store.rewind_epoch(uid).unwrap(), u64::from(applied));
+        }
     }
 
     #[tokio::test]

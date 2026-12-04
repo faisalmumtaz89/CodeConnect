@@ -3058,6 +3058,11 @@ impl Daemon {
         // caller's own hash would make those two spellings different material under one
         // id, which the ledger would call a conflict.
         let claimed_hash = protocol::hash::compose_hash_with(&row.session_uid, &text, attachments);
+        let _control = self
+            .session_control_gate(&session.uid)
+            .await
+            .read_owned()
+            .await;
         // The files are the message's from here, before anything is said. A message the ledger
         // already holds claimed them when it was first sent, and is answered from its record
         // below, after a restart too.
@@ -3071,7 +3076,19 @@ impl Daemon {
                 .await,
             Ok(Some(_))
         );
-        let text = if recorded {
+        let rewind_pending = match self.codex_rewind_blocks_input(&session.uid).await {
+            Ok(pending) => pending,
+            Err(why) => return refuse(why.into()),
+        };
+        if recorded && rewind_pending {
+            if let Some(result) = self
+                .settled_compose(&session.uid, request_id, &claimed_hash)
+                .await
+            {
+                return result;
+            }
+        }
+        let text = if recorded || rewind_pending {
             text
         } else {
             match self.claim_uploads(connection, &row.session_uid, attachments, text) {
@@ -3089,11 +3106,6 @@ impl Daemon {
         // so. A run due to move to another account and certainly quiet is ended by its switch
         // first and relaunched by the message the same way ([`crate::switch::moves`]), all under
         // the run's move gate.
-        let _control = self
-            .session_control_gate(&session.uid)
-            .await
-            .read_owned()
-            .await;
         let moving = self.move_guard(&session.uid).await;
         // One deadline for a message's relaunch, a move's end of the old app-server included: a move's runs from the
         // message's arrival, within the apps' wait for an answer, so one that cannot start is refused, nothing sent,
@@ -3104,6 +3116,9 @@ impl Daemon {
             _ => None,
         };
         if let Some(commands) = engine.clone() {
+            if rewind_pending {
+                return refuse(crate::rewind::CODEX_REWIND_PENDING.into());
+            }
             if moving.is_some() {
                 let (reply, told) = tokio::sync::oneshot::channel();
                 let running = commands
@@ -3165,13 +3180,20 @@ impl Daemon {
                 self.engine_report(&session.uid, request_id, told).await,
             );
         }
-        refuse(crate::codex_refusals::ENGINE_NO_CONNECTION.into())
+        refuse(
+            if rewind_pending {
+                crate::rewind::CODEX_REWIND_PENDING
+            } else {
+                crate::codex_refusals::ENGINE_NO_CONNECTION
+            }
+            .into(),
+        )
     }
 
     /// An engine run's message, handed to its link
     /// ([`crate::codex_host::LinkCommand::Compose`]) and reported as [`Daemon::engine_report`]
     /// says.
-    async fn compose_on_engine(
+    pub(crate) async fn compose_on_engine(
         &self,
         commands: &tokio::sync::mpsc::UnboundedSender<crate::codex_host::LinkCommand>,
         uid: &str,
