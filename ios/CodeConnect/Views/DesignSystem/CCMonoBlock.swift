@@ -81,6 +81,9 @@ struct CCMonoBlock: View {
     private var isInline: Bool = false
     /// How many lines the inline form may take at accessibility sizes.
     private var inlineLines: Int = 3
+    /// Which end of an inline line too long for the row fades — see
+    /// `init(inline:)`.
+    private var inlineFade: CCFadeEdge = .end
     /// The inline form's face: `monoSmall`, or a caller's — the timeline's
     /// approval row sets its command in `readingMono`, beside reading words.
     private var inlineStyle: CCTextStyle = CC.type.monoSmall
@@ -162,7 +165,8 @@ struct CCMonoBlock: View {
     /// The text is drawn on one line: every run of whitespace, newlines
     /// included, as one space (`oneLine`), so no part of it sits out of sight
     /// behind blank space or a line break. Below the accessibility sizes, a line
-    /// too long for the row fades at its end.
+    /// too long for the row fades at `fade`: its end for a command, which reads
+    /// from its start, and its start for a path, whose end names the file.
     ///
     /// - Parameters:
     ///   - lines: the ceiling at accessibility sizes. Generous rather than
@@ -172,6 +176,7 @@ struct CCMonoBlock: View {
     ///     does bite, its last line fades.
     init(
         inline text: String,
+        fade: CCFadeEdge = .end,
         lines: Int = 6,
         tone: CCTone = .neutral,
         style: CCTextStyle = CC.type.monoSmall
@@ -184,6 +189,7 @@ struct CCMonoBlock: View {
         self.isSmall = true
         self.isInline = true
         self.inlineLines = lines
+        self.inlineFade = fade
         self.inlineStyle = style
         _fontSize = ScaledMetric(wrappedValue: style.size, relativeTo: style.relativeTo)
     }
@@ -253,7 +259,7 @@ struct CCMonoBlock: View {
                 // Never squeezed to fit: a tightened mono run is not the text
                 // that will run.
                 .allowsTightening(false)
-                .ccFade()
+                .ccFade(inlineFade)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // Spoken in full even where the line is not.
                 .accessibilityLabel(text)

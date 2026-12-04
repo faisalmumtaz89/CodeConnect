@@ -2451,7 +2451,7 @@ struct FleetRowView: View {
                 .lineLimit(1)
                 .ccToolLabelColumn(disabled: typeSize.isAccessibilitySize)
             if let argument = card.argument {
-                CCMonoBlock(inline: argument)
+                CCMonoBlock(inline: argument, fade: isCommandTool(card.tool) ? .end : .start)
             }
         }
     }

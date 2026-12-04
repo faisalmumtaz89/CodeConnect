@@ -142,6 +142,12 @@ public struct FleetActivity: Sendable, Hashable {
     }
 }
 
+/// Whether a tool's argument is a command line, which reads from its start, rather than a path or a query, whose end
+/// identifies it. Claude Code's `Bash` and `BashOutput`, and Codex's `command`.
+public func isCommandTool(_ tool: String) -> Bool {
+    ["Bash", "BashOutput", "command"].contains(tool)
+}
+
 public struct FleetRow: Sendable, Identifiable, Hashable {
     public var summary: SessionSummary
     public var status: FleetStatus

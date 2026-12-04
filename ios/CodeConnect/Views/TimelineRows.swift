@@ -541,8 +541,10 @@ struct ToolRow: View {
                 // **One line of words at every size**: the name, then the
                 // command, on the reply's text, so a tool call reads as a line
                 // of the conversation. No shared column. The pair keeps the name
-                // to at most half the row and gives the command the rest, each
-                // fading at its end, so a long name never hides the command.
+                // to at most half the row and gives the command the rest, so a
+                // long name never hides the command. The name fades at its end;
+                // a command at its end too, and a path at its start, so the file
+                // stays in view.
                 CCToolPairLayout(labels: [], alignment: .firstTextBaseline) {
                     Text(tool.name)
                         .ccType(CC.type.reading.weight(.medium))
@@ -552,7 +554,7 @@ struct ToolRow: View {
                         Text(argument.oneLine)
                             .ccType(CC.type.readingMono)
                             .foregroundStyle(CC.text.secondary)
-                            .ccFade()
+                            .ccFade(isCommandTool(tool.name) ? .end : .start)
                     }
                 }
                 Spacer(minLength: CC.space.xxs)
@@ -909,7 +911,9 @@ struct ApprovalRow: View {
                 // at accessibility sizes: measured at AX5, cut to one line this
                 // read `git…main`, which is two halves of a command and not a
                 // fact — on the row whose whole job is to say what is waiting.
-                CCMonoBlock(inline: argument, style: CC.type.readingMono)
+                CCMonoBlock(
+                    inline: argument, fade: isCommandTool(approval.card.toolName) ? .end : .start,
+                    style: CC.type.readingMono)
             }
         }
     }
