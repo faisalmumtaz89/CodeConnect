@@ -80,7 +80,7 @@ struct MessageBox: View {
         let label = HStack(spacing: Theme.size(6)) {
             // A long title shortens; how it ended and when stay whole.
             HStack(spacing: 0) {
-                Text(verbatim: header).lineLimit(1).truncationMode(.tail)
+                Text(verbatim: header).fadingLine()
                 if let after { Text(verbatim: after).fixedSize() }
             }
             .font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
@@ -132,7 +132,7 @@ struct SentRow: View {
                     .frame(width: Theme.size(14)).accessibilityHidden(true)
                 // A long title shortens; the state stays whole.
                 HStack(spacing: 0) {
-                    Text(verbatim: recipient).lineLimit(1).truncationMode(.tail)
+                    Text(verbatim: recipient).fadingLine()
                     Text(verbatim: state).fixedSize()
                 }
                 .font(Theme.ui(12.5)).foregroundStyle(Theme.text2)

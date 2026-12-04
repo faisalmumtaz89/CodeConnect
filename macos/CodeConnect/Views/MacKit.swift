@@ -709,7 +709,7 @@ struct MenuRow<Content: View, Second: View, Trailing: View>: View {
             }
             VStack(alignment: .leading, spacing: Theme.size(2)) {
                 HStack(spacing: Theme.size(8)) { content }
-                if twoLines { second.font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineLimit(1) }
+                if twoLines { second.font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLine() }
             }
             Spacer(minLength: 0)
             trailing
@@ -882,7 +882,7 @@ struct PanelItem: View {
                     .foregroundStyle(destructive ? Theme.red : Theme.text3)
                     .frame(width: Theme.size(14))
                     .accessibilityHidden(true)
-                Text(title).font(Theme.ui(12.5)).foregroundStyle(destructive ? Theme.red : Theme.text).lineLimit(1)
+                Text(title).font(Theme.ui(12.5)).foregroundStyle(destructive ? Theme.red : Theme.text).fadingLine()
             }
         }
         .buttonStyle(.panelRow)
@@ -1220,12 +1220,62 @@ struct Fading<Label: View>: View {
             .clipped()
             .mask {
                 LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: cut ? max(0, 1 - Theme.size(28) / max(room, 1)) : 1),
-                        .init(color: cut ? .clear : .black, location: cut ? max(0, 1 - Theme.size(4) / max(room, 1)) : 1),
-                        .init(color: cut ? .clear : .black, location: 1),
-                    ], startPoint: start ? .trailing : .leading, endPoint: start ? .leading : .trailing)
+                    stops: fadeStops(cut: cut, room: room),
+                    startPoint: start ? .trailing : .leading, endPoint: start ? .leading : .trailing)
             }
     }
+}
+
+/// The stops that fade a line `room` wide over its last 28 pt, clear for the last 4, when `cut`.
+private func fadeStops(cut: Bool, room: CGFloat) -> [Gradient.Stop] {
+    [
+        .init(color: .black, location: 0),
+        .init(color: .black, location: cut ? max(0, 1 - Theme.size(28) / max(room, 1)) : 1),
+        .init(color: cut ? .clear : .black, location: cut ? max(0, 1 - Theme.size(4) / max(room, 1)) : 1),
+        .init(color: cut ? .clear : .black, location: 1),
+    ]
+}
+
+/// Text over at most `limit` lines that, when there is more of it, fades out at the end of its last line as `Fading`
+/// does instead of ending in an ellipsis.
+struct FadingLines<Label: View>: View {
+    let limit: Int
+    @ViewBuilder let label: Label
+    @State private var shown: CGFloat = 0
+    @State private var line: CGFloat = 0
+    @State private var whole: CGFloat = 0
+
+    var body: some View {
+        let cut = whole > shown + 0.5
+        label.lineLimit(limit).hidden()
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
+            .background {
+                label.lineLimit(1).hidden().onGeometryChange(for: CGFloat.self) { $0.size.height } action: { line = $0 }
+            }
+            .overlay(alignment: .topLeading) {
+                label.lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { whole = $0 }
+                    .frame(height: shown, alignment: .top)
+                    .clipped()
+                    .mask(alignment: .top) {
+                        GeometryReader { space in
+                            VStack(spacing: 0) {
+                                Color.black.frame(height: max(0, shown - line))
+                                LinearGradient(
+                                    stops: fadeStops(cut: cut, room: space.size.width),
+                                    startPoint: .leading, endPoint: .trailing
+                                ).frame(height: line)
+                            }
+                        }
+                    }
+            }
+    }
+}
+
+extension View {
+    /// This view on one line, faded where it is cut (`Fading`).
+    func fadingLine(start: Bool = false) -> some View { Fading(start: start) { self } }
+
+    /// This text over at most `limit` lines, its last faded where it is cut (`FadingLines`).
+    func fadingLines(_ limit: Int) -> some View { FadingLines(limit: limit) { self } }
 }

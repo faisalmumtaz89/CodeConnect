@@ -73,7 +73,7 @@ struct FoldersPane: View {
         return HStack(spacing: Theme.size(14)) {
             Image(systemName: "folder").font(.system(size: Theme.size(12.5))).foregroundStyle(Theme.text2).frame(width: Theme.size(16))
                 .accessibilityHidden(true)
-            Text(context.shown(answer.path)).font(Theme.mono(13)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.head)
+            Text(context.shown(answer.path)).font(Theme.mono(13)).foregroundStyle(Theme.text).fadingLine(start: true)
             Spacer(minLength: 0)
             HStack(spacing: Theme.size(14)) {
                 SettingsSegmented(

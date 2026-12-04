@@ -109,7 +109,7 @@ struct StartAskBlock: View {
                 StateIcon(status: .blocked)
                 Text(StartAskWords.heading(ask.rows.count)).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
                 Spacer(minLength: Theme.size(8))
-                Text(StartAskWords.trail(ask.trail)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineLimit(1)
+                Text(StartAskWords.trail(ask.trail)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLine()
                     .accessibilityIdentifier("\(id).trail")
                 MoreWaiting(count: max(0, (model.shown(for: key)?.pendingApprovals.count ?? 1) - 1))
             }
@@ -117,7 +117,7 @@ struct StartAskBlock: View {
             .padding(.bottom, Theme.size(6))
             HStack(spacing: Theme.size(9)) {
                 StateIcon(status: thisSession?.status ?? .running)
-                Text(thisSession?.title ?? "").font(Theme.ui(12.5)).foregroundStyle(Theme.text2).lineLimit(1)
+                Text(thisSession?.title ?? "").font(Theme.ui(12.5)).foregroundStyle(Theme.text2).fadingLine()
                 Text(StartAskWords.thisSession).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
             }
             .padding(.horizontal, Theme.size(10))
@@ -300,7 +300,7 @@ struct StartAskBlock: View {
                             rowMenu.close()
                         }
                     ) { effort, chosen in
-                        Text(effort.label).font(Theme.ui(11.5)).lineLimit(1)
+                        Text(effort.label).font(Theme.ui(11.5)).fadingLine()
                             .foregroundStyle(chosen ? Theme.text : Theme.text2)
                             .frame(maxWidth: .infinity, minHeight: Theme.size(24))
                     }
@@ -329,7 +329,7 @@ struct StartAskBlock: View {
                 Button(action: act) {
                     MenuRow(chosen: marked) {
                         Text(mode.label).font(Theme.ui(12.5)).foregroundStyle(mode.confirm ? Theme.red : Theme.text)
-                            .lineLimit(1)
+                            .fadingLine()
                     }
                 }
                 .buttonStyle(.panelRow)

@@ -35,10 +35,10 @@ struct StartedBlock: View {
                 status: row.status, offline: machines.model(for: row.machineID)?.linkHealth.level == .offline,
                 limited: row.summary.atLimit)
             VStack(alignment: .leading, spacing: Theme.size(1)) {
-                Text(row.title).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(row.title).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text).fadingLine()
                 // Two lines at most: what a session left can name a limit's reset and its uncommitted work.
                 Text(StartAskWords.blockLine(row, report: reports[row.summary.sessionUID]))
-                    .font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineLimit(2)
+                    .font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLines(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

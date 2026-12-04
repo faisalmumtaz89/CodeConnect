@@ -212,20 +212,19 @@ struct DecisionBlock: View {
                     Text(CardWords.asks(agentName, card: approval.card, kind: summary?.agent))
                         .font(Theme.ui(12.5, .medium))
                         .foregroundStyle(actionable ? Theme.text : Theme.text2)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        .fadingLine()
                     Spacer(minLength: Theme.size(8))
                     if let cwd = CodexCard.cwd(in: approval.card.toolInput) {
-                        Text(FleetGroup.shellPath(cwd)).font(Theme.mono(11)).foregroundStyle(Theme.text3).lineLimit(1)
-                            .truncationMode(.head)
+                        Text(FleetGroup.shellPath(cwd)).font(Theme.mono(11)).foregroundStyle(Theme.text3)
+                            .fadingLine(start: true)
                     }
                     MoreWaiting(count: slot?.more ?? 0)
                 }
             }
             // Opened, the record shows what the card's heading row did: a request's own working folder.
             if record != nil, showRecord, let cwd = CodexCard.cwd(in: approval.card.toolInput) {
-                Text(FleetGroup.shellPath(cwd)).font(Theme.mono(11)).foregroundStyle(Theme.text3).lineLimit(1)
-                    .truncationMode(.head)
+                Text(FleetGroup.shellPath(cwd)).font(Theme.mono(11)).foregroundStyle(Theme.text3)
+                    .fadingLine(start: true)
             }
             if record == nil || showRecord { what }
             if record == nil {
@@ -257,7 +256,7 @@ struct DecisionBlock: View {
                 Text(record.text).font(Theme.ui(12)).foregroundStyle(Theme.text2).layoutPriority(1)
                 Text("·").font(Theme.ui(12)).foregroundStyle(Theme.text3)
                 Text(approval.card.shownName(agent: summary?.agent).firstLine).font(Theme.ui(12))
-                    .foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(Theme.text2).fadingLine()
                 if let age = record.age {
                     Text("·").font(Theme.ui(12)).foregroundStyle(Theme.text3)
                     Text(age).font(Theme.ui(12)).foregroundStyle(Theme.text3).fixedSize()
@@ -393,7 +392,7 @@ struct DecisionBlock: View {
                     .foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
                 // The ids the answer is checked against, and what the computer said of the call, as the iPhone lists
-                // them: one line each, a long value cut in its middle; selecting copies it whole.
+                // them: one line each, a long value faded at its start; selecting copies it whole.
                 Grid(alignment: .leading, horizontalSpacing: Theme.size(10), verticalSpacing: Theme.size(2)) {
                     evidence("request_id", approval.card.requestID)
                     evidence("payload_hash", approval.card.payloadHash)
@@ -419,7 +418,7 @@ struct DecisionBlock: View {
     private func evidence(_ label: String, _ value: String) -> some View {
         GridRow {
             Text(label)
-            Text(value).lineLimit(1).truncationMode(.middle)
+            Text(value).fadingLine(start: true)
         }
     }
 
@@ -529,9 +528,7 @@ struct DecisionBlock: View {
                 Text("\(DecisionCard.sessionGrantLead) \(Text(rule).font(Theme.mono(11.5)))")
                     .font(Theme.ui(11.5))
                     .foregroundStyle(Theme.text3)
-                    .lineLimit(DecisionCard.sessionCaptionLineLimit)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .fadingLines(DecisionCard.sessionCaptionLineLimit)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel("\(DecisionCard.sessionGrantLead) \(rule)")
                     .accessibilityIdentifier("\(id).sessionRule")

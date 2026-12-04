@@ -70,8 +70,7 @@ struct FolderBrowser: View {
                 Text(verbatim: shownPath ?? " ")
                     .font(Theme.mono(11))
                     .foregroundStyle(Theme.text2)
-                    .lineLimit(1)
-                    .truncationMode(.head)
+                    .fadingLine(start: true)
                     .accessibilityIdentifier("start.browse.path")
                 Spacer(minLength: Theme.size(8))
                 Toggle(StartWords.showHiddenFolders, isOn: $showsHidden)
@@ -184,8 +183,7 @@ struct FolderBrowser: View {
                     Image(systemName: "folder").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
                         .accessibilityHidden(true)
                 }
-                Text(verbatim: name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
-                    .truncationMode(.middle)
+                Text(verbatim: name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine(start: true)
             }
             .environment(\.menuRowLit, selected == target || HoverButtonStyle.forced(rowID))
             .environment(\.menuRowExternalGap, true)

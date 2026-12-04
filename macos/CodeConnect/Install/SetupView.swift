@@ -67,7 +67,7 @@ struct SetupView: View {
                 Text(title).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
                 Spacer(minLength: Theme.size(12))
                 if !state.isMissing {
-                    Text(detail(state)).font(Theme.ui(12)).foregroundStyle(Theme.text2).lineLimit(1)
+                    Text(detail(state)).font(Theme.ui(12)).foregroundStyle(Theme.text2).fadingLine()
                 }
             }
             if state.isMissing {

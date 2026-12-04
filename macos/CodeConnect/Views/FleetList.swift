@@ -134,7 +134,7 @@ struct FleetList: View {
             if let note = batchNote(machines.fleet) {
                 VStack(alignment: .leading, spacing: Theme.size(2)) {
                     Text(note.title).font(Theme.ui(12, .medium)).foregroundStyle(Theme.amber)
-                    Text(note.reasons).font(Theme.ui(12)).foregroundStyle(Theme.text2).lineLimit(2)
+                    Text(note.reasons).font(Theme.ui(12)).foregroundStyle(Theme.text2).fadingLines(2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Theme.size(18))
@@ -422,7 +422,7 @@ struct FleetList: View {
 
     /// Pinned or Sessions, 28 tall, `top` above and 2 below, 13 medium in the brightest ink.
     private func heading(_ title: String, top: CGFloat) -> some View {
-        Text(title).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+        Text(title).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).fadingLine()
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, Theme.size(12))
             .frame(height: Theme.size(28))
@@ -436,7 +436,7 @@ struct FleetList: View {
     private func sessionsHeading(top: CGFloat, archivable: [FleetRow]) -> some View {
         let archiving = archivable.filter { machines.model(for: $0.machineID)?.archivesRuns == true }
         return HStack(spacing: Theme.size(7)) {
-            Text(RunListWords.sessions).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+            Text(RunListWords.sessions).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).fadingLine()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
             SessionsMenu(
@@ -457,7 +457,7 @@ struct FleetList: View {
     /// Group by Status's quiet label over a bucket: its name and how many sessions it holds, 24 tall, `top` above it.
     private func statusLabel(_ bucket: SessionList.Bucket, count: Int, top: CGFloat) -> some View {
         HStack(spacing: Theme.size(7)) {
-            Text(RunListWords.bucket(bucket)).font(Theme.ui(12, .medium)).lineLimit(1)
+            Text(RunListWords.bucket(bucket)).font(Theme.ui(12, .medium)).fadingLine()
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text("\(count)").font(Theme.ui(12)).monospacedDigit()
         }
@@ -1011,8 +1011,7 @@ private struct SessionsMenuPanel: View {
                     Button(action: unhide) {
                         MenuRow(chosen: false) {
                             Image(systemName: "eye.slash").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
-                            Text(project.value).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
-                                .truncationMode(.middle)
+                            Text(project.value).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine(start: true)
                         }
                     }
                     .buttonStyle(.panelRow)
@@ -1063,7 +1062,7 @@ private struct SessionsMenuPanel: View {
         }
         return Button(action: choose) {
             MenuRow(chosen: chosen ?? false) {
-                Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
             } trailing: {
                 if let note { Text(note).font(Theme.ui(12)).foregroundStyle(Theme.text3) }
             }
@@ -1098,7 +1097,7 @@ private struct ComputerFilter: View {
                 ComputerMark(os: chosen?.machineOS, size: 12).foregroundStyle(Theme.text2)
                 // The name cut at its end.
                 Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
-                    .lineLimit(1).truncationMode(.tail)
+                    .fadingLine()
                 Image(systemName: "chevron.down").font(.system(size: Theme.size(7), weight: .semibold)).foregroundStyle(Theme.faint)
             }
             .padding(.horizontal, Theme.size(6))
@@ -1134,7 +1133,7 @@ private struct ComputerFilter: View {
             choice(0, id: "fleet.computers.all", chosen: filter == nil, to: nil) {
                 MenuRow(chosen: filter == nil) {
                     ComputerMark(os: nil).foregroundStyle(Theme.text2)
-                    Text(RunListWords.allTitle).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
+                    Text(RunListWords.allTitle).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
                 } trailing: {
                     Text(RunListWords.runs(all)).font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
                 }
@@ -1152,7 +1151,7 @@ private struct ComputerFilter: View {
             Button(action: chooseAdd) {
                 MenuRow(chosen: false) {
                     Image(systemName: "plus").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
-                    Text("Add Computer").font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
+                    Text("Add Computer").font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
                 }
             }
             .buttonStyle(.panelRow)
@@ -1238,7 +1237,7 @@ private struct ComputerChoice: View {
     @ViewBuilder private var name: some View {
         ComputerMark(os: computer.machineOS).foregroundStyle(live ? Theme.text2 : Theme.text3)
         Text(computer.machineName ?? "Unknown computer").font(Theme.ui(12.5))
-            .foregroundStyle(live ? Theme.text : Theme.text3).lineLimit(1)
+            .foregroundStyle(live ? Theme.text : Theme.text3).fadingLine()
         if live, let word = computer.linkHealth.machineWord {
             Text("· \(word)").font(Theme.ui(12.5)).foregroundStyle(Theme.text3).fixedSize()
         }
@@ -1311,8 +1310,7 @@ struct ListFoot: View {
             HStack(spacing: Theme.size(7)) {
                 if let status {
                     Text(status.footWords).font(Theme.ui(12)).foregroundStyle(Theme.text3)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .fadingLine(start: true)
                         .help(status.footWords)
                         .accessibilityLabel(status.spokenFoot)
                         .accessibilityIdentifier("fleet.tailscale")

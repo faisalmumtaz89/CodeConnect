@@ -386,7 +386,7 @@ struct StartForm: View {
         } label: {
             HStack(spacing: Theme.size(5)) {
                 Image(systemName: "folder").font(.system(size: Theme.size(11))).accessibilityHidden(true)
-                Text(folder?.name ?? Self.chooseFolder).font(InputBoxChip.font).lineLimit(1).truncationMode(.tail)
+                Text(folder?.name ?? Self.chooseFolder).font(InputBoxChip.font).fadingLine()
                 Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
             }
             // While none is chosen, the folder is the piece still missing: the bar's one lit, bordered chip.
@@ -488,16 +488,15 @@ struct StartForm: View {
     }
 
     /// A folder on one line, as screen 32 draws it: its mark, in line with Choose Folder, its name, and its path after
-    /// it in grey, cut at its head; no check slot, the chip naming the folder chosen. Row `index` of the menu's light:
-    /// ↓ ↑ move it, Return chooses.
+    /// it in grey, faded at its start; no check slot, the chip naming the folder chosen. Row `index` of the menu's
+    /// light: ↓ ↑ move it, Return chooses.
     private func folderRow(_ project: StartProject, index: Int) -> some View {
         let choose = { self.choose(project.path) }
         return Button(action: choose) {
             MenuRow {
                 Image(systemName: "folder").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2).accessibilityHidden(true)
                 Text(project.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1).fixedSize()
-                Text(project.shownPath).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineLimit(1)
-                    .truncationMode(.head)
+                Text(project.shownPath).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine(start: true)
             }
         }
         .buttonStyle(.panelRow)
@@ -522,7 +521,7 @@ struct StartForm: View {
             }
         }
         return Button(action: choose) {
-            MenuRow { Text(Self.chooseFolder).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1) }
+            MenuRow { Text(Self.chooseFolder).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine() }
         }
         .buttonStyle(.panelRow)
         .panelRow(index, id: "start.choose", choose: choose)
@@ -862,7 +861,7 @@ private struct TrustCard: View {
                 Text(trusts ? FolderWords.trust : FolderWords.distrust).font(Theme.ui(12.5, .medium))
                     .foregroundStyle(Theme.text)
                 Text(trusts ? FolderWords.trustDetail : FolderWords.distrustDetail).font(Theme.ui(12))
-                    .foregroundStyle(Theme.text3).lineLimit(1)
+                    .foregroundStyle(Theme.text3).fadingLine()
             }
             .padding(.horizontal, Theme.size(8))
             .padding(.vertical, Theme.size(6))
@@ -895,7 +894,7 @@ private struct ComputerButton: View {
         } label: {
             HStack(spacing: Theme.size(5)) {
                 ComputerMark(os: chosen.machineOS)
-                Text(chosen.machineName).font(InputBoxChip.font).lineLimit(1).truncationMode(.tail)
+                Text(chosen.machineName).font(InputBoxChip.font).fadingLine()
                 Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
             }
             .foregroundStyle(Theme.text2)
@@ -923,7 +922,7 @@ private struct ComputerButton: View {
                 Button(action: pick) {
                     MenuRow(chosen: context.id == chosen.id) {
                         ComputerMark(os: context.machineOS).foregroundStyle(Theme.text2)
-                        Text(context.machineName).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
+                        Text(context.machineName).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
                     }
                 }
                 .buttonStyle(.panelRow)
@@ -940,7 +939,7 @@ private struct ComputerButton: View {
                 MenuRow {
                     Image(systemName: "plus").font(.system(size: Theme.size(9.5), weight: .bold)).frame(width: Theme.size(12))
                         .accessibilityHidden(true)
-                    Text(AddKind.computer.title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
+                    Text(AddKind.computer.title).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
                 }
             }
             .buttonStyle(.panelRow)

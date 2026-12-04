@@ -78,7 +78,7 @@ struct HostedSettingsButton: View {
                 // The agent's own report of the model (an id) in code type; a menu row's label in the app's.
                 Text(name).font(settings.modelDisplayReported ? Theme.mono(11.5) : InputBoxChip.font)
                     .foregroundStyle(Theme.text)
-                    .lineLimit(1).truncationMode(.tail)
+                    .fadingLine()
                 if let effort { Text("· \(effort)").foregroundStyle(Theme.text2).fixedSize() }
                 if settings.inFlight {
                     ProgressView().controlSize(.small).accessibilityHidden(true)
@@ -97,7 +97,7 @@ struct HostedSettingsButton: View {
         ) {
             HStack(spacing: Theme.size(5)) {
                 Text(label).foregroundStyle(settings.selectedMode?.confirm == true ? Theme.red : Theme.text)
-                    .lineLimit(1).truncationMode(.tail)
+                    .fadingLine()
                 chevron
             }
         }
@@ -193,7 +193,7 @@ struct HostedSettingsButton: View {
             offers: settings.offers,
             choose: { effort in choose { _ = await model.setEffort(for: key, effortValue: effort.value) } }
         ) { effort, chosen in
-            Text(effort.label).font(Theme.ui(11.5)).lineLimit(1)
+            Text(effort.label).font(Theme.ui(11.5)).fadingLine()
                 .foregroundStyle(chosen ? Theme.text : Theme.text2)
                 .frame(maxWidth: .infinity, minHeight: Theme.size(24))
         }
@@ -279,7 +279,7 @@ struct HostedSettingsButton: View {
         MenuRow(chosen: marked) {
             Text(title).font(Theme.ui(12.5))
                 .foregroundStyle(settings.inFlight ? Theme.text3 : red ? Theme.red : Theme.text)
-                .lineLimit(1)
+                .fadingLine()
                 .layoutPriority(1)
             if let detail {
                 ModelDetail(text: detail)
@@ -303,7 +303,7 @@ struct ModelFactLabel: View {
             // By its menu's name, or as the run reported it in code type; "Model" while it has reported none.
             Text(fact?.text ?? "Model").font(fact?.reported == true ? Theme.mono(11.5) : InputBoxChip.font)
                 .foregroundStyle(Theme.text)
-                .lineLimit(1).truncationMode(.tail)
+                .fadingLine()
             if let effort { Text("· \(effort)").foregroundStyle(Theme.text2).fixedSize() }
         }
         .font(InputBoxChip.font)
@@ -332,6 +332,6 @@ struct ModelDetail: View {
     let text: String
 
     var body: some View {
-        Text(text).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineLimit(1).truncationMode(.tail)
+        Text(text).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLine()
     }
 }

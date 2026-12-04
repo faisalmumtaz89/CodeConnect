@@ -196,7 +196,7 @@ struct MessageEditPanel: View {
                 .accessibilityIdentifier("session.edit.field")
             } leading: {
                 if let note = edit.note {
-                    Text(note).font(Theme.ui(12)).foregroundStyle(Theme.amber).lineLimit(2)
+                    Text(note).font(Theme.ui(12)).foregroundStyle(Theme.amber).fadingLines(2)
                         .accessibilityIdentifier("session.edit.note").yields(0)
                 }
             } trailing: {

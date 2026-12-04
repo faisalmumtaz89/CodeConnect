@@ -370,7 +370,7 @@ struct UpdateCard: View {
             HStack(spacing: Theme.size(8)) {
                 Image(systemName: mark).font(.system(size: Theme.size(12.5))).foregroundStyle(markColor)
                     .frame(width: Theme.size(13), height: Theme.size(13))
-                Text(title).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(title).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text).fadingLine()
                 Spacer(minLength: Theme.size(4))
                 switch card {
                 case .ready(let version), .restarting(let version):

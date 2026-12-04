@@ -89,7 +89,7 @@ struct StoppedCardsStrip: View {
             VStack(alignment: .leading, spacing: Theme.size(2)) {
                 HStack(spacing: Theme.size(6)) {
                     Text(card.text).font(Theme.reading(13)).foregroundStyle(Theme.text)
-                        .lineLimit(1).truncationMode(.tail).help(card.text)
+                        .fadingLine().help(card.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("session.stopped.words.\(id)")
                     icon("arrow.up", help: "Send", id: "session.stopped.send.\(id)") { send(card, words: nil) }

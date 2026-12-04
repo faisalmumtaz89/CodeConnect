@@ -17,7 +17,7 @@ struct LimitBand: View {
                         Text(foot.title).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
                         Spacer(minLength: Theme.size(12))
                         if let resets = foot.resets {
-                            Text(resets).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineLimit(1)
+                            Text(resets).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine()
                         }
                     }
                     if !foot.limits.isEmpty || foot.account != nil {
@@ -32,8 +32,8 @@ struct LimitBand: View {
                                 }
                             }
                             if let account = foot.account {
-                                Text("· \(account)").font(Theme.ui(12)).foregroundStyle(Theme.text3).lineLimit(1)
-                                    .truncationMode(.middle)
+                                Text("· \(account)").font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                                    .fadingLine(start: true)
                             }
                         }
                     }

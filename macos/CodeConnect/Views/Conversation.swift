@@ -394,7 +394,8 @@ struct ToolRunLine: View {
             HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
                 Image(systemName: Self.mark(toolRun.tools)).font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
                     .frame(width: Theme.size(14)).accessibilityHidden(true)
-                Text(words).font(Theme.ui(12.5)).foregroundStyle(toolRun.isLive ? Theme.text : Theme.text3).lineLimit(2)
+                Text(words).font(Theme.ui(12.5)).foregroundStyle(toolRun.isLive ? Theme.text : Theme.text3)
+                    .fadingLines(2)
                     .opacity(toolRun.isLive && dim ? 0.5 : 1)
                     .layoutPriority(1)
                 if let marks {

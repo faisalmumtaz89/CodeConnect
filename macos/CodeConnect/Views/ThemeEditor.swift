@@ -613,7 +613,7 @@ struct ThemeEditor: View {
                     Text("Optional overrides for elevated surfaces, muted text, and terminal")
                         .font(Theme.ui(11.5))
                         .foregroundStyle(Theme.text3)
-                        .lineLimit(1)
+                        .fadingLine()
                     Spacer()
                 }
                 .padding(.vertical, Theme.size(4))
@@ -1048,8 +1048,7 @@ private struct ColorTokenRow: View {
                 Text(subtitle)
                     .font(Theme.ui(11.5))
                     .foregroundStyle(Theme.text3)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .fadingLine()
             }
 
             Spacer(minLength: Theme.size(8))

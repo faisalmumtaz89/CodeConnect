@@ -175,8 +175,7 @@ private struct Band: View {
                 Text(row.title)
                     .font(Theme.ui(13, .semibold))
                     .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .fadingLine()
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("session.title")
                 place
@@ -218,7 +217,7 @@ private struct Band: View {
         }
         .font(Theme.ui(11.5))
         .foregroundStyle(Theme.text3)
-        .lineLimit(1)
+        .fadingLine()
     }
 
     /// Where the run is, read as one line, its project named as the list names its group (`SessionList.projectName`),
@@ -269,7 +268,7 @@ struct PlaceLine: View {
         }
         .font(Theme.ui(11.5))
         .foregroundStyle(Theme.text3)
-        .lineLimit(1)
+        .fadingLine()
     }
 }
 

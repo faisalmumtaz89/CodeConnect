@@ -287,11 +287,11 @@ private struct BranchLine: View {
             // The branch and its base read as one; the pull request's link stands on its own.
             HStack(spacing: Theme.size(8)) {
                 Text(verbatim: branch ?? "Detached HEAD").font(Theme.mono(12)).foregroundStyle(Theme.text)
-                    .lineLimit(1).truncationMode(.middle)
+                    .fadingLine(start: true)
                 if let base, base != branch {
                     Image(systemName: "arrow.right").font(.system(size: Theme.size(9))).foregroundStyle(Theme.text3)
                         .accessibilityLabel("onto")
-                    Text(verbatim: base).font(Theme.mono(12)).foregroundStyle(Theme.text3).lineLimit(1)
+                    Text(verbatim: base).font(Theme.mono(12)).foregroundStyle(Theme.text3).fadingLine()
                 }
             }
             .accessibilityElement(children: .combine)
@@ -331,7 +331,7 @@ private struct StateLine: View {
             if let unreachable {
                 VStack(alignment: .leading, spacing: Theme.size(2)) {
                     Text(ChangesWords.cantReach(unreachable)).font(Theme.ui(12, .medium)).foregroundStyle(Theme.text2)
-                        .lineLimit(1).truncationMode(.tail)
+                        .fadingLine()
                     AgeText(since: read) { ChangesWords.lastSaid(since: read, now: $0) }
                         .font(Theme.ui(12))
                         .foregroundStyle(Theme.text3)
@@ -340,7 +340,7 @@ private struct StateLine: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("changes.lastSaid")
             } else if let note {
-                Text(note).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).lineLimit(1).truncationMode(.tail)
+                Text(note).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLine()
                     .accessibilityIdentifier("changes.note.action")
             } else {
                 AgeText(since: read) { ChangesWords.checked(since: read, now: $0) }
@@ -459,7 +459,7 @@ private struct MergedByRow: View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.size(12)) {
             line
             HStack(spacing: 0) {
-                Text(verbatim: "“\(title)").lineLimit(1).truncationMode(.tail)
+                Text(verbatim: "“\(title)").fadingLine()
                 Text(verbatim: "” \(ChangesWords.mergesThisBranch)").fixedSize()
             }
             .font(Theme.ui(12))
@@ -627,7 +627,7 @@ private struct ConflictBlock: View {
                 HStack(spacing: 0) {
                     Rectangle().fill(Theme.amber).frame(width: Theme.size(3))
                     Text(verbatim: String(line).displaySafe).font(Theme.code(11.5)).foregroundStyle(Theme.text)
-                        .lineLimit(1)
+                        .fadingLine()
                         .padding(.leading, Theme.size(10))
                 }
                 .frame(minHeight: Theme.size(19))
@@ -816,7 +816,7 @@ private struct MergeRow: View {
                 Button(action: choose) {
                     MenuRow(chosen: option == method) {
                         Text(ChangesWords.mergeMethod(option)).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
-                            .lineLimit(1)
+                            .fadingLine()
                     }
                 }
                 .buttonStyle(.panelRow)
@@ -828,7 +828,7 @@ private struct MergeRow: View {
             ForEach(off, id: \.self) { option in
                 MenuRow(chosen: false) {
                     Text(ChangesWords.mergeMethodOff(option)).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
-                        .lineLimit(1)
+                        .fadingLine()
                 }
                 .opacity(Theme.disabledOpacity)
                 .accessibilityElement(children: .combine)
@@ -932,7 +932,7 @@ private struct CheckRow: View {
                 Image(systemName: mark.symbol).font(.system(size: Theme.size(12))).foregroundStyle(mark.tint)
                     .accessibilityLabel(mark.spoken)
                 Text(verbatim: check.name.displaySafe).font(Theme.ui(12)).foregroundStyle(Theme.text)
-                    .lineLimit(1).truncationMode(.tail)
+                    .fadingLine()
                 Spacer(minLength: Theme.size(8))
                 let duration: String? =
                     check.state == .pending ? ChangesWords.checkRunning : ChangesWords.checkDuration(check, now: .now)
@@ -1172,8 +1172,7 @@ private struct FileRow: View {
                     "\(Text(verbatim: file.folder.displaySafe).foregroundStyle(Theme.text3))\(Text(verbatim: file.name.displaySafe).foregroundStyle(Theme.text))"
                 )
                 .font(Theme.mono(11.5))
-                .lineLimit(1)
-                .truncationMode(.head)
+                .fadingLine(start: true)
                 Spacer(minLength: Theme.size(8))
                 if let added = file.added, let removed = file.removed {
                     LineDelta(added: added, removed: removed)

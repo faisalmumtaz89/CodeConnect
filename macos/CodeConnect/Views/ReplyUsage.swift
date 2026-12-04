@@ -86,7 +86,7 @@ struct ReplyUsage: View {
             Text(label).font(Theme.ui(12)).foregroundStyle(Card.muted).frame(width: Theme.size(62), alignment: .leading)
             if let value { Text(value).font(Theme.mono(11.5)).foregroundStyle(Theme.text) }
             Spacer(minLength: Theme.size(8))
-            if let rest { Text(rest).font(Theme.ui(11.5)).foregroundStyle(Card.muted).lineLimit(1) }
+            if let rest { Text(rest).font(Theme.ui(11.5)).foregroundStyle(Card.muted).fadingLine() }
         }
         .padding(.vertical, Theme.size(4))
     }

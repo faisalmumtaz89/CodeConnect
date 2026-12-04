@@ -199,7 +199,7 @@ struct QuestionBlock: View {
     /// How many questions are answered, or why the card can't be.
     private var note: some View {
         Text(blocked ?? QuestionWords.answered(draft.answered(in: questions), of: questions.questions.count))
-            .font(Theme.ui(12)).foregroundStyle(Theme.text3).lineLimit(1).accessibilityIdentifier("\(id).blocked")
+            .font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine().accessibilityIdentifier("\(id).blocked")
     }
 
     /// Decline and Submit; `keys`: in the box, where ⌘D declines and ⌘↩ submits.

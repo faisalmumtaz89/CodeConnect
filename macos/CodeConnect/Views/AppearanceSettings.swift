@@ -506,7 +506,7 @@ struct AppearanceSettings: View {
                 Text(current.displayName)
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text)
-                    .lineLimit(1)
+                    .fadingLine()
                 Image(systemName: "chevron.down")
                     .font(.system(size: Theme.size(8), weight: .semibold))
                     .foregroundStyle(Theme.text3)
@@ -543,7 +543,7 @@ struct AppearanceSettings: View {
                             Text(entry.displayName)
                                 .font(Theme.mono(12, family: entry.font))
                                 .foregroundStyle(Theme.text)
-                                .lineLimit(1)
+                                .fadingLine()
                         } trailing: {
                             if entry.font == .menlo {
                                 Text("Default")
@@ -597,7 +597,7 @@ struct AppearanceSettings: View {
             Text(formatted)
                 .font(Theme.mono(12).monospacedDigit())
                 .foregroundStyle(Theme.text)
-                .lineLimit(1)
+                .fadingLine()
                 .frame(width: Theme.size(62), alignment: .center)
                 .accessibilityIdentifier("\(idPrefix).value")
 
@@ -782,7 +782,7 @@ struct AppearancePreviewStage: View {
                     Text("What do you want to work on?")
                         .font(Theme.ui(10.5))
                         .foregroundStyle(p.text3)
-                        .lineLimit(1)
+                        .fadingLine()
                     HStack(spacing: Theme.size(5)) {
                         HStack(spacing: Theme.size(3)) {
                             Image(systemName: "desktopcomputer")
@@ -879,7 +879,7 @@ struct AppearancePreviewStage: View {
                         Text("fix/auth-token")
                             .font(Theme.ui(10.5, .medium))
                             .foregroundStyle(p.text)
-                            .lineLimit(1)
+                            .fadingLine()
                         Spacer(minLength: Theme.size(2))
                         Text("1m")
                             .font(Theme.ui(9.5))
@@ -896,7 +896,7 @@ struct AppearancePreviewStage: View {
                         Text("review-diff")
                             .font(Theme.ui(10.5))
                             .foregroundStyle(p.text2)
-                            .lineLimit(1)
+                            .fadingLine()
                         Spacer(minLength: Theme.size(2))
                         Text("3m")
                             .font(Theme.ui(9.5))
@@ -911,7 +911,7 @@ struct AppearancePreviewStage: View {
                         Text("docs-sync")
                             .font(Theme.ui(10.5))
                             .foregroundStyle(p.text2)
-                            .lineLimit(1)
+                            .fadingLine()
                         Spacer(minLength: Theme.size(2))
                         Text("12m")
                             .font(Theme.ui(9.5))
@@ -929,7 +929,7 @@ struct AppearancePreviewStage: View {
                     Text(themeName.displaySafe)
                         .font(Theme.ui(9.5))
                         .foregroundStyle(p.text3)
-                        .lineLimit(1)
+                        .fadingLine()
                     Spacer()
                     Image(systemName: "gearshape.fill")
                         .font(.system(size: Theme.size(9)))
@@ -971,7 +971,7 @@ struct AppearancePreviewStage: View {
                     Text("Refresh expired tokens before retrying.")
                         .font(Theme.ui(proseSize))
                         .foregroundStyle(p.text)
-                        .lineLimit(1)
+                        .fadingLine()
                         .padding(.horizontal, Theme.size(8))
                         .padding(.vertical, Theme.size(5))
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -994,13 +994,13 @@ struct AppearancePreviewStage: View {
                             .foregroundStyle(p.link)
                             .underline()
                     }
-                    .lineLimit(1)
+                    .fadingLine()
 
                     // Fenced CodeBlock
                     Text("let token = try await session.refresh()")
                         .font(Theme.mono(codeSize, family: typography.codeFont))
                         .foregroundStyle(p.text)
-                        .lineLimit(1)
+                        .fadingLine()
                         .padding(.horizontal, Theme.size(8))
                         .padding(.vertical, Theme.size(5))
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1057,7 +1057,7 @@ struct AppearancePreviewStage: View {
                         Text("AuthClient.swift")
                             .font(Theme.mono(9.5, family: typography.codeFont))
                             .foregroundStyle(p.text2)
-                            .lineLimit(1)
+                            .fadingLine()
                         Spacer()
                         Text("+1 −1")
                             .font(Theme.mono(9, family: typography.codeFont))
@@ -1105,7 +1105,7 @@ struct AppearancePreviewStage: View {
                     }
                 }
                 .font(Theme.mono(termSize, family: typography.codeFont))
-                .lineLimit(1)
+                .fadingLine()
                 .padding(.horizontal, Theme.size(8))
                 .padding(.vertical, Theme.size(6))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1120,7 +1120,7 @@ struct AppearancePreviewStage: View {
         HStack(spacing: Theme.size(4)) {
             Text(num).foregroundStyle(palette.text3).frame(width: Theme.size(14), alignment: .trailing)
             Text(mark).foregroundStyle(color).frame(width: Theme.size(7), alignment: .leading)
-            Text(text).foregroundStyle(color).lineLimit(1)
+            Text(text).foregroundStyle(color).fadingLine()
         }
         .font(Theme.mono(size, family: typography.codeFont))
         .padding(.horizontal, Theme.size(6))
@@ -1164,8 +1164,7 @@ struct ThemeTile: View {
                 Text(theme.name.displaySafe)
                     .font(Theme.ui(12.5))
                     .foregroundStyle(chosen ? Theme.text : Theme.text2)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .fadingLine()
                     .frame(maxWidth: MiniWindow.size.width + Theme.size(7))
             }
             .opacity(compatible ? 1 : Theme.disabledOpacity)

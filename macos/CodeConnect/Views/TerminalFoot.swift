@@ -97,8 +97,7 @@ private struct Bar: View {
                     Text(folder)
                         .font(Theme.mono(10.5))
                         .foregroundStyle(Theme.text3)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .fadingLine(start: true)
                 }
                 Spacer(minLength: 0)
             }

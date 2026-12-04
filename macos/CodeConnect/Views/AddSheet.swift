@@ -138,7 +138,7 @@ private struct ComputerForm: View {
                         Image(systemName: "desktopcomputer").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
                             .frame(width: Theme.size(16))
                             .accessibilityHidden(true)
-                        Text(computer.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1)
+                        Text(computer.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine()
                             .frame(maxWidth: .infinity, alignment: .leading)
                         ActionButton(
                             title: PeerWords.add, key: nil, prominent: false, id: "computer.tailnet.\(computer.host).add"

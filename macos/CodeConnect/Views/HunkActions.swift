@@ -149,7 +149,7 @@ struct HunkCommentField: View {
         VStack(alignment: .leading, spacing: Theme.size(6)) {
             Text(ChangesWords.commentPlace(file: file, hunk: hunk).displaySafe)
                 .font(Theme.mono(11)).foregroundStyle(Theme.text3)
-                .lineLimit(1).truncationMode(.middle)
+                .fadingLine(start: true)
             InputBox(barHeight: 40) {
                 TextField(
                     "", text: $draft, prompt: Text(ChangesWords.commentPrompt(actions.agent)).foregroundStyle(Theme.text3),

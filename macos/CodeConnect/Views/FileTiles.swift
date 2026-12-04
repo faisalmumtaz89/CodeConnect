@@ -352,7 +352,7 @@ struct FileTray: View {
             if let reason {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.size(6)) {
                     Image(systemName: "exclamationmark.circle").foregroundStyle(Theme.amber).accessibilityHidden(true)
-                    Text(reason).foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
+                    Text(reason).foregroundStyle(Theme.text2).fadingLine()
                 }
                 .font(Theme.ui(12))
                 .accessibilityElement(children: .combine)
@@ -399,7 +399,8 @@ private struct FileTile: View {
                 mark
                 VStack(alignment: .leading, spacing: Theme.size(2)) {
                     FileName(name: file.name).frame(height: Theme.size(15))
-                    Text(sizeLine).font(Theme.ui(11)).foregroundStyle(Theme.text3).lineLimit(1).frame(height: Theme.size(14))
+                    Text(sizeLine).font(Theme.ui(11)).foregroundStyle(Theme.text3)
+                        .fadingLine().frame(height: Theme.size(14))
                 }
             }
             .padding(.leading, Theme.size(14))
@@ -480,7 +481,7 @@ private struct Progress: View {
     }
 }
 
-/// A file's name as wide as it needs, up to `widest`; a longer one is cut in its middle, so its extension stays.
+/// A file's name as wide as it needs, up to `widest`; a longer one fades at its start, so its extension stays.
 private struct FileName: View {
     let name: String
     static var widest: CGFloat { Theme.size(160) }
@@ -488,7 +489,7 @@ private struct FileName: View {
     var body: some View {
         let needs = (name as NSString).size(withAttributes: [.font: Theme.uiFont(12, .medium)]).width.rounded(.up) + 1
         Text(name).font(Theme.ui(12, .medium)).foregroundStyle(Theme.text)
-            .lineLimit(1).truncationMode(.middle)
+            .fadingLine(start: true)
             .frame(width: min(needs, Self.widest), alignment: .leading)
     }
 }
@@ -535,7 +536,7 @@ struct SentFiles: View {
                 let name = (path as NSString).lastPathComponent
                 HStack(spacing: Theme.size(10)) {
                     FileTypeMark(name: name, height: Theme.size(20))
-                    Text(name).font(Theme.ui(12, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+                    Text(name).font(Theme.ui(12, .medium)).foregroundStyle(Theme.text).fadingLine()
                 }
                 .padding(.horizontal, Theme.size(12))
                 .frame(height: Theme.size(40))

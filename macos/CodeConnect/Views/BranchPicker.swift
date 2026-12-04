@@ -42,7 +42,7 @@ struct BranchRow: View {
                 HStack(spacing: Theme.size(8)) {
                     ProgressView().controlSize(.small)
                     Text(StartWords.readingBranches(folder.name)).font(Theme.ui(12)).foregroundStyle(Theme.text2)
-                        .lineLimit(1).truncationMode(.tail)
+                        .fadingLine()
                 }
                 .accessibilityIdentifier("start.branch.reading")
             }
@@ -106,17 +106,16 @@ struct BranchRow: View {
     }
 
     /// The chosen place, a button that opens the menu.
-    /// `branch`: the title is a branch, in a terminal's type and cut in the middle, where its prefix and its end both
-    /// show; else words ("New worktree"), in the bar's type and cut at their end, as the other chips are.
+    /// `branch`: the title is a branch, in a terminal's type and faded at its start, where its end shows; else words
+    /// ("New worktree"), in the bar's type and faded at their end, as the other chips are.
     private func button(_ title: String, branch: Bool) -> some View {
         Button {
             open.toggle()
         } label: {
             HStack(spacing: Theme.size(5)) {
                 Image(systemName: "arrow.triangle.branch").font(.system(size: Theme.size(11))).accessibilityHidden(true)
-                // A branch keeps meaning at both ends ("feature/oauth-device-flow"): cut in its middle.
-                Text(verbatim: title).font(branch ? Theme.mono(12) : InputBoxChip.font).lineLimit(1)
-                    .truncationMode(branch ? .middle : .tail)
+                // A branch's end says which it is ("feature/oauth-device-flow"): faded at its start.
+                Text(verbatim: title).font(branch ? Theme.mono(12) : InputBoxChip.font).fadingLine(start: branch)
                 Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
             }
             .foregroundStyle(Theme.text)
@@ -188,12 +187,12 @@ struct BranchNaming: View {
     }
 }
 
-/// One fact about the new worktree, on one line: its label whole, then its value, cut in the middle where too long.
+/// One fact about the new worktree, on one line: its label whole, then its value, faded at its start where too long.
 @MainActor
 private func fact(_ label: String, @ViewBuilder value: () -> some View) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: Theme.size(5)) {
         Text(label).foregroundStyle(Theme.text3).fixedSize()
-        value().foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
+        value().foregroundStyle(Theme.text2).fadingLine(start: true)
     }
     .font(Theme.ui(11))
 }
@@ -386,9 +385,9 @@ struct BranchMenu: View {
             index: index, id: "start.branch.\(title)", name: title, checked: naming == nil && place == choice,
             choose: { choose(.place(choice)) }
         ) {
-            // Cut in the middle when the menu is narrower than the name, where a branch's prefix and its end both show.
-            Text(verbatim: title).font(Theme.mono(12)).foregroundStyle(Theme.text).lineLimit(1)
-                .truncationMode(.middle).layoutPriority(1)
+            // Faded at its start when the menu is narrower than the name, where a branch's end shows.
+            Text(verbatim: title).font(Theme.mono(12)).foregroundStyle(Theme.text)
+                .fadingLine(start: true).layoutPriority(1)
             if let detail { ModelDetail(text: detail) }
         }
         .disabled(disabled)

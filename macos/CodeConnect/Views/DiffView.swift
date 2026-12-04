@@ -92,7 +92,7 @@ struct FileDiffView: View {
     private func heading(mark: String) -> some View {
         HStack(spacing: Theme.size(6)) {
             Image(systemName: mark).font(.system(size: Theme.size(10))).accessibilityHidden(true)
-            Text((path ?? file.displayPath).displaySafe).font(Theme.mono(11.5)).lineLimit(1).truncationMode(.head)
+            Text((path ?? file.displayPath).displaySafe).font(Theme.mono(11.5)).fadingLine(start: true)
             Text((status ?? file.status).label).font(Theme.ui(11)).foregroundStyle(Theme.text3)
             Spacer(minLength: Theme.size(8))
             LineDelta(added: UInt64(file.additions), removed: UInt64(file.deletions))

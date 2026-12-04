@@ -105,8 +105,8 @@ struct InputBoxSubmit: View {
 }
 
 /// A bar of controls in one row, `spacing` apart: the leading ones from its leading edge, those marked `Trailing` at its
-/// trailing edge, at least 8 pt from them. A control marked `yields(_:)` has words that cut ("…"), and gives way when
-/// the bar is short of room; every other control keeps its own width. Room is shared in two rounds: first every
+/// trailing edge, at least 8 pt from them. A control marked `yields(_:)` has words that fade where cut, and gives way
+/// when the bar is short of room; every other control keeps its own width. Room is shared in two rounds: first every
 /// yielding control gets its words up to `InputBoxChip.floor` (all of them, if shorter), and where even that does not
 /// fit, the lowest `yields` gives its floor up first; then what is left goes to them whole, highest `yields` first.
 /// The bar is wider than it is given only when its controls at their least do not fit; the floors never widen it.
@@ -181,8 +181,8 @@ struct BarLayout: Layout {
 }
 
 extension View {
-    /// A bar control whose words cut ("…") when the bar is short of room, `order` saying how late: the lowest first
-    /// (`BarLayout`).
+    /// A bar control whose words fade where cut when the bar is short of room, `order` saying how late: the lowest
+    /// first (`BarLayout`).
     func yields(_ order: Int) -> some View { layoutValue(key: BarLayout.Yields.self, value: order) }
 
     /// A chip in the box's bar, drawn around its label to the box's measures (`InputBoxMetrics`): its side inset, height
@@ -267,7 +267,7 @@ enum InputBoxLayout {
 /// (`BarLayout`). Their size is the box's (`InputBoxMetrics`).
 enum InputBoxChip {
     @MainActor static var font: Font { Theme.ui(12.5, .medium) }
-    /// About four letters past "…": a chip cut to it still says which it is.
+    /// About four letters: a chip cut to it still says which it is.
     static var floor: CGFloat { Theme.size(40) }
 }
 

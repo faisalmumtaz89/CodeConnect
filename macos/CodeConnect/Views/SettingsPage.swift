@@ -270,7 +270,7 @@ struct SettingsRow<Lead: View, Control: View>: View {
         HStack(alignment: .center, spacing: Theme.size(14)) {
             lead
             VStack(alignment: .leading, spacing: Theme.size(3)) {
-                title.lineLimit(1).truncationMode(.middle)
+                title.fadingLine()
                 if let line { line.lineSpacing(Theme.size(2)).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 0)
@@ -689,7 +689,7 @@ private struct SettingsComputerRow<Control: View>: View {
                 .frame(width: Theme.size(16))
             VStack(alignment: .leading, spacing: Theme.size(3)) {
                 Text(name).font(Theme.ui(13)).foregroundStyle(connected ? Theme.text : Theme.text3)
-                    .lineLimit(1).truncationMode(.middle)
+                    .fadingLine(start: true)
                 if let line { Text(line).font(Theme.ui(13)).foregroundStyle(Theme.text3) }
                 if why != nil || action != nil { notice }
             }
@@ -1006,7 +1006,7 @@ private struct AccountRow: View {
     static func headings(_ columns: [String]) -> some View {
         HStack(spacing: 0) {
             ForEach(columns, id: \.self) { caption in
-                Text("\(caption) used").lineLimit(1).frame(width: column, alignment: .trailing)
+                Text("\(caption) used").fadingLine().frame(width: column, alignment: .trailing)
             }
         }
         .font(Theme.ui(12.5)).foregroundStyle(Theme.text3)
@@ -1068,11 +1068,11 @@ private struct AccountRow: View {
                         .hidden()
                         VStack(alignment: .leading, spacing: Theme.size(3)) {
                             Text(id == nil ? label : facts?.email ?? label).font(Theme.ui(13)).foregroundStyle(Theme.text)
-                                .lineLimit(1).truncationMode(.middle)
+                                .fadingLine(start: true)
                                 .accessibilityIdentifier("\(rowID).email")
                             if !secondLine.isEmpty {
                                 Text(secondLine).font(Theme.ui(13)).foregroundStyle(signedOut ? Theme.amber : Theme.text3)
-                                    .lineLimit(1)
+                                    .fadingLine()
                                     .accessibilityIdentifier("\(rowID).line")
                             }
                         }
@@ -1128,7 +1128,7 @@ private struct AccountRow: View {
                             Text(window.map { "\($0.usedPercent)%" } ?? " ").font(Theme.ui(13.5)).monospacedDigit()
                                 .foregroundStyle(used >= 100 ? Theme.red : used >= 90 ? Theme.amber : Theme.text)
                             Text(window?.resets ?? " ")
-                                .font(Theme.ui(12.5)).monospacedDigit().foregroundStyle(Theme.text3).lineLimit(1)
+                                .font(Theme.ui(12.5)).monospacedDigit().foregroundStyle(Theme.text3).fadingLine()
                         }
                         .frame(width: Self.column, alignment: .trailing)
                     }
