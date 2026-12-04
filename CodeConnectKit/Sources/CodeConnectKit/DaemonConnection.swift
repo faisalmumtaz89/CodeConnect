@@ -1314,6 +1314,9 @@ public final class DaemonConnection {
                 "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) can't show a session's conflicts on this connection."
             )
         }
+        if let pending = conflictsWaiters[session]?.first, pending.continuation == nil {
+            throw ConnectionError.transport("The previous conflict comparison is still unanswered.")
+        }
         return try await request(
             key: session,
             store: \.conflictsWaiters,
@@ -1323,19 +1326,38 @@ public final class DaemonConnection {
 
     /// One file's hunks (`get_conflict`) in the comparison `conflicts` answered, correlated by the reference and path.
     public func conflict(session: String, path: String, headOID: String, baseOID: String) async throws -> ConflictReply {
+        let key = Self.conflictKey(session: session, path: path)
         guard capabilities?.readsConflicts == true else {
             throw ConnectionError.incompatible(
                 "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) can't show a session's conflicts on this connection."
             )
         }
+        if let pending = conflictWaiters[key]?.first, pending.continuation == nil {
+            throw ConnectionError.transport("The previous conflict file request is still unanswered.")
+        }
         return try await request(
-            key: Self.conflictKey(session: session, path: path),
+            key: key,
             store: \.conflictWaiters,
             send: .getConflict(session: session, path: path, headOID: headOID, baseOID: baseOID),
             timeout: Self.requestTimeout + .seconds(20))
     }
 
     private static func conflictKey(session: String, path: String) -> String { session + "\u{0}" + path }
+
+    func drainConflictReply(session: String, path: String?) async throws {
+        if let path {
+            try await drainConflictReply(store: \.conflictWaiters, key: Self.conflictKey(session: session, path: path))
+        } else {
+            try await drainConflictReply(store: \.conflictsWaiters, key: session)
+        }
+    }
+
+    private func drainConflictReply<T: Sendable>(store: WaiterTable<T>, key: String) async throws {
+        guard let pending = self[keyPath: store][key]?.first, pending.continuation == nil else { return }
+        let _: T = try await withCheckedThrowingContinuation { continuation in
+            self[keyPath: store][key]?[0].continuation = continuation
+        }
+    }
 
     // MARK: - Codex mutations
 

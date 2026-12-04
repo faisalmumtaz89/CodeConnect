@@ -3,11 +3,26 @@ import XCTest
 @testable import CodeConnectKit
 
 @MainActor
+private func until(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !condition() {
+        guard ContinuousClock.now < deadline else {
+            XCTFail("Expected review or wire state was not reached", file: file, line: line)
+            throw CancellationError()
+        }
+        await Task.yield()
+    }
+}
+
+@MainActor
 final class RepositoryReviewTests: XCTestCase {
     @MainActor private final class Peer {
         let model: AppModel
         var gitReads = 0
         var diffReads = 0
+        var conflictReads = 0
+        var fileReads: [String] = []
+        var filePaths: [String] = []
         var onDiff: (() throws -> Void)?
 
         init() {
@@ -15,11 +30,17 @@ final class RepositoryReviewTests: XCTestCase {
             model = AppModel(cache: EventCache(root: root))
             model.connection.simulateConnectedForTesting()
             model.connection.simulateCapabilitiesForTesting(
-                Capabilities(canApproveReliably: true, sendText: true, extra: ["changes": .bool(true)]), minor: 78)
+                Capabilities(canApproveReliably: true, sendText: true, extra: ["changes": .bool(true), "conflicts": .bool(true)]), minor: 78)
             model.connection.sendStub = { [weak self] frame in
                 guard let self else { return }
                 switch frame {
                 case .getRunGit: gitReads += 1
+                case .getConflicts: conflictReads += 1
+                case .getConflict(let session, let path, let head, let base):
+                    XCTAssertEqual(session, "run")
+                    XCTAssertEqual(head, "head")
+                    fileReads.append(base)
+                    filePaths.append(path)
                 case .getDiff:
                     diffReads += 1
                     try onDiff?()
@@ -53,21 +74,98 @@ final class RepositoryReviewTests: XCTestCase {
                 sessionID: "run", unified: text, truncated: false, capturedAt: "2026-12-01T00:00:00Z", note: nil)))
         }
 
+        func repository(_ ref: String, ahead: Int = 1, panel: Bool = true) async throws {
+            let git = try JSONDecoder().decode(RunGit.self, from: Data("""
+                {"branch":"work","head_oid":"head","base":{"name":"base","remote":"origin","ref":"\(ref)"},"ahead":\(ahead),
+                 "changed":{"files":0,"added":0,"removed":0,"complete":true},"pushed":false,"unmerged":false,"read_at":"now"}
+                """.utf8))
+            let count = gitReads
+            if panel { model.loadRunGit(key: "run") }
+            let task = Task { await model.readRunGit(key: "run") }
+            try await until { self.gitReads == count + 1 }
+            model.connection.injectForTesting(.runGit(RunGitReply(sessionID: "run", git: git, note: nil)))
+            let received = await task.value
+            XCTAssertEqual(received, git)
+        }
+
+        func compared(_ ref: String, oid: String, path: String = "shared.txt", clean: Bool = false) throws {
+            let files = clean ? "[]" : "[\"\(path)\"]"
+            let result = try JSONDecoder().decode(RunConflicts.self, from: Data("""
+                {"base":{"name":"base","remote":"origin","ref":"\(ref)"},"base_oid":"\(oid)","head_oid":"head",
+                 "clean":\(clean),"files":\(files),"files_complete":true,"read_at":"now"}
+                """.utf8))
+            model.connection.injectForTesting(.conflicts(ConflictsReply(sessionID: "run", conflicts: result, note: nil)))
+        }
+
+        func hunk(_ text: String, path: String = "shared.txt") {
+            model.connection.injectForTesting(.conflict(ConflictReply(
+                sessionID: "run", path: path, hunks: [ConflictHunk(ours: text, theirs: "base")],
+                hunksComplete: true, note: nil)))
+        }
+
         var displayed: String? {
             guard case .loaded(let raw, _, _) = model.displayedDiff(for: "run") else { return nil }
             return raw.unified
         }
     }
 
-    private func until(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !condition() {
-            guard ContinuousClock.now < deadline else {
-                XCTFail("Expected review or wire state was not reached", file: file, line: line)
-                throw CancellationError()
-            }
-            await Task.yield()
-        }
+    func testConflictListFollowsLatestCheckoutAfterHeldReadAndReturnToA() async throws {
+        let peer = Peer()
+        try peer.list("work")
+        try await peer.repository("A")
+        try await until { peer.conflictReads == 1 }
+        try peer.list("B")
+        try peer.list("work")
+        try await peer.repository("A")
+        try peer.compared("A", oid: "old")
+        try await until { peer.conflictReads == 2 }
+        XCTAssertNil(peer.model.conflicts(for: "run"))
+        try peer.compared("A", oid: "fresh")
+        try await until { peer.model.conflicts(for: "run")?.baseOID == "fresh" }
+        try await peer.repository("B")
+        try await until { peer.conflictReads == 3 }
+        XCTAssertNil(peer.model.conflicts(for: "run"))
+        try peer.compared("B", oid: "clean", clean: true)
+        try await until { peer.model.conflicts(for: "run")?.clean == true }
+        try await peer.repository("B")
+        XCTAssertEqual(peer.conflictReads, 3)
+        XCTAssertEqual(peer.fileReads, [])
+        try await peer.repository("B", ahead: 0)
+        XCTAssertNil(peer.model.conflicts(for: "run"))
+        try await peer.repository("C", panel: false)
+        XCTAssertEqual(peer.conflictReads, 3)
+    }
+
+    func testSamePathRejectsLateHunksAndKeepsTheCurrentResult() async throws {
+        let peer = Peer()
+        try peer.list("work")
+        let first = "refs/heads/caf\u{e9}"
+        let second = "refs/heads/cafe\u{301}"
+        let oldPath = "caf\u{e9}.txt"
+        let newPath = "cafe\u{301}.txt"
+        try await peer.repository(first)
+        try await until { peer.conflictReads == 1 }
+        try peer.compared(first, oid: "a", path: oldPath)
+        try await until { peer.model.conflicts(for: "run") != nil }
+        peer.model.loadConflict(key: "run", path: oldPath)
+        try await until { peer.fileReads == ["a"] }
+        try await peer.repository(second)
+        try await until { peer.conflictReads == 2 }
+        try peer.compared(second, oid: "b", path: newPath)
+        try await until { peer.model.conflicts(for: "run")?.baseOID == "b" }
+        peer.model.loadConflict(key: "run", path: newPath)
+        peer.hunk("old", path: oldPath)
+        try await until { peer.fileReads == ["a", "b"] }
+        XCTAssertEqual(peer.filePaths.map { Array($0.utf8) }, [oldPath, newPath].map { Array($0.utf8) })
+        XCTAssertNil(peer.model.conflict(for: "run", path: newPath))
+        peer.hunk("new", path: newPath)
+        try await until { peer.model.conflict(for: "run", path: newPath)?.hunks?.first?.ours == "new" }
+        try await peer.repository(second)
+        XCTAssertEqual(peer.model.conflict(for: "run", path: newPath)?.hunks?.first?.ours, "new")
+        XCTAssertEqual(peer.conflictReads, 2)
+        try peer.list("away")
+        XCTAssertNil(peer.model.conflicts(for: "run"))
+        XCTAssertNil(peer.model.conflict(for: "run", path: newPath))
     }
 
     func testSwitchBeforeAndAfterTheFirstPatchAndBackToTheSameName() async throws {
