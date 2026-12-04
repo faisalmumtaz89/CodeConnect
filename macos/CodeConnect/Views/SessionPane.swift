@@ -217,7 +217,7 @@ private struct Band: View {
         }
         .font(Theme.ui(11.5))
         .foregroundStyle(Theme.text3)
-        .fadingLine()
+        .lineLimit(1)
     }
 
     /// Where the run is, read as one line, its project named as the list names its group (`SessionList.projectName`),
@@ -252,23 +252,23 @@ struct PlaceLine: View {
 
     var body: some View {
         HStack(spacing: Theme.size(5)) {
-            Text(project)
+            Text(project).fadingLine()
             if let branch {
                 Image(systemName: "chevron.right").font(.system(size: Theme.size(7), weight: .semibold)).accessibilityHidden(true)
-                Text(branch).font(Theme.mono(11)).accessibilityIdentifier(branchID ?? "")
+                Text(branch).font(Theme.mono(11)).fadingLine(start: true).accessibilityIdentifier(branchID ?? "")
             }
             Text(verbatim: "·").accessibilityHidden(true)
             HStack(spacing: Theme.size(4)) {
                 ComputerMark(os: os)
-                Text(computer)
-                if let word { Text(word).foregroundStyle(Theme.text3) }
+                Text(computer).fadingLine()
+                if let word { Text(word).foregroundStyle(Theme.text3).fixedSize() }
             }
             .foregroundStyle(live ? Theme.text2 : Theme.text3)
             .layoutPriority(1)
         }
         .font(Theme.ui(11.5))
         .foregroundStyle(Theme.text3)
-        .fadingLine()
+        .lineLimit(1)
     }
 }
 

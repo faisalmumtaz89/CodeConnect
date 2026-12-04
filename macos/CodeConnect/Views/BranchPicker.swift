@@ -178,7 +178,7 @@ struct BranchNaming: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("start.branch.facts")
                 if here?.dirty == true {
-                    fact(StartWords.changes) { Text(StartWords.changesStay) }
+                    fact(StartWords.changes, start: false) { Text(StartWords.changesStay) }
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("start.branch.changes")
                 }
@@ -187,12 +187,13 @@ struct BranchNaming: View {
     }
 }
 
-/// One fact about the new worktree, on one line: its label whole, then its value, faded at its start where too long.
+/// One fact about the new worktree, on one line: its label whole, then its value faded where too long, at its start
+/// for a branch (`start`), at its end for words.
 @MainActor
-private func fact(_ label: String, @ViewBuilder value: () -> some View) -> some View {
+private func fact(_ label: String, start: Bool = true, @ViewBuilder value: () -> some View) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: Theme.size(5)) {
         Text(label).foregroundStyle(Theme.text3).fixedSize()
-        value().foregroundStyle(Theme.text2).fadingLine(start: true)
+        value().foregroundStyle(Theme.text2).fadingLine(start: start)
     }
     .font(Theme.ui(11))
 }
