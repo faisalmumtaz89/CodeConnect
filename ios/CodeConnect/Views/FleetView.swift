@@ -1426,10 +1426,8 @@ struct FleetView: View {
         return BlockedCard(
             activity: FleetActivity(
                 tool: ask.map { StartAskWords.heading($0.rows.count) } ?? tool,
-                argument: ask == nil
-                    ? front.card.argumentBesideName?.firstLine : nil),
-            risk: front.shownRisk(profile: owner.daemonProfile),
-            truncation: .head)
+                argument: ask == nil ? front.card.argumentBesideName : nil),
+            risk: front.shownRisk(profile: owner.daemonProfile))
     }
 
     /// Dozens of dead rows below the fold is not a glance. Collapsed into one
@@ -1637,16 +1635,6 @@ struct BlockedCard: Equatable {
     let activity: FleetActivity
     /// Nil for an ask to start sessions, which carries no risk (`ApprovalItem.shownRisk`).
     let risk: RiskClass?
-    /// **Which end of the argument identifies it**, for the case where even a
-    /// wrapped line runs out.
-    ///
-    /// `.head` for a path: `…/Sources/Feature.swift` identifies a file and
-    /// `/Users/dev/…` does not. A command is cut by `.command` instead
-    /// (`activityLine`): `git push … origin main` keeps what runs and what it
-    /// runs on, between tokens, and never drops the end, which says which branch
-    /// is about to be overwritten. `.middle` stays available for a string whose
-    /// two ends identify it together.
-    let truncation: CCMonoTruncation
 }
 
 // MARK: - Row
@@ -2386,7 +2374,6 @@ struct FleetRowView: View {
                 } else if let activity {
                     activityLine(
                         activity,
-                        truncation: blocked?.truncation ?? .head,
                         // The tool name takes full contrast only where the row
                         // is asking for something. A Running row's activity is
                         // not urgent, so it stays one step down and the *face*
@@ -2446,7 +2433,7 @@ struct FleetRowView: View {
     /// It gets the row's whole width, because `CCRow`'s `meta` slot now spans
     /// under the risk tag and the clock rather than beside them.
     private func activityLine(
-        _ card: FleetActivity, truncation: CCMonoTruncation, tone: Color
+        _ card: FleetActivity, tone: Color
     ) -> some View {
         // Stacked at accessibility sizes. Measured at AX5: side by side, the
         // command started in the middle of the row and wrapped into a three-line
@@ -2464,7 +2451,7 @@ struct FleetRowView: View {
                 .lineLimit(1)
                 .ccToolLabelColumn(disabled: typeSize.isAccessibilitySize)
             if let argument = card.argument {
-                CCMonoBlock(inline: argument, truncation: isCommandTool(card.tool) ? .command : truncation)
+                CCMonoBlock(inline: argument)
             }
         }
     }

@@ -35,4 +35,7 @@ extension String {
         }
         return String(scalars)
     }
+
+    /// The text on one line: every run of whitespace, newlines included, as one space; none at either end.
+    public var oneLine: String { split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 }

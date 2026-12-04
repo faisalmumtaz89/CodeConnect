@@ -12,6 +12,9 @@ import UIKit
 //  hostile suffix hides, and softening the language here, under a label reading
 //  COMMAND, would soften it in the one place it has to be hardest.
 //
+//  The one exception is the inline preview (`init(inline:)`), one tap from a
+//  block: its one line fades at its end, as every line of the product does.
+//
 //  Long text takes the diff grid's treatment instead: wrap at the measured
 //  column and mark the break with a `↳`. The wrap is arithmetic, not a guess —
 //  a monospaced font has one advance, so `columns = width / advance` lands on
@@ -19,13 +22,11 @@ import UIKit
 //  command and a diff line break the same way.
 // =============================================================================
 
-/// The one thing `CCMonoBlock` is allowed to shorten, and the three ways it may.
+/// The one thing `CCMonoBlock` is allowed to shorten, and the two ways it may.
 ///
 /// **There is deliberately no `.tail`.** Tail truncation cuts a command's
 /// arguments — the half that says what it will do — and that is the exact byte
-/// a hostile suffix hides behind. Removing the case removes the bug. A
-/// command's one-line preview is `.command`: its start and its end, cut only
-/// between tokens, and the end is never the part that goes.
+/// a hostile suffix hides behind. Removing the case removes the bug.
 ///
 /// Reach for this *only* for a genuinely unbounded identifier: a public key, a
 /// base64 blob, a hash — a string with no natural end, whose ends are what
@@ -39,10 +40,6 @@ enum CCMonoTruncation: Hashable {
     /// prefix says what made it and its suffix says which run, so cutting
     /// either end leaves two of them indistinguishable.
     case middle
-    /// `git push … origin main`. A command's preview line: as much of its
-    /// start and of its end as fits, cut between tokens (`commandPreview`).
-    /// Only the inline run's one line takes it.
-    case command
 }
 
 /// Commands, paths, diffs, snapshots, tool output.
@@ -162,30 +159,28 @@ struct CCMonoBlock: View {
     /// wraps up to `lines`, because a row that has grown to fit 40pt type has
     /// room to spend and a half-command is worth nothing.
     ///
+    /// The text is drawn on one line: every run of whitespace, newlines
+    /// included, as one space (`oneLine`), so no part of it sits out of sight
+    /// behind blank space or a line break. Below the accessibility sizes, a line
+    /// too long for the row fades at its end.
+    ///
     /// - Parameters:
-    ///   - truncation: which end identifies, for the case where even the wrap
-    ///     runs out. `.head` — keep the tail — is the default and the right
-    ///     answer for a command: the prose label beside it already names the
-    ///     tool, so what this run carries is the *object*, and `origin main` /
-    ///     `origin master` is the distinction the product exists to draw.
     ///   - lines: the ceiling at accessibility sizes. Generous rather than
     ///     tight — the commands this product shows are shell one-liners and six
     ///     wrapped lines of AX5 monospace holds all of them — because the cap is
     ///     a guard against a pathological string, not a layout budget. When it
-    ///     does bite it says how many lines it withheld.
+    ///     does bite, its last line fades.
     init(
         inline text: String,
-        truncation: CCMonoTruncation = .head,
         lines: Int = 6,
         tone: CCTone = .neutral,
         style: CCTextStyle = CC.type.monoSmall
     ) {
-        self.text = text
+        self.text = text.oneLine
         self.lineLimit = nil
         self.tone = tone
         self.showsCopy = false
         self.wrapsAsProse = false
-        self.truncation = truncation
         self.isSmall = true
         self.isInline = true
         self.inlineLines = lines
@@ -240,38 +235,17 @@ struct CCMonoBlock: View {
                             .foregroundStyle(foreground)
                             .allowsTightening(false)
                     }
-                }
-                // Never a silent cut. A preview that stopped at line six with no
-                // mark would be the defect this component exists to eliminate,
-                // one axis over; the count is stated, and every character is on
-                // the decision card one tap away.
-                if inlineOverflow > 0 {
-                    // The count is a fact the reader has to act on — it is the
-                    // sentence that says the preview is not the whole command —
-                    // so it takes `textTertiary` (4.79:1) rather than the 2.54:1
-                    // `textDisabled` reserved for inactive chrome.
-                    Text("\(inlineOverflow) more line\(inlineOverflow == 1 ? "" : "s")")
-                        .ccType(style)
-                        .foregroundStyle(CC.text.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // Never a silent cut: where the preview stops before the
+                    // command does, its last line fades out, and every character
+                    // is on the decision card one tap away.
+                    .ccFadedEnd(inlineOverflow > 0 && run.id == inlineVisibleRuns.last?.id)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background { widthProbe }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(text)
-        } else if truncation == .command {
-            // Cut by the Kit between tokens, at the width measured here; until
-            // it is measured, the whole command, held to one line.
-            Text(columns > 0 ? commandPreview(text, columns: columns) : text)
-                .ccType(style)
-                .foregroundStyle(foreground)
-                .allowsTightening(false)
-                .lineLimit(1)
-                .truncationMode(.head)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background { widthProbe }
-                .accessibilityLabel(text)
         } else {
             Text(text)
                 .ccType(style)
@@ -279,12 +253,9 @@ struct CCMonoBlock: View {
                 // Never squeezed to fit: a tightened mono run is not the text
                 // that will run.
                 .allowsTightening(false)
-                .lineLimit(1)
-                .truncationMode(truncation == .head ? .head : .middle)
-                .fixedSize(horizontal: false, vertical: true)
-                // Spoken in full even where the line is not. A preview that
-                // reads back its own ellipsis tells a VoiceOver user less than
-                // the row shows a sighted one.
+                .ccFade()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Spoken in full even where the line is not.
                 .accessibilityLabel(text)
         }
     }

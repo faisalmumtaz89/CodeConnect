@@ -351,6 +351,76 @@ struct CCHairline: View {
     }
 }
 
+// MARK: - Fade
+
+/// The end of a line, too long for its room, that fades out: its end, or its
+/// start, so a path keeps the end that names it.
+enum CCFadeEdge {
+    case start, end
+}
+
+extension View {
+    /// One line that, when its room is too short for it, fades out over 24pt
+    /// that end 4pt before the edge, in place of an ellipsis. It takes no more
+    /// room than it needs.
+    func ccFade(_ edge: CCFadeEdge = .end) -> some View {
+        modifier(CCFade(edge: edge))
+    }
+
+    /// The same fade at the end of a line that fits its room, where the text
+    /// goes on past it: the last line shown of a longer text.
+    func ccFadedEnd(_ fades: Bool = true) -> some View {
+        mask { CCFadeMask(edge: .end, room: nil, cut: fades) }
+    }
+}
+
+private struct CCFade: ViewModifier {
+    let edge: CCFadeEdge
+    @State private var whole: CGFloat = 0
+    @State private var room: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .lineLimit(1)
+            .fixedSize()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { whole = $0 }
+            .frame(minWidth: 0, maxWidth: whole, alignment: edge == .end ? .leading : .trailing)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
+            .clipped()
+            .mask { CCFadeMask(edge: edge, room: room, cut: whole > room + 0.5) }
+    }
+}
+
+/// Opaque, then clear from 4pt before the faded edge, over the 24pt before that.
+private struct CCFadeMask: View {
+    let edge: CCFadeEdge
+    /// The width faded across; `nil` measures it.
+    let room: CGFloat?
+    let cut: Bool
+
+    var body: some View {
+        if let room {
+            gradient(room)
+        } else {
+            GeometryReader { gradient($0.size.width) }
+        }
+    }
+
+    private func gradient(_ room: CGFloat) -> LinearGradient {
+        let width = max(room, 1)
+        let faded: Color = cut ? .clear : .black
+        return LinearGradient(
+            stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: cut ? max(0, 1 - 28 / width) : 1),
+                .init(color: faded, location: cut ? max(0, 1 - 4 / width) : 1),
+                .init(color: faded, location: 1),
+            ],
+            startPoint: edge == .end ? .leading : .trailing,
+            endPoint: edge == .end ? .trailing : .leading)
+    }
+}
+
 // MARK: - Icon
 
 /// A Phosphor icon at a size that tracks Dynamic Type.
