@@ -2514,7 +2514,7 @@ public final class AppModel {
             return shown.pendingApprovals.last.map { approval in
                 FleetActivity(
                     tool: approval.card.toolName,
-                    argument: approval.card.argumentBesideName?.firstLine)
+                    argument: approval.card.argumentBesideName)
             }
         }
         for item in shown.timeline.reversed() {
@@ -2522,7 +2522,7 @@ public final class AppModel {
             case .approval:
                 continue
             case .tool(let tool):
-                return FleetActivity(tool: tool.name, argument: tool.argument?.firstLine, running: tool.status == .running)
+                return FleetActivity(tool: tool.name, argument: tool.argument, running: tool.status == .running)
             // Prose all the way through. A user message, an agent sentence and a
             // notice have no argument to set as code.
             case .userMessage, .agentMessage, .notice:

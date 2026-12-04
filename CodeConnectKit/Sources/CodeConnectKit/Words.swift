@@ -423,7 +423,7 @@ public enum StartAskWords {
     }
     /// A tool call as an act, or as the ask to act.
     static func act(_ activity: FleetActivity, asking: Bool) -> String {
-        guard let argument = activity.argument, !argument.isEmpty else { return activity.tool }
+        guard let argument = activity.argument?.oneLine, !argument.isEmpty else { return activity.tool }
         switch activity.tool {
         case "Bash", "command":
             let command = activity.tool == "command" ? codexCommand(argument) : argument

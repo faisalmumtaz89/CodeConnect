@@ -5,11 +5,11 @@ import XCTest
 @testable import CodeConnect
 @testable import CodeConnectKit
 
-/// The fleet's line for a run held on an approval carries the first line of
-/// its command, drawn and spoken, as the chat's approval row and the fleet's
-/// line for a tool call do.
+/// The fleet's line for a run held on an approval draws its whole command on
+/// one line and speaks the command's first line, as the chat's approval row
+/// does.
 ///
-/// It carried the whole command: a blocked row spoke every line of a
+/// It spoke the whole command: a blocked row spoke every line of a
 /// multi-line one — 43% of the owner's Bash commands have more than one. The
 /// row also says how long the run has waited, as a duration, where a run not
 /// waiting says when it last acted, as an age.
@@ -102,12 +102,14 @@ final class FleetApprovalLineTests: XCTestCase {
         return try XCTUnwrap(nil, "no blocked row with its card: \(model.fleet)")
     }
 
-    /// The row's own sentence and its tool-and-argument pair both stop at the
-    /// command's first line.
-    func testTheFleetRowCarriesTheFirstLineOfABlockedCommand() async throws {
+    /// The row's own sentence stops at the command's first line; its
+    /// tool-and-argument pair carries the whole command, which the row draws on
+    /// one line, so a multi-line command never reads as its first line alone.
+    func testTheFleetRowCarriesTheWholeBlockedCommand() async throws {
         let row = try await blockedRow(try model())
         XCTAssertEqual(row.subtitle, "Bash git status")
-        XCTAssertEqual(row.activity?.argument, "git status")
+        XCTAssertEqual(row.activity?.argument, "git status\r\ngit push --force origin main")
+        XCTAssertEqual(row.activity?.argument?.oneLine, "git status git push --force origin main")
     }
 
     // MARK: On the screen

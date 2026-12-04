@@ -2635,12 +2635,14 @@ struct FleetRowView: View {
     ///
     /// The flat sentence where the row draws one, and the split read back as two
     /// clauses where it draws two — a screen reader has no faces to tell prose
-    /// from code with, so the comma is what does the work. An argument whose
-    /// first line is blank is no argument, not an empty clause (`Bash, ,`).
+    /// from code with, so the comma is what does the work. The argument is
+    /// spoken to its first line, where the row draws all of it on one line; an
+    /// argument whose first line is blank is no argument, not an empty clause
+    /// (`Bash, ,`).
     private var spokenActivity: String {
         // A stopped run's line says only "Stopped", which its status word already said.
         guard let activity else { return row.showsStopped ? "" : row.line }
-        return [activity.tool, activity.argument].compactMap { $0 }.filter { !$0.isEmpty }
+        return [activity.tool, activity.argument?.firstLine].compactMap { $0 }.filter { !$0.isEmpty }
             .joined(separator: ", ")
     }
 }
