@@ -11164,7 +11164,8 @@ mod tests {
     async fn a_titles_dots_still_make_a_branch_git_takes() {
         let _env = crate::ProcessEnvRead::take();
         let config = Config {
-            claude_bin: Some("/nonexistent/ccd-test/claude".into()),
+            // A claude that is there and refuses, so a start's check never looks along `PATH` for one installed.
+            claude_bin: Some("/usr/bin/false".into()),
             ..Config::default()
         };
         let daemon = daemon_on(shared_store(), config);
@@ -11722,7 +11723,8 @@ mod tests {
     async fn start_commits_first_then_branches_each_session_from_that_commit() {
         let _env = crate::ProcessEnvRead::take();
         let config = Config {
-            claude_bin: Some("/nonexistent/ccd-test/claude".into()),
+            // A claude that is there and refuses, so a start's check never looks along `PATH` for one installed.
+            claude_bin: Some("/usr/bin/false".into()),
             ..Config::default()
         };
         let daemon = daemon_on(shared_store(), config);
@@ -13038,7 +13040,8 @@ mod tests {
     async fn r3_start_ask_wire() -> serde_json::Value {
         let _env = crate::ProcessEnvRead::take();
         let config = Config {
-            claude_bin: Some("/nonexistent/ccd-test/claude".into()),
+            // A claude that is there and refuses, so a start's check never looks along `PATH` for one installed.
+            claude_bin: Some("/usr/bin/false".into()),
             ..Config::default()
         };
         let daemon = daemon_on(shared_store(), config);
