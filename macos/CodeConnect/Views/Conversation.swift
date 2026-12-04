@@ -454,7 +454,7 @@ struct ToolRunLine: View {
     }
 }
 
-/// The column's foot while the run works: "Working… 0:45" in a notice's quiet words, its mark the fleet's running
+/// The column's foot while the run works: "Working 0:45" in a notice's quiet words, its mark the fleet's running
 /// one. Its clock ticks here alone, each second, so nothing else on screen is measured or moved for it; VoiceOver
 /// hears "Working" once, not each digit.
 struct WorkingFoot: View {

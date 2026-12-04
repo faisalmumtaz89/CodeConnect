@@ -18,7 +18,7 @@ struct ConversationTable: NSViewRepresentable {
     let drawnThrough: UInt64
     /// The run's missed-events notice, drawn among the items where `GapNotice.index(in:)` places it.
     let gap: GapNotice?
-    /// "Working… 0:45" in the column's tail while the run works, or nil.
+    /// "Working 0:45" in the column's tail while the run works, or nil.
     let working: WorkingLine?
     let tail: Tail
     let latest: Latest
@@ -63,7 +63,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         let item: TimelineItem?
         /// The missed-events notice, on its own entry.
         var notice: GapNotice? = nil
-        /// The tail's "Working…" line. Its clock ticks in its own view, so a tick changes no entry.
+        /// The tail's "Working" line. Its clock ticks in its own view, so a tick changes no entry.
         var working: WorkingLine? = nil
         /// A folded run's own row (`ConversationRows`).
         var run: ConversationRows.ToolRun? = nil

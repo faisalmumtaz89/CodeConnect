@@ -799,7 +799,7 @@ private struct AccountSettings: View {
 
 /// An agent that keeps one sign-in of its own and no accounts here (Antigravity, minor 51), drawn as an accounts group
 /// with its Default alone: its plan as the agent names it, "Signed in" when it names none, "Signed out", signing in,
-/// or "As set up on this Mac" before the Mac has said. Its "…" holds Sign In… signed out and Sign Out… signed in; the
+/// or "As set up on this Mac" before the Mac has said. Its "…" holds Sign In signed out and Sign Out signed in; the
 /// sign-out is confirmed. No account is added or chosen here.
 private struct AgentSignInGroup: View {
     let model: AppModel
@@ -858,7 +858,7 @@ private struct AgentSignInGroup: View {
 /// another uses it. "…" on hover (and a right-click) holds Sign In Again on a signed-out row and Remove on an added
 /// one. "Add Account" is the group's quiet last row: it adds an account and starts its sign-in in the browser at once,
 /// no name asked (the row reads its email once signed in). Under the group, a switch in progress in words. An agent with
-/// a sign-in of its own (Antigravity) shows it on its Default: its line, Sign In… and Sign Out…, the sign-out confirmed.
+/// a sign-in of its own (Antigravity) shows it on its Default: its line, Sign In and Sign Out, the sign-out confirmed.
 private struct AgentAccounts: View {
     let model: AppModel
     let agent: StartAgent
@@ -1000,7 +1000,7 @@ private struct AccountRow: View {
     let acts: [AccountRowAct]
     /// Remove: asks first, by the page's card.
     let remove: () -> Void
-    /// Sign Out… of an agent's own sign-in: asks first, by its group's card.
+    /// Sign Out of an agent's own sign-in: asks first, by its group's card.
     var signOut: () -> Void = {}
     /// The columns' headings on the group's title line: "<length> used" over each.
     static func headings(_ columns: [String]) -> some View {

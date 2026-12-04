@@ -95,7 +95,7 @@ struct BranchRow: View {
                 newName = nil
                 open = false
             case .name:
-                // The menu stays open on its name, under "New Branch…".
+                // The menu stays open on its name, under "New Branch".
                 newName = ""
             }
         }
@@ -129,7 +129,7 @@ struct BranchRow: View {
     }
 }
 
-/// A new worktree being named, in the branch menu under "New branch…": the name, the rule or what breaks it, and what
+/// A new worktree being named, in the branch menu under "New branch": the name, the rule or what breaks it, and what
 /// the name makes. While it has the keyboard the menu's keys are its own (`panelField`): Return keeps the name and
 /// closes the menu; Escape empties a typed name (the field's own), then stops naming, then closes the menu.
 struct BranchNaming: View {
@@ -157,7 +157,7 @@ struct BranchNaming: View {
             .overlay { if !(trimmed.isEmpty || valid) { RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.red) } }
             .onSubmit(done)
             .onExitCommand { newName = nil }
-            // It appears because "New branch…" was just chosen: what is typed next is its name.
+            // It appears because "New branch" was just chosen: what is typed next is its name.
             .takesKeyboardWhenShown($focused)
             // Return, Esc and the arrows are the name's, not the menu's.
             .panelField($focused)
@@ -203,18 +203,18 @@ private func fact(_ label: String, @ViewBuilder value: () -> some View) -> some 
 
 /// The places a start can run in a repository (screen 34): the folder's own checkout; a new worktree, by default named
 /// "session" or from a branch no checkout has; the repository's other worktrees (one whose folder is gone is shown,
-/// never chosen); then a new one by name. "From a branch…" lists the branches in the menu's place, as the folder
+/// never chosen); then a new one by name. "From a branch" lists the branches in the menu's place, as the folder
 /// browser lists folders: a line naming the list, ".." back, and ← or ⌫ back too.
 ///
 /// Every line, a section's heading included, is one `rowHeight` tall, so a menu cut to `shownRows` ends on a whole
-/// line and scrolls to the rest. Its foot ("New Branch…", or the note on older branches under the branches) stays in
+/// line and scrolls to the rest. Its foot ("New Branch", or the note on older branches under the branches) stays in
 /// sight under the lines that scroll: naming a new worktree is never scrolled away.
 struct BranchMenu: View {
     enum Choice {
         /// A new worktree named "session": nothing chosen.
         case task
         case place(StartPlace)
-        /// A new worktree by name, named under "New Branch…".
+        /// A new worktree by name, named under "New Branch".
         case name
     }
 
@@ -226,7 +226,7 @@ struct BranchMenu: View {
     /// How many lines show before it scrolls.
     let shownRows: Int
     let width: CGFloat
-    /// A new worktree's naming, under "New Branch…" while one is being named, and how tall it stands.
+    /// A new worktree's naming, under "New Branch" while one is being named, and how tall it stands.
     let naming: BranchNaming?
     @Binding var namingHeight: CGFloat
     let choose: (Choice) -> Void
@@ -336,7 +336,7 @@ struct BranchMenu: View {
 
     /// The branches a new worktree can start from, under a line naming the list, ".." back first.
     @ViewBuilder private var branches: some View {
-        Text(verbatim: StartWords.fromABranch.trimmingCharacters(in: CharacterSet(charactersIn: "…")))
+        Text(verbatim: StartWords.fromABranch)
             .font(Theme.mono(11))
             .foregroundStyle(Theme.text2)
             .padding(.horizontal, Theme.size(12))

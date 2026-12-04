@@ -75,7 +75,7 @@ struct FleetList: View {
     @State private var batchRefused: [String: String] = [:]
     /// What the last batch did to the sessions it did: "removed" or "archived", for what it did not.
     @State private var batchDid = "removed"
-    /// Archive N Ended Sessions… asking about a project's, or the whole list's, once each one's repository has been
+    /// Archive N Ended Sessions asking about a project's, or the whole list's, once each one's repository has been
     /// read; and, when none of them can go, why each stays.
     @State private var archiving: ArchiveAsk?
     @State private var archiveNone: String?
@@ -663,7 +663,7 @@ struct FleetList: View {
 
     /// A session's menu (boards 14 and 46): Copy Working Directory, Copy Branch Name while it is on a branch, End
     /// Session while it is live or Remove once it has ended, Pin to Top or Unpin unless it is archived; then for its project New Session in
-    /// <project>, Archive N Ended Sessions… while it has any, and Hide <project>.
+    /// <project>, Archive N Ended Sessions while it has any, and Hide <project>.
     private func rowMenu(
         _ row: FleetRow, context: MenuContext, endable: Bool, removable: Bool, perform: @escaping () -> Void
     ) -> [RowMenu.Item] {
@@ -915,7 +915,7 @@ struct FleetList: View {
     }
 }
 
-/// Archive N Ended Sessions…'s question: the project (none for the whole list's), the computers whose worktrees go,
+/// Archive N Ended Sessions's question: the project (none for the whole list's), the computers whose worktrees go,
 /// and which go and stay.
 private struct ArchiveAsk {
     let project: String?
@@ -987,8 +987,8 @@ private struct SessionsMenu: View {
 }
 
 /// Sessions' menu: Group by (Project, Computer, Status, None) and Sort by (Latest activity, Created), the choice ticked;
-/// then Hidden Projects… while any project is hidden, which shows them in the menu's place, a click on one bringing it
-/// back; and Archive N Ended Sessions… while the list has any.
+/// then Hidden Projects while any project is hidden, which shows them in the menu's place, a click on one bringing it
+/// back; and Archive N Ended Sessions while the list has any.
 private struct SessionsMenuPanel: View {
     @Binding var grouping: SessionList.Grouping
     @Binding var sort: SessionList.Sort

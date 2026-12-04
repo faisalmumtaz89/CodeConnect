@@ -65,7 +65,7 @@
 
         /// `-CC_RENDER_FOLDER <folder>`: Start an agent chooses that recent folder once listed, and starts nothing.
         static var chosenFolder: String? { UserDefaults.standard.string(forKey: "CC_RENDER_FOLDER") }
-        /// `-CC_PICK_FOLDER <path>`: Start an agent's Choose a folder… takes that path in place of the folder panel, a
+        /// `-CC_PICK_FOLDER <path>`: Start an agent's Choose a folder takes that path in place of the folder panel, a
         /// window a test launch never opens.
         static var pickedFolder: String? { UserDefaults.standard.string(forKey: "CC_PICK_FOLDER") }
         /// `-CC_MODEL_MENU YES`: Start an agent opens with its model menu open.
@@ -74,7 +74,7 @@
         static var opensComputerPicker: Bool { UserDefaults.standard.bool(forKey: "CC_COMPUTER_PICKER") }
         /// `-CC_BRANCH_MENU YES`: the start form's Branch menu open.
         static var opensBranchMenu: Bool { UserDefaults.standard.bool(forKey: "CC_BRANCH_MENU") }
-        /// `-CC_BRANCH_LIST YES`: the branch menu opens on "From a branch…"'s list of branches.
+        /// `-CC_BRANCH_LIST YES`: the branch menu opens on "From a branch"'s list of branches.
         static var opensBranchList: Bool { UserDefaults.standard.bool(forKey: "CC_BRANCH_LIST") }
         /// `-CC_BROWSE <path>`: the start form opens browsing that folder of a computer that is not this Mac; `~` is
         /// its home. `-CC_BROWSE_HIDDEN YES` shows hidden folders, `-CC_BROWSE_UNASKED YES` with fixtures leaves the
