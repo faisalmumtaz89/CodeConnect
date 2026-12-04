@@ -51,6 +51,8 @@ public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
 
     /// How an agent whose accounts CodeConnect doesn't keep signs in on its computer today, as Settings › Accounts
     /// says under its Default (each its own command, measured 12-04); nil for the agents whose accounts are kept.
+    /// The switch is exhaustive, so an agent added to `StartAgent` doesn't compile until it says how it signs in; an
+    /// agent name the Kit doesn't know never reaches the page, since `StartAgentStatus.Wire` drops it when it decodes.
     public var signInLine: String? {
         switch self {
         case .claude, .codex, .antigravity: return nil
