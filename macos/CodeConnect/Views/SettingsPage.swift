@@ -793,6 +793,10 @@ private struct AccountSettings: View {
             model?.listProjects()
             await model?.loadAccounts()
         }
+        // And when the person comes back from a sign-in in Terminal: the computer reads the sign-ins again.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model?.loadAccounts() }
+        }
     }
 }
 
