@@ -1010,12 +1010,15 @@ struct AppearancePreviewStage: View {
 
                     // Mini InputBox + Actions
                     HStack(spacing: Theme.size(6)) {
+                        // The buttons keep their words; the placeholder takes what room is left.
                         Text("Reply to Claude")
                             .font(Theme.ui(10))
                             .foregroundStyle(p.text3)
+                            .fadingLine()
                         Spacer()
                         Text("Deny")
                             .font(Theme.ui(9.5, .medium))
+                            .fixedSize()
                             .foregroundStyle(p.text)
                             .padding(.horizontal, Theme.size(7))
                             .frame(height: Theme.size(18))
@@ -1023,6 +1026,7 @@ struct AppearancePreviewStage: View {
                             .overlay(RoundedRectangle(cornerRadius: Theme.size(4.5)).strokeBorder(p.buttonBorder))
                         Text("Allow")
                             .font(Theme.ui(9.5, .medium))
+                            .fixedSize()
                             .foregroundStyle(p.onProminent)
                             .padding(.horizontal, Theme.size(7))
                             .frame(height: Theme.size(18))
