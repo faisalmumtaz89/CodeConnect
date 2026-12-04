@@ -160,4 +160,52 @@ final class ChangedFilesTests: XCTestCase {
             }
         }
     }
+
+    func testOneTypeChangeKeepsItsDeletionAndAdditionAsOneSelectableFile() throws {
+        let deleted = """
+            diff --git a/café.txt b/café.txt
+            deleted file mode 100644
+            index 7c7b33b..0000000
+            --- a/café.txt
+            +++ /dev/null
+            @@ -1 +0,0 @@
+            -old marker
+
+            """
+        let added = """
+            diff --git a/café.txt b/café.txt
+            new file mode 120000
+            index 0000000..988bb7c
+            --- /dev/null
+            +++ b/café.txt
+            @@ -0,0 +1 @@
+            +nonexistent-test-owned-target
+
+            """
+        let typeChange = #"{"path":"café.txt","status":"type_changed"}"#
+        let modified = #"{"path":"café.txt","status":"modified"}"#
+        for (text, records, selectable) in [
+            (deleted + added, [typeChange], true), (added + deleted, [typeChange], true),
+            (deleted + added, [typeChange, typeChange], false), (deleted + added, [modified], false),
+            (deleted + deleted, [typeChange], false),
+        ] {
+            let listed = try diff(files: "[" + records.joined(separator: ",") + "]")
+            let raw = SessionDiff(sessionID: "s", unified: text, truncated: false, capturedAt: "", note: nil, files: listed.files)
+            let parsed = raw.parsed
+            let rows = ChangedFile.rows(raw, parsed)
+            if selectable {
+                XCTAssertEqual(parsed.files.count, 1)
+                let block = try XCTUnwrap(rows.first?.diff)
+                XCTAssertFalse(block.pathIsAmbiguous)
+                XCTAssertEqual(block.displayPath, "café.txt")
+                XCTAssertEqual(block.hunks.flatMap(\.lines).map(\.text), ["old marker", "nonexistent-test-owned-target"])
+                XCTAssertEqual(block.additions, 1)
+                XCTAssertEqual(block.deletions, 1)
+            } else {
+                XCTAssertEqual(parsed.files.count, 2)
+                XCTAssertTrue(parsed.files.allSatisfy(\.pathIsAmbiguous))
+                XCTAssertTrue(rows.allSatisfy { $0.diff == nil })
+            }
+        }
+    }
 }

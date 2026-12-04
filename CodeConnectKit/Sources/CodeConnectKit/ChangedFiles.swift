@@ -19,27 +19,43 @@ extension SessionDiff {
         for row in files ?? [] {
             guard let bytePath = row.bytePath, let patch = bytePath.patch else { continue }
             let parsed = UnifiedDiff.parse(patch, startingLineID: nextLine)
-            guard var block = parsed.files.first else { continue }
-            if row.status == .typeChanged && parsed.files.count == 2 {
-                block.status = .modified
-                block.notes += parsed.files[1].notes
-                block.hunks += parsed.files[1].hunks
-            } else if parsed.files.count != 1 {
-                continue
+            guard parsed.files.count == 1 || (row.status == .typeChanged && parsed.files.count == 2) else { continue }
+            for var block in parsed.files {
+                nextLine += block.hunks.reduce(0) { $0 + $1.lines.count }
+                block.byteKey = bytePath.key
+                let added = row.status == .added || (row.status == .typeChanged && block.status == .added)
+                let deleted = row.status == .deleted || (row.status == .typeChanged && block.status == .deleted)
+                block.oldPath = added ? nil : row.oldPath ?? row.path
+                block.newPath = deleted ? nil : row.path
+                result.files.append(block)
             }
-            nextLine += block.hunks.reduce(0) { $0 + $1.lines.count }
-            block.byteKey = bytePath.key
-            block.oldPath = row.status == .added ? nil : row.oldPath ?? row.path
-            block.newPath = row.status == .deleted ? nil : row.path
-            result.files.append(block)
         }
         let blocks = Dictionary(grouping: result.files, by: \.pathKey)
         let rows = Dictionary(grouping: files ?? [], by: \.pathKey)
+        var typeChanges = Set<Data>()
+        result.files = result.files.compactMap { block in
+            let key = block.pathKey
+            guard let group = rows[key], group.count == 1, group[0].status == .typeChanged,
+                bytePaths || block.byteKey != nil || key.range(of: Data("�".utf8)) == nil,
+                let pair = blocks[key], pair.count == 2,
+                var deletion = pair.first(where: { $0.status == .deleted }),
+                let addition = pair.first(where: { $0.status == .added }),
+                deletion.byteKey == key || deletion.oldPath.map({ Data($0.utf8) }) == key,
+                addition.byteKey == key || addition.newPath.map({ Data($0.utf8) }) == key
+            else { return block }
+            guard typeChanges.insert(key).inserted else { return nil }
+            deletion.status = .modified
+            deletion.newPath = addition.newPath
+            deletion.hunks += addition.hunks
+            deletion.notes += addition.notes
+            return deletion
+        }
         for i in result.files.indices {
             let key = result.files[i].pathKey
             let partialLossyName = !bytePaths && (truncated || filesTruncated) && result.files[i].byteKey == nil
                 && key.range(of: Data("�".utf8)) != nil
-            let ambiguous = partialLossyName || (blocks[key]?.count ?? 0) > 1 || (rows[key]?.count ?? 0) > 1
+            let duplicateBlocks = (blocks[key]?.count ?? 0) > 1 && !typeChanges.contains(key)
+            let ambiguous = partialLossyName || duplicateBlocks || (rows[key]?.count ?? 0) > 1
             result.files[i].pathIsAmbiguous = ambiguous
             let id = ambiguous ? "//ambiguous/\(i)" : pathID(key)
             guard !result.files[i].id.utf8.elementsEqual(id.utf8) else { continue }
