@@ -1200,7 +1200,7 @@ struct QuestionRow: View {
                         Text("ago").ccType(CC.type.footnote)
                     }
                     .foregroundStyle(CC.text.tertiary)
-                    .lineLimit(1)
+                    .ccFade()
                 }
                 CCButton("View", variant: .ghost, size: .sm, action: onOpen)
             } else {

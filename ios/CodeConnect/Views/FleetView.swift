@@ -757,7 +757,7 @@ struct FleetView: View {
         CCButton(title, variant: .secondary, size: .sm) {
             withAnimation(CC.motion.small) { applyHeld() }
         }
-        .lineLimit(1)
+        .ccFade()
         .opacity(change == nil ? 0 : 1)
         .allowsHitTesting(change != nil)
         .accessibilityHidden(change == nil)
@@ -2326,7 +2326,7 @@ struct FleetRowView: View {
                 Text(freshness)
                     .ccType(CC.type.monoSmall)
                     .foregroundStyle(CC.text.tertiary)
-                    .lineLimit(1)
+                    .ccFade()
             }
         }
     }
@@ -2370,7 +2370,7 @@ struct FleetRowView: View {
                     Text(verbatim: "Stopping")
                         .ccType(CC.type.footnote)
                         .foregroundStyle(CC.text.secondary)
-                        .lineLimit(1)
+                        .ccFade()
                 } else if let activity {
                     activityLine(
                         activity,
@@ -2448,7 +2448,7 @@ struct FleetRowView: View {
             Text(card.tool)
                 .ccType(CC.type.footnote)
                 .foregroundStyle(tone)
-                .lineLimit(1)
+                .ccFade()
                 .ccToolLabelColumn(disabled: typeSize.isAccessibilitySize)
             if let argument = card.argument {
                 CCMonoBlock(inline: argument, fade: isCommandTool(card.tool) ? .end : .start)
@@ -2524,7 +2524,7 @@ struct FleetRowView: View {
             // Greyed for the refusal's bounded window, its reason on the
             // control itself rather than on a line of its own.
             CCButton(stopBlockedReason, variant: .secondary, size: .sm) {}
-                .lineLimit(1)
+                .ccFade()
                 .disabled(true)
                 .accessibilityIdentifier("stop-\(row.summary.sessionKey)")
                 .accessibilityLabel("Stop the turn \(placeName) is running")
@@ -2562,7 +2562,7 @@ struct FleetRowView: View {
                 Text(verbatim: qualifier)
                     .ccType(CC.type.micro)
                     .foregroundStyle(CC.text.tertiary)
-                    .lineLimit(1)
+                    .ccFade()
                     .accessibilityHidden(true)
             }
             CCAdaptiveSpacer(minLength: CC.space.xs)

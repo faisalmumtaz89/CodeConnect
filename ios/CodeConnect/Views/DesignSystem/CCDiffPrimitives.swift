@@ -589,13 +589,12 @@ struct CCHunkHeader<Actions: View>: View {
             Text(machinePart)
                 .font(.custom(CCFace.code, fixedSize: fontSize - 1).monospacedDigit())
                 .foregroundStyle(CC.text.tertiary)
-                .lineLimit(1)
+                .ccFade()
             if let context = contextPart {
                 Text(context)
                     .font(.custom(CCFace.code, fixedSize: fontSize - 1))
                     .foregroundStyle(CC.text.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .ccFade()
             }
             Spacer(minLength: CC.space.xxs)
             trailing()
@@ -701,7 +700,7 @@ extension CCHunkHeader where Actions == EmptyView {
 struct CCDiffFileChip: View {
     let file: UnifiedDiff.FileDiff
     /// The widest the chip may be: the strip's own width, so the counts stay on
-    /// screen and a long name gives way, from its middle, instead.
+    /// screen and a long name fades at its start instead.
     var maxWidth: CGFloat? = nil
     let action: () -> Void
 
@@ -717,8 +716,7 @@ struct CCDiffFileChip: View {
                 Text(file.shortName)
                     .ccType(CC.type.monoSmall)
                     .foregroundStyle(CC.text.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .ccFade(.start)
                 Text("+\(file.additions)")
                     .ccType(CC.type.monoSmall)
                     .foregroundStyle(CC.color.success)
@@ -781,9 +779,8 @@ struct CCDiffFileHeader: View {
 
             path
                 .ccType(CC.type.monoSmall)
-                .lineLimit(1)
                 // Keep: the tail of a path is what identifies it.
-                .truncationMode(.head)
+                .ccFade(.start)
 
             Spacer(minLength: CC.space.xs)
 

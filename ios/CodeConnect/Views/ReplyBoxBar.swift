@@ -120,14 +120,14 @@ struct ReplyBoxBar<Leading: View, Trailing: View>: View {
                     .ccType(mono ? CC.type.footnote.monospaced() : CC.type.footnote)
                     .fontWeight(.medium)
                     .foregroundStyle(warn ? CC.color.danger : CC.text.primary)
-                    .lineLimit(1)
+                    .ccFade()
                     .accessibilityIdentifier(nameID)
                 if name == .whole {
                     text.fixedSize()
                 } else {
                     // A small ideal width, so the line with the name cut is chosen only once the whole name cannot fit;
                     // laid out, it takes what the line leaves.
-                    text.truncationMode(.tail)
+                    text
                         .frame(minWidth: 24, idealWidth: 24, maxWidth: .infinity, alignment: .leading)
                 }
             }

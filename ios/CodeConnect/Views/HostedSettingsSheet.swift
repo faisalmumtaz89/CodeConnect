@@ -261,9 +261,9 @@ struct HostedSettingsSheet: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).ccType(CC.type.callout)
                         .foregroundStyle(warn ? CC.color.danger : CC.text.primary)
-                        .lineLimit(1)
+                        .ccFade()
                     if let detail {
-                        Text(detail).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary).lineLimit(1)
+                        Text(detail).ccType(CC.type.footnote).foregroundStyle(CC.text.tertiary).ccFade()
                     }
                 }
                 Spacer(minLength: 0)

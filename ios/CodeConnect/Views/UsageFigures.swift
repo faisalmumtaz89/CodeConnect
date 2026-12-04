@@ -43,7 +43,7 @@ struct UsageFigures: View {
         }
         .ccType(CC.type.monoSmall)
         .foregroundStyle(CC.text.secondary)
-        .lineLimit(1)
+        .ccFade()
         .accessibilityHidden(true)
     }
 }

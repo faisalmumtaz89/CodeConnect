@@ -153,16 +153,16 @@ struct AttachmentTray: View {
             }
             if let reason {
                 Label {
-                    // One line: a file's own reason leads with its name, which gives way in its middle, never past
-                    // a few letters either side of the "…".
+                    // One line: a file's own reason leads with its name, which fades at its start so its end stays,
+                    // never to fewer than a few letters.
                     if let name = files.first(where: { reason.hasPrefix($0.name) })?.name {
                         HStack(spacing: 0) {
-                            Text(verbatim: name).lineLimit(1).truncationMode(.middle)
+                            Text(verbatim: name).ccFade(.start)
                                 .frame(minWidth: name.count > 8 ? 56 : nil, alignment: .leading)
-                            Text(verbatim: String(reason.dropFirst(name.count))).lineLimit(1).layoutPriority(1)
+                            Text(verbatim: String(reason.dropFirst(name.count))).ccFade().layoutPriority(1)
                         }
                     } else {
-                        Text(reason).lineLimit(1).truncationMode(.tail)
+                        Text(reason).ccFade()
                     }
                 } icon: {
                     Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
@@ -260,8 +260,7 @@ private struct AttachmentTile: View {
                     .font(.system(size: 10))
                     .dynamicTypeSize(...DynamicTypeSize.large)
                     .foregroundStyle(CC.text.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .ccFade(.start)
                     .padding(.horizontal, 4)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -347,8 +346,7 @@ struct SentAttachments: View {
                     Text(verbatim: name)
                         .ccType(CC.type.monoSmall)
                         .foregroundStyle(CC.text.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .ccFade(.start)
                 }
                 .padding(.horizontal, CC.space.sm)
                 .frame(height: 32)

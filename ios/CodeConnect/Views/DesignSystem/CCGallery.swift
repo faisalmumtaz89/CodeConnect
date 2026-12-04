@@ -235,7 +235,7 @@ import SwiftUI
                 + Text("// why, not what").foregroundStyle(CC.color.syntaxComment)
                 + Text(" \"cc-1\"").foregroundStyle(CC.color.syntaxString))
                 .ccType(CC.type.monoSmall)
-                .lineLimit(1)
+                .ccFade()
         }
 
         private var surfaceLadder: some View {
@@ -569,7 +569,7 @@ import SwiftUI
                                     Text("Bash")
                                         .ccType(CC.type.footnote)
                                         .foregroundStyle(CC.text.primary)
-                                        .lineLimit(1)
+                                        .ccFade()
                                         .layoutPriority(1)
                                     CCMonoBlock(inline: "git push --force origin main")
                                     CCAdaptiveSpacer(minLength: 0)

@@ -299,8 +299,7 @@ struct StartStepsSheet: View {
             Text(verbatim: listing?.path ?? " ")
                 .ccType(CC.type.monoSmall)
                 .foregroundStyle(CC.text.secondary)
-                .lineLimit(1)
-                .truncationMode(.head)
+                .ccFade(.start)
                 .padding(.horizontal, CC.space.md)
                 .padding(.top, CC.space.sm)
             Toggle(isOn: $showsHidden) {
@@ -722,8 +721,7 @@ struct StartStepsSheet: View {
                                     Text(detail)
                                         .ccType(CC.type.footnote)
                                         .foregroundStyle(CC.text.tertiary)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
+                                        .ccFade()
                                 }
                                 Spacer(minLength: 0)
                                 if choice == current {

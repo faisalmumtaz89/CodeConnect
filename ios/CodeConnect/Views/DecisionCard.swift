@@ -383,8 +383,7 @@ struct DecisionCardView: View {
                 Text(cwd)
                     .ccType(CC.type.monoSmall)
                     .foregroundStyle(CC.text.disabled)
-                    .lineLimit(1)
-                    .truncationMode(.head)
+                    .ccFade(.start)
                     .padding(.top, 2)
                     .accessibilityLabel("Working directory, \(cwd)")
             }

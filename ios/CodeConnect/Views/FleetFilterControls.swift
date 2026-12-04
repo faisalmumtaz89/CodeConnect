@@ -80,8 +80,7 @@ struct FleetFilterChip: View {
                 Text(name)
                     .ccType(CC.type.footnote)
                     .foregroundStyle(CC.text.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .ccFade(.start)
                 CCIcon("x", size: 10, weight: .bold, relativeTo: .footnote)
                     .foregroundStyle(CC.text.secondary)
             }

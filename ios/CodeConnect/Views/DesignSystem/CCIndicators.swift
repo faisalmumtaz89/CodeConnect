@@ -115,7 +115,7 @@ struct CCBadge: View {
             if let count, count > 1 {
                 Text("×\(count)")
                     .ccType(CC.type.badgeLabel)
-                    .lineLimit(1)
+                    .ccFade()
             }
         }
         .foregroundStyle(foreground)
@@ -201,7 +201,7 @@ struct CCCountChip: View {
         Text("\(count)")
             .ccType(CC.type.monoSmall)
             .foregroundStyle(CC.text.secondary)
-            .lineLimit(1)
+            .ccFade()
             // The digit reports its full height, so the chip grows around it
             // instead of clipping it.
             .fixedSize()

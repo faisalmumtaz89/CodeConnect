@@ -100,7 +100,7 @@ struct CCDisclosure<Content: View>: View {
                         Text(note)
                             .ccType(CC.type.monoSmall)
                             .foregroundStyle(CC.text.tertiary)
-                            .lineLimit(1)
+                            .ccFade()
                     }
                     CCIcon("caret-right", size: 12, weight: .semibold, relativeTo: .caption)
                         .foregroundStyle(CC.text.tertiary)

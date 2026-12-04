@@ -1189,7 +1189,7 @@ struct SessionDetailView: View {
 
     /// **Who this is, as the bar's title**: the session's title (its first message, else its folder), and under it,
     /// on one line, where it runs: the folder › the branch · the computer, by the Mac's or Linux's mark. Each part stays
-    /// on one line; short of room the branch (in its middle) and the computer (at its end) give way together, the folder
+    /// on one line; short of room the branch (at its start) and the computer (at its end) fade together, the folder
     /// last. It stops growing where iOS's own bar titles do, since a bar has one height. A long press copies the whole
     /// path.
     private var barTitle: some View {
@@ -1199,20 +1199,19 @@ struct SessionDetailView: View {
             Text(verbatim: summary?.title ?? label.project)
                 .ccType(CC.type.rowTitle)
                 .foregroundStyle(CC.text.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                .ccFade()
             HStack(spacing: 4) {
-                Text(verbatim: project).lineLimit(1).truncationMode(.tail).layoutPriority(2)
+                Text(verbatim: project).ccFade().layoutPriority(2)
                 if let branch {
                     Text(verbatim: "›").foregroundStyle(CC.text.tertiary)
                     Text(verbatim: branch).font(.system(size: 11.5, design: .monospaced))
-                        .lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                        .ccFade(.start).layoutPriority(1)
                 }
                 if let computer {
                     Text(verbatim: "·").foregroundStyle(CC.text.tertiary)
                     Image(systemName: model.machineOS == "linux" ? "server.rack" : "desktopcomputer")
                         .font(.system(size: 10)).accessibilityHidden(true)
-                    Text(verbatim: computer).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+                    Text(verbatim: computer).ccFade().layoutPriority(1)
                 }
             }
             .ccType(CC.type.footnote)
@@ -1339,8 +1338,7 @@ struct SessionDetailView: View {
                         .foregroundStyle(CC.text.tertiary)
                         .accessibilityHidden(true)
                     Text(verbatim: StartAskWords.startedByHeader(StartAskWords.shortTitle(title)))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        .ccFade()
                     Spacer(minLength: CC.space.xs)
                     CCIcon("caret-right", size: 12, weight: .semibold)
                         .foregroundStyle(CC.text.tertiary)
@@ -2505,7 +2503,7 @@ private struct SessionComposeBar: View {
             Text(counter)
                 .ccType(CC.type.monoSmall)
                 .foregroundStyle(draft.isOverCeiling ? CC.color.danger : CC.text.tertiary)
-                .lineLimit(1)
+                .ccFade()
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 // As a note's line: 16 pt to the box, whose rim stands 4 pt outside it.
                 .padding(.bottom, CC.space.xs)
@@ -2611,13 +2609,13 @@ private struct EndedLine: View {
                 Text(SessionWords.runEnded)
                     .ccType(CC.type.footnote)
                     .foregroundStyle(CC.text.secondary)
-                    .lineLimit(1)
+                    .ccFade()
                     .layoutPriority(1)
                 if let ranOn {
                     Text(verbatim: "· \(ranOn)")
                         .ccType(CC.type.footnote)
                         .foregroundStyle(CC.text.tertiary)
-                        .lineLimit(1).truncationMode(.tail)
+                        .ccFade()
                         .accessibilityLabel(ranOn)
                         .accessibilityIdentifier("session.composer.model")
                 }

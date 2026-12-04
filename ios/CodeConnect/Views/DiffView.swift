@@ -904,7 +904,7 @@ struct DiffDocumentView: View {
                         Text(verbatim: " ").accessibilityHidden(true)
                         age
                     }
-                    .lineLimit(1)
+                    .ccFade()
                     stacked
                 }
                 .ccType(CC.type.mono)

@@ -27,18 +27,16 @@ struct StartProjectRow: View {
                 Text(verbatim: project.shownPath)
                     .ccType(CC.type.monoSmall)
                     .foregroundStyle(CC.text.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                // One line: a long branch gives way in its middle, and when
+                    .ccFade(.start)
+                // One line: a long branch fades at its start, and when
                 // and by which agent it was last used stays whole.
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     if let branch = project.gitBranch {
-                        Text(verbatim: branch).truncationMode(.middle)
+                        Text(verbatim: branch).ccFade(.start)
                         Text(verbatim: " · ").fixedSize()
                     }
                     Text(startProjectLastUsed(project)).fixedSize()
                 }
-                .lineLimit(1)
                 .ccType(CC.type.footnote)
                 .foregroundStyle(CC.text.secondary)
             }
@@ -104,13 +102,11 @@ struct StartBarTitle: View {
             Text(verbatim: project.name)
                 .ccType(CC.type.headline)
                 .foregroundStyle(CC.text.primary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .ccFade(.start)
             Text(verbatim: start.folder ?? "\(project.path) · new worktree")
                 .ccType(CC.type.monoSmall)
                 .foregroundStyle(CC.text.tertiary)
-                .lineLimit(1)
-                .truncationMode(.head)
+                .ccFade(.start)
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }

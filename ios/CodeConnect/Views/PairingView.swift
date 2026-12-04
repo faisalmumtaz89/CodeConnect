@@ -1149,8 +1149,7 @@ private struct FolderMachineSection: View {
                 Text(verbatim: folder.path)
                     .ccType(CC.type.monoSmall)
                     .foregroundStyle(CC.text.primary)
-                    .lineLimit(1)
-                    .truncationMode(.head)
+                    .ccFade(.start)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 // A plain tone label, not a badge: it keeps the decided case
                 // ("Not trusted") and wraps rather than truncating at the

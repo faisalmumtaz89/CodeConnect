@@ -21,7 +21,7 @@ struct LimitBand: View {
                             .lineLimit(1).fixedSize()
                         if let resets = foot.resets, !typeSize.isAccessibilitySize {
                             Text(resets).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
-                                .lineLimit(1).truncationMode(.tail)
+                                .ccFade()
                         }
                     }
                     // At accessibility sizes the title takes the line, so when it resets gets its own.
@@ -32,7 +32,7 @@ struct LimitBand: View {
                     if !foot.limits.isEmpty {
                         windows(foot)
                             .ccType(CC.type.footnote)
-                            .lineLimit(1).truncationMode(.tail)
+                            .ccFade()
                             .padding(.leading, 22)
                     }
                 }

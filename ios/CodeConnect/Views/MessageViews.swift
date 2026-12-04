@@ -98,7 +98,7 @@ struct MessageBox: View {
         Text(verbatim: header)
             .ccType(CC.type.readingHeading)
             .foregroundStyle(CC.text.primary)
-            .lineLimit(1)
+            .ccFade()
     }
 
     private func afterText(_ after: String) -> some View {
@@ -122,7 +122,7 @@ struct MessageBox: View {
                     if let after { afterText(after).fixedSize() }
                 }
                 VStack(alignment: .leading, spacing: CC.space.xxs) {
-                    title.truncationMode(.tail)
+                    title
                     if let after { afterText(after) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -149,15 +149,15 @@ struct MessageBox: View {
 
     private func placeLine(_ place: MessagePlace) -> some View {
         HStack(spacing: CC.space.xxs) {
-            Text(verbatim: place.project).lineLimit(1).layoutPriority(1)
+            Text(verbatim: place.project).ccFade().layoutPriority(1)
             if let branch = place.branch {
                 Text(verbatim: "›")
-                Text(verbatim: branch).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: branch).font(.system(size: 11, design: .monospaced)).ccFade(.start)
             }
             Text(verbatim: "·")
             Image(systemName: "desktopcomputer").font(.system(size: 10)).foregroundStyle(CC.text.secondary)
                 .accessibilityHidden(true)
-            Text(verbatim: place.computer).foregroundStyle(CC.text.secondary).lineLimit(1).layoutPriority(1)
+            Text(verbatim: place.computer).foregroundStyle(CC.text.secondary).ccFade().layoutPriority(1)
         }
         .ccType(CC.type.footnote)
         .foregroundStyle(CC.text.tertiary)
@@ -299,7 +299,7 @@ struct SentRow: View {
                 ViewThatFits(in: .horizontal) {
                     Text(verbatim: recipient + state).lineLimit(1).fixedSize()
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(verbatim: recipient).lineLimit(1).truncationMode(.tail)
+                        Text(verbatim: recipient).ccFade()
                         Text(verbatim: MessageWords.state(mail.state, at: mail.at))
                     }
                 }

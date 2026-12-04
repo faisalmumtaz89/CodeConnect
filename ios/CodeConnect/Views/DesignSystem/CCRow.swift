@@ -307,8 +307,7 @@ struct CCRow<Leading: View, Trailing: View, Meta: View>: View {
                     Text(titleDetail)
                         .ccType(CC.type.footnote)
                         .foregroundStyle(CC.text.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        .ccFade()
                 }
             }
 

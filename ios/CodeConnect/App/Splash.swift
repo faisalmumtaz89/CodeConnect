@@ -93,7 +93,7 @@ struct SplashFrame: View {
                 Text(line)
                     .ccType(CC.type.footnote)
                     .foregroundStyle(CC.text.tertiary)
-                    .lineLimit(1)
+                    .ccFade()
                     .offset(y: 80 + 18 + 9)
             }
         }

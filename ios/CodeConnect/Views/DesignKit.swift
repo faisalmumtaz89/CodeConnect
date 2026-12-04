@@ -222,7 +222,7 @@ extension View {
                     Text(verbatim: title)
                         .ccType(CC.type.headline)
                         .foregroundStyle(CC.text.primary)
-                        .lineLimit(1)
+                        .ccFade()
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                         .accessibilityAddTraits(.isHeader)
                 }

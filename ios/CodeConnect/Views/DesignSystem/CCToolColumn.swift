@@ -29,8 +29,7 @@ import SwiftUI
 /// row, it still pushed the short rows' commands 131pt past their labels and
 /// cut `git push --force origin main` to `…--force origin main`. So a label
 /// wider than half its row is an outlier (`CCToolPairLayout`): it takes half of
-/// its own row, truncated in the middle so the name keeps how it starts and how
-/// it ends, and it sets the column only of rows it fits in half of. Rows offered
+/// its own row, fading at its start so the name keeps how it ends, and it sets the column only of rows it fits in half of. Rows offered
 /// the same width still share one edge.
 ///
 /// **Why it settles.** Each label is measured from a hidden copy at its
@@ -166,7 +165,7 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// Draw this tool label on one line, truncating in the middle, and report
+    /// Draw this tool label on one line, fading at its start, and report
     /// its intrinsic width as a candidate for the tool column. The slot it is
     /// drawn into is `CCToolPairLayout`'s.
     ///
@@ -183,8 +182,7 @@ extension View {
         if disabled {
             self
         } else {
-            lineLimit(1)
-                .truncationMode(.middle)
+            ccFade(.start)
                 .background {
                     fixedSize()
                         .hidden()

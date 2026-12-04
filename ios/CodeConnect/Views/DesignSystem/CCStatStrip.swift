@@ -183,7 +183,7 @@ struct CCWaitClock: View {
             Text(Self.clock(since: since, now: now)).ccType(CC.type.monoSmall)
         }
         .foregroundStyle(CC.text.tertiary)
-        .lineLimit(1)
+        .ccFade()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             "\(prefix ?? "waiting") \(Format.spokenDuration(now.timeIntervalSince(since)))")
