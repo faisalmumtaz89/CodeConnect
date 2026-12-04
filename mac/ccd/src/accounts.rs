@@ -196,29 +196,16 @@ impl AccountEnv {
                 None => return,
             },
         };
-        if let Err(err) = std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(own.join("sessions"))
-        {
-            crate::log_error!("could not make the person's own home's sessions folder: {err}");
-        }
-        let Ok(entries) = std::fs::read_dir(&own) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let here = self.folder.join(&name);
-            if kept.iter().any(|kept| name == *kept) || here.symlink_metadata().is_ok() {
-                continue;
-            }
-            if let Err(err) = std::os::unix::fs::symlink(entry.path(), &here) {
-                crate::log_error!(
-                    "could not link {} into an account's home: {err}",
-                    here.display()
-                );
+        if self.variable == "CODEX_HOME" {
+            if let Err(err) = std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(own.join("sessions"))
+            {
+                crate::log_error!("could not make the Codex home's sessions folder: {err}");
             }
         }
+        link_entries(&own, &self.folder, kept);
     }
 
     /// The account's home, as its agent is given it.
@@ -255,6 +242,49 @@ impl AccountEnv {
         AccountEnv {
             signing: true,
             ..self.clone()
+        }
+    }
+}
+
+/// Links into `to` each entry of `from` that `to` lacks, but for the `kept` names, the account's own. A kept name
+/// `dir/rest` (OpenCode's `opencode/auth.json`) makes `dir` a folder of `to`'s own, into which every entry of
+/// `from/dir` but `rest` is linked the same way.
+fn link_entries(from: &Path, to: &Path, kept: &[&str]) {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let here = to.join(&name);
+        let inner: Vec<&str> = kept
+            .iter()
+            .filter_map(|kept| kept.split_once('/'))
+            .filter(|(dir, _)| name == *dir)
+            .map(|(_, rest)| rest)
+            .collect();
+        if !inner.is_empty() {
+            if here.symlink_metadata().is_err() {
+                if let Err(err) = std::fs::DirBuilder::new().mode(0o700).create(&here) {
+                    crate::log_error!(
+                        "could not make {} in an account's home: {err}",
+                        here.display()
+                    );
+                    continue;
+                }
+            }
+            if here.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+                link_entries(&entry.path(), &here, &inner);
+            }
+            continue;
+        }
+        if kept.iter().any(|kept| name == *kept) || here.symlink_metadata().is_ok() {
+            continue;
+        }
+        if let Err(err) = std::os::unix::fs::symlink(entry.path(), &here) {
+            crate::log_error!(
+                "could not link {} into an account's home: {err}",
+                here.display()
+            );
         }
     }
 }
@@ -3806,6 +3836,72 @@ done
             "T5"
         );
         assert!(!reads(protocol::acp::AcpProvider::Hermes)(""), "T5");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **An OpenCode account's home is the person's XDG_DATA_HOME but for its sign-in**: its start sets XDG_DATA_HOME to
+    /// its folder; there `opencode/` is a folder of its own holding its `auth.json`, with OpenCode's sessions database
+    /// linked from the person's, and every other app's data is the person's, linked.
+    #[test]
+    fn an_opencode_accounts_home_is_the_persons_but_for_its_sign_in() {
+        let root =
+            std::env::temp_dir().join(format!("ccs-oc.{}", &protocol::uid::new().unwrap()[20..]));
+        let own = root.join("share");
+        std::fs::create_dir_all(own.join("opencode")).unwrap();
+        std::fs::create_dir_all(own.join("otherapp")).unwrap();
+        std::fs::write(own.join("opencode").join("auth.json"), "{\"openai\":{}}").unwrap();
+        std::fs::write(own.join("opencode").join("opencode.db"), "").unwrap();
+        let environment: HashMap<OsString, OsString> = HashMap::from([(
+            OsString::from("XDG_DATA_HOME"),
+            own.clone().into_os_string(),
+        )]);
+        let account = crate::store::Account {
+            id: protocol::uid::new().unwrap(),
+            agent: "opencode".into(),
+            label: "Work".into(),
+        };
+        let env = super::AccountEnv::for_account(&root, &account)
+            .unwrap()
+            .unwrap();
+        let home = env.folder().to_path_buf();
+        assert!(env
+            .argv()
+            .contains(&OsString::from(format!("XDG_DATA_HOME={}", home.display()))));
+        env.link_shared(&environment);
+        let opencode = home.join("opencode").symlink_metadata().unwrap();
+        assert!(
+            opencode.is_dir() && !opencode.file_type().is_symlink(),
+            "O1: opencode/ is its own folder"
+        );
+        assert_eq!(
+            std::fs::read_link(home.join("opencode").join("opencode.db")).unwrap(),
+            own.join("opencode").join("opencode.db"),
+            "O2: its sessions are the person's"
+        );
+        assert!(
+            home.join("opencode")
+                .join("auth.json")
+                .symlink_metadata()
+                .is_err(),
+            "O3: its sign-in is its own"
+        );
+        assert_eq!(
+            std::fs::read_link(home.join("otherapp")).unwrap(),
+            own.join("otherapp"),
+            "O4"
+        );
+        assert!(
+            !own.join("sessions").exists(),
+            "O5: nothing made in the person's own data folder"
+        );
+        use protocol::acp::spec::AccountStatus;
+        let AccountStatus::Command(_, reads) =
+            protocol::acp::AcpProvider::OpenCode.spec().account_status
+        else {
+            panic!("OpenCode reads its sign-in by its command")
+        };
+        assert!(reads("┌  Credentials ~/.local/share/opencode/auth.json\n│\n●  OpenAI api\n└  1 credentials\n"), "O6");
+        assert!(!reads("┌  Credentials\n│\n└  0 credentials\n"), "O6");
         let _ = std::fs::remove_dir_all(&root);
     }
 
