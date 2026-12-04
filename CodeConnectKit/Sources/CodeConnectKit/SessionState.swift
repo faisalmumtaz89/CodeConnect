@@ -78,6 +78,9 @@ public final class SessionState {
     let recordsReviewMarks: Bool
 
     private(set) var events: [Event] = [] { didSet { unpublished = true } }
+    /// The rows of stopped messages still unsettled that a trim left below the window: the person's row and its
+    /// `send_not_sent {stopped}` notice, so its card stays (`applyWindow`).
+    private var earlierStoppedRows: [Event] = [] { didSet { unpublished = true } }
     private(set) var timeline: [TimelineItem] = [] { didSet { unpublished = true } }
     /// The last event `timeline` was built from. The timeline is rebuilt a
     /// moment after events arrive, so `lastSeq` can be ahead of what is drawn.
@@ -521,7 +524,7 @@ public final class SessionState {
                 knownEnded: endedTurns),
             reviewedSeq: ReviewMarks.reviewedSeq(for: sessionKey),
             pendingApprovals: pendingApprovals, pinnedItems: pinnedItems, timeline: timeline,
-            stoppedCards: StoppedCards.of(events))
+            stoppedCards: StoppedCards.of(earlierStoppedRows + events))
     }
 
     /// Put what changed on screen, unless the presentation is held. Called once
@@ -635,6 +638,7 @@ public final class SessionState {
         rebuildTask?.cancel()
         rebuildTask = nil
         events.removeAll(where: cutHides)
+        earlierStoppedRows.removeAll(where: cutHides)
         pendingMerge.removeAll(where: cutHides)
         pendingSeqs = Set(pendingMerge.map(\.seq))
         pageBuffer.removeAll(where: cutHides)
@@ -855,7 +859,9 @@ public final class SessionState {
     /// which is a fresh start like any other.
     ///
     /// An open card in `pending` whose request the window leaves below it stays
-    /// a card: its event is kept as a pin, not dropped and fetched back.
+    /// a card: its event is kept as a pin, not dropped and fetched back. So does
+    /// a stopped message still unsettled, while everything since its rows is
+    /// held: with a hole or a resync in between, its settle may have been missed.
     func applyWindow(daemonLast: UInt64, keepEarlier: Bool, pending: [PendingRef] = []) -> UInt64 {
         let floor = daemonLast > Self.windowSize ? daemonLast - Self.windowSize : 0
         windowEpoch += 1
@@ -882,6 +888,13 @@ public final class SessionState {
                 && RewindCut.countVisible(in: activeCuts, from: floor + 1, through: last.seq) == UInt64(kept.count)
         } else {
             covers = false
+        }
+        let earlier = earlierStoppedRows + events[..<below]
+        let unsettled =
+            covers && missingRanges.isEmpty && gap == nil
+            ? Set(StoppedCards.of(earlier + kept).map(\.requestID)) : []
+        earlierStoppedRows = earlier.filter {
+            ($0.sendRequestID ?? $0.sendNotSentStoppedRequestID).map(unsettled.contains) ?? false
         }
         events = covers ? Array(kept) : []
         // A page in flight was asked below the old window. It still fits a
@@ -971,6 +984,7 @@ public final class SessionState {
             if nextWindowStart >= askedBefore { fillStopped = true }
         }
         windowStart = nextWindowStart
+        earlierStoppedRows.removeAll { $0.seq >= nextWindowStart }
         // The window holds a card the page reached, so it is no longer pinned.
         pins = pins.filter { $0.value.event.seq < nextWindowStart }
         rebuildTimeline(changing: .page)
@@ -1095,6 +1109,7 @@ public final class SessionState {
 
     private func reset(gap notice: GapNotice?) {
         events.removeAll()
+        earlierStoppedRows.removeAll()
         timeline.removeAll()
         drawnThrough = 0
         lastPromptSeq = 0
