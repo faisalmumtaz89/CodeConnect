@@ -752,12 +752,9 @@ private struct AccountSettings: View {
                 : "The accounts Claude Code and Codex use on this Mac."
         ) {
             if let model, keeps {
-                // Claude Code and Codex, and every other agent installed on this Mac: its accounts where the computer
-                // keeps them (its descriptor says), else its Default and how it signs in.
-                let shown = StartAgent.allCases.filter {
-                    [.claude, .codex].contains($0) || model.starter.availableAgents.contains($0)
-                }
-                ForEach(shown) { agent in
+                // Every agent installed on this Mac, by one rule: its accounts where the computer keeps them (its
+                // descriptor says), else its Default and how it signs in.
+                ForEach(StartAgent.allCases.filter(model.starter.availableAgents.contains)) { agent in
                     if model.keepsAccounts(for: agent) {
                         AgentAccounts(model: model, agent: agent)
                     } else {
