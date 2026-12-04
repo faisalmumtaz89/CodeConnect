@@ -736,6 +736,108 @@ final class CatchUpTests: XCTestCase {
 
     // MARK: Stopped cards: a Stop's cancelled sends stand as cards, never in the reply box
 
+    func testForegroundTrimKeepsBothStoppedSendsActionableWithoutPaging() async throws {
+        let (model, wire) = await caughtUp([Row(uid: a, lastSeq: 1)])
+        inject(model, userMessageFrame(a, seq: 2, requestID: "first", text: "draft it"))
+        inject(model, sendNotSentFrame(a, seq: 3, requestID: "first"))
+        inject(model, a, 4...498)
+        inject(model, userMessageFrame(a, seq: 499, requestID: "second", text: "check it"))
+        inject(model, sendNotSentFrame(a, seq: 500, requestID: "second"))
+        for tail in 501...503 {
+            inject(model, event(a, tail))
+            await settle(model)
+            returnToForeground(model)
+            answer(model, [Row(uid: a, lastSeq: tail)])
+            await settle(model)
+            XCTAssertFalse(model.isCatchingUp)
+            XCTAssertEqual(model.shown(for: a)?.windowStart, UInt64(tail - 499))
+            XCTAssertEqual(model.statesForTesting[a]?.events.count, 500)
+            XCTAssertEqual(model.stoppedCards(for: a).map(\.requestID), ["first", "second"])
+        }
+        XCTAssertTrue(wire.histories(a).isEmpty)
+        let texts = Texts()
+        model.connection.sendTextStub = { _, text in
+            await MainActor.run { texts.all.append(text) }
+            return .sent(matched: "cc-1")
+        }
+        _ = await model.sendAllStopped(to: a)
+        XCTAssertEqual(texts.all, ["draft it\n\ncheck it"])
+        XCTAssertEqual(wire.settles, ["first sent", "second sent"])
+        inject(model, settledFrame(a, seq: 504, requestID: "first", how: "sent"))
+        await settle(model)
+        XCTAssertEqual(model.stoppedCards(for: a).map(\.requestID), ["second"])
+    }
+
+    func testWitnessedRewindsKeepUnrelatedStoppedCardsActionable() async throws {
+        let (model, _) = await caughtUp([Row(uid: a, lastSeq: 99)])
+        inject(model, userMessageFrame(a, seq: 100, requestID: "first", text: "keep this"))
+        inject(model, sendNotSentFrame(a, seq: 101, requestID: "first"))
+        inject(model, a, 102...601)
+        await settle(model)
+        let state = try XCTUnwrap(model.statesForTesting[a])
+        let earlierCut = try XCTUnwrap(RewindCut(fromSeq: 10, throughSeq: 15))
+        _ = state.applyRewindCut(earlierCut, epoch: 1)
+        _ = state.applyWindow(daemonLast: 601, keepEarlier: false)
+        XCTAssertEqual(state.shown.stoppedCards.map(\.requestID), ["first"], "a cut before the send")
+        inject(model, a, 602...699)
+        inject(model, frame("""
+            {"type":"event","event":{"seq":700,"session_uid":"\(a)","session_id":"cc-1","kind":"notification",
+            "source":"daemon","ts":"2026-10-16T10:00:00Z","payload":{"notification_type":"rewound",
+            "cut":{"from_seq":650,"through_seq":699},"rewind_epoch":2}}}
+            """))
+        await settle(model)
+        XCTAssertEqual(state.activeCuts.count, 2)
+        XCTAssertEqual(state.shown.stoppedCards.map(\.requestID), ["first"], "a witnessed cut after the stop")
+        _ = state.applyWindow(daemonLast: 700, keepEarlier: false)
+        XCTAssertEqual(state.shown.stoppedCards.map(\.requestID), ["first"], "still known on the next trim")
+        _ = state.applyRewindCut(try XCTUnwrap(RewindCut(fromSeq: 101, throughSeq: 101)), epoch: 3)
+        XCTAssertTrue(state.shown.stoppedCards.isEmpty, "the stop itself was cut")
+    }
+
+    func testReconnectThatSkippedAPossibleSettlementWaitsForEarlierHistory() async throws {
+        for deleted in [false, true] {
+            let (model, wire) = await caughtUp([Row(uid: a, lastSeq: 1)])
+            inject(model, userMessageFrame(a, seq: 2, requestID: "first", text: "draft it"))
+            inject(model, sendNotSentFrame(a, seq: 3, requestID: "first"))
+            await settle(model)
+            XCTAssertEqual(model.stoppedCards(for: a).map(\.requestID), ["first"])
+            model.connection.setPhaseForTesting(.connecting)
+            inject(model, helloAck())
+            answer(model, [Row(uid: a, lastSeq: 505)])
+            await subscribed(wire, a, 2)
+            XCTAssertEqual(wire.subscribes(a).last, 5)
+            inject(model, a, 6...505)
+            await settle(model)
+            XCTAssertFalse(model.isCatchingUp)
+            XCTAssertTrue(model.stoppedCards(for: a).isEmpty)
+            let attempt = await model.sendAllStopped(to: a)
+            XCTAssertNil(attempt)
+
+            let state = try XCTUnwrap(model.statesForTesting[a])
+            _ = state.applyRewindCut(try XCTUnwrap(RewindCut(fromSeq: 4, throughSeq: 4)), epoch: 1)
+            model.connection.simulateCapabilitiesForTesting(
+                Capabilities(sendText: true, extra: [
+                    "history_pages": .bool(true), "session_uid": .bool(true),
+                    "settle_not_sent": .bool(true), "rewind": .bool(true),
+                ]), minor: 77)
+            model.loadEarlier(key: a)
+            for _ in 0..<300 where wire.histories(a).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            let page = try XCTUnwrap(wire.histories(a).last)
+            XCTAssertEqual(page.before, 6)
+            XCTAssertEqual(state.pageRequest?.skipCut, true)
+            inject(model, event(a, 1))
+            inject(model, userMessageFrame(a, seq: 2, requestID: "first", text: "draft it"))
+            inject(model, sendNotSentFrame(a, seq: 3, requestID: "first"))
+            if deleted { inject(model, settledFrame(a, seq: 4, requestID: "first", how: "deleted")) }
+            inject(model, event(a, 5))
+            inject(model, historyEnd(a, page.id, before: 6, first: 1))
+            await settle(model)
+            XCTAssertEqual(model.stoppedCards(for: a).map(\.requestID), deleted ? [] : ["first"])
+            _ = state.applyWindow(daemonLast: 505, keepEarlier: false)
+            XCTAssertEqual(state.shown.stoppedCards.map(\.requestID), deleted ? [] : ["first"])
+        }
+    }
+
     /// The words each send carried, in order.
     @MainActor private final class Texts { var all: [String] = [] }
 

@@ -610,12 +610,11 @@ advertised, `lifecycle == live`, and a running turn — is offered Stop with
 **no `codex_link` check**, because a hosted run has no Codex link. The stop outcome shows in the same
 slot and names Claude, and a committed send after a Stop retires that note so it cannot shadow the send's
 own outcome. When a Stop cancels a send, the daemon's `send_not_sent {reason: "stopped"}` marks the
-person's row **"Not sent: stopped"** and the cancelled text is handed back to the composer on a **live**
-arrival of the notice, into an empty composer. (The real send answers `.sent` before the Stop — clearing
-its identity — so liveness, not a held identity, is the signal.) Three accepted misses: a Stop tapped on a
-*fleet row* marks the row but does not refill the composer (the conversation's composer is not on screen
-to take the text); a replayed `send_not_sent` during a post-launch backfill of a session that is on screen
-may refill from an old stopped row; and a send the app refuses before it reaches the send path — a native
+person's row **"Not sent: stopped"**. On a computer that supports `settle_not_sent`, the message has a
+card above the reply box where it can be sent again, edited or deleted. Returning to the foreground
+keeps known unresolved cards when the app trims history it already saw. If a reconnect skipped events
+that could have settled an older card, load earlier history to see whether it is still available.
+A send the app refuses before it reaches the send path — a native
 slash-command refusal, or one declined early — does not retire the stop note, so the stale "Stopped" can
 briefly shadow that refusal until the next action.
 
