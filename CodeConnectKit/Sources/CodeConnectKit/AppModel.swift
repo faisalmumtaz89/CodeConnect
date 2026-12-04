@@ -3523,7 +3523,6 @@ public final class AppModel {
             _ = sessionState.syncRewindState(
                 activeCuts: summary.activeCuts, rewindEpoch: summary.rewindEpoch)
         }
-        publishList()
         for summary in cached.sessions {
             let sessionState = state(for: summary.sessionKey)
             if let events = await cache.loadEvents(key: summary.sessionKey),
@@ -3532,6 +3531,9 @@ public final class AppModel {
                 persistRewoundCache(for: summary.sessionKey, state: sessionState)
             }
         }
+        // Shown once each run's saved events are in: before them a run sorts by the daemon's stamp, after them by its
+        // last event, and a session opened at launch keeps the place the first list gives it.
+        publishList()
     }
 
     // MARK: - Actions
