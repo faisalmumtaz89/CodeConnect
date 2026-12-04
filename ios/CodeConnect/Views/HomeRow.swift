@@ -45,6 +45,8 @@ extension HomeRow {
         var subSessions: SubSessions? = nil
         /// A sub-session open under its parent: whether it is the last, where the guide line ends.
         var lastChild: Bool? = nil
+        /// Search's words, set bright where the title first has them.
+        var highlight: String? = nil
     }
 
     struct SubSessions: Equatable {
@@ -121,6 +123,17 @@ private struct HomeRowFace: View, Equatable {
         #endif
     }
 
+    /// Its title, search's words in the brightest ink and semibold where they first come in it.
+    private var lit: AttributedString {
+        var title = AttributedString(row.title)
+        let words = content.highlight?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !words.isEmpty, let range = title.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) {
+            title[range].foregroundColor = CC.color.accent
+            title[range].inlinePresentationIntent = .stronglyEmphasized
+        }
+        return title
+    }
+
     /// A parent's "↳ N ›": opens its sub-sessions under it, and folds them again (its chevron turns down while open).
     private func subSessionsControl(_ subSessions: HomeRow.SubSessions) -> some View {
         Button { fold?() } label: {
@@ -157,7 +170,7 @@ private struct HomeRowFace: View, Equatable {
 
     /// The title, bright while it needs the person, shimmering while it runs, quieter once it is done.
     @ViewBuilder private var title: some View {
-        let text = Text(row.title).ccType(CC.type.body)
+        let text = Text(lit).ccType(CC.type.body)
         if running && !reduceMotion {
             text.foregroundStyle(CC.text.secondary).overlay { HomeShimmer().mask { text } }
         } else {

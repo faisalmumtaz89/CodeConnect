@@ -69,6 +69,10 @@ struct FleetView: View {
     /// How many times each status group has shown 25 more (`SessionList`'s `revealed`). Not kept: a fresh launch is
     /// a fresh glance.
     @State private var revealed: [String: Int] = [:]
+    /// Search, while its field replaces the header: what is typed, and whether the field has the keyboard.
+    @State private var searching = false
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
     /// The parents whose sub-sessions are open under them (`SessionList`'s `opened`). Not kept across a launch.
     @State private var opened: Set<String> = []
     /// A removal waiting on its confirmation. One question for the screen,
@@ -209,17 +213,61 @@ struct FleetView: View {
 
     /// The header: the computer menu alone, on the screen's edge, which stays put while the list scrolls.
     private func header(_ screen: FleetScreen) -> some View {
-        HStack(spacing: 0) {
-            FleetFilterMenu(
-                choices: screen.choices, chosen: Binding(get: { filter }, set: { narrow(to: $0) }),
-                openComputers: { showSettings = true }
-            )
-            .fixedSize()
-            Spacer(minLength: 0)
+        HStack(spacing: CC.space.sm) {
+            if searching {
+                searchField
+            } else {
+                FleetFilterMenu(
+                    choices: screen.choices, chosen: Binding(get: { filter }, set: { narrow(to: $0) }),
+                    openComputers: { showSettings = true }
+                )
+                .fixedSize()
+                Spacer(minLength: 0)
+            }
         }
         .padding(.horizontal, CC.space.md)
         .frame(minHeight: 52)
         .background(CC.color.bg)
+    }
+
+    /// Search's field in the header's place, with the keyboard up: its clear button empties it, Cancel returns home.
+    private var searchField: some View {
+        Group {
+            HStack(spacing: CC.space.xs) {
+                CCIcon("magnifying-glass", size: 16, weight: .regular)
+                    .foregroundStyle(CC.text.tertiary)
+                TextField(RunListWords.search, text: $query)
+                    .ccType(CC.type.body)
+                    .foregroundStyle(CC.text.primary)
+                    .focused($searchFocused)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .accessibilityIdentifier("home-search-field")
+                    .onAppear { searchFocused = true }
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        CCIcon("x-circle-fill", size: 16)
+                            .foregroundStyle(CC.text.tertiary)
+                            .ccHitTarget(minWidth: CC.size.hitTarget)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear")
+                }
+            }
+            .padding(.leading, CC.space.sm)
+            .frame(minHeight: 40)
+            .background(CC.color.surfaceOverlay, in: Capsule())
+            Button {
+                query = ""
+                searching = false
+            } label: {
+                Text("Cancel").ccType(CC.type.body).foregroundStyle(CC.text.primary).ccHitTarget(minWidth: 0)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityIdentifier("home-search-cancel")
+        }
     }
 
     /// Narrow the list to one computer, or show every one again.
@@ -239,9 +287,13 @@ struct FleetView: View {
             // that read belonged to the whole home.
             if !typeSize.isAccessibilitySize { FleetBanner { showSettings = true } }
             deckBar(screen)
-            HomeTabBar(current: .sessions, dimmed: [.search]) { tab in
+            HomeTabBar(current: searching ? .search : .sessions, dimmed: []) { tab in
                 switch tab {
-                case .sessions, .search: break
+                case .sessions:
+                    query = ""
+                    searching = false
+                case .search:
+                    searching = true
                 case .newSession: openStart()
                 case .settings: showSettings = true
                 }
@@ -342,6 +394,9 @@ struct FleetView: View {
         let list: SessionList
         /// Narrowed to a computer, how many sessions need the person on the others.
         let elsewhere: Int
+        /// Search's results while something is typed: every session whose title holds it, in any state, one flat list
+        /// newest first; nil while nothing is.
+        let results: [String]?
         /// What each row the list holds draws, by session.
         let cells: [String: HomeRow.Content]
         /// The rows Remove is offered on, by session: finished, and removable by their computer.
@@ -394,6 +449,12 @@ struct FleetView: View {
         // thread down on a 24-session daemon. Measured.
         let deck = machines.deck
         let entries = list.groups.flatMap(\.entries)
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let found =
+            searching && !words.isEmpty
+            ? SessionList(every, grouping: .none, computer: computer, search: words).groups.flatMap(\.entries)
+                .flatMap { ($0.greyed ? [] : [$0.row]) + $0.children }.sorted { $0.lastActive > $1.lastActive }
+            : nil
         // An open parent's sub-sessions are drawn under it, each a row of its own.
         let children = entries.filter(\.open).flatMap { entry in
             entry.children.enumerated().map { index, child in
@@ -404,11 +465,14 @@ struct FleetView: View {
             rows: every,
             list: list,
             elsewhere: computer.map { id in every.count { $0.machineID != id && SessionList.needsYou($0) } } ?? 0,
+            results: found.map { $0.map(\.id) },
             cells: Dictionary(
-                entries.map { ($0.id, cell($0, narrowed: computer != nil)) } + children,
-                uniquingKeysWith: { first, _ in first }),
+                entries.map { ($0.id, cell($0, narrowed: computer != nil)) } + children
+                    + (found ?? []).map { ($0.id, resultCell($0, narrowed: computer != nil, words: words)) },
+                // A result's own cell, lit, over the list's.
+                uniquingKeysWith: { _, last in last }),
             removable: Set(
-                (entries.map(\.row) + entries.filter(\.open).flatMap(\.children))
+                (entries.map(\.row) + entries.filter(\.open).flatMap(\.children) + (found ?? []))
                     .filter { $0.status == .ended && canRemove($0) }.map(\.id)),
             // Every computer's, narrowed or not: a decision waiting elsewhere is never hidden by a filter.
             decisions: FleetCount.decisions(in: every),
@@ -437,6 +501,20 @@ struct FleetView: View {
             asksQuestion: ask.map { DecisionCard.questionCard(card: $0.card, agent: mark.summary.agent) != nil } ?? false,
             since: mark.status == .blocked ? ask?.requestedAt ?? mark.lastActive : row.lastActive,
             subSessions: entry.children.isEmpty ? nil : HomeRow.SubSessions(count: entry.children.count, open: entry.open))
+    }
+
+    /// A search result: its own state, its computer unless the list is narrowed to it, its title lit where it matches.
+    private func resultCell(_ row: FleetRow, narrowed: Bool, words: String) -> HomeRow.Content {
+        let ask = row.status == .blocked ? frontCard(row) : nil
+        let line = HomeLine.line(row, ask: ask?.card)
+        return HomeRow.Content(
+            row: row, mark: row, line: line?.text, tone: line?.tone ?? .quiet,
+            project: SessionList.projectName(row),
+            computer: narrowed ? nil : SessionList.everydayName(row.machineName ?? ""),
+            os: owner(of: row).machineOS,
+            asksQuestion: ask.map { DecisionCard.questionCard(card: $0.card, agent: row.summary.agent) != nil } ?? false,
+            since: row.status == .blocked ? ask?.requestedAt ?? row.lastActive : row.lastActive,
+            highlight: words)
     }
 
     /// A sub-session open under its parent: its own state, without its computer, which the parent shows.
@@ -473,7 +551,18 @@ struct FleetView: View {
         // foot of the screen (the bottom inset).
         if typeSize.isAccessibilitySize { FleetBanner { showSettings = true } }
 
-        if filter == nil, screen.isEmpty {
+        if let results = screen.results {
+            Text(RunListWords.found(results.count))
+                .ccType(CC.type.callout)
+                .foregroundStyle(CC.text.tertiary)
+                .padding(.horizontal, CC.space.md)
+                .frame(minHeight: 30, alignment: .leading)
+                .padding(.top, CC.space.xxs)
+                .accessibilityIdentifier("home-search-found")
+            ForEach(results, id: \.self) { id in
+                if let cell = screen.cells[id] { rowView(cell, removable: screen.removable.contains(id)) }
+            }
+        } else if filter == nil, screen.isEmpty {
             emptyState
         } else if filter == nil, screen.rows.isEmpty {
             loadingState
