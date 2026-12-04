@@ -1,7 +1,7 @@
 import Foundation
 
 /// **A session's ask to start other sessions** (`sessions_start`): the sessions it would start, each on its own branch,
-/// and what Start does first — commit the main's changes on its branch, or start from that branch as it is.
+/// and the commit they would start from.
 ///
 /// Read from the card's structured `tool_input`. Nil for any other card, and for an ask whose shape this build cannot
 /// read.
@@ -33,12 +33,12 @@ public struct StartAsk: Sendable, Hashable {
         }
     }
 
-    /// What Start does to the main's branch before the sessions start.
+    /// The starting point shown for approval.
     public enum Trail: Sendable, Hashable {
-        /// Commits the main's `files` changed files on `branch` first.
+        /// Older daemons commit the main's `files` changed files on `branch` first.
         case commit(files: Int, branch: String)
-        /// Starts from `branch` as it is.
-        case from(branch: String)
+        /// Starts from the reviewed commit on `branch`. Older cards name only the branch.
+        case from(branch: String, oid: String?)
     }
 
     public var rows: [Row]
@@ -228,7 +228,7 @@ public struct StartAsk: Sendable, Hashable {
         if let commit = trail?["commit"], let files = commit["files"]?.intValue, let branch = commit["branch"]?.stringValue {
             self.trail = .commit(files: files, branch: branch)
         } else if let branch = trail?["from"]?.stringValue {
-            self.trail = .from(branch: branch)
+            self.trail = .from(branch: branch, oid: trail?["oid"]?.stringValue)
         } else {
             return nil
         }

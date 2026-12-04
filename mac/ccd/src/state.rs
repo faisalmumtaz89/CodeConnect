@@ -6323,19 +6323,6 @@ impl Daemon {
         request_id: &str,
         action: &protocol::ws::GitAction,
     ) -> protocol::ws::GitActionResult {
-        self.git_action_as(session_uid, request_id, action, false)
-            .await
-    }
-
-    /// [`Self::git_action`], for the session `session_uid` itself when `asking` ([`crate::starts`]): its own turn waits
-    /// in the call that asked, so that session is not counted as working in its folder; any other still is.
-    pub(crate) async fn git_action_as(
-        self: &Arc<Self>,
-        session_uid: &str,
-        request_id: &str,
-        action: &protocol::ws::GitAction,
-        asking: bool,
-    ) -> protocol::ws::GitActionResult {
         use protocol::ws::{git_refusal as code, GitAction, GitActionResult};
         let refused = |code: &str, detail: Option<String>| GitActionResult::Refused {
             code: code.to_string(),
@@ -6394,19 +6381,11 @@ impl Daemon {
             Ok(None) => return refused(code::UNKNOWN_SESSION, None),
             Err(err) => return refused(code::GIT_FAILED, Some(format!("{err:#}"))),
         };
-        // Preserve strict lock order (`session_control_gate` -> `git_gate`) without re-entering
-        // Tokio's write-preferring `RwLock`: when `asking == true`, `Daemon::answer` already holds
-        // `session_control_gate(session_uid).read_owned()`.
-        let _control = if asking {
-            None
-        } else {
-            Some(
-                self.session_control_gate(session_uid)
-                    .await
-                    .read_owned()
-                    .await,
-            )
-        };
+        let _control = self
+            .session_control_gate(session_uid)
+            .await
+            .read_owned()
+            .await;
         let gate = self.git_gate(&row.cwd).await;
         let _one_at_a_time = gate.lock().await;
         let claimed = crate::store::ClaimedMaterial {
@@ -6453,11 +6432,7 @@ impl Daemon {
         let busy = match self.db.list_sessions().await {
             Ok(rows) => {
                 let mut busy = false;
-                for other in rows
-                    .iter()
-                    .filter(|other| other.cwd == row.cwd)
-                    .filter(|other| !(asking && other.session_uid == session_uid))
-                {
+                for other in rows.iter().filter(|other| other.cwd == row.cwd) {
                     if self.may_be_working(other).await {
                         busy = true;
                         break;
@@ -11009,29 +10984,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
-    /// A main run in a repository on `cc/settings` with one uncommitted file, a `.worktreeinclude` naming the ignored
-    /// `.env`, and the run's agents pointed at binaries that are not there, so no start reaches an installed agent.
+    /// A clean run on a reproducible commit for the wire fixture, with an ignored file named by `.worktreeinclude`.
     fn asking_run(daemon: &Arc<Daemon>, uid: &str) -> std::path::PathBuf {
         let main = std::env::temp_dir().join(format!(
             "ccd-asks-{uid}-{}-{}",
             std::process::id(),
-            protocol::time::now_unix_ms()
+            protocol::uid::new().unwrap()
         ));
         std::fs::create_dir_all(&main).unwrap();
         for args in [
-            &["init", "-q", "-b", "cc/settings"][..],
+            &["init", "-q", "--object-format=sha1", "-b", "cc/settings"][..],
             &["config", "user.name", "t"],
             &["config", "user.email", "t@example.com"],
-            &["commit", "-q", "--allow-empty", "-m", "first"],
         ] {
             git_in(&main, args);
         }
         std::fs::write(main.join(".gitignore"), ".env\n.claude/\n").unwrap();
         std::fs::write(main.join(".worktreeinclude"), ".env\n").unwrap();
-        git_in(&main, &["add", ".gitignore", ".worktreeinclude"]);
-        git_in(&main, &["commit", "-q", "-m", "ignores"]);
         std::fs::write(main.join(".env"), "SECRET=1\n").unwrap();
         std::fs::write(main.join("work.txt"), "work\n").unwrap();
+        git_in(
+            &main,
+            &["add", ".gitignore", ".worktreeinclude", "work.txt"],
+        );
+        let tree = git_in(&main, &["write-tree"]);
+        let who = "t <t@example.com> 1795867200 +0000";
+        std::fs::write(
+            main.join(".git/fixture-commit"),
+            format!(
+                "tree {}\nauthor {who}\ncommitter {who}\n\nwork\n",
+                tree.trim()
+            ),
+        )
+        .unwrap();
+        let oid = git_in(
+            &main,
+            &["hash-object", "-w", "-t", "commit", ".git/fixture-commit"],
+        );
+        git_in(&main, &["update-ref", "HEAD", oid.trim()]);
         let main = main.canonicalize().unwrap();
         seed_run_in(
             daemon,
@@ -11079,8 +11069,6 @@ mod tests {
         let daemon = daemon_on(shared_store(), Config::default());
         let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA91";
         let main = asking_run(&daemon, uid);
-        git_in(&main, &["add", "work.txt"]);
-        git_in(&main, &["commit", "-q", "-m", "work"]);
         let call = {
             let daemon = Arc::clone(&daemon);
             tokio::spawn(async move {
@@ -11097,7 +11085,10 @@ mod tests {
             })
         };
         let card = start_card(&daemon, uid).await;
-        assert_eq!(card.tool_input["trail"], json!({"from": "cc/settings"}));
+        assert_eq!(
+            card.tool_input["trail"],
+            json!({"from": "cc/settings", "oid": git_in(&main, &["rev-parse", "HEAD"]).trim()})
+        );
         crate::starts::close(&daemon, uid, crate::starts::TURN_ENDED).await;
         let _ = tokio::time::timeout(Duration::from_secs(10), call).await;
         let _ = std::fs::remove_dir_all(&main);
@@ -11116,8 +11107,6 @@ mod tests {
         let daemon = daemon_on(shared_store(), config);
         let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA93";
         let main = asking_run(&daemon, uid);
-        git_in(&main, &["add", "work.txt"]);
-        git_in(&main, &["commit", "-q", "-m", "work"]);
         let titles = ["Compare v1..v2", "Fix config.lock", "a...b"];
         let call = {
             let daemon = Arc::clone(&daemon);
@@ -11231,7 +11220,7 @@ mod tests {
 
     /// **sessions_start asks the person, and only their answer starts anything** (Release 3, 49): the call raises a
     /// card on the asking run, listed with its cards, whose rows are the run's own agent, model and mode, each brief
-    /// ending with ccd's line and on a branch off the run's; the trail says Start commits the changed file first.
+    /// ending with ccd's line and on a branch off the run's; the trail names the clean commit they start from.
     /// An Allow, an old card's hash or rows not the card's are refused and the card stays; Keep in This Session
     /// answers the call that nothing started and closes the card; words answer it with the person's words; and the
     /// asking turn's end closes it too.
@@ -11263,7 +11252,7 @@ mod tests {
         assert_eq!(card.tool_name, "sessions_start");
         assert_eq!(
             card.tool_input["trail"],
-            json!({"commit": {"files": 1, "branch": "cc/settings"}})
+            json!({"from": "cc/settings", "oid": git_in(&main, &["rev-parse", "HEAD"]).trim()})
         );
         let row: protocol::ws::StartRow =
             serde_json::from_value(card.tool_input["sessions"][0].clone()).unwrap();
@@ -11658,14 +11647,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&main);
     }
 
-    /// **Start commits the asking run's work, then branches each session from that commit** (Release 3, 49/50): a
-    /// commit git refuses (its pre-commit hook) closes the card with git's line and starts nothing; once the hook
-    /// lets it, Start commits the changed file with the Changes panel's Commit, makes the session's branch at that
-    /// commit in a worktree of its own with `.env` copied as `.worktreeinclude` names it, and tells the call which
-    /// sessions started and which did not (here none can: no agent is installed for the test).
+    const REVIEW_CHANGES: &str =
+        "Review and commit your changes, then ask again to start sessions.";
+
+    fn ask_to_start(
+        daemon: &Arc<Daemon>,
+        uid: &'static str,
+    ) -> tokio::task::JoinHandle<(String, bool)> {
+        let daemon = Arc::clone(daemon);
+        tokio::spawn(async move {
+            crate::starts::start_sessions(
+                &daemon,
+                uid,
+                vec![protocol::ipc::SessionToStart {
+                    title: "Devices pane".into(),
+                    brief: "Build the devices pane.".into(),
+                }],
+                std::future::pending(),
+            )
+            .await
+        })
+    }
+
+    async fn answer_start(
+        daemon: &Arc<Daemon>,
+        uid: &str,
+        card: &protocol::ws::ApprovalCard,
+    ) -> AnswerResult {
+        daemon
+            .answer(
+                &card.request_id,
+                &card.payload_hash,
+                AnswerDecision::Start {
+                    sessions: serde_json::from_value(card.tool_input["sessions"].clone()).unwrap(),
+                },
+                Some(uid),
+                AnsweredOn::Mac,
+            )
+            .await
+    }
+
+    fn start_repo_state(main: &std::path::Path) -> impl PartialEq + std::fmt::Debug {
+        (
+            git_in(main, &["show-ref", "--head"]),
+            git_in(main, &["symbolic-ref", "HEAD"]),
+            git_in(main, &["worktree", "list", "--porcelain"]),
+            std::fs::read(main.join(".git/index")).unwrap(),
+            std::fs::read(main.join("work.txt")).unwrap(),
+            std::fs::read(main.join("draft.txt")).ok(),
+        )
+    }
+
     #[cfg(unix)]
     #[tokio::test]
-    async fn start_commits_first_then_branches_each_session_from_that_commit() {
+    async fn dirty_start_refuses_without_a_card_until_a_manual_commit_and_fresh_ask() {
         let _env = crate::ProcessEnvRead::take();
         let config = Config {
             claude_bin: Some("/nonexistent/ccd-test/claude".into()),
@@ -11674,142 +11709,194 @@ mod tests {
         let daemon = daemon_on(shared_store(), config);
         let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA91";
         let main = asking_run(&daemon, uid);
-        let hook = main.join(".git/hooks/pre-commit");
-        std::fs::write(
-            &hook,
-            "#!/bin/sh\nsleep 2\necho 'hook says no' >&2\nexit 1\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-        let daemon_ = Arc::clone(&daemon);
-        let call = tokio::spawn(async move {
-            crate::starts::start_sessions(
-                &daemon_,
-                uid,
-                vec![protocol::ipc::SessionToStart {
-                    title: "Devices pane".into(),
-                    brief: "Build it.".into(),
-                }],
-                std::future::pending(),
-            )
-            .await
-        });
+        for change in ["untracked", "unstaged", "staged", "mixed"] {
+            match change {
+                "untracked" => std::fs::write(main.join("draft.txt"), b"draft\x00\xff").unwrap(),
+                "unstaged" => {
+                    std::fs::remove_file(main.join("draft.txt")).unwrap();
+                    std::fs::write(main.join("work.txt"), b"reviewed\x00\x01").unwrap();
+                }
+                "staged" => {
+                    git_in(&main, &["add", "work.txt"]);
+                }
+                _ => {
+                    std::fs::write(main.join("work.txt"), b"final\x00\xff").unwrap();
+                    std::fs::write(main.join("draft.txt"), b"notes\x00\xfe").unwrap();
+                }
+            }
+            let before = start_repo_state(&main);
+            let reply = tokio::time::timeout(Duration::from_secs(10), ask_to_start(&daemon, uid))
+                .await
+                .expect("a dirty ask returns without waiting for an answer")
+                .unwrap();
+            assert_eq!(
+                reply,
+                (format!("Nothing was started. {REVIEW_CHANGES}"), true),
+                "{change}"
+            );
+            assert_eq!(start_repo_state(&main), before, "{change}");
+            assert!(daemon.start_asks.lock().await.is_empty());
+            assert!(summary_of(&daemon, uid).await.blocked_on.is_empty());
+            assert!(!daemon
+                .store
+                .events_after(uid, 0, 1000)
+                .unwrap()
+                .iter()
+                .any(|event| event.kind == EventKind::ApprovalRequest));
+            assert!(committed_notices(&daemon, uid).is_empty());
+            assert!(!main.join(".claude/worktrees").exists());
+        }
+        git_in(&main, &["add", "work.txt", "draft.txt"]);
+        git_in(&main, &["commit", "-q", "-m", "Reviewed work and notes"]);
+        let head = git_in(&main, &["rev-parse", "HEAD"]);
+        let call = ask_to_start(&daemon, uid);
         let card = start_card(&daemon, uid).await;
-        let rows: Vec<protocol::ws::StartRow> =
-            serde_json::from_value(card.tool_input["sessions"].clone()).unwrap();
-        let start = || AnswerDecision::Start {
-            sessions: rows.clone(),
-        };
-        let answering = {
-            let (daemon, card, start) = (Arc::clone(&daemon), card.clone(), start());
-            tokio::spawn(async move {
-                daemon
-                    .answer(
-                        &card.request_id,
-                        &card.payload_hash,
-                        start,
-                        Some(uid),
-                        AnsweredOn::Mac,
-                    )
-                    .await
-            })
-        };
-        // While its hook runs, another run's turn ends: nothing of that waits on this Start.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let other = std::time::Instant::now();
-        crate::starts::close(
-            &daemon,
-            "01K1B3XQ8ZC0DE5FGH7JKMNA99",
-            crate::starts::TURN_ENDED,
-        )
-        .await;
-        assert!(
-            other.elapsed() < Duration::from_millis(500),
-            "another run's turn end waited {:?} on this Start's commit",
-            other.elapsed()
-        );
-        let first = answering.await.unwrap();
-        assert!(
-            matches!(&first, AnswerResult::Rejected { reason } if reason.contains("hook says no")),
-            "{first:?}"
-        );
         assert_eq!(
-            git_in(&main, &["rev-list", "--count", "HEAD"]).trim(),
-            "2",
-            "nothing committed"
+            card.tool_input["trail"],
+            json!({"from": "cc/settings", "oid": head.trim()})
         );
-        assert!(
-            git_in(&main, &["branch", "--list", "cc/settings-devices-pane"])
-                .trim()
-                .is_empty()
-        );
-
-        // The refusal closes the card, and the call hears git's line: nothing started.
-        assert!(
-            summary_of(&daemon, uid).await.blocked_on.is_empty(),
-            "the card closed"
-        );
-        let (said, refused) = tokio::time::timeout(Duration::from_secs(10), call)
-            .await
-            .expect("the refusal answers the call")
-            .unwrap();
-        assert!(
-            refused && said.contains("git refused the commit: hook says no"),
-            "{said}"
-        );
-        std::fs::remove_file(&hook).unwrap();
-        // The person fixed the hook and the agent asks again: a fresh ask, its commit a fresh one.
-        let daemon_ = Arc::clone(&daemon);
-        let call = tokio::spawn(async move {
-            crate::starts::start_sessions(
-                &daemon_,
-                uid,
-                vec![protocol::ipc::SessionToStart {
-                    title: "Devices pane".into(),
-                    brief: "Build it.".into(),
-                }],
-                std::future::pending(),
-            )
-            .await
-        });
-        let card = start_card(&daemon, uid).await;
         assert!(matches!(
-            daemon
-                .answer(
-                    &card.request_id,
-                    &card.payload_hash,
-                    start(),
-                    Some(uid),
-                    AnsweredOn::Mac
-                )
-                .await,
+            answer_start(&daemon, uid, &card).await,
             AnswerResult::Applied { .. }
         ));
         let (said, refused) = call.await.unwrap();
-        assert!(refused, "none started");
-        assert!(said.contains("“Devices pane” did not start"), "{said}");
-        let head = git_in(&main, &["rev-parse", "HEAD"]).trim().to_string();
-        assert_eq!(
-            git_in(&main, &["log", "-1", "--format=%s"]).trim(),
-            "cc-1",
-            "the Commit's message: its title"
-        );
-        assert_eq!(
-            git_in(&main, &["rev-parse", "cc/settings-devices-pane"]).trim(),
-            head,
-            "branched from the commit Start made"
+        assert!(
+            refused && said.contains("“Devices pane” did not start"),
+            "{said}"
         );
         let worktree = main.join(".claude/worktrees/cc+settings-devices-pane");
+        assert_eq!(git_in(&main, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git_in(&worktree, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            git_in(&worktree, &["branch", "--show-current"]).trim(),
+            "cc/settings-devices-pane"
+        );
+        assert_eq!(
+            std::fs::read(worktree.join("work.txt")).unwrap(),
+            b"final\x00\xff"
+        );
+        assert_eq!(
+            std::fs::read(worktree.join("draft.txt")).unwrap(),
+            b"notes\x00\xfe"
+        );
         assert_eq!(
             std::fs::read_to_string(worktree.join(".env")).unwrap(),
             "SECRET=1\n"
         );
-        assert!(
-            worktree.join("work.txt").exists(),
-            "the committed work is the session's"
-        );
         let _ = std::fs::remove_dir_all(&main);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_checkout_dirtied_before_answer_closes_start_without_writing() {
+        let _env = crate::ProcessEnvRead::take();
+        let daemon = daemon_on(shared_store(), Config::default());
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA98";
+        let main = asking_run(&daemon, uid);
+        let call = ask_to_start(&daemon, uid);
+        let card = start_card(&daemon, uid).await;
+        std::fs::write(main.join("work.txt"), b"staged").unwrap();
+        git_in(&main, &["add", "work.txt"]);
+        std::fs::write(main.join("work.txt"), b"pending").unwrap();
+        std::fs::write(main.join("draft.txt"), b"notes").unwrap();
+        let before = start_repo_state(&main);
+        assert_eq!(
+            answer_start(&daemon, uid, &card).await,
+            AnswerResult::Rejected {
+                reason: REVIEW_CHANGES.into()
+            }
+        );
+        assert_eq!(
+            call.await.unwrap(),
+            (format!("Nothing was started. {REVIEW_CHANGES}"), true)
+        );
+        assert_eq!(start_repo_state(&main), before);
+        assert!(daemon.start_asks.lock().await.is_empty());
+        assert!(summary_of(&daemon, uid).await.blocked_on.is_empty());
+        assert!(committed_notices(&daemon, uid).is_empty());
+        assert!(!main.join(".claude/worktrees").exists());
+        let _ = std::fs::remove_dir_all(&main);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stale_start_snapshots_close_the_ask_before_launch() {
+        let _env = crate::ProcessEnvRead::take();
+        let base = std::env::temp_dir().join(format!(
+            "ccd-start-snapshot-{}",
+            protocol::uid::new().unwrap()
+        ));
+        std::fs::create_dir_all(base.join(".git")).unwrap();
+        let git = base.join("read-only-git");
+        std::fs::write(
+            &git,
+            r#"#!/bin/sh
+case " $* " in
+    *" status "*) cat "$2/snapshot" ;;
+    *" --symbolic-full-name HEAD "*) printf '%s\n' "$2/.git" "$2"; tr '\000' '\n' < "$2/snapshot" | sed -n 's/^# branch.head /refs\/heads\//p' ;;
+    *" --verify --quiet refs/heads/"*) tr '\000' '\n' < "$2/../snapshot" | sed -n 's/^# branch.oid //p' ;;
+    *" for-each-ref "*) echo 'refs/heads/cc/settings' ;;
+    *) echo "$*" >> "${0%/*}/unexpected"; exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let daemon = daemon_on(
+            shared_store(),
+            Config {
+                git_bin: Some(git.to_str().unwrap().into()),
+                ..Config::default()
+            },
+        );
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNA97";
+        seed_run_in(
+            &daemon,
+            uid,
+            &base,
+            protocol::agent::AgentKind::Claude,
+            Lifecycle::Live,
+        );
+        let snapshot = |branch: &str, digit: &str| {
+            std::fs::write(
+                base.join("snapshot"),
+                format!(
+                    "# branch.oid {}\0# branch.head {branch}\0",
+                    digit.repeat(40)
+                ),
+            )
+            .unwrap();
+        };
+        for (branch, digit, replaced_directory) in [
+            ("cc/settings", "2", false),
+            ("cc/other", "1", false),
+            ("cc/settings", "1", true),
+        ] {
+            snapshot("cc/settings", "1");
+            let call = ask_to_start(&daemon, uid);
+            let card = start_card(&daemon, uid).await;
+            snapshot(branch, digit);
+            if replaced_directory {
+                std::fs::rename(base.join(".git"), base.join("previous-directory")).unwrap();
+                std::fs::create_dir(base.join(".git")).unwrap();
+            }
+            let reason = "The reviewed branch or commit changed. Ask again to start sessions.";
+            assert_eq!(
+                answer_start(&daemon, uid, &card).await,
+                AnswerResult::Rejected {
+                    reason: reason.into()
+                }
+            );
+            assert_eq!(
+                call.await.unwrap(),
+                (format!("Nothing was started. {reason}"), true)
+            );
+            assert!(daemon.start_asks.lock().await.is_empty());
+            assert!(summary_of(&daemon, uid).await.blocked_on.is_empty());
+            assert!(!base.join("unexpected").exists());
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// **Sessions a run in a worktree starts go on the folder answer of the project it was started from** (Release 3):
@@ -12978,8 +13065,8 @@ mod tests {
         "cargo test -p ccd --bin ccd -- --ignored regenerate_the_r3_start_ask_fixture";
 
     /// What ccd emits for a `sessions_start` ask, each as an app reads it, with its folder, times and request ids
-    /// written as fixed values: the card with a commit trail and with a from trail; its resolution after Start, Keep
-    /// in This Session and words; a refused commit's answer and resolution; and a listing that names a started run's
+    /// written as fixed values: a clean card with its pinned commit; its resolution after Start, Keep
+    /// in This Session and words; a dirty checkout's answer and resolution; and a listing that names a started run's
     /// starter.
     async fn r3_start_ask_wire() -> serde_json::Value {
         let _env = crate::ProcessEnvRead::take();
@@ -12990,21 +13077,6 @@ mod tests {
         let daemon = daemon_on(shared_store(), config);
         let (uid, child) = ("01K1B3XQ8ZC0DE5FGH7JKMR3A0", "01K1B3XQ8ZC0DE5FGH7JKMR3A1");
         let main = asking_run(&daemon, uid);
-        let ask = |daemon: &Arc<Daemon>| {
-            let daemon = Arc::clone(daemon);
-            tokio::spawn(async move {
-                crate::starts::start_sessions(
-                    &daemon,
-                    uid,
-                    vec![protocol::ipc::SessionToStart {
-                        title: "Devices pane".into(),
-                        brief: "Build the devices pane.".into(),
-                    }],
-                    std::future::pending(),
-                )
-                .await
-            })
-        };
         let answer = |card: &protocol::ws::ApprovalCard, decision: AnswerDecision| {
             let (daemon, card) = (Arc::clone(&daemon), card.clone());
             async move {
@@ -13033,15 +13105,11 @@ mod tests {
                 .map(|event| serde_json::to_value(event).unwrap())
                 .unwrap()
         };
-        let start = |card: &protocol::ws::ApprovalCard| AnswerDecision::Start {
-            sessions: serde_json::from_value(card.tool_input["sessions"].clone()).unwrap(),
-        };
-
-        let call = ask(&daemon);
+        let call = ask_to_start(&daemon, uid);
         let denied = start_card(&daemon, uid).await;
         answer(&denied, AnswerDecision::Deny).await;
         call.await.unwrap();
-        let call = ask(&daemon);
+        let call = ask_to_start(&daemon, uid);
         let worded = start_card(&daemon, uid).await;
         answer(
             &worded,
@@ -13051,23 +13119,18 @@ mod tests {
         )
         .await;
         call.await.unwrap();
-        let hook = main.join(".git/hooks/pre-commit");
-        std::fs::write(&hook, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n").unwrap();
-        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-        let call = ask(&daemon);
+        let call = ask_to_start(&daemon, uid);
         let refused = start_card(&daemon, uid).await;
-        let refusal = answer(&refused, start(&refused)).await;
+        std::fs::write(main.join("draft.txt"), b"notes").unwrap();
+        let refusal = answer_start(&daemon, uid, &refused).await;
         call.await.unwrap();
-        std::fs::remove_file(&hook).unwrap();
-        let call = ask(&daemon);
+        std::fs::remove_file(main.join("draft.txt")).unwrap();
+        let call = ask_to_start(&daemon, uid);
         let started = start_card(&daemon, uid).await;
-        answer(&started, start(&started)).await;
-        call.await.unwrap();
-        // The work is committed now: the next ask branches from it.
-        let call = ask(&daemon);
-        let clean = start_card(&daemon, uid).await;
-        answer(&clean, AnswerDecision::Deny).await;
+        assert!(matches!(
+            answer_start(&daemon, uid, &started).await,
+            AnswerResult::Applied { .. }
+        ));
         call.await.unwrap();
         seed_run_in(
             &daemon,
@@ -13089,19 +13152,18 @@ mod tests {
             .map(|summary| serde_json::to_value(summary).unwrap())
             .collect();
         let mut wire = json!({
-            "card_with_commit_trail": event(EventKind::ApprovalRequest, &started.request_id),
-            "card_with_from_trail": event(EventKind::ApprovalRequest, &clean.request_id),
+            "card_with_from_trail": event(EventKind::ApprovalRequest, &started.request_id),
             "resolved_after_start": event(EventKind::ApprovalResolved, &started.request_id),
             "resolved_after_keep_in_this_session": event(EventKind::ApprovalResolved, &denied.request_id),
             "resolved_after_words": event(EventKind::ApprovalResolved, &worded.request_id),
-            "refused_commit_answer": serde_json::to_value(refusal).unwrap(),
-            "refused_commit_resolved": event(EventKind::ApprovalResolved, &refused.request_id),
+            "dirty_start_answer": serde_json::to_value(refusal).unwrap(),
+            "dirty_start_resolved": event(EventKind::ApprovalResolved, &refused.request_id),
             "sessions_with_started_by": listed,
         });
         let _ = std::fs::remove_dir_all(&main);
         // Fixed values for what each run makes up: its folder, its times, its request ids.
         let folder = main.to_string_lossy().into_owned();
-        let ids: Vec<String> = [&started, &clean, &denied, &worded, &refused]
+        let ids: Vec<String> = [&started, &denied, &worded, &refused]
             .iter()
             .map(|card| card.request_id.clone())
             .collect();
@@ -21870,7 +21932,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_control_gate_and_git_action_never_deadlock_with_queued_writer() {
+    async fn stopping_under_session_control_never_deadlocks_with_a_queued_writer() {
         let _env = crate::ProcessEnvRead::take();
         let base =
             std::env::temp_dir().join(format!("cc-lockorder-{}", protocol::uid::new().unwrap()));
@@ -21901,8 +21963,7 @@ mod tests {
             .unwrap();
 
         // A reader (like Daemon::answer) holds session_control_gate.read_owned(),
-        // a Rewind writer queues behind it, and the reader calls git_action_as(..., asking=true)
-        // and stop_run_under_control(&uid). Must complete without write-preferring RwLock deadlock.
+        // a Rewind writer queues behind it, and the reader calls stop_run_under_control.
         let gate = daemon.session_control_gate(&uid).await;
         let reader = gate.clone().read_owned().await;
         let writer_gate = gate.clone();
@@ -21911,15 +21972,6 @@ mod tests {
         });
         tokio::task::yield_now().await;
 
-        let commit = protocol::ws::GitAction::Commit {
-            message: "msg".into(),
-        };
-        let _ = tokio::time::timeout(
-            Duration::from_secs(5),
-            daemon.git_action_as(&uid, "req-ask", &commit, true),
-        )
-        .await
-        .expect("git_action_as(asking=true) must not self-deadlock behind a queued writer");
         let _ = tokio::time::timeout(Duration::from_secs(5), daemon.stop_run_under_control(&uid))
             .await
             .expect("stop_run_under_control must not self-deadlock behind a queued writer");

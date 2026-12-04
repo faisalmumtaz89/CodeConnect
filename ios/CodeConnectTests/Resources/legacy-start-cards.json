@@ -1,0 +1,47 @@
+{
+  "commit": {
+    "display_text": "sessions_start\n{\"sessions\":[{\"agent\":\"claude\",\"branch\":\"cc/settings-devices-pane\",\"brief\":\"Build the devices pane.\\n\\nCommit your work on cc/settings-devices-pane as you go; “cc-1” merges it from there. Your last message is your report.\",\"title\":\"Devices pane\"}],\"trail\":{\"commit\":{\"branch\":\"cc/settings\",\"files\":1}}}",
+    "generation": 0,
+    "identity_bound": true,
+    "payload_hash": "e2be5e8cda4b3974f2ad3de3a1fa2e52515979ede32f7ec11e3bc9191ce60408",
+    "request_id": "start-01K1B3XQ8ZC0DE5FGH7JKMR3R0",
+    "tool_input": {
+      "sessions": [
+        {
+          "agent": "claude",
+          "branch": "cc/settings-devices-pane",
+          "brief": "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane as you go; “cc-1” merges it from there. Your last message is your report.",
+          "title": "Devices pane"
+        }
+      ],
+      "trail": {
+        "commit": {
+          "branch": "cc/settings",
+          "files": 1
+        }
+      }
+    },
+    "tool_name": "sessions_start"
+  },
+  "from": {
+    "display_text": "sessions_start\n{\"sessions\":[{\"agent\":\"claude\",\"branch\":\"cc/settings-devices-pane-2\",\"brief\":\"Build the devices pane.\\n\\nCommit your work on cc/settings-devices-pane-2 as you go; “cc-1” merges it from there. Your last message is your report.\",\"title\":\"Devices pane\"}],\"trail\":{\"from\":\"cc/settings\"}}",
+    "generation": 0,
+    "identity_bound": true,
+    "payload_hash": "09a143f198db7ad88b6a2243cac11893d9eb2bf6578a7d80858171d36ba68b64",
+    "request_id": "start-01K1B3XQ8ZC0DE5FGH7JKMR3R1",
+    "tool_input": {
+      "sessions": [
+        {
+          "agent": "claude",
+          "branch": "cc/settings-devices-pane-2",
+          "brief": "Build the devices pane.\n\nCommit your work on cc/settings-devices-pane-2 as you go; “cc-1” merges it from there. Your last message is your report.",
+          "title": "Devices pane"
+        }
+      ],
+      "trail": {
+        "from": "cc/settings"
+      }
+    },
+    "tool_name": "sessions_start"
+  }
+}

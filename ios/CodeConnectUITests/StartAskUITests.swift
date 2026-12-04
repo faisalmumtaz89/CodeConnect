@@ -61,6 +61,7 @@ final class StartAskUITests: XCTestCase {
         XCTAssertTrue(start.isEnabled, "Start works at once")
         XCTAssertTrue(app.buttons["Keep in This Session"].exists, "Keep in This Session")
         XCTAssertTrue(app.staticTexts["Start 2 sessions?"].exists, "the heading")
+        XCTAssertTrue(app.staticTexts["Starts from f6719fa on cc/settings"].exists, "the reviewed commit")
         XCTAssertTrue(labelled(app, beginningWith: "alpha").exists, "the first session")
         XCTAssertFalse(app.buttons["Deny with a reason"].exists)
         XCTAssertFalse(labelled(app, beginningWith: "Risk").exists, "no risk tag")

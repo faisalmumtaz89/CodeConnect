@@ -1360,6 +1360,120 @@ pub async fn commit(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StartBase {
+    pub branch: String,
+    pub oid: String,
+    pub root: String,
+    pub git_dir: String,
+    directories: [(u64, u64); 2],
+}
+
+fn directory_id(path: &str) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(path).ok()?;
+    metadata.is_dir().then(|| (metadata.dev(), metadata.ino()))
+}
+
+impl StartBase {
+    pub fn worktree_present(&self) -> bool {
+        [directory_id(&self.root), directory_id(&self.git_dir)] == self.directories.map(Some)
+    }
+}
+
+pub(crate) async fn clean_start_base(
+    cwd: &str,
+    configured_bin: Option<&str>,
+    timeout: Duration,
+) -> Result<StartBase, &'static str> {
+    let unreadable =
+        "Could not verify the checkout. Check its Git status, then ask again to start sessions.";
+    let git = git_bin(configured_bin).ok_or(unreadable)?;
+    let out = run(
+        &git,
+        cwd,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--no-ahead-behind",
+            "-z",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+            "--",
+            ":/",
+            CLAUDE_WORKTREES,
+        ],
+        timeout,
+        LISTING_CAP,
+    )
+    .await
+    .map_err(|_| unreadable)?;
+    if !out.stderr.is_empty() || (!out.ok && !out.stdout_truncated) {
+        return Err(unreadable);
+    }
+    if out.stdout_truncated
+        || out
+            .stdout
+            .split('\0')
+            .any(|entry| !entry.is_empty() && !entry.starts_with("# "))
+    {
+        return Err("Review and commit your changes, then ask again to start sessions.");
+    }
+    let oid = parse_status(&out.stdout)
+        .oid
+        .ok_or("Make an initial commit, then ask again to start sessions.")?;
+    if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(unreadable);
+    }
+    let target = run(
+        &git,
+        cwd,
+        &[
+            "rev-parse",
+            "--absolute-git-dir",
+            "--show-toplevel",
+            "--symbolic-full-name",
+            "HEAD",
+        ],
+        timeout,
+        PROBE_CAP,
+    )
+    .await
+    .map_err(|_| unreadable)?;
+    if !target.ok || target.stdout_truncated || !target.stderr.is_empty() {
+        return Err(unreadable);
+    }
+    let mut fields = target.stdout.lines();
+    let git_dir = fields.next().ok_or(unreadable)?;
+    let root = fields.next().ok_or(unreadable)?;
+    let reference = fields.next().ok_or(unreadable)?;
+    let branch = reference
+        .strip_prefix("refs/heads/")
+        .ok_or("Check out a branch, then ask again to start sessions.")?;
+    if fields.next().is_some()
+        || !out
+            .stdout
+            .split('\0')
+            .any(|entry| entry.strip_prefix("# branch.head ") == Some(branch))
+        || commit_oid(&git, git_dir, reference, timeout).await.as_ref() != Some(&oid)
+    {
+        return Err(unreadable);
+    }
+    Ok(StartBase {
+        branch: branch.into(),
+        oid,
+        root: root.into(),
+        git_dir: git_dir.into(),
+        directories: [
+            directory_id(root).ok_or(unreadable)?,
+            directory_id(git_dir).ok_or(unreadable)?,
+        ],
+    })
+}
+
 /// The branch header and the unresolved entries, tracked files only, no fsmonitor run.
 const STATUS_ARGS: &[&str] = &[
     "-c",
@@ -3923,6 +4037,41 @@ mod tests {
         git_sync(&dir, &["add", "."]);
         git_sync(&dir, &["commit", "-qm", "first"]);
         dir
+    }
+
+    #[tokio::test]
+    async fn child_start_identifies_the_worktree_and_reads_the_whole_checkout() {
+        let dir = committable("start-base");
+        let sub = dir.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let read = || clean_start_base(sub.to_str().unwrap(), None, Duration::from_secs(10));
+        let original = read().await.unwrap();
+        assert_eq!(original.branch, "main");
+        assert_eq!(original.oid, head_of(&dir));
+        assert!(original.worktree_present());
+        git_sync(&dir, &["config", "status.showUntrackedFiles", "no"]);
+        std::fs::write(dir.join("new"), "new").unwrap();
+        assert!(read().await.unwrap_err().contains("commit your changes"));
+        std::fs::remove_file(dir.join("new")).unwrap();
+        git_sync(&dir, &["checkout", "-qb", "(detached)"]);
+        assert_eq!(read().await.unwrap().branch, "(detached)");
+        git_sync(&dir, &["checkout", "--detach", "-q"]);
+        assert!(read().await.unwrap_err().contains("Check out a branch"));
+        git_sync(&dir, &["checkout", "-q", "main"]);
+        let old = dir.with_extension("original");
+        std::fs::rename(&dir, &old).unwrap();
+        git_sync(
+            &old,
+            &["clone", "-q", "--local", ".", dir.to_str().unwrap()],
+        );
+        std::fs::create_dir(&sub).unwrap();
+        let replacement = read().await.unwrap();
+        assert_eq!(original.branch, replacement.branch);
+        assert_eq!(original.oid, replacement.oid);
+        assert_ne!(original, replacement);
+        assert!(!original.worktree_present());
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(old).unwrap();
     }
 
     /// **Commit takes every change**: a modified and an untracked file, committed as HEAD

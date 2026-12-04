@@ -492,7 +492,8 @@ public enum StartAskWords {
         switch trail {
         case .commit(let files, let branch):
             "Start commits \(files) changed file\(files == 1 ? "" : "s") on \(branch) first"
-        case .from(let branch): "Starts from \(branch)"
+        case .from(let branch, let oid):
+            oid.map { "Starts from \($0.prefix(7)) on \(branch)" } ?? "Starts from \(branch)"
         }
     }
     /// A closed ask that started nothing, in the trail's place, and why: git's first line, or one of the three below.

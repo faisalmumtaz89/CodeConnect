@@ -3,7 +3,7 @@ import XCTest
 @testable import CodeConnectKit
 
 /// The ask to start sessions as the Mac words and answers it (Release 3, 49): its heading, buttons and trail, the
-/// receipt of a commit git refused, the answers it takes on either agent, and its edits kept only while it waits.
+/// receipt of a Start refused, the answers it takes on either agent, and its edits kept only while it waits.
 @MainActor
 final class StartAskTests: XCTestCase {
 
@@ -17,8 +17,8 @@ final class StartAskTests: XCTestCase {
         return try JSONDecoder().decode(Event.self, from: Data(value.canonicalJSONString.utf8))
     }
 
-    private func ask(_ key: String) throws -> StartAsk {
-        try XCTUnwrap(StartAsk(card: try XCTUnwrap(try event(key).approvalCard)))
+    private func ask() throws -> StartAsk {
+        try XCTUnwrap(StartAsk(card: try XCTUnwrap(try event("card_with_from_trail").approvalCard)))
     }
 
     func testTheAsksWords() throws {
@@ -28,24 +28,22 @@ final class StartAskTests: XCTestCase {
         XCTAssertEqual(StartAskWords.start(1), "Start 1 Session")
         XCTAssertEqual(StartAskWords.keep, "Keep in This Session")
         XCTAssertEqual(StartAskWords.sayInstead, "Or say what to do instead…")
-        XCTAssertEqual(
-            StartAskWords.trail(try ask("card_with_commit_trail").trail), "Start commits 1 changed file on cc/settings first")
+        XCTAssertEqual(StartAskWords.trail(try ask().trail), "Starts from cac1881 on cc/settings")
         XCTAssertEqual(
             StartAskWords.trail(.commit(files: 2, branch: "cc/settings")), "Start commits 2 changed files on cc/settings first")
-        XCTAssertEqual(StartAskWords.trail(try ask("card_with_from_trail").trail), "Starts from cc/settings")
     }
 
-    /// git refused the commit: the closed card says nothing started, and why, in the trail's place.
-    func testARefusedCommitsReceiptSaysNothingStarted() throws {
+    /// The checkout became dirty: the closed card says nothing started, and why, in the trail's place.
+    func testARefusedStartsReceiptSaysNothingStarted() throws {
         XCTAssertEqual(
-            try event("refused_commit_resolved").approvalOutcome?.decisionLabel, "Nothing started · hook says no")
+            try event("dirty_start_resolved").approvalOutcome?.decisionLabel, "Nothing started · Review and commit your changes, then ask again to start sessions.")
         XCTAssertEqual(try event("resolved_after_start").approvalOutcome?.decisionLabel, "Started")
     }
 
     /// Start, Keep in This Session and words go to the ask on a Codex main as on a Claude one; nothing else answers it,
     /// and Start answers nothing else.
     func testTheAskTakesItsOwnAnswersOnEitherAgent() throws {
-        let rows = try ask("card_with_commit_trail").rows
+        let rows = try ask().rows
         for agent in [AgentKind.claude, .codex] {
             for decision in [AnswerDecision.start(rows), .deny, .text("Do it yourself, smaller.")] {
                 XCTAssertNil(
@@ -62,8 +60,8 @@ final class StartAskTests: XCTestCase {
     /// An ask's edits are kept while it waits and dropped once it is answered or closed.
     func testAnAsksEditsGoWithIt() throws {
         let drafts = RunDrafts()
-        drafts.starts["waiting"] = try ask("card_with_commit_trail")
-        drafts.starts["answered"] = try ask("card_with_from_trail")
+        drafts.starts["waiting"] = try ask()
+        drafts.starts["answered"] = try ask()
         drafts.keep(waiting: ["waiting"])
         XCTAssertEqual(Array(drafts.starts.keys), ["waiting"])
     }
@@ -91,7 +89,7 @@ final class StartAskTests: XCTestCase {
 
     /// A row as ccd sends it, without a model, effort or mode, is this session's own: its words, in grey.
     func testARowStartsAsThisSessions() throws {
-        let row = try ask("card_with_commit_trail").rows[0]
+        let row = try ask().rows[0]
         XCTAssertEqual(
             StartAsk.chips(row, session: try session()),
             StartAsk.Chips(model: "Opus 5.5", modelChanged: false, effort: "High", effortChanged: false, mode: "Accept edits", modeChanged: false, danger: false))
@@ -99,7 +97,7 @@ final class StartAskTests: XCTestCase {
 
     /// A changed model or mode is white; Bypass permissions is red, chosen or inherited.
     func testAChangedRowIsWhiteAndBypassIsRed() throws {
-        var row = try ask("card_with_commit_trail").rows[0]
+        var row = try ask().rows[0]
         row.model = "sonnet"
         row.mode = "default"
         XCTAssertEqual(
@@ -107,7 +105,7 @@ final class StartAskTests: XCTestCase {
             StartAsk.Chips(model: "Sonnet 5.5", modelChanged: true, effort: "High", effortChanged: false, mode: "Ask before edits", modeChanged: true, danger: false))
         row.mode = "bypassPermissions"
         XCTAssertTrue(StartAsk.chips(row, session: try session()).danger)
-        let inherited = StartAsk.chips(try ask("card_with_commit_trail").rows[0], session: try session(mode: "bypassPermissions"))
+        let inherited = StartAsk.chips(try ask().rows[0], session: try session(mode: "bypassPermissions"))
         XCTAssertEqual(inherited.mode, "Bypass permissions")
         XCTAssertFalse(inherited.modeChanged)
         XCTAssertTrue(inherited.danger)
@@ -117,7 +115,7 @@ final class StartAskTests: XCTestCase {
     /// The iPhone draws an ask only when its rows are what ccd hashed: a changed hash, or a changed brief under the same
     /// text, is no ask.
     func testOnlyAVerifiedAskIsAnAsk() throws {
-        let raised = try XCTUnwrap(try wire()["card_with_commit_trail"]?["payload"]?["card"]?.objectValue)
+        let raised = try XCTUnwrap(try wire()["card_with_from_trail"]?["payload"]?["card"]?.objectValue)
         func card(_ fields: [String: JSONValue]) throws -> ApprovalCard {
             try JSONDecoder().decode(ApprovalCard.self, from: Data(JSONValue.object(fields).canonicalJSONString.utf8))
         }
@@ -142,7 +140,7 @@ final class StartAskTests: XCTestCase {
             StartAsk.closedLine(try XCTUnwrap(try event(key).approvalOutcome))
         }
         XCTAssertNil(try line("resolved_after_start"))
-        XCTAssertEqual(try line("refused_commit_resolved"), "Nothing started · hook says no")
+        XCTAssertEqual(try line("dirty_start_resolved"), "Nothing started · Review and commit your changes, then ask again to start sessions.")
         XCTAssertEqual(try line("resolved_after_keep_in_this_session"), "Nothing started · kept in this session")
         XCTAssertEqual(try line("resolved_after_words"), "Nothing started · you replied instead")
         let unanswered = AnswerOutcome(
@@ -158,7 +156,7 @@ final class StartAskTests: XCTestCase {
         }
         XCTAssertEqual(try receipt("resolved_after_keep_in_this_session"), "Nothing started · kept in this session from a Mac")
         XCTAssertEqual(try receipt("resolved_after_words"), "Nothing started · you replied instead from a Mac")
-        XCTAssertEqual(try receipt("refused_commit_resolved"), "Nothing started · hook says no")
+        XCTAssertEqual(try receipt("dirty_start_resolved"), "Nothing started · Review and commit your changes, then ask again to start sessions.")
         XCTAssertNil(try receipt("resolved_after_start"))
         let unanswered = AnswerOutcome(
             requestID: "r", sessionID: "s", decision: .deny, resolvedBy: .timeout, appliedVia: .hookReturn,
@@ -168,10 +166,10 @@ final class StartAskTests: XCTestCase {
 
     /// No risk tag on the ask: not on its card, its row or the Deck's count; any other request keeps its own.
     func testAnAskCarriesNoRisk() throws {
-        let ask = try XCTUnwrap(try event("card_with_commit_trail").approvalCard)
+        let ask = try XCTUnwrap(try event("card_with_from_trail").approvalCard)
         let profile = DaemonProfile(protocolVersion: 1, protocolMinor: 1, capabilities: nil)
         XCTAssertNil(ApprovalItem(card: ask, requestedAt: Date(), sessionKey: "s").shownRisk(profile: profile))
-        var bash = try XCTUnwrap(try wire()["card_with_commit_trail"]?["payload"]?["card"]?.objectValue)
+        var bash = try XCTUnwrap(try wire()["card_with_from_trail"]?["payload"]?["card"]?.objectValue)
         bash["tool_name"] = .string("Bash")
         bash["tool_input"] = .object(["command": .string("git push --force origin main")])
         let other = try JSONDecoder().decode(ApprovalCard.self, from: Data(JSONValue.object(bash).canonicalJSONString.utf8))
@@ -181,7 +179,7 @@ final class StartAskTests: XCTestCase {
     /// On Claude's default model, as ccd lists a live session's menus, a row naming "default" is this session's: it
     /// reads as the reply bar names the session's model, in grey.
     func testTheDefaultModelReadsAsTheReplyBarNamesIt() throws {
-        let row = try ask("card_with_commit_trail").rows[0]
+        let row = try ask().rows[0]
         var named = row
         named.model = "default"
         for asked in [row, named] {
@@ -193,7 +191,7 @@ final class StartAskTests: XCTestCase {
 
     /// A row's own effort is white.
     func testAChangedEffortIsWhite() throws {
-        var row = try ask("card_with_commit_trail").rows[0]
+        var row = try ask().rows[0]
         row.effort = "low"
         let chips = StartAsk.chips(row, session: try session())
         XCTAssertEqual(chips.effort, "Low")
@@ -204,7 +202,7 @@ final class StartAskTests: XCTestCase {
     /// that started nothing does.
     func testAStartedAskDrawsNoRow() throws {
         func asks(_ resolved: String) throws -> Int {
-            let card = try event("card_with_commit_trail")
+            let card = try event("card_with_from_trail")
             var outcome = try XCTUnwrap(try wire()[resolved]?.objectValue)
             var payload = try XCTUnwrap(outcome["payload"]?.objectValue)
             payload["request_id"] = card.approvalCard.map { .string($0.requestID) }
@@ -216,13 +214,13 @@ final class StartAskTests: XCTestCase {
             }.count
         }
         XCTAssertEqual(try asks("resolved_after_start"), 0)
-        XCTAssertEqual(try asks("refused_commit_resolved"), 1)
+        XCTAssertEqual(try asks("dirty_start_resolved"), 1)
         XCTAssertEqual(try asks("resolved_after_keep_in_this_session"), 1)
     }
 
     /// A row of another agent shows its own values only, never this session's, and nothing of this session's red.
     func testARowOfAnotherAgentShowsItsOwn() throws {
-        var row = try ask("card_with_commit_trail").rows[0]
+        var row = try ask().rows[0]
         row.agent = .codex
         XCTAssertEqual(
             StartAsk.chips(row, session: try session(mode: "bypassPermissions")),
@@ -231,7 +229,7 @@ final class StartAskTests: XCTestCase {
 
     /// A model the menus don't list reads as sent.
     func testAnUnlistedModelReadsAsSent() throws {
-        var row = try ask("card_with_commit_trail").rows[0]
+        var row = try ask().rows[0]
         row.model = "claude-sonnet-4-6"
         let chips = StartAsk.chips(row, session: try session())
         XCTAssertEqual(chips.model, "claude-sonnet-4-6")
@@ -240,7 +238,7 @@ final class StartAskTests: XCTestCase {
 
     /// On a model that offers efforts with none chosen, the effort reads "Default", as the reply bar has it.
     func testNoEffortChosenReadsDefault() throws {
-        let chips = StartAsk.chips(try ask("card_with_commit_trail").rows[0], session: try session(selected: "default", effort: nil))
+        let chips = StartAsk.chips(try ask().rows[0], session: try session(selected: "default", effort: nil))
         XCTAssertEqual(chips.effort, "Default")
     }
 
@@ -255,7 +253,7 @@ final class StartAskTests: XCTestCase {
     /// and then this session's again leaves the row as it was raised.
     func testARowsModelMenuChecksItsModelAndNamesThisSessions() throws {
         let main = try session()
-        let raised = try ask("card_with_commit_trail").rows[0]
+        let raised = try ask().rows[0]
         let opus = choice(.claude, "opus", "Opus"), sonnet = choice(.claude, "sonnet", "Sonnet")
         XCTAssertTrue(StartAsk.chosen(opus, row: raised, session: main))
         XCTAssertFalse(StartAsk.chosen(sonnet, row: raised, session: main))
@@ -275,7 +273,7 @@ final class StartAskTests: XCTestCase {
     /// default effort, with no Effort offered; back on this session's agent, the row's mode and effort are as raised.
     func testAnotherAgentsModelStartsItInItsPlainMode() throws {
         let main = try session()
-        var raised = try ask("card_with_commit_trail").rows[0]
+        var raised = try ask().rows[0]
         raised.mode = "plan"
         raised.effort = "low"
         var row = raised
@@ -304,7 +302,7 @@ final class StartAskTests: XCTestCase {
     /// effort lets it go, as ccd would send it to the agent (V7).
     func testARowsEffortIsItsModels() throws {
         let main = try session()
-        let raised = try ask("card_with_commit_trail").rows[0]
+        let raised = try ask().rows[0]
         let efforts = try XCTUnwrap(StartAsk.efforts(raised, session: main))
         XCTAssertEqual(efforts.efforts.map(\.label), ["Low", "Medium", "High"])
         XCTAssertEqual(efforts.inForce?.value, "high")
@@ -331,7 +329,7 @@ final class StartAskTests: XCTestCase {
             "modes":[{"value":"auto","label":"Default"},{"value":"full-access","label":"Full Access","confirm":true}]}}
             """
         let main = try JSONDecoder().decode(SessionSummary.self, from: Data(json.utf8))
-        var raised = try ask("card_with_commit_trail").rows[0]
+        var raised = try ask().rows[0]
         raised.agent = .codex
         raised.model = "gpt-6-astra"
         raised.effort = "high"

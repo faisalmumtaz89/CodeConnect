@@ -2,8 +2,8 @@
 //! inside the call, its answer, and what Start does.
 //!
 //! The ask is a card on the asking run, filed and listed as its other cards are, which no agent holds: ccd answers
-//! it. Start commits the asking run's work with the Changes panel's own Commit, branches every started session from
-//! that commit in a worktree of its own, copies the files `.worktreeinclude` names, and starts each with its brief as
+//! it. Start branches every started session from the reviewed clean commit in a worktree of its own,
+//! copies the files `.worktreeinclude` names, and starts each with its brief as
 //! its first message. Keep in This Session, or the person's own words, start nothing. The ask closes when its call
 //! does or the asking run's turn ends, and the call is told what became of it.
 
@@ -35,8 +35,8 @@ const BRANCH_BYTES: usize = 64;
 pub(crate) struct StartAsk {
     payload_hash: String,
     rows: Vec<StartRow>,
-    branch: String,
-    trail_commits: bool,
+    cwd: String,
+    base: crate::git::StartBase,
     reply: oneshot::Sender<(String, bool)>,
 }
 
@@ -54,12 +54,11 @@ pub(crate) async fn start_sessions(
         _ => return refused("This session is not one CodeConnect knows, so nothing was started."),
     };
     let git_bin = daemon.config.git_bin.as_deref();
-    let Some(branch) = crate::git::branch(&row.cwd, git_bin, GIT_TIMEOUT).await else {
-        return refused(
-            "This session's folder has no branch checked out, so no session can branch from its work. Nothing \
-             was started.",
-        );
+    let base = match crate::git::clean_start_base(&row.cwd, git_bin, GIT_TIMEOUT).await {
+        Ok(base) => base,
+        Err(reason) => return refused(&format!("Nothing was started. {reason}")),
     };
+    let branch = &base.branch;
     let facts = daemon
         .db
         .session_facts(from_uid.to_string())
@@ -73,13 +72,13 @@ pub(crate) async fn start_sessions(
     };
     let (mode, effort) = (fact(facts.permission_mode), fact(facts.effort));
     let short = short_title(&title_of(daemon, from_uid, &row.session_id).await);
-    let mut taken = crate::git::local_branches(&row.cwd, git_bin, GIT_TIMEOUT)
+    let mut taken = crate::git::local_branches(&base.git_dir, git_bin, GIT_TIMEOUT)
         .await
         .unwrap_or_default();
     let rows: Vec<StartRow> = sessions
         .into_iter()
         .map(|session| {
-            let started = free_branch(&branch, &session.title, &taken);
+            let started = free_branch(branch, &session.title, &taken);
             taken.push(started.clone());
             StartRow {
                 brief: format!(
@@ -96,19 +95,7 @@ pub(crate) async fn start_sessions(
             }
         })
         .collect();
-    let changed = match crate::git::run_git(&row.cwd, git_bin, None, GIT_TIMEOUT).await {
-        Ok(git) => git.changed.files,
-        Err(why) => {
-            return refused(&format!(
-                "This session's changes could not be read ({why}); nothing was started."
-            ))
-        }
-    };
-    let trail = if changed > 0 {
-        json!({"commit": {"files": changed, "branch": branch}})
-    } else {
-        json!({"from": branch})
-    };
+    let trail = json!({"from": branch, "oid": base.oid});
     let input = json!({"sessions": rows, "trail": trail});
     let request_id = match protocol::uid::new() {
         Ok(uid) => format!("start-{uid}"),
@@ -141,8 +128,8 @@ pub(crate) async fn start_sessions(
         StartAsk {
             payload_hash: card.payload_hash.clone(),
             rows,
-            branch,
-            trail_commits: changed > 0,
+            cwd: row.cwd,
+            base,
             reply,
         },
     );
@@ -197,9 +184,7 @@ async fn close_where(daemon: &Daemon, which: impl Fn(&(String, String)) -> bool,
 }
 
 /// The answer to the card `request_id` of the run `uid`, when it is an open ask; `None` for every other card. The ask
-/// is taken out of the open asks before anything slow, so no other card or turn waits on it; a commit git refuses
-/// closes the card with git's line and tells the call. Start answers once its commit is made, and the sessions start
-/// after, the call told then.
+/// is taken out of the open asks before anything slow, so no other card or turn waits on it.
 pub(crate) async fn answer(
     daemon: &Arc<Daemon>,
     uid: &str,
@@ -253,33 +238,36 @@ pub(crate) async fn answer(
     };
     match decision.clone() {
         AnswerDecision::Start { sessions } => {
-            let oid = match commit(daemon, uid, request_id, &ask).await {
-                Ok(oid) => oid,
-                // git refused it: the card closes with git's line, and the call hears it. The agent may ask again,
-                // with a fresh card and a fresh commit.
-                Err(reason) => {
-                    daemon
-                        .close_start_card(
-                            &session,
-                            request_id,
-                            decision,
-                            ResolvedBy::Phone,
-                            Some(answered_on),
-                            Some(reason.clone()),
-                        )
-                        .await;
-                    let _ = ask.reply.send((
-                        format!("git refused the commit: {reason}; nothing was started."),
-                        true,
-                    ));
-                    return Some(AnswerResult::Rejected { reason });
-                }
-            };
+            let current = crate::git::clean_start_base(
+                &ask.cwd,
+                daemon.config.git_bin.as_deref(),
+                GIT_TIMEOUT,
+            )
+            .await;
+            if current.as_ref().ok() != Some(&ask.base) {
+                let reason = current.err().unwrap_or(
+                    "The reviewed branch or commit changed. Ask again to start sessions.",
+                );
+                daemon
+                    .close_start_card(
+                        &session,
+                        request_id,
+                        decision,
+                        ResolvedBy::Phone,
+                        Some(answered_on),
+                        Some(reason.into()),
+                    )
+                    .await;
+                let _ = ask
+                    .reply
+                    .send((format!("Nothing was started. {reason}"), true));
+                return rejected(reason);
+            }
             let outcome = close(decision).await;
             let (daemon, uid, request_id) =
                 (Arc::clone(daemon), uid.to_string(), request_id.to_string());
             tokio::spawn(async move {
-                let told = launch(&daemon, &uid, &request_id, &ask.branch, &oid, &sessions).await;
+                let told = launch(&daemon, &uid, &request_id, &ask, &sessions).await;
                 let _ = ask.reply.send(told);
             });
             Some(AnswerResult::Applied { outcome })
@@ -302,48 +290,6 @@ pub(crate) async fn answer(
             Some(AnswerResult::Applied { outcome })
         }
     }
-}
-
-/// Start's commit: the asking run's work committed with the Changes panel's Commit when the card said it would be, and
-/// the commit the sessions branch from. `Err` is why nothing was started.
-async fn commit(
-    daemon: &Arc<Daemon>,
-    uid: &str,
-    request_id: &str,
-    ask: &StartAsk,
-) -> Result<String, String> {
-    let row = daemon
-        .db
-        .get_session(uid.to_string())
-        .await
-        .ok()
-        .flatten()
-        .ok_or("this session is gone")?;
-    if ask.trail_commits {
-        let message = title_of(daemon, uid, &row.session_id).await;
-        let commit = protocol::ws::GitAction::Commit { message };
-        match daemon
-            .git_action_as(uid, &format!("{request_id}:commit"), &commit, true)
-            .await
-        {
-            protocol::ws::GitActionResult::Done { sha: Some(sha), .. } => return Ok(sha),
-            protocol::ws::GitActionResult::Done { sha: None, .. } => {}
-            // The person committed meanwhile: Start branches from that commit.
-            protocol::ws::GitActionResult::Refused { code, .. }
-                if code == protocol::ws::git_refusal::NOTHING_TO_COMMIT => {}
-            protocol::ws::GitActionResult::Refused { code, detail } => {
-                return Err(detail.unwrap_or(code))
-            }
-        }
-    }
-    crate::git::ref_oid(
-        &row.cwd,
-        daemon.config.git_bin.as_deref(),
-        "HEAD",
-        GIT_TIMEOUT,
-    )
-    .await
-    .ok_or_else(|| "no commit is checked out".into())
 }
 
 /// The run `uid`'s title as the list shows it: its own, else its name.
@@ -392,26 +338,32 @@ async fn launch(
     daemon: &Arc<Daemon>,
     uid: &str,
     request_id: &str,
-    branch: &str,
-    oid: &str,
+    ask: &StartAsk,
     sessions: &[StartRow],
 ) -> (String, bool) {
     // Held until it is told they started, so no started session's report comes before that.
     let _starting = daemon.start_gate.lock().await;
     let git_bin = daemon.config.git_bin.as_deref();
-    let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
+    let Ok(Some(_)) = daemon.db.get_session(uid.to_string()).await else {
         return ("This session is gone; nothing was started.".into(), true);
     };
     let approved_at = protocol::time::now_rfc3339();
-    let trust = asking_trust(daemon, &row.cwd).await;
+    let crate::git::StartBase { branch, oid, .. } = &ask.base;
+    let trust = asking_trust(daemon, &ask.cwd).await;
     let environment = crate::start_session::phone_environment();
     let mut started = Vec::new();
     let mut lines = Vec::new();
     for (index, session) in sessions.iter().enumerate() {
+        if !ask.base.worktree_present() {
+            lines.push(
+                "The reviewed checkout moved. Ask again to start the remaining sessions.".into(),
+            );
+            break;
+        }
         let made = crate::start_session::add_started_worktree(
             &environment,
             git_bin,
-            &row.cwd,
+            &ask.base.git_dir,
             &session.branch,
             oid,
             trust == protocol::host::Trust::Trusted,
@@ -424,9 +376,7 @@ async fn launch(
                 continue;
             }
         };
-        if let Some(top) = crate::git::toplevel(&row.cwd, git_bin, GIT_TIMEOUT).await {
-            copy_included(git_bin, &top.to_string_lossy(), &worktree).await;
-        }
+        copy_included(git_bin, &ask.base.root, &worktree).await;
         let result = crate::start_session::start_started(
             daemon,
             session.agent.clone(),
