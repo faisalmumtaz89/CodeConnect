@@ -564,7 +564,7 @@ public struct LinkHealth: Sendable, Equatable {
         switch level {
         case .stale:
             return "Link stale - \(ageText) since \(HostDevice.current.computer("your computer")) last answered. \(detail)"
-        case .connecting: return "Connecting to \(HostDevice.current.computer("your computer"))…"
+        case .connecting: return "Connecting to \(HostDevice.current.computer("your computer"))"
         case .offline: return detail
         case .rejected: return detail
         case .blocked: return detail
@@ -651,7 +651,7 @@ public struct LinkHealth: Sendable, Equatable {
                 sentence: "\(ageText) since your computer last answered. Actions are disabled until it answers.",
                 action: nil)
         case .connecting:
-            return LinkNotice(title: "Connecting", sentence: "Connecting to your computer…", action: nil)
+            return LinkNotice(title: "Connecting", sentence: "Connecting to your computer", action: nil)
         }
     }
 

@@ -85,7 +85,7 @@ public struct SessionList: Sendable, Equatable {
     public let pinned: [Entry]
     public let groups: [Group]
     /// Every ended session in a worktree of its own that needs nothing, under the computer filter: what the Sessions
-    /// menu's Archive N Ended Sessions… offers.
+    /// menu's Archive N Ended Sessions offers.
     public let archivable: [FleetRow]
     /// While searching, how many sessions match: "N found".
     public let found: Int?
@@ -251,7 +251,7 @@ public struct SessionList: Sendable, Equatable {
         self.found = searching ? pool.count(where: shown) : nil
     }
 
-    /// A project's share of `archivable`: what a session's right-click offers as Archive N Ended Sessions….
+    /// A project's share of `archivable`: what a session's right-click offers as Archive N Ended Sessions.
     public func archivable(project: String) -> [FleetRow] {
         zip(archivable, archivableProjects).filter { $0.1 == project }.map(\.0)
     }

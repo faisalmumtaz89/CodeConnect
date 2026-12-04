@@ -2,10 +2,10 @@ import XCTest
 
 @testable import CodeConnectKit
 
-/// **A new worktree's name** (screen 34): the default, "session", and a name typed under "New Branch…", each made the
+/// **A new worktree's name** (screen 34): the default, "session", and a name typed under "New Branch", each made the
 /// next free one the repository doesn't already have.
 final class StartWorktreeNameTests: XCTestCase {
-    /// A name typed under "New Branch…" that the repository has is shown as the computer will make it: the next free
+    /// A name typed under "New Branch" that the repository has is shown as the computer will make it: the next free
     /// one, by the same rule (its folder writes each "/" as "+", as Claude Code's branch does).
     func testATypedNameThatIsTakenIsTheNextFreeOne() {
         let git = StartGit(

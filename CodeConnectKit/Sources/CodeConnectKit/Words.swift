@@ -50,7 +50,7 @@ public enum FleetWords {
     public static let startAnAgent = "Start an agent"
     /// Under the launch's mark once it has waited a second for its computers (`LaunchMark`).
     public static func connecting(to computers: [String]) -> String {
-        computers.count == 1 ? "Connecting to \(computers[0])…" : "Connecting to your computers…"
+        computers.count == 1 ? "Connecting to \(computers[0])" : "Connecting to your computers"
     }
     public static let agentsAppearHere = "Agents you start with CodeConnect appear here."
     /// The Mac's run list with nothing in it: its title, then where runs come from.
@@ -91,7 +91,7 @@ public enum FleetWords {
     }
     /// A project's menu's way to archive its ended sessions in worktrees of their own, `count` of them (artboard 48).
     public static func archiveEnded(_ count: Int) -> String {
-        count == 1 ? "Archive 1 Ended Session…" : "Archive \(count) Ended Sessions…"
+        count == 1 ? "Archive 1 Ended Session" : "Archive \(count) Ended Sessions"
     }
 
     /// Archiving `count` of `project`'s ended sessions (nil: the whole list's, from the Sessions menu), on `computers`
@@ -171,7 +171,7 @@ public enum FolderWords {
     public static let forget = "Forget"
     public static let forgetHelp = "Forgetting a folder asks again the next time an agent starts there."
     public static let empty = "No folders yet. CodeConnect asks the first time an agent starts in a folder."
-    public static func reading(_ computer: String) -> String { "Reading \(computer)’s folders…" }
+    public static func reading(_ computer: String) -> String { "Reading \(computer)’s folders" }
     public static func unreachable(_ computer: String) -> String {
         "\(computer)’s CodeConnect isn’t answering, so its folders can’t be shown."
     }
@@ -180,14 +180,14 @@ public enum FolderWords {
 /// A run's own screen: its reply box, its turn control and what its
 /// conversation says about itself.
 public enum SessionWords {
-    /// The foot of a run's conversation while its agent works (`WorkingLine`): "Working… 0:45", "Working… 1:02:03", or
-    /// "Working…" with no clock.
+    /// The foot of a run's conversation while its agent works (`WorkingLine`): "Working 0:45", "Working 1:02:03", or
+    /// "Working" with no clock.
     public static func working(since: Date?, now: Date) -> String {
-        guard let since else { return "Working…" }
+        guard let since else { return "Working" }
         let seconds = max(0, Int(now.timeIntervalSince(since)))
         let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60)
         let clock = h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
-        return "Working… \(clock)"
+        return "Working \(clock)"
     }
     /// What VoiceOver says of that line, once: the ticking digits are not read.
     public static let workingSpoken = "Working"
@@ -233,7 +233,7 @@ public enum SessionWords {
         }
     }
 
-    public static func replyPrompt(_ agent: String) -> String { "Reply to \(agent)…" }
+    public static func replyPrompt(_ agent: String) -> String { "Reply to \(agent)" }
     /// A session's start (`NoticeItem` of kind `.sessionStart`) on one line, as the composer names its agent and model
     /// (51): "Session started · Claude Code · Opus 5.5". The model is the one the agent started on, named by the entry
     /// that runs it (`RunSettings.modelName`), else by the label ccd names it by while it is still the session's, else as
@@ -250,13 +250,13 @@ public enum SessionWords {
     public static let stopped = "Stopped"
     public static let interrupted = "Interrupted"
     public static let interruptedSpoken = "Interrupted: this reply was cut short"
-    public static let loadingEarlier = "Loading earlier history…"
+    public static let loadingEarlier = "Loading earlier history"
     /// The way back to the conversation's end for a reader who left it: how many rows arrived since
     /// (`TimelineEnd.rowsAfter`), or, with none, "Latest".
     public static func latest(new count: Int) -> String { count > 0 ? "\(count) new" : "Latest" }
     public static let jumpToLatest = "Jump to the latest event"
     public static let stopThisTurn = "Stop this turn"
-    public static let stopping = "Stopping…"
+    public static let stopping = "Stopping"
     public static let stopHelp = "Stop the turn this session is running"
     public static let tryAgainInAMoment = "Try again in a moment."
     /// A tool call or its result the computer cut whole before sending it.
@@ -267,7 +267,7 @@ public enum SessionWords {
     /// In a run's place while a catch-up holds it: the computer's list names the run and its conversation has not
     /// arrived yet.
     public static func catchingUp(with computer: String?) -> String {
-        "Catching up with \(computer ?? "your computer")…"
+        "Catching up with \(computer ?? "your computer")"
     }
     public static let catchingUpMessage = "This session’s conversation appears here once it has arrived."
     /// In the reply box's place on a run that takes no reply (`SessionSummary.takesNoReply`).
@@ -406,7 +406,7 @@ public enum StartAskWords {
     /// A row's title and brief, for VoiceOver.
     public static let title = "Title"
     public static let brief = "Brief"
-    public static let sayInstead = "Or say what to do instead…"
+    public static let sayInstead = "Or say what to do instead"
     /// The main's note of what its ask started (50).
     public static func started(_ count: Int, sha: String, at: Date) -> String {
         "Started \(count) session\(count == 1 ? "" : "s") from \(sha.prefix(7)) · you approved at \(at.formatted(.dateTime.hour().minute()))"
@@ -527,8 +527,8 @@ public enum ChangesWords {
         "Showing what it last said, \(Format.ago(since: date, now: now))"
     }
     public static let checkAgain = "Check again"
-    public static let reading = "Reading this session’s changes on its computer…"
-    public static let stillReading = "Still reading this session’s changes…"
+    public static let reading = "Reading this session’s changes on its computer"
+    public static let stillReading = "Still reading this session’s changes"
     public static let couldNotRead = "Your computer could not read the changes"
     public static let itsReason = "Its reason, word for word:"
     public static let noUncommitted = "No uncommitted changes"
@@ -883,10 +883,10 @@ public enum ChangesWords {
     }
 
     /// `head`, each excerpt under its label in a fenced block, then `tail`, in at most `Wire.maxComposeBytes` of UTF-8:
-    /// `head` and `tail` whole, the excerpts cut at a character where the rest does not fit, ending "… (cut)". A fence is
+    /// `head` and `tail` whole, the excerpts cut at a character where the rest does not fit, ending "(cut)". A fence is
     /// longer than any run of backticks in its text.
     private static func fitted(head: String, excerpts: [Excerpt], tail: String) -> String {
-        let cut = "… (cut)"
+        let cut = "(cut)"
         var body = ""
         let room = { Wire.maxComposeBytes - (head + body + tail).utf8.count }
         for (index, excerpt) in excerpts.enumerated() {
@@ -937,7 +937,7 @@ public enum StartWords {
         let used = lastUsed.map { " · last used \(Format.ago(since: $0, now: now))" } ?? ""
         return "\(count) recent folder\(count == 1 ? "" : "s")\(used)"
     }
-    public static func starting(_ agent: String) -> String { "Starting \(agent)…" }
+    public static func starting(_ agent: String) -> String { "Starting \(agent)" }
     public static func started(_ computer: String) -> String { "\(computer) started it" }
     public static func asking(_ computer: String) -> String { "Asking \(computer) to start it" }
     public static func waitingForFirstWords(_ agent: String) -> String { "Waiting for \(agent)’s first words · " }
@@ -950,18 +950,18 @@ public enum StartWords {
     // Where in its repository a run starts: the folder as it is, a worktree it has, or a new one.
     public static let whichBranch = "Which branch?"
     public static let branch = "Branch"
-    public static func readingBranches(_ folder: String) -> String { "Reading \(folder)’s branches…" }
+    public static func readingBranches(_ folder: String) -> String { "Reading \(folder)’s branches" }
     public static let thisFolder = "This folder"
     public static let worktrees = "Worktrees"
     public static let newWorktree = "New worktree"
     public static let olderBranches = "Older branches aren’t listed."
-    public static let newBranch = "New branch…"
+    public static let newBranch = "New branch"
     public static let newBranchDetail = "A worktree of its own, by name"
     /// The Mac's branch menu (screen 34): the folder's checkout, the default new worktree, and the branches to start one
     /// from, named by the first two and how many more.
     public static let ownCheckout = "The folder’s own checkout"
-    public static let namedSession = "Named session, session-2, …"
-    public static let fromABranch = "From a branch…"
+    public static let namedSession = "A name, such as session-2"
+    public static let fromABranch = "From a branch"
     public static func branchList(_ branches: [String]) -> String {
         branches.count <= 2
             ? branches.joined(separator: ", ")
@@ -983,7 +983,7 @@ public enum StartWords {
     // Browsing a computer's folders for one to start in. The Mac's buttons read these in title style.
     public static let browseFolders = "Browse folders"
     public static let showHiddenFolders = "Show hidden folders"
-    public static let newFolderAction = "New folder…"
+    public static let newFolderAction = "New folder"
     public static let useThisFolder = "Use this folder"
     /// The card that names a new folder: its title, where it goes, the field's placeholder.
     public static let newFolder = "New folder"
@@ -992,7 +992,7 @@ public enum StartWords {
     public static func couldNotMake(_ name: String) -> String { "Couldn’t make “\(name)”" }
     /// While the computer lists a folder; nil is its home folder, before the computer has named it.
     public static func readingFolder(_ path: String?, on computer: String) -> String {
-        path.map { "Reading \($0)…" } ?? "Reading \(computer)’s home folder…"
+        path.map { "Reading \($0)" } ?? "Reading \(computer)’s home folder"
     }
     /// What a listing cannot show by itself.
     public static let firstFolders = "The first 2,000 folders, in name order."
@@ -1007,7 +1007,7 @@ public enum PairingWords {
     public static let code = "Code"
     public static let pairingCode = "Pairing code"
     public static let connect = "Connect"
-    public static let connecting = "Connecting…"
+    public static let connecting = "Connecting"
     public static let codeWorksOnce = "Each code works once and expires after five minutes."
 
     /// The Mac's Add an iPhone while no iPhone could reach this Mac yet, one sentence for each thing the Tailscale

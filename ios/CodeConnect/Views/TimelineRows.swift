@@ -725,7 +725,7 @@ struct RunRow: View {
     }
 }
 
-/// The conversation's foot while the run works (`WorkingLine`): "Working… 0:45" in a notice's quiet words, marked as
+/// The conversation's foot while the run works (`WorkingLine`): "Working 0:45" in a notice's quiet words, marked as
 /// the session list marks a running session. Its clock ticks here alone, each second, so nothing else in the list is
 /// measured for it; VoiceOver hears "Working" once, not each digit.
 struct WorkingFoot: View {

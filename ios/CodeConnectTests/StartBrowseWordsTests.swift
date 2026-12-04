@@ -7,7 +7,7 @@ final class StartBrowseWordsTests: XCTestCase {
     func testTheBrowserReadsAsTheIPhoneShowedIt() {
         XCTAssertEqual(StartWords.browseFolders, "Browse folders")
         XCTAssertEqual(StartWords.showHiddenFolders, "Show hidden folders")
-        XCTAssertEqual(StartWords.newFolderAction, "New folder…")
+        XCTAssertEqual(StartWords.newFolderAction, "New folder")
         XCTAssertEqual(StartWords.useThisFolder, "Use this folder")
         XCTAssertEqual(StartWords.newFolder, "New folder")
         XCTAssertEqual(StartWords.newFolderIn("/Users/dev/clients"), "In /Users/dev/clients")
@@ -19,12 +19,12 @@ final class StartBrowseWordsTests: XCTestCase {
     }
 
     func testWhileListingItSaysWhichFolder() {
-        XCTAssertEqual(StartWords.readingFolder("/Users/dev/clients", on: "macbook-air"), "Reading /Users/dev/clients…")
-        XCTAssertEqual(StartWords.readingFolder(nil, on: "macbook-air"), "Reading macbook-air’s home folder…")
+        XCTAssertEqual(StartWords.readingFolder("/Users/dev/clients", on: "macbook-air"), "Reading /Users/dev/clients")
+        XCTAssertEqual(StartWords.readingFolder(nil, on: "macbook-air"), "Reading macbook-air’s home folder")
     }
 
     func testTheMacsButtonsReadInTitleStyle() {
-        XCTAssertEqual(StartWords.newFolderAction.titleStyle, "New Folder…")
+        XCTAssertEqual(StartWords.newFolderAction.titleStyle, "New Folder")
         XCTAssertEqual(StartWords.useThisFolder.titleStyle, "Use This Folder")
     }
 

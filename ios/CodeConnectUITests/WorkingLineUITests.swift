@@ -1,6 +1,6 @@
 import XCTest
 
-/// "Working… 0:45" at the foot of a running conversation (`WorkingLine`), and nothing at a finished one's. Under
+/// "Working 0:45" at the foot of a running conversation (`WorkingLine`), and nothing at a finished one's. Under
 /// `-CC_FIXTURE stacked`, `fx-5`'s turn is running and `fx-4`'s has finished.
 final class WorkingLineUITests: XCTestCase {
 

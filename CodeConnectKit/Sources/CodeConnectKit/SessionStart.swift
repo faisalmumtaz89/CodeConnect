@@ -339,7 +339,7 @@ extension StartOutcome: Decodable {
     }
 
     /// A reason or a status this build has never heard of is still a start that
-    /// did not happen, told in the computer's own words — never a Starting… that
+    /// did not happen, told in the computer's own words — never a Starting that
     /// waits for an answer that has already come.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

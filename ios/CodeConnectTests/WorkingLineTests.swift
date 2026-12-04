@@ -2,7 +2,7 @@ import XCTest
 
 @testable import CodeConnectKit
 
-/// The "Working… 0:45" line at a running conversation's foot (`WorkingLine`, `SessionWords.working`), for every agent.
+/// The "Working 0:45" line at a running conversation's foot (`WorkingLine`, `SessionWords.working`), for every agent.
 @MainActor
 final class WorkingLineTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
@@ -46,7 +46,7 @@ final class WorkingLineTests: XCTestCase {
             let working = line(try summary(agent: agent), shown([asked, reading]))
             XCTAssertEqual(working, WorkingLine(since: t0), agent)
             XCTAssertEqual(
-                SessionWords.working(since: working?.since, now: t0.addingTimeInterval(45)), "Working… 0:45", agent)
+                SessionWords.working(since: working?.since, now: t0.addingTimeInterval(45)), "Working 0:45", agent)
         }
     }
 
@@ -69,7 +69,7 @@ final class WorkingLineTests: XCTestCase {
         XCTAssertEqual(
             line(try summary(), shown([asked, reading]), stopping: false, connected: false),
             WorkingLine(since: nil), "this app offline")
-        XCTAssertEqual(SessionWords.working(since: nil, now: t0), "Working…")
+        XCTAssertEqual(SessionWords.working(since: nil, now: t0), "Working")
     }
 
     /// Several turns: the clock is the running turn's, from its first message; a message sent while it works joins it,
@@ -95,9 +95,9 @@ final class WorkingLineTests: XCTestCase {
     }
 
     func testTheClocksWords() {
-        XCTAssertEqual(SessionWords.working(since: t0, now: t0), "Working… 0:00")
-        XCTAssertEqual(SessionWords.working(since: t0, now: t0.addingTimeInterval(723)), "Working… 12:03")
-        XCTAssertEqual(SessionWords.working(since: t0, now: t0.addingTimeInterval(3723)), "Working… 1:02:03")
-        XCTAssertEqual(SessionWords.working(since: t0, now: t0.addingTimeInterval(-5)), "Working… 0:00", "never negative")
+        XCTAssertEqual(SessionWords.working(since: t0, now: t0), "Working 0:00")
+        XCTAssertEqual(SessionWords.working(since: t0, now: t0.addingTimeInterval(723)), "Working 12:03")
+        XCTAssertEqual(SessionWords.working(since: t0, now: t0.addingTimeInterval(3723)), "Working 1:02:03")
+        XCTAssertEqual(SessionWords.working(since: t0, now: t0.addingTimeInterval(-5)), "Working 0:00", "never negative")
     }
 }

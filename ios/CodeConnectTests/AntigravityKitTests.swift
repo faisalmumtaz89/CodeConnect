@@ -192,8 +192,8 @@ final class AntigravityKitTests: XCTestCase {
     }
 
     /// Antigravity's one row says its plan alone, exactly as agy names it ("Google AI Pro" here), as Claude Code's says
-    /// "Max"; "Signed in" when agy names none, and nothing of its own while it is signed out or signing in (the row says those); its "…" offers Sign Out…
-    /// signed in, Sign In… signed out, and nothing while a sign-in is going.
+    /// "Max"; "Signed in" when agy names none, and nothing of its own while it is signed out or signing in (the row says those); its "…" offers Sign Out
+    /// signed in, Sign In signed out, and nothing while a sign-in is going.
     func testAntigravitysRowSaysItsSignInAndItsPlanAsAgyNamesIt() throws {
         let line: (AccountBook) -> String? = { book in
             book.agentSignIn(for: .antigravity)?.line(plan: book.defaultFacts(for: .antigravity)?.plan)
@@ -210,8 +210,8 @@ final class AntigravityKitTests: XCTestCase {
         XCTAssertNil(line(going))
         XCTAssertEqual(going.agentSignIn(for: .antigravity)?.signingIn, true)
         XCTAssertEqual(going.agentSignIn(for: .antigravity)?.acts, [])
-        XCTAssertEqual(AccountRowAct.signIn.title, "Sign In…")
-        XCTAssertEqual(AccountRowAct.signOut.title, "Sign Out…")
+        XCTAssertEqual(AccountRowAct.signIn.title, "Sign In")
+        XCTAssertEqual(AccountRowAct.signOut.title, "Sign Out")
     }
 
     /// **A signed-out Default is never chosen** (306, round 1 C6): a click on Antigravity's Default chooses it only while

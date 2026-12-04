@@ -132,11 +132,11 @@ public struct StartContext {
     // MARK: Models
 
     /// The model button while the computer hasn't answered, and when no agent can start.
-    public static let checkingTitle = "Checking…"
+    public static let checkingTitle = "Checking"
     public static let noAgentTitle = "No agent can start here"
 
     /// While the computer hasn't said what its agents offer.
-    public var checkingModels: String { "Checking Claude Code and Codex on \(machineName)…" }
+    public var checkingModels: String { "Checking Claude Code and Codex on \(machineName)" }
     /// When neither agent can start here.
     public var noAgent: String { "Neither Claude Code nor Codex can start on \(machineName)." }
 

@@ -80,11 +80,11 @@ final class NativeCommandTests: XCTestCase {
         let host = "studio.tail1234.ts.net"
         XCTAssertEqual(
             said(.sending("keep the plan")),
-            ["Typing /compact on the computer…", "Typing /compact on the computer…",
-             "Typing /compact on the agent’s computer…", "Typing /compact on \(host)…"])
+            ["Typing /compact on the computer", "Typing /compact on the computer",
+             "Typing /compact on the agent’s computer", "Typing /compact on \(host)"])
         XCTAssertEqual(
             said(.waiting(request: compact.request, quietly: false)),
-            Array(repeating: "Waiting for Claude Code to confirm…", count: 4))
+            Array(repeating: "Waiting for Claude Code to confirm", count: 4))
         XCTAssertEqual(said(.idle), [nil, nil, nil, nil])
         XCTAssertEqual(
             said(.waiting(request: "keep the plan", quietly: true)),

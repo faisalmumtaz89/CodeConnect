@@ -205,7 +205,7 @@ public enum DecisionCard {
     /// What a card's controls say while its answer is on the way, in the words of the device reading it: on a Mac,
     /// "your computer" would be the Mac itself.
     public static func waitingSentence(on host: HostDevice = .current) -> String {
-        "Waiting for \(host.computer("your computer")) to confirm…"
+        "Waiting for \(host.computer("your computer")) to confirm"
     }
 
     /// **A refusal is the safe direction.** Denying, denying with a reason, declining and a Codex card's `cancel`

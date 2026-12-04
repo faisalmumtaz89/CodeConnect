@@ -217,7 +217,7 @@ struct DeckView: View {
     private var catchingUp: some View {
         VStack(spacing: CC.space.sm) {
             CCProgressRing(.md)
-            Text("Catching up…")
+            Text("Catching up")
                 .ccType(CC.type.body)
                 .foregroundStyle(CC.text.secondary)
             if let reason = model.actionsBlockedReason {

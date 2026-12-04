@@ -4,7 +4,7 @@ import XCTest
 @testable import CodeConnectKit
 
 /// A notification tapped mid-catch-up opens the Deck waiting for it — the ring
-/// and "Catching up…" — and the cards come in one go at the release. A Deck
+/// and "Catching up" — and the cards come in one go at the release. A Deck
 /// opened from the bar shows the cards on screen.
 @MainActor
 final class DeckCatchUpTests: XCTestCase {

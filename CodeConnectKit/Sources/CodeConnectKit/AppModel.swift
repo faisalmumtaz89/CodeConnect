@@ -1124,7 +1124,7 @@ public final class AppModel {
             // **`-CC_FIXTURE_REMOVE_HELD YES` holds a removal's answer until the
             // test's `remove` signal,** then refuses it the way every fixture
             // removal is refused, with no answer. Without it a fixture refuses at once, so a removal still
-            // on its way — "Removing…", and whatever happens around it — is a
+            // on its way — "Removing", and whatever happens around it — is a
             // state no fixture run can show.
             if UserDefaults.standard.bool(forKey: "CC_FIXTURE_REMOVE_HELD") {
                 connection.deleteStub = { _ in
@@ -1338,7 +1338,7 @@ public final class AppModel {
         !accountsBusy && !(accountBook?.accounts(for: agent).contains(where: \.signingIn) ?? false)
     }
 
-    /// A click on `account`'s row: a signed-out one is signed in again, as its menu's Sign In Again… does, and never
+    /// A click on `account`'s row: a signed-out one is signed in again, as its menu's Sign In Again does, and never
     /// becomes the account in use, so no session moves onto an account that can't start; any other is chosen.
     @discardableResult
     public func choose(_ account: AgentAccount) async -> Bool {
@@ -2571,7 +2571,7 @@ public final class AppModel {
         case .startSessionResult(let requestID, let outcome):
             starter.resolve(requestID, outcome)
             // The new session reaches the fleet on its own; asking now shortens
-            // the Starting… it waits behind.
+            // the Starting it waits behind.
             if case .started = outcome { refreshFleet() }
         case .sessions(let list):
             let answersCatchUp = takeSessionsReply()

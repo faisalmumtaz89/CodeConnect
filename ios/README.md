@@ -184,7 +184,7 @@ release build:
 | `-CC_FIXTURE_ANSWER_HELD YES` | holds a fixture's answer until the test's `answer` signal, so a test can see a card while its answer is on its way |
 | `-CC_FIXTURE_LINK stale` | withholds the fixture's keep-alive `pong`, so `LinkHealth` crosses its 30-second `staleAfter` on its own and every action disables itself **with its reason**. Pairs with either fixture; without it, `stale` is unreachable under a fixture and therefore never rendered or tested |
 | `-CC_FIXTURE_LINK_DROP YES` | drops the link once, on the test's `link-drop` signal, through the connection's own `stop()` (waiters failed, the handshake and the Mac's capabilities forgotten), and brings it back on `link-return` with the handshake the fixture ended up with. How a fixture run takes the Mac's removal capability away and gives it back with the rows on screen; `SwipeToRemoveUITests` uses it to prove a row comes back shut and forgets its refusal. Narrower than a real drop: no socket closes, no backoff, no redial |
-| `-CC_FIXTURE_REMOVE_HELD YES` | holds a removal's answer until the test's `remove` signal, then refuses it with no answer, as every fixture removal is refused. Without it a fixture refuses at once, so a removal still on its way ("Removing…", and whatever happens around it, such as the link dropping) could not be shown |
+| `-CC_FIXTURE_REMOVE_HELD YES` | holds a removal's answer until the test's `remove` signal, then refuses it with no answer, as every fixture removal is refused. Without it a fixture refuses at once, so a removal still on its way ("Removing", and whatever happens around it, such as the link dropping) could not be shown |
 | `-CC_FIXTURE_CACHED <seconds>` | restages the fixture's fleet as one read off **disk** that many seconds ago, so the cached banner draws its age. Without it the cached fleet — the state where every wait clock ticks off data that arrived before launch, and a reader cannot tell a `5m40s` read off disk from a live one — could not be rendered or tested at all. Compose with `-CC_FIXTURE_LINK stale` for the **compound** banner the ladder was rebuilt for: the link's classification carrying the cache's age, one banner, both facts |
 | `-CC_RENDER_PROBE YES` | adds a 1pt invisible element carrying the content-size category this process actually resolved to (`cc-render-probe`). The render harness reads it before it photographs anything — see *The render harness* below. Off by default so it cannot appear in a tree a product test is counting |
 | `-CC_ROW_RENDER_PROBE YES` | adds a 1pt invisible element (`cc-row-render-probe`) listing, per fleet row, how many times it has drawn other than on its own clock's tick, and how many times it has been made anew. `FleetRowRenderSerialUITests` reads it to prove one session's event redraws that session's row and no other |
@@ -306,7 +306,7 @@ is enforced.
   the latest, one whose place survives keeps it with "N new" set once to the
   rows below it, and one whose rows fell below the new window is at the newest
   rows with no count. A too-short chat may page back as a second change after
-  it. A Deck opened from a notification during a catch-up shows "Catching up…"
+  it. A Deck opened from a notification during a catch-up shows "Catching up"
   and then the cards, opened as of that moment (`AppModel.deckAwaitsCatchUp`),
   with the link's own sentence under the ring while it cannot catch up; one
   opened from the bar shows the cards on screen, and one left open does not
@@ -318,7 +318,7 @@ is enforced.
   too) assembles from it, then breathes until the first link's catch-up ends,
   and leaves the moment that wait is over, with the fleet already laid out under
   it. Nothing fades. Past a second the line under the mark says
-  "Connecting to <computer>…". The Mac is dialled once the saved fleet is loaded, so the saved
+  "Connecting to <computer>". The Mac is dialled once the saved fleet is loaded, so the saved
   fleet is what the splash leaves to. A Mac that has not answered gets three
   seconds, then the saved fleet under the link banner; one that has answered
   gets until it has caught up, fifteen seconds at most, after which the saved
@@ -326,7 +326,7 @@ is enforced.
   ends the wait at once, so its banner shows (`AppModel.waitOutLaunch`). With
   no computer set up the intro plays and onboarding is cut to; with Reduce
   Motion the mark stands still and is cut away. Only a cold launch plays it.
-  After a first pairing the loader ("Connecting to your computer…") covers the
+  After a first pairing the loader ("Connecting to your computer") covers the
   same wait.
 * **Cold opens are stamped.** Anything read from disk carries its age until live
   data replaces it, on the fleet and per session.

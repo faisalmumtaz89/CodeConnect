@@ -115,7 +115,7 @@ struct CCSwipeToRemove<Content: View>: View {
     /// The request and its answer, here rather than on the swipe: they belong
     /// to the removal, not to the opening. A removal still running when the
     /// swipe is switched off is still running when it comes back — it must
-    /// still read "Removing…" and refuse a second confirmation — and its
+    /// still read "Removing" and refuse a second confirmation — and its
     /// answer must reach the row as it is then, not the swipe that asked.
     @State private var busy = false
     /// Held rather than flashed. A message that clears itself is one the user
@@ -266,7 +266,7 @@ private struct RevealingRow<Content: View>: View {
             // The reason only on an open row. One that arrived while the row
             // was shut is cleared when the next opening settles, and must not
             // show on the button while that opening is still being dragged out.
-            Text(busy ? "Removing…" : ((openLocal ? refusal : nil) ?? title))
+            Text(busy ? "Removing" : ((openLocal ? refusal : nil) ?? title))
                 .ccType(CC.type.footnote.weight(.semibold))
                 .foregroundStyle(CC.color.onAccent)
                 .multilineTextAlignment(.center)

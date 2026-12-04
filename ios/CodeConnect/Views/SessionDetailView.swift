@@ -915,7 +915,7 @@ private struct HistoryHead: View {
         } else {
             CCGapMarker(
                 label: model.isLoadingEarlier(key)
-                    ? "Earlier history not loaded · Loading…"
+                    ? "Earlier history not loaded · Loading"
                     : "Earlier history not loaded · Load all",
                 actionLabel: "Load the earlier events",
                 action: model.isLoadingEarlier(key) ? nil : { model.loadEarlier(key: key) })
@@ -1276,14 +1276,14 @@ struct SessionDetailView: View {
                         compactSheetPrefill = ""
                         showCompactSheet = true
                     } label: {
-                        Label("Compact…", image: "arrows-in")
+                        Label("Compact", image: "arrows-in")
                     }
                 }
                 if agent == .claude {
                     Button {
                         showClearConfirm = true
                     } label: {
-                        Label("Clear…", image: "eraser")
+                        Label("Clear", image: "eraser")
                     }
                 }
             }
@@ -1708,7 +1708,7 @@ private struct SessionTimeline: View {
     /// body and not the screen around it.
     private var state: SessionState.Shown { model.shown(for: key) ?? .empty }
 
-    /// "Working… 0:45" at the list's foot while the run works (`WorkingLine`).
+    /// "Working 0:45" at the list's foot while the run works (`WorkingLine`).
     private var working: WorkingLine? {
         model.shownSummary(for: key).flatMap {
             WorkingLine.of(
@@ -1863,7 +1863,7 @@ private struct SessionTimeline: View {
                     // the last row grows or the keyboard shrinks the view,
                     // which is the moment `TailObserver` re-pins it.
                     //
-                    // "Working… 0:45" stands in this row while the run works, above the probe, so the latest is
+                    // "Working 0:45" stands in this row while the run works, above the probe, so the latest is
                     // still the row's foot.
                     VStack(alignment: .leading, spacing: 0) {
                         if let working { WorkingFoot(line: working) }
@@ -1922,7 +1922,7 @@ private struct SessionTimeline: View {
             .onChange(of: model.isReadyToPage(key)) { _, ready in
                 if ready { pageAnchor.wake() }
             }
-            // "Working…" can come with no new row (a card answered, the run's summary landing): a reader at the
+            // "Working" can come with no new row (a card answered, the run's summary landing): a reader at the
             // latest is kept at it, the line in view.
             .onChange(of: working != nil) { _, shows in
                 guard shows, !tailWatch.isAway else { return }
@@ -2358,7 +2358,7 @@ private struct SessionComposeBar: View {
     @ViewBuilder
     private var transcript: some View {
         if dictation.transcript.isEmpty {
-            Text("Listening…")
+            Text("Listening")
                 .ccType(CC.type.callout)
                 .foregroundStyle(CC.text.tertiary)
                 .frame(maxWidth: .infinity, alignment: .topLeading)

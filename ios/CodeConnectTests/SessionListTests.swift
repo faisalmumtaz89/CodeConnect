@@ -3,7 +3,7 @@ import XCTest
 @testable import CodeConnectKit
 
 /// The Mac's session list (Release 8, S14a–h): grouping, order, up to three rows and "N more", Pinned, the computer
-/// filter, Hide, sub-sessions, the open session held in place, search and Archive N Ended Sessions….
+/// filter, Hide, sub-sessions, the open session held in place, search and Archive N Ended Sessions.
 final class SessionListTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 

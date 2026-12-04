@@ -118,9 +118,9 @@ extension AppModel {
         case .idle:
             return nil
         case .sending:
-            return ComposeProse.Note(text: "Typing \(typed) on \(computer)…", tone: .neutral, icon: nil)
+            return ComposeProse.Note(text: "Typing \(typed) on \(computer)", tone: .neutral, icon: nil)
         case .waiting(_, quietly: false):
-            return ComposeProse.Note(text: "Waiting for \(agent.productName) to confirm…", tone: .neutral, icon: nil)
+            return ComposeProse.Note(text: "Waiting for \(agent.productName) to confirm", tone: .neutral, icon: nil)
         case .waiting(_, quietly: true):
             return ComposeProse.Note(
                 text: "Compaction requested on \(computer). CodeConnect has not received a completion signal.",

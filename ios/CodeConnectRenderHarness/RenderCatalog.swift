@@ -761,8 +761,8 @@ enum RenderCatalog {
             arguments: ["-CC_FIXTURE", "hostedSettings", "-CC_DEEPLINK", "codeconnect://session/fx-1"],
             reach: { app, driver in
                 try driver.openSessionMenu(app)
-                try driver.requireExists(app.buttons["Compact…"], "Compact in the run's menu")
-                try driver.requireExists(app.buttons["Clear…"], "Clear in the run's menu")
+                try driver.requireExists(app.buttons["Compact"], "Compact in the run's menu")
+                try driver.requireExists(app.buttons["Clear"], "Clear in the run's menu")
             }),
         // **Every ask is the app's own card**, centred under its dimming: a
         // run's removal, Clear, a mode that works without asking, and a

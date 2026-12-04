@@ -113,7 +113,7 @@ final class FolderTrustLiveUITests: XCTestCase {
         XCTAssertTrue(
             app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Starting'")).firstMatch.waitForExistence(timeout: 25)
                 || app.otherElements.matching(NSPredicate(format: "identifier BEGINSWITH 'session-'")).firstMatch.waitForExistence(timeout: 10),
-            "the start was accepted (Starting…/live), not the question again")
+            "the start was accepted (Starting/live), not the question again")
         XCTAssertFalse(app.buttons["trust-yes"].exists, "no second question after answering")
         shot(app, "2-started")
 

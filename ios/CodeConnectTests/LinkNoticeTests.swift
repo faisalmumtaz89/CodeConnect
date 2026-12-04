@@ -90,7 +90,7 @@ final class LinkNoticeTests: XCTestCase {
     func testAConnectingLinkSaysSoWithNoAction() throws {
         let shown = try XCTUnwrap(banner(LinkHealth(level: .connecting, age: nil, detail: "Opening the connection.")))
         XCTAssertEqual(shown.title, "Connecting")
-        XCTAssertEqual(shown.message, "Connecting to your computer…")
+        XCTAssertEqual(shown.message, "Connecting to your computer")
         XCTAssertNil(shown.action)
     }
 

@@ -101,7 +101,7 @@ public struct DeviceGroup: Hashable, Sendable, Identifiable {
     public static let intro = "The phones and computers that can open this Mac’s sessions. Block one to shut it out without unpairing anything."
     public static let blockedTitle = "Blocked"
     public static let empty = "No phone or other computer has been added yet."
-    public static let reading = "Reading this computer’s devices…"
+    public static let reading = "Reading this computer’s devices"
     public static let unreachable = "This computer’s CodeConnect isn’t answering, so its devices can’t be shown."
     public static let blockAction = "Block"
     public static let allowAction = "Allow Again"

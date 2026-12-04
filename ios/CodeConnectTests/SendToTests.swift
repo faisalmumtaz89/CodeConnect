@@ -3,7 +3,7 @@ import XCTest
 @testable import CodeConnectKit
 
 /// What Send to <agent> and a hunk's comment carry (slice 8): the excerpt in a fenced block, the person's words whole, and
-/// never more than a message may be (`Wire.maxComposeBytes`), cut at a character with "… (cut)".
+/// never more than a message may be (`Wire.maxComposeBytes`), cut at a character with "(cut)".
 final class SendToTests: XCTestCase {
     private func check(_ json: String) throws -> RunGit.PullRequest.Check {
         try JSONDecoder().decode(RunGit.PullRequest.Check.self, from: Data(json.utf8))
@@ -54,14 +54,14 @@ final class SendToTests: XCTestCase {
         let sent = ChangesWords.comment("why?", file: file, hunk: long)
         XCTAssertLessThanOrEqual(sent.utf8.count, Wire.maxComposeBytes)
         XCTAssertTrue(sent.hasPrefix("In `a/b.swift` lines 1–2000: why?\n\n```diff\n"), String(sent.prefix(80)))
-        XCTAssertTrue(sent.hasSuffix("\n```\n… (cut)"), String(sent.suffix(40)))
+        XCTAssertTrue(sent.hasSuffix("\n```\n(cut)"), String(sent.suffix(40)))
         XCTAssertNotNil(String(data: Data(sent.utf8), encoding: .utf8), "cut at a character, never inside one")
 
         let stretch = String(repeating: "x", count: 9000)
         let conflict = ChangesWords.sendConflict(
             "keep both", path: "a.txt", base: "main", hunks: [ConflictHunk(ours: stretch, theirs: "MAIN\n")])
         XCTAssertLessThanOrEqual(conflict.utf8.count, Wire.maxComposeBytes)
-        XCTAssertTrue(conflict.hasSuffix("… (cut)\n\nkeep both"), String(conflict.suffix(40)))
+        XCTAssertTrue(conflict.hasSuffix("(cut)\n\nkeep both"), String(conflict.suffix(40)))
         XCTAssertFalse(conflict.contains("MAIN"), "nothing after the cut")
     }
 }

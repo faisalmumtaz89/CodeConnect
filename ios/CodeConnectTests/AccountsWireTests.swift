@@ -476,16 +476,16 @@ final class AccountsWireTests: XCTestCase {
         XCTAssertFalse(notSeparate.signedOut)
     }
 
-    /// A row's "…" offers what can be done to that account and nothing else: Sign In Again… where it is signed out, and
-    /// Remove… for every account added here. The Default is the agent as set up on the computer: its row has no "…".
+    /// A row's "…" offers what can be done to that account and nothing else: Sign In Again where it is signed out, and
+    /// Remove for every account added here. The Default is the agent as set up on the computer: its row has no "…".
     func testARowsMenuOffersOnlyWhatItsAccountTakes() throws {
         XCTAssertEqual(AccountRowAct.acts(for: try account("C", in: answerThenPush(8))), [.signInAgain, .remove], "signed out")
         XCTAssertEqual(AccountRowAct.acts(for: try account("C", in: answerThenPush(9))), [.remove], "signing in")
         XCTAssertEqual(AccountRowAct.acts(for: try account("B", in: answerThenPush(15))), [.remove], "signed in")
         XCTAssertEqual(AccountRowAct.acts(for: try account("B", in: answerThenPush(1))), [.remove], "not read yet")
         XCTAssertEqual(AccountRowAct.acts(for: nil), [], "the Default")
-        XCTAssertEqual(AccountRowAct.signInAgain.title, "Sign In Again…")
-        XCTAssertEqual(AccountRowAct.remove.title, "Remove…")
+        XCTAssertEqual(AccountRowAct.signInAgain.title, "Sign In Again")
+        XCTAssertEqual(AccountRowAct.remove.title, "Remove")
     }
 
     /// Under each figure, how long until its window resets, from the window's own `resets_at` (account D's 5-hour window
@@ -589,7 +589,7 @@ final class AccountsWireTests: XCTestCase {
         await waitUntil({ model.canAddAccount(agent: .codex) }, "B's sign-in to end")
     }
 
-    /// A click on a signed-out row signs it in again, as its menu's Sign In Again… does: it never becomes the account in
+    /// A click on a signed-out row signs it in again, as its menu's Sign In Again does: it never becomes the account in
     /// use, so no session moves onto an account that can't start. A row not read yet is chosen as any other.
     func testChoosingASignedOutAccountSignsItInAgain() async throws {
         let (model, sent) = try model()

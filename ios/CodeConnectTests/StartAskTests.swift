@@ -27,7 +27,7 @@ final class StartAskTests: XCTestCase {
         XCTAssertEqual(StartAskWords.start(2), "Start 2 Sessions")
         XCTAssertEqual(StartAskWords.start(1), "Start 1 Session")
         XCTAssertEqual(StartAskWords.keep, "Keep in This Session")
-        XCTAssertEqual(StartAskWords.sayInstead, "Or say what to do instead…")
+        XCTAssertEqual(StartAskWords.sayInstead, "Or say what to do instead")
         XCTAssertEqual(
             StartAskWords.trail(try ask("card_with_commit_trail").trail), "Start commits 1 changed file on cc/settings first")
         XCTAssertEqual(

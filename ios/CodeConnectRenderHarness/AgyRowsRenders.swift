@@ -19,20 +19,20 @@ extension RenderCatalog {
                 throw RenderFailure.unreachable("no /clear row on an Antigravity run")
             }
         },
-        RenderScenario(name: "agy-more", purpose: "an Antigravity run's …: Compact… and no Clear…", arguments: agyRun) {
+        RenderScenario(name: "agy-more", purpose: "an Antigravity run's more menu: Compact and no Clear", arguments: agyRun) {
             app, driver in
             try atAgyRun(app, driver)
             try driver.openSessionMenu(app)
-            try driver.require(app.buttons.matching(NSPredicate(format: "label == 'Compact…'")).firstMatch, "Compact… in the menu")
-            if app.buttons.matching(NSPredicate(format: "label == 'Clear…'")).firstMatch.exists {
-                throw RenderFailure.unreachable("no Clear… on an Antigravity run")
+            try driver.require(app.buttons.matching(NSPredicate(format: "label == 'Compact'")).firstMatch, "Compact in the menu")
+            if app.buttons.matching(NSPredicate(format: "label == 'Clear'")).firstMatch.exists {
+                throw RenderFailure.unreachable("no Clear on an Antigravity run")
             }
         },
         RenderScenario(name: "agy-compact", purpose: "Compact's sheet on an Antigravity run, in Antigravity's words", arguments: agyRun) {
             app, driver in
             try atAgyRun(app, driver)
             try driver.openSessionMenu(app)
-            try driver.require(app.buttons.matching(NSPredicate(format: "label == 'Compact…'")).firstMatch, "Compact…").tap()
+            try driver.require(app.buttons.matching(NSPredicate(format: "label == 'Compact'")).firstMatch, "Compact").tap()
             try driver.require(driver.text(containing: "Ask Antigravity to compact", in: app), "the sheet in Antigravity's words")
         },
     ]

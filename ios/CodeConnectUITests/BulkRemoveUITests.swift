@@ -103,7 +103,7 @@ final class BulkRemoveUITests: XCTestCase {
         row(app, second).tap()
         app.buttons["Remove (2)"].tap()
         app.buttons["remove.confirm"].tap()
-        XCTAssertTrue(app.buttons["Removing…"].waitForExistence(timeout: 5), "the batch is held")
+        XCTAssertTrue(app.buttons["Removing"].waitForExistence(timeout: 5), "the batch is held")
 
         XCUIDevice.shared.system.open(URL(string: "codeconnect://session/fx-1")!)
         XCTAssertTrue(

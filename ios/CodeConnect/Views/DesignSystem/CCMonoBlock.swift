@@ -250,7 +250,7 @@ struct CCMonoBlock: View {
                     // sentence that says the preview is not the whole command —
                     // so it takes `textTertiary` (4.79:1) rather than the 2.54:1
                     // `textDisabled` reserved for inactive chrome.
-                    Text("… \(inlineOverflow) more line\(inlineOverflow == 1 ? "" : "s")")
+                    Text("\(inlineOverflow) more line\(inlineOverflow == 1 ? "" : "s")")
                         .ccType(style)
                         .foregroundStyle(CC.text.tertiary)
                 }

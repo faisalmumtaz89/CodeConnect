@@ -37,7 +37,7 @@ extension FleetStatus {
         case .doneUnreviewed: return CC.color.success
         // White. Running is healthy; colour is for things that need you.
         case .running: return CC.text.primary
-        // On its way to ended: the row's line says Stopping…
+        // On its way to ended: the row's line says Stopping
         case .stopping: return CC.text.tertiary
         case .done, .idle: return CC.text.tertiary
         case .ended: return CC.text.disabled

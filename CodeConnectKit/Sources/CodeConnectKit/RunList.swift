@@ -60,7 +60,7 @@ public enum RunListWords {
         case .created: return "Created"
         }
     }
-    public static let showHiddenProjects = "Hidden Projects…"
+    public static let showHiddenProjects = "Hidden Projects"
 
     /// A session's right-click, for its project.
     public static func newSession(in project: String) -> String { "New Session in \(project)" }

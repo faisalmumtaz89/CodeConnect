@@ -108,7 +108,7 @@ struct HostedSettingsSheet: View {
         card {
             ForEach(Array(live.modes.enumerated()), id: \.element.value) { index, entry in
                 choiceRow(
-                    title: entry.confirm ? "\(entry.label)…" : entry.label, warn: entry.confirm,
+                    title: entry.label, warn: entry.confirm,
                     isSelected: live.selectedMode?.value == entry.value,
                     isLast: index == live.modes.count - 1, disabled: live.inFlight
                 ) {
@@ -205,7 +205,7 @@ struct HostedSettingsSheet: View {
     private func otherModels(_ other: StartAgent) -> some View {
         switch startHere.models(other) {
         case .checking:
-            card { note("Checking \(other.displayName) on \(startHere.machineName)…") }
+            card { note("Checking \(other.displayName) on \(startHere.machineName)") }
         case .missing(let reason), .signedOut(let reason):
             card { note(reason) }
         case .choices(let choices):
@@ -341,7 +341,7 @@ struct HostedSettingsSheet: View {
     private var outcomeBar: some View {
         if case .hostedLive(let live) = settings {
             if live.inFlight {
-                CCActionBar { statusLine("Applying…", tone: .neutral) }
+                CCActionBar { statusLine("Applying", tone: .neutral) }
             } else if let outcome = live.lastOutcome {
                 CCActionBar { statusLine(outcome.text, tone: Self.ccTone(outcome.tone)) }
             }

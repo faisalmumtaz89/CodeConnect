@@ -137,7 +137,7 @@ public struct AgentSignIn: Decodable, Hashable, Sendable {
     /// Signed out, as its row says it: the agent says so and no sign-in is going on.
     public var signedOut: Bool { signedIn == false && !signingIn }
 
-    /// Its row's acts: Sign In… signed out, Sign Out… signed in, none while not known or signing in.
+    /// Its row's acts: Sign In signed out, Sign Out signed in, none while not known or signing in.
     public var acts: [AccountRowAct] {
         if signingIn { return [] }
         switch signedIn {
@@ -281,8 +281,8 @@ public enum AccountSwitchWords {
     public static let notSeparate = "Uses this computer's own Codex sign-in, so it isn't a separate account"
 }
 
-/// What an account's row on Settings › Accounts offers in its "…": Sign In Again… where the account is signed out, and
-/// Remove… for every account added here. The Default is the agent as set up on the computer and offers neither.
+/// What an account's row on Settings › Accounts offers in its "…": Sign In Again where the account is signed out, and
+/// Remove for every account added here. The Default is the agent as set up on the computer and offers neither.
 public enum AccountRowAct: Sendable, Hashable {
     case signInAgain, remove
     /// An agent's own sign-in (Antigravity's), signed out or in.
@@ -290,10 +290,10 @@ public enum AccountRowAct: Sendable, Hashable {
 
     public var title: String {
         switch self {
-        case .signInAgain: "Sign In Again…"
-        case .remove: "Remove…"
-        case .signIn: "Sign In…"
-        case .signOut: "Sign Out…"
+        case .signInAgain: "Sign In Again"
+        case .remove: "Remove"
+        case .signIn: "Sign In"
+        case .signOut: "Sign Out"
         }
     }
 

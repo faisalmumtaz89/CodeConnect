@@ -204,7 +204,7 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
         drag(app, from: middle, dx: -180, dy: 0)
         XCTAssertEqual(row(app, middle).frame.minX, open.minX, accuracy: 2, "the row opens again")
         let removing = faceNow()
-        XCTAssertNotEqual(removing, resting, "the reopened row reads Removing… while the answer is on its way")
+        XCTAssertNotEqual(removing, resting, "the reopened row reads Removing while the answer is on its way")
         signals.send("remove")
 
         let refused = XCTNSPredicateExpectation(

@@ -2,7 +2,7 @@ import XCTest
 
 @testable import CodeConnectKit
 
-/// Archive N Ended Sessions… (artboard 48): from each ended session's repository as its computer read it, which go and
+/// Archive N Ended Sessions (artboard 48): from each ended session's repository as its computer read it, which go and
 /// which stay, by Archive Session's own rule, and the card that asks.
 final class ArchiveEndedTests: XCTestCase {
     private func row(_ id: String, title: String) throws -> FleetRow {
@@ -61,7 +61,7 @@ final class ArchiveEndedTests: XCTestCase {
         XCTAssertEqual([ask.cancel, ask.confirm], ["Cancel", "Archive 6"])
         XCTAssertEqual(FleetWords.archiveEndedAsk(project: "web", count: 1, computers: ["A", "B"], staying: []).items[1].words,
                        "1 worktree is removed from their computers")
-        XCTAssertEqual(FleetWords.archiveEnded(6), "Archive 6 Ended Sessions…")
+        XCTAssertEqual(FleetWords.archiveEnded(6), "Archive 6 Ended Sessions")
         let listWide = FleetWords.archiveEndedAsk(project: nil, count: 9, computers: ["Studio"], staying: [])
         XCTAssertEqual(listWide.title, "Archive 9 ended sessions?", "the Sessions menu's: every project's")
         XCTAssertEqual(listWide.confirm, "Archive 9")

@@ -1274,7 +1274,7 @@ struct FleetView: View {
                 .disabled(batchRunning)
                 CCAdaptiveSpacer(minLength: CC.space.sm)
                 CCButton(
-                    batchRunning ? "Removing…" : "Remove (\(selected.count))",
+                    batchRunning ? "Removing" : "Remove (\(selected.count))",
                     variant: .destructive, size: .md
                 ) {
                     confirmBatch(in: selectable)
@@ -2379,7 +2379,7 @@ struct FleetRowView: View {
                 if !titledByAgent { CCTag(agent: row.summary.agent) }
                 if row.status == .stopping {
                     // Asked to end: said where what it is doing is said, until it has.
-                    Text(verbatim: "Stopping…")
+                    Text(verbatim: "Stopping")
                         .ccType(CC.type.footnote)
                         .foregroundStyle(CC.text.secondary)
                         .lineLimit(1)
@@ -2545,7 +2545,7 @@ struct FleetRowView: View {
                 .layoutPriority(1)
         } else if let onStop {
             CCButton(
-                stopping ? "Stopping…" : "Stop",
+                stopping ? "Stopping" : "Stop",
                 icon: stopping ? nil : "stop-fill",
                 variant: .secondary,
                 size: .sm,
@@ -3036,7 +3036,7 @@ struct LinkHealthSheet: View {
             // the tap sends one real notification through Apple to this phone:
             // stored token, provider key, APNs, banner, proven end to end.
             CCButton(
-                testingPush ? "Sending…" : "Send a test notification",
+                testingPush ? "Sending" : "Send a test notification",
                 variant: .secondary, size: .lg, fullWidth: true,
                 disabledReason: CCDisabledReason(pushReason)
             ) {
@@ -3150,13 +3150,13 @@ struct LinkHealthSheet: View {
             case .unsupported:
                 return "This iPhone can’t use CodeConnect’s push relay, because it has no App Attest support. Everything else still works; a computer with its own Apple push key can notify you directly."
             case .enrolling:
-                return "Enrolling this iPhone with the push relay…"
+                return "Enrolling this iPhone with the push relay"
             case .failed(let reason):
                 return "Couldn’t enroll with the push relay: \(reason)"
             case .idle:
                 // Relay mode with no credential yet: there is nothing for the
                 // daemon to send to, so a test would only report a missing token.
-                return "Setting up notifications on this iPhone…"
+                return "Setting up notifications on this iPhone"
             case .ready:
                 break
             }
@@ -3170,7 +3170,7 @@ struct LinkHealthSheet: View {
             // The live read has not answered yet. A button that is enabled for
             // the first frame and disables itself is a button that lies for a
             // frame; unknown holds it shut instead.
-            return "Checking notification permission…"
+            return "Checking notification permission"
         default:
             return nil
         }

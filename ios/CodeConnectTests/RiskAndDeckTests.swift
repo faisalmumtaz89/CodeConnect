@@ -251,8 +251,8 @@ final class RiskAndDeckTests: XCTestCase {
     /// The wait while an answer is on the way names the computer the agents
     /// run on, in each device's words.
     func testTheWaitNamesTheAgentsComputerInEachDevicesWords() {
-        XCTAssertEqual(DecisionCard.waitingSentence(on: .iPhone), "Waiting for your computer to confirm…")
-        XCTAssertEqual(DecisionCard.waitingSentence(on: .mac), "Waiting for the agent’s computer to confirm…")
+        XCTAssertEqual(DecisionCard.waitingSentence(on: .iPhone), "Waiting for your computer to confirm")
+        XCTAssertEqual(DecisionCard.waitingSentence(on: .mac), "Waiting for the agent’s computer to confirm")
     }
 
     /// Why a card offers nothing to tap, and the wait for an unconfirmed
@@ -335,7 +335,7 @@ final class RiskAndDeckTests: XCTestCase {
         let mismatched = item(session: run.sessionKey, request: "r1", ageSeconds: 0)
         XCTAssertFalse(mismatched.card.verification.hashMatchesDisplayText, "the helper's card does not match its hash")
         XCTAssertEqual(
-            model.answerBlockedReason(for: mismatched, inFlight: true), "Waiting for your computer to confirm…")
+            model.answerBlockedReason(for: mismatched, inFlight: true), "Waiting for your computer to confirm")
         let link = try XCTUnwrap(model.actionsBlockedReason, "a model with no link has the link's reason")
         XCTAssertEqual(model.answerBlockedReason(for: mismatched, inFlight: false), link)
         model.connection.simulateConnectedForTesting()

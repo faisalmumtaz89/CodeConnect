@@ -1,13 +1,13 @@
 import Foundation
 
-/// The line at the foot of a run's conversation while its agent works: "Working… 0:45", for every agent, so a long
+/// The line at the foot of a run's conversation while its agent works: "Working 0:45", for every agent, so a long
 /// think that draws no row still shows the run is busy. Drawn exactly while the fleet reads the run as running
 /// (`FleetStatusRule`), so it is gone once the turn ends, while a card waits on the person, and while the run stops or
 /// has ended; also while a Stop the person pressed is on its way.
 ///
 /// Its clock counts from what started the turn: the first of the person's messages since the last turn ended (one sent
 /// while the turn works joins it, and does not set the clock back), or, while the run is still starting, the run's own
-/// start. With neither, with the run's link down, or with this app offline, the line reads "Working…" alone: no clock
+/// start. With neither, with the run's link down, or with this app offline, the line reads "Working" alone: no clock
 /// is better than a wrong one.
 public struct WorkingLine: Equatable, Sendable {
     /// When the clock started; nil draws no clock.

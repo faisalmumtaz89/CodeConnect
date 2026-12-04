@@ -2,14 +2,14 @@ import XCTest
 
 /// End run from the iPhone, against a **real** `ccd` hosting a run it started (a stand-in claude behind ccd's agent
 /// host; no real model, no prompt). Decision 185's iPhone half: the session's "…" menu ends with End run, only on a live
-/// run CodeConnect started; it asks once; the row reads Stopping… and the run then sits with the ended ones.
+/// run CodeConnect started; it asks once; the row reads Stopping and the run then sits with the ended ones.
 ///
 ///   TEST_RUNNER_CC_HOST=127.0.0.1:<port> TEST_RUNNER_CC_TOKEN=<device token> \
 ///   TEST_RUNNER_CC_END_RUN=<session uid of a live run ccd started> \
 ///   xcodebuild test -project CodeConnect.xcodeproj -scheme CodeConnect \
 ///     -destination 'platform=iOS Simulator,id=<sim>' -only-testing:CodeConnectUITests/EndRunLiveUITests
 ///
-/// The run's stand-in should hold its exit for a few seconds after the stop, so Stopping… can be read before Ended.
+/// The run's stand-in should hold its exit for a few seconds after the stop, so Stopping can be read before Ended.
 /// Each step's screen is kept as an attachment (the owner's frames): the menu, the question, the row stopping.
 final class EndRunLiveUITests: XCTestCase {
 
@@ -69,7 +69,7 @@ final class EndRunLiveUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let row = app.buttons["session-\(uid)"]
         XCTAssertTrue(row.waitForExistence(timeout: 20), "back on the fleet")
-        // The row is one element; its label carries the status's word, "Stopping" (the drawn line reads "Stopping…").
+        // The row is one element; its label carries the status's word, "Stopping", as the drawn line does.
         XCTAssertTrue(wait(10) { row.label.contains("Stopping") }, "the row reads Stopping once the computer took the stop")
         keep(app, "3 the row, stopping")
         XCTAssertTrue(wait(30) { !row.exists || !row.label.contains("Stopping") }, "the run then ends: no longer Stopping")
