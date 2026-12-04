@@ -112,4 +112,37 @@ final class ChangedFilesTests: XCTestCase {
             }
         }
     }
+
+    func testAPartialLegacyCaptureCannotProveWhichReplacementNameItContains() {
+        let raw = SessionDiff(
+            sessionID: "s", unified: "diff --git a/� b/�\n", truncated: true, capturedAt: "", note: nil)
+        XCTAssertEqual(raw.parsed(legacyPaths: true).files.first?.pathIsAmbiguous, true)
+        XCTAssertEqual(raw.parsed(legacyPaths: false).files.first?.pathIsAmbiguous, false)
+    }
+
+    func testBytePathBlocksUseTheirOwnKeysAndKeepLabelsInComments() throws {
+        let names = [Data([0x78, 0xfe]), Data([0x78, 0xff])]
+        let labels = ["./$'x\\376'", "./$'x\\377'"]
+        for order in [[0, 1], [1, 0]] {
+            let entries = order.map { i -> [String: Any] in
+                let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1 @@\n+marker-\(i)\n"
+                return ["status": "modified", "path": labels[i], "added": 1, "removed": 0,
+                        "byte_path": ["key": names[i].base64EncodedString(), "patch": patch]]
+            }
+            let data = try JSONSerialization.data(withJSONObject: ["session_id": "s", "files": entries])
+            let raw = try JSONDecoder().decode(SessionDiff.self, from: data)
+            var parsed = raw.parsed
+            parsed.files.reverse()
+            let rows = ChangedFile.rows(raw, parsed)
+            XCTAssertEqual(Set(rows.map(\.id)).count, 2)
+            for i in names.indices {
+                let block = try XCTUnwrap(rows.first { $0.path == labels[i] }?.diff)
+                let hunk = try XCTUnwrap(block.hunks.first)
+                XCTAssertEqual(block.displayPath, labels[i])
+                XCTAssertEqual(block.shortName, labels[i])
+                XCTAssertEqual(hunk.lines.first?.text, "marker-\(i)")
+                XCTAssertEqual(ChangesWords.commentAnchor(file: block, hunk: hunk), "In `\(labels[i])` line 1")
+            }
+        }
+    }
 }

@@ -1,18 +1,34 @@
 import Foundation
 
 private func pathID(_ bytes: Data) -> String {
-    if bytes.allSatisfy({ $0 < 128 }), !bytes.starts(with: [47, 47]) { return String(decoding: bytes, as: UTF8.self) }
+    if bytes.allSatisfy({ $0 < 128 }), !bytes.starts(with: "//".utf8) {
+        return String(decoding: bytes, as: UTF8.self)
+    }
     return "//bytes/" + bytes.base64EncodedString()
 }
 
 extension SessionDiff {
-    public var parsed: UnifiedDiff {
+    public var parsed: UnifiedDiff { parsed(legacyPaths: true) }
+
+    public func parsed(legacyPaths: Bool) -> UnifiedDiff {
         var result = UnifiedDiff.parse(unified)
         var nextLine = result.files.reduce(0) { $0 + $1.hunks.reduce(0) { $0 + $1.lines.count } }
+        let untracked = (files ?? []).filter { $0.status == .untracked && $0.bytePath != nil }
+        if !untracked.isEmpty {
+            result.trailing.append("# \(untracked.count) untracked file(s), not shown as a diff:")
+            result.trailing += untracked.map { "#   " + $0.path }
+        }
         for row in files ?? [] {
             guard let bytePath = row.bytePath, let patch = bytePath.patch else { continue }
             let parsed = UnifiedDiff.parse(patch, startingLineID: nextLine)
-            guard parsed.files.count == 1, var block = parsed.files.first else { continue }
+            guard var block = parsed.files.first else { continue }
+            if row.status == .typeChanged && parsed.files.count == 2 {
+                block.status = .modified
+                block.notes += parsed.files[1].notes
+                block.hunks += parsed.files[1].hunks
+            } else if parsed.files.count != 1 {
+                continue
+            }
             nextLine += block.hunks.reduce(0) { $0 + $1.lines.count }
             block.byteKey = bytePath.key
             block.oldPath = row.status == .added ? nil : row.oldPath ?? row.path
@@ -23,10 +39,15 @@ extension SessionDiff {
         let rows = Dictionary(grouping: files ?? [], by: \.pathKey)
         for i in result.files.indices {
             let key = result.files[i].pathKey
-            let ambiguous = (blocks[key]?.count ?? 0) > 1 || (rows[key]?.count ?? 0) > 1
+            let partialLossyName = legacyPaths && (truncated || filesTruncated) && result.files[i].byteKey == nil
+                && key.range(of: Data("�".utf8)) != nil
+            let ambiguous = partialLossyName || (blocks[key]?.count ?? 0) > 1 || (rows[key]?.count ?? 0) > 1
             result.files[i].pathIsAmbiguous = ambiguous
             let id = ambiguous ? "//ambiguous/\(i)" : pathID(key)
             guard !result.files[i].id.utf8.elementsEqual(id.utf8) else { continue }
+            if result.files[i].newPath == nil && result.files[i].oldPath == nil {
+                result.files[i].oldPath = result.files[i].id
+            }
             result.files[i].id = id
             for j in result.files[i].hunks.indices {
                 let hunk = result.files[i].hunks[j]
@@ -81,9 +102,10 @@ public struct ChangedFile: Identifiable, Hashable, Sendable {
                 let key = file.pathKey
                 let unique = groups[key]?.count == 1
                 let matches = blocks[key] ?? []
-                let diff = unique && matches.count == 1 && !matches[0].pathIsAmbiguous ? matches[0] : nil
-                return ChangedFile(path: file.path, added: file.added, removed: file.removed, diff: diff,
-                                   id: unique ? pathID(key) : "//ambiguous/\(index)")
+                let selectable = file.status != .untracked && unique && matches.count == 1 && !matches[0].pathIsAmbiguous
+                return ChangedFile(
+                    path: file.path, added: file.added, removed: file.removed,
+                    diff: selectable ? matches[0] : nil, id: unique ? pathID(key) : "//ambiguous/\(index)")
             }
         } else {
             return blocks(parsed)

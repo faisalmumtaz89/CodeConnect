@@ -1332,7 +1332,10 @@ to probe credentials.
   says so. A client sends it only to a daemon whose `run_git` carried `from_base`.
 
   From minor 78, `byte_paths: true` includes a file whose current or former name
-  is not UTF-8. Its `path` and `old_path` are display labels; `byte_path.key`
+  is not UTF-8. Its `path` and `old_path` are display labels: an exceptional name
+  starts with `./$'`, with its non-UTF-8 bytes in octal, so it cannot be mistaken
+  for a normalized Git pathname with literal escapes. These labels are for people,
+  not for evaluating in a shell or accessing a file. `byte_path.key`
   and the optional `old_key` are the exact repository-relative bytes in standard
   base64. Its captured block, if any, is in `byte_path.patch` instead of
   `unified`. No path from the response is accepted as a diff request. Without the

@@ -1728,11 +1728,11 @@ fn display_path(path: &[u8]) -> String {
         return name.to_owned();
     }
     use std::fmt::Write;
-    let mut name = String::from("\"");
+    let mut name = String::from("./$'");
     for chunk in path.utf8_chunks() {
         for ch in chunk.valid().chars() {
             match ch {
-                '"' | '\\' => {
+                '\'' | '\\' => {
                     name.push('\\');
                     name.push(ch);
                 }
@@ -1746,7 +1746,7 @@ fn display_path(path: &[u8]) -> String {
             write!(name, "\\{octet:03o}").unwrap();
         }
     }
-    name.push('"');
+    name.push('\'');
     name
 }
 
@@ -2198,36 +2198,38 @@ async fn collect_inner(
         None => rest.await,
     }?;
 
-    let mut files_truncated = listed.as_ref().is_some_and(|listed| {
+    let files_truncated = listed.as_ref().is_some_and(|listed| {
         listed.truncated || listed.files.len() > protocol::ws::MAX_DIFF_FILES
     });
     let mut files = listed.map(|listed| listed.files);
-    if let Some(files) = files.as_mut() {
-        files.truncate(protocol::ws::MAX_DIFF_FILES);
-    }
-    let bytes = &tracked.stdout[..tracked.stdout.len().min(max_bytes)];
-    let mut unified = if std::str::from_utf8(bytes).is_ok() {
-        String::from_utf8_lossy(bytes).into_owned()
-    } else {
-        let prefix = if files.iter().flatten().any(|f| f.byte_path.is_some()) {
-            patch_prefix(&git, cwd, timeout).await
-        } else {
-            None
-        };
-        let (text, omitted) = split_byte_patches(
-            bytes,
-            files.as_deref_mut().unwrap_or_default(),
-            prefix.as_deref(),
-        );
-        files_truncated |= omitted;
-        text
-    };
-    let extra_len: usize = files
+    let bytes = &tracked.stdout;
+    let exceptional = files
         .iter()
         .flatten()
-        .filter_map(|f| f.byte_path.as_ref()?.patch.as_ref())
-        .map(String::len)
-        .sum();
+        .any(|f| f.byte_path.is_some() && f.status != protocol::ws::DiffFileStatus::Untracked);
+    let (mut unified, mut omitted) = match std::str::from_utf8(bytes) {
+        Ok(text) if !exceptional => (text.to_owned(), false),
+        _ => {
+            let prefix = if exceptional {
+                patch_prefix(&git, cwd, timeout).await
+            } else {
+                None
+            };
+            split_byte_patches(
+                bytes,
+                files.as_deref_mut().unwrap_or_default(),
+                prefix.as_deref(),
+            )
+        }
+    };
+    if let Some(files) = files.as_mut() {
+        omitted |= files.iter().skip(protocol::ws::MAX_DIFF_FILES).any(|file| {
+            file.byte_path
+                .as_ref()
+                .is_some_and(|key| key.patch.is_some())
+        });
+        files.truncate(protocol::ws::MAX_DIFF_FILES);
+    }
     if untracked.ok {
         // Names only. Their contents are not diff output, and a phone rendering
         // a unified diff would have nowhere sensible to put a whole new file.
@@ -2257,12 +2259,20 @@ async fn collect_inner(
     // Either the child produced more than we were willing to read, or the
     // assembled text is over `max_bytes`. Both are the same fact to a client:
     // what it is looking at is incomplete.
-    let truncated = tracked.stdout_truncated
-        || tracked.stdout.len() > max_bytes
+    let mut truncated = omitted
+        || tracked.stdout_truncated
         || untracked.stdout_truncated
-        || unified.len() + extra_len > max_bytes;
-    if unified.len() > max_bytes.saturating_sub(extra_len) {
-        truncate_on_char_boundary(&mut unified, max_bytes.saturating_sub(extra_len));
+        || unified.len() > max_bytes;
+    truncate_on_char_boundary(&mut unified, max_bytes);
+    let mut room = max_bytes - unified.len();
+    for patch in files
+        .iter_mut()
+        .flatten()
+        .filter_map(|f| f.byte_path.as_mut()?.patch.as_mut())
+    {
+        truncated |= patch.len() > room;
+        truncate_on_char_boundary(patch, room);
+        room -= patch.len();
     }
     if truncated {
         unified.push_str("\nDiff truncated by CodeConnect\n");
@@ -2389,29 +2399,42 @@ fn split_byte_patches(
     let mut ordinary = String::new();
     let mut omitted = false;
     let mut current = Some(None);
+    let mut in_header = true;
     for line in bytes.split_inclusive(|&c| c == b'\n') {
         if line.starts_with(b"diff --git ") {
-            current = if std::str::from_utf8(line).is_ok() {
-                Some(None)
-            } else if let Some(Some(index)) =
-                headers.remove(line.strip_suffix(b"\n").unwrap_or(line))
-            {
-                Some(Some(index))
-            } else {
-                omitted = true;
-                None
+            in_header = true;
+            current = match headers.get(line.strip_suffix(b"\n").unwrap_or(line)) {
+                Some(Some(index)) => Some(Some(*index)),
+                None if std::str::from_utf8(line).is_ok() => Some(None),
+                _ => {
+                    omitted = true;
+                    None
+                }
             };
+        } else if line.starts_with(b"@@") {
+            in_header = false;
         }
-        let text = String::from_utf8_lossy(line);
         match current {
-            Some(None) => ordinary.push_str(&text),
-            Some(Some(i)) => files[i]
-                .byte_path
-                .as_mut()
-                .unwrap()
-                .patch
-                .get_or_insert_with(String::new)
-                .push_str(&text),
+            Some(None) => ordinary.push_str(&String::from_utf8_lossy(line)),
+            Some(Some(i)) => {
+                let patch = files[i]
+                    .byte_path
+                    .as_mut()
+                    .unwrap()
+                    .patch
+                    .get_or_insert_with(String::new);
+                if in_header {
+                    use std::fmt::Write;
+                    for chunk in line.utf8_chunks() {
+                        patch.push_str(chunk.valid());
+                        for octet in chunk.invalid() {
+                            write!(patch, "\\{octet:03o}").unwrap();
+                        }
+                    }
+                } else {
+                    patch.push_str(&String::from_utf8_lossy(line));
+                }
+            }
             None => {}
         }
     }
@@ -3200,6 +3223,7 @@ mod tests {
             ("note-�".as_bytes(), 5),
             ("café".as_bytes(), 7),
             (br"note-\376", 9),
+            (br#""note-\376""#, 11),
         ];
         for (name, _) in names {
             std::fs::write(dir.join(OsStr::from_bytes(name)), "base\n").unwrap();
@@ -3216,7 +3240,7 @@ mod tests {
         let diff = diff_of(&dir, 65536).await;
         assert!(!diff.truncated && !diff.files_truncated);
         let files = diff.files.unwrap();
-        assert_eq!(files.len(), 10);
+        assert_eq!(files.len(), 12);
         for (name, count) in names {
             for prefix in [b"".as_slice(), b"new/"] {
                 let raw = [prefix, name].concat();
@@ -3240,7 +3264,78 @@ mod tests {
             }
         }
         assert!(diff.unified.contains("+++ b/note-�\n"));
-        assert_eq!(run_git_of(&dir).await.unwrap().changed.added, 50);
+        assert_eq!(run_git_of(&dir).await.unwrap().changed.added, 72);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_byte_path_keeps_both_halves_of_a_type_change_and_a_relative_rename() {
+        let dir = temp_dir("byte-rename");
+        let old = dir.join(OsStr::from_bytes(b"from-\xfe"));
+        let kind = dir.join(OsStr::from_bytes(b"kind-\xff"));
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        git_sync(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(&old, "rename marker\n").unwrap();
+        std::fs::write(&kind, "regular marker\n").unwrap();
+        git_sync(&dir, &["add", "."]);
+        git_sync(&dir, &["commit", "-qm", "base"]);
+        std::fs::rename(old, dir.join("sub/name")).unwrap();
+        std::fs::remove_file(&kind).unwrap();
+        std::os::unix::fs::symlink("test-target", kind).unwrap();
+        git_sync(&dir, &["add", "-A"]);
+        std::fs::write(dir.join("name"), "unrelated\n").unwrap();
+        git_sync(&dir, &["config", "diff.relative", "true"]);
+        let sub = diff_of(&dir.join("sub"), 65536).await;
+        assert!(!sub.unified.contains("rename marker"));
+        let files = sub.files.unwrap();
+        let moved = files.iter().find(|f| f.path == "sub/name").unwrap();
+        assert!(moved
+            .byte_path
+            .as_ref()
+            .unwrap()
+            .patch
+            .as_deref()
+            .unwrap()
+            .contains("+rename marker"));
+        assert!(files
+            .iter()
+            .any(|f| f.path == "name" && f.byte_path.is_none()));
+        let all = diff_of(&dir, 65536).await;
+        let files = all.files.unwrap();
+        let change = files
+            .iter()
+            .find(|f| f.status == protocol::ws::DiffFileStatus::TypeChanged)
+            .unwrap();
+        let patch = change.byte_path.as_ref().unwrap().patch.as_deref().unwrap();
+        assert!(
+            patch.contains("-regular marker") && patch.contains("+test-target"),
+            "{patch}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_expanding_byte_patch_fits_the_configured_budget() {
+        let dir = temp_dir("byte-budget");
+        git_sync(&dir, &["init", "-q", "-b", "main"]);
+        let name = dir.join(OsStr::from_bytes(b"name-\xfe"));
+        std::fs::write(&name, "base\n").unwrap();
+        git_sync(&dir, &["add", "."]);
+        git_sync(&dir, &["commit", "-qm", "base"]);
+        std::fs::write(name, vec![0xff; 700]).unwrap();
+        let capture = diff_of(&dir, 1024).await;
+        assert!(capture.truncated);
+        let files = capture.files.unwrap();
+        let patch = files[0]
+            .byte_path
+            .as_ref()
+            .unwrap()
+            .patch
+            .as_deref()
+            .unwrap();
+        assert!(!patch.is_empty() && patch.len() <= 1024);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

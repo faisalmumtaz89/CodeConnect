@@ -118,6 +118,7 @@ public struct UnifiedDiff: Sendable, Hashable {
         /// Just the file name, for a chip that has to fit on a phone.
         public var shortName: String {
             let path = status == .deleted ? (oldPath ?? id) : (newPath ?? oldPath ?? id)
+            if byteKey != nil { return path }
             return (path as NSString).lastPathComponent
         }
 

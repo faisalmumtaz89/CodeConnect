@@ -4939,7 +4939,7 @@ public final class AppModel {
                 do {
                     let diff = try await connection.diff(session: key, fromBase: fromBase)
                     guard generation == review.diffGeneration else { continue }
-                    review.diff = .loaded(diff, parsed: diff.parsed, fetchedAt: Date())
+                    review.diff = .loaded(diff, parsed: diff.parsed(legacyPaths: connection.profile.protocolMinor < 78), fetchedAt: Date())
                 } catch {
                     guard generation == review.diffGeneration else { continue }
                     // A daemon that does not know `get_diff` never answers it. If it
