@@ -752,19 +752,17 @@ private struct AccountSettings: View {
                 : "The accounts Claude Code and Codex use on this Mac."
         ) {
             if let model, keeps {
-                ForEach(StartAgent.withAccounts) { agent in AgentAccounts(model: model, agent: agent) }
-                // Antigravity, where it is installed on this Mac: its accounts, or, from a computer that keeps none of
-                // them, its one sign-in of its own.
-                if model.starter.availableAgents.contains(.antigravity) {
-                    if model.keepsAntigravityAccounts {
-                        AgentAccounts(model: model, agent: .antigravity)
-                    } else {
-                        AgentSignInGroup(model: model, agent: .antigravity)
-                    }
+                // Claude Code and Codex, and every other agent installed on this Mac: its accounts where the computer
+                // keeps them (its descriptor says), else its Default and how it signs in.
+                let shown = StartAgent.allCases.filter {
+                    [.claude, .codex].contains($0) || model.starter.availableAgents.contains($0)
                 }
-                // Every other agent installed on this Mac: its Default, and how it signs in today.
-                ForEach(StartAgent.allCases.filter { $0.signInLine != nil && model.starter.availableAgents.contains($0) }) {
-                    agent in AgentSignInGroup(model: model, agent: agent)
+                ForEach(shown) { agent in
+                    if model.keepsAccounts(for: agent) {
+                        AgentAccounts(model: model, agent: agent)
+                    } else {
+                        AgentSignInGroup(model: model, agent: agent)
+                    }
                 }
                 if let problem = model.accountsProblem {
                     Text(problem).font(Theme.ui(13)).foregroundStyle(Theme.red)

@@ -8,9 +8,6 @@ public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
-    /// The agents whose accounts CodeConnect keeps, as Settings lists them: Antigravity's sign-in is agy's own.
-    public static let withAccounts: [StartAgent] = [.claude, .codex]
-
     /// The product's own name, as the start menu and empty fleet print it (mirrors Rust `AcpSpec::product_name`).
     public var displayName: String {
         switch self {
@@ -49,8 +46,9 @@ public enum StartAgent: String, CaseIterable, Identifiable, Sendable {
         runsWithoutAsking == nil ? nil : "\(displayName) runs commands without asking you first."
     }
 
-    /// How an agent whose accounts CodeConnect doesn't keep signs in on its computer today, as Settings › Accounts
-    /// says under its Default (each its own command, measured 12-04); nil for the agents whose accounts are kept.
+    /// How an agent CodeConnect reads nothing of signs in on its computer today, as Settings › Accounts says under its
+    /// Default (each its own command, measured 12-04); nil for the agents whose sign-in CodeConnect reads (Claude Code,
+    /// Codex, Antigravity).
     /// The switch is exhaustive, so an agent added to `StartAgent` doesn't compile until it says how it signs in; an
     /// agent name the Kit doesn't know never reaches the page, since `StartAgentStatus.Wire` drops it when it decodes.
     public var signInLine: String? {
