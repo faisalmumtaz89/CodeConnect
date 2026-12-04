@@ -3,6 +3,17 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.52, with the iPhone app 1.1.52
+
+- In the Mac app's sidebar, "All computers" is plain words in the quieter colour, with a computer's mark only once
+  you have narrowed the list to one computer.
+- After an update restarts the app, the session you had open keeps its place in the list instead of moving a row once
+  the list settles.
+- On the iPhone, text that wraps and is cut at its last line now fades out there instead of ending in an ellipsis:
+  on cards, in the timeline, on the start screens and in the stopped messages strip. A path or a file name fades at its
+  start, so its end stays in view. The session list on the home screen still ends some cut lines in an ellipsis until
+  its new design arrives.
+
 ## CodeConnect 0.19.51, with the iPhone app 1.1.51
 
 - On the Mac, text too long for its place fades out instead of ending in an ellipsis: in the session list, Settings,
