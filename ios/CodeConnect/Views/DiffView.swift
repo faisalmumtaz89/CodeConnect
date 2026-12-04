@@ -81,7 +81,7 @@ struct DiffSheet: View {
                 }
             }
         #endif
-        .task {
+        .task(id: model.branchGeneration(for: key)) {
             if case .idle = state, !cancelled { start(force: false) }
         }
         // A deep link at cold launch beats the socket: the sheet's `.task` fires
@@ -224,7 +224,7 @@ struct DiffSheet: View {
         }
     }
 
-    /// The link was up, the request went out, and nothing came back.
+    /// The link was up, but the app has no diff to show.
     ///
     /// Not `failed(_:)`: there is no daemon sentence to quote, so the screen
     /// says who is speaking and states what it actually observed. Not
@@ -238,8 +238,7 @@ struct DiffSheet: View {
                 glyph: "question",
                 title: "No answer from your computer",
                 message:
-                    "The link is up and the request went out. Nothing came back, and your computer "
-                    + "gave no reason. This is the app’s own account of what it saw.",
+                    "The link is up, but no diff came back. This is the app’s own account of what it saw.",
                 tone: .warning,
                 actionTitle: ChangesWords.checkAgain,
                 action: { start(force: true) }

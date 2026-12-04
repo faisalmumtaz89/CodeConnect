@@ -14,8 +14,6 @@ struct ChangesPanel: View {
     let back: (() -> Void)?
     private var key: String { row.id }
     @State private var hunks: HunkActions
-    /// The diff last read, kept on screen while it is read again, so a reread loses no place, fold or comment.
-    @State private var shown: (raw: SessionDiff, parsed: UnifiedDiff, fetchedAt: Date)?
     /// Changes or Checks, while the run's open pull request has checks to show.
     @State private var tab = PanelTab.changes
     @Environment(Machines.self) private var machines
@@ -26,10 +24,6 @@ struct ChangesPanel: View {
         self.back = back
         let key = row.id
         _hunks = State(initialValue: HunkActions(model: model, key: key))
-        // A diff already on hand shows at once when the panel opens, while it is read again.
-        if case .loaded(let raw, let parsed, let fetchedAt) = model.diffState(for: key) {
-            _shown = State(initialValue: (raw, parsed, fetchedAt))
-        }
     }
 
     /// The run's computer is offline: the panel keeps what it last read, says so and how old it is, and asks nothing
@@ -43,6 +37,7 @@ struct ChangesPanel: View {
 
     var body: some View {
         let state = model.diffState(for: key)
+        let diff = onHand(model.displayedDiff(for: key))
         let reply = model.runGit(for: key)
         let git = reply?.git
         VStack(alignment: .leading, spacing: 0) {
@@ -62,6 +57,7 @@ struct ChangesPanel: View {
                 // whether it can be done now; Commit's row follows it, and Create PR stands at the state line's end. A
                 // session another session started stops at Commit: that session merges its branch.
                 let committable = !offline && model.commitsChanges && git.changed.files > 0
+                let reviewed = committable && diff.map { $0.raw.note == nil || !$0.parsed.isEmpty || $0.raw.files?.isEmpty == false } == true
                 let target = git.ghRepo.map { ChangesWords.pullRequestTarget(repo: $0, base: git.base?.name) }
                 let proposable =
                     !offline && !committable && model.opensPullRequests && git.pullRequest == nil && opened == nil
@@ -74,7 +70,7 @@ struct ChangesPanel: View {
                         ? "PR #\(opened?.number ?? 0) · Open"
                         : ChangesWords.state(git, conflicts: compared, started: row.summary.startedBy != nil),
                     delta: nil, read: ISO8601.parse(git.readAt), unreachable: offline ? computer : nil,
-                    note: committable
+                    note: reviewed
                         ? commitWait(git) ?? ChangesWords.commitReady
                         : proposable
                             ? pullRequestWait(git) ?? target
@@ -98,7 +94,7 @@ struct ChangesPanel: View {
                         MergedByRow(line: line, title: main.title)
                     } else {
                         line
-                        if committable { CommitRow(row: row, model: model, ready: commitWait(git) == nil) }
+                        if reviewed { CommitRow(row: row, model: model, ready: commitWait(git) == nil) }
                     }
                 }
                 .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
@@ -110,7 +106,6 @@ struct ChangesPanel: View {
             // An open pull request's checks take a tab beside its changes (artboards 00, 07); the tabs stand where the
             // changes' band stood.
             let checks = git.flatMap(Self.checks)
-            let diff = onHand(state) ?? (state.isLoading ? shown : nil)
             if let checks {
                 PanelTabs(
                     tab: $tab, checks: checks, cut: diff.map { $0.raw.truncated || $0.raw.filesTruncated } ?? false,
@@ -137,14 +132,11 @@ struct ChangesPanel: View {
         // run's branch or line count changes, so the panel follows the run.
         .task(id: key) { reread() }
         .onChange(of: row.status == .running) { _, running in if !running { reread() } }
-        .onChange(of: row.summary.gitBranch) { _, _ in reread() }
+        .onChange(of: model.branchGeneration(for: key)) { _, _ in reread() }
         .onChange(of: row.summary.diffStat) { _, _ in reread() }
         // The session that started this one merges its branch in a turn of its own, which moves this run's base.
         .onChange(of: main?.status == .running) { _, running in if !running { reread() } }
         .onChange(of: main?.summary.gitBranch) { _, _ in reread() }
-        .onChange(of: loadedAt) { _, _ in
-            if let diff = onHand(model.diffState(for: key)) { shown = diff }
-        }
         // Read again the moment the link is back, as the iPhone does, but never over a refusal the computer made: its
         // words stay until the person asks again.
         .onChange(of: model.daemonProfile.isConnected) { _, connected in
@@ -213,7 +205,7 @@ struct ChangesPanel: View {
                 sentence: model.linkHealth.disabledReason ?? reason)
         case .failed(.app(let reason)):
             Message(id: "changes.offline", title: "The changes could not be read", sentence: reason) {
-                model.loadDiff(key: key, force: true)
+                reread()
             }
         case .failed(.daemon(let reason)):
             Message(
@@ -232,17 +224,7 @@ struct ChangesPanel: View {
         }
     }
 
-    /// When the diff on hand was read, while one is.
-    private var loadedAt: Date? {
-        if case .loaded(_, _, let fetchedAt) = model.diffState(for: key) { return fetchedAt }
-        return nil
-    }
-
-    /// Asks for the diff again, unless a read is already on its way (the computer takes one at a time).
-    private func reread() {
-        if !model.diffState(for: key).isLoading { model.loadDiff(key: key, force: true) }
-        model.loadRunGit(key: key)
-    }
+    private func reread() { model.loadChanges(key: key) }
 
     /// A diff the computer read: clean when it changed nothing and said nothing, its note when it said why it is
     /// empty, else the band and the document, under the diff's own count where the repository gave none (`counted`).

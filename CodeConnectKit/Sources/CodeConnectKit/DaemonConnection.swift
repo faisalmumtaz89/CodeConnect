@@ -1210,7 +1210,10 @@ public final class DaemonConnection {
     /// On-demand `git diff` for one run. Correlated by the reference like the
     /// other single-keyed replies, so the same one-in-flight-per-key rule holds.
     public func diff(session: String, fromBase: Bool = false) async throws -> SessionDiff {
-        try await request(
+        if let pending = diffWaiters[session]?.first, pending.continuation == nil {
+            throw ConnectionError.transport("The previous diff request is still unanswered.")
+        }
+        return try await request(
             key: session,
             store: \.diffWaiters,
             send: .getDiff(session: session, fromBase: fromBase),
@@ -1288,6 +1291,9 @@ public final class DaemonConnection {
 
     /// A run's repository for its Changes panel (`get_run_git`), correlated by the reference as `diff` is.
     public func runGit(session: String) async throws -> RunGitReply {
+        if let pending = runGitWaiters[session]?.first, pending.continuation == nil {
+            throw ConnectionError.transport("The previous repository request is still unanswered.")
+        }
         guard capabilities?.readsRunGit == true else {
             throw ConnectionError.incompatible(
                 "\(HostDevice.current.computer("This computer", named: helloAck?.machineName)) can't show a session's branch on this connection."

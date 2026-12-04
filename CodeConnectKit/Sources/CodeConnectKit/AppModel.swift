@@ -280,13 +280,38 @@ public final class AppModel {
     /// Ticks once a second so every age on screen stays true without each view
     /// owning a timer.
     public private(set) var now = Date()
-    /// One diff per session, keyed like `states`, fetched only when asked for.
-    private(set) var diffs: [String: DiffState] = [:]
-    /// Whether each run's diff on hand is against its base (`RunGit.fromBase`) rather than its head.
-    private var diffsFromBase: [String: Bool] = [:]
-    /// Each run's repository as its computer last read it (`runGit(for:)`), and the runs a read is on its way for.
-    private(set) var runGits: [String: RunGitReply] = [:]
-    private var runGitsReading: Set<String> = []
+    @Observable fileprivate final class RepositoryReview {
+        var branch: String?
+        var branchGeneration = 0
+        var diffGeneration = 0
+        var git: RunGitReply?
+        var diff: DiffState = .idle
+        var previous: DiffState?
+        var readingDiff = false
+        var readingGit: Task<RunGit?, Never>?
+
+        init(branch: String?) { self.branch = branch }
+
+        static func sameRef(_ lhs: String?, _ rhs: String?) -> Bool {
+            guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+            return lhs.utf8.elementsEqual(rhs.utf8)
+        }
+
+        func invalidateDiff() {
+            diffGeneration += 1
+            diff = .idle
+            previous = nil
+        }
+    }
+
+    private var reviews: [String: RepositoryReview] = [:]
+
+    private func review(for key: String) -> RepositoryReview {
+        if let review = reviews[key] { return review }
+        let review = RepositoryReview(branch: summary(for: key)?.gitBranch)
+        reviews[key] = review
+        return review
+    }
     /// Each run's commit compared with its base (`conflicts(for:)`), the runs a comparison is on its way for, and each
     /// compared file's hunks, by run and path.
     private(set) var runConflicts: [String: RunConflicts] = [:]
@@ -1627,7 +1652,7 @@ public final class AppModel {
         guard let diff = Fixtures.diff() else { return }
         let parsed = UnifiedDiff.parse(diff.unified)
         let keys = UserDefaults.standard.bool(forKey: "CC_FIXTURE_DIFF_ALL") ? Array(states.keys) : [diff.sessionID]
-        for key in keys { diffs[key] = .loaded(diff, parsed: parsed, fetchedAt: Date()) }
+        for key in keys { review(for: key).diff = .loaded(diff, parsed: parsed, fetchedAt: Date()) }
     }
 
     /// Show the sample fleet. The only way in, and it takes an explicit tap.
@@ -1663,7 +1688,7 @@ public final class AppModel {
         if let diff = Fixtures.diff() {
             let parsed = UnifiedDiff.parse(diff.unified)
             for key in states.keys {
-                diffs[key] = .loaded(diff, parsed: parsed, fetchedAt: Date())
+                review(for: key).diff = .loaded(diff, parsed: parsed, fetchedAt: Date())
             }
         }
     }
@@ -1932,8 +1957,7 @@ public final class AppModel {
         states = [:]
         answerAttempts = [:]
         answersInFlight = []
-        diffs = [:]
-        runGits = [:]
+        reviews = [:]
         runConflicts = [:]
         conflictHunks = [:]
         gitActions = [:]
@@ -2294,11 +2318,8 @@ public final class AppModel {
             ReviewMarks.forget(sessionKey: key)
         }
         departedMarks.removeAll()
-        if diffs.contains(where: { states[$0.key] == nil }) {
-            diffs = diffs.filter { states[$0.key] != nil }
-        }
-        if runGits.contains(where: { states[$0.key] == nil }) {
-            runGits = runGits.filter { states[$0.key] != nil }
+        if reviews.contains(where: { states[$0.key] == nil }) {
+            reviews = reviews.filter { states[$0.key] != nil }
         }
         if runConflicts.contains(where: { states[$0.key] == nil }) {
             runConflicts = runConflicts.filter { states[$0.key] != nil }
@@ -2611,6 +2632,12 @@ public final class AppModel {
                 forgetLocalState(of: departed)
             }
             for summary in list {
+                if let review = reviews[summary.sessionKey], !RepositoryReview.sameRef(review.branch, summary.gitBranch) {
+                    review.branch = summary.gitBranch
+                    review.branchGeneration += 1
+                    review.git = nil
+                    review.invalidateDiff()
+                }
                 let sessionState = state(for: summary.sessionKey)
                 let wasHydrated = sessionState.hasHydratedState
                 let rewindChanged = sessionState.syncRewindState(
@@ -3195,9 +3222,7 @@ public final class AppModel {
         shownSummaries.removeAll { $0.sessionKey == key }
         shownSessions[key] = nil
         if departedMarks.remove(key) != nil { ReviewMarks.forget(sessionKey: key) }
-        diffs[key] = nil
-        diffsFromBase[key] = nil
-        runGits[key] = nil
+        reviews[key] = nil
         runConflicts[key] = nil
         conflictHunks[key] = nil
         gitActions[key] = nil
@@ -4661,11 +4686,18 @@ public final class AppModel {
 
     // MARK: - Diff
 
-    public func diffState(for key: String) -> DiffState { diffs[key] ?? .idle }
+    public func diffState(for key: String) -> DiffState { reviews[key]?.diff ?? .idle }
+
+    public func branchGeneration(for key: String) -> Int { reviews[key]?.branchGeneration ?? 0 }
+
+    public func displayedDiff(for key: String) -> DiffState {
+        guard let review = reviews[key] else { return .idle }
+        return review.diff.isLoading ? review.previous ?? review.diff : review.diff
+    }
 
     /// The run's repository as its computer last read it for its Changes panel (minor 56): nil before a read, from a
     /// computer that does not read repositories, and in the sample fleet and fixtures, which have none.
-    public func runGit(for key: String) -> RunGitReply? { runGits[key] }
+    public func runGit(for key: String) -> RunGitReply? { reviews[key]?.git }
 
     /// The computer compares a run's commit with its base (minor 66).
     public var readsConflicts: Bool { connection.capabilities?.readsConflicts == true }
@@ -4768,11 +4800,37 @@ public final class AppModel {
     /// Reads the run's repository afresh and keeps it, as `loadRunGit` does, and answers with it: nil when it can't be
     /// read.
     public func readRunGit(key: String) async -> RunGit? {
-        guard connection.capabilities?.readsRunGit == true, connection.phase.isConnected,
-            let reply = try? await connection.runGit(session: key)
-        else { return nil }
-        runGits[key] = reply
-        return reply.git
+        guard connection.capabilities?.readsRunGit == true, connection.phase.isConnected else { return nil }
+        let review = review(for: key)
+        if let reading = review.readingGit { return await reading.value }
+        let reading = Task<RunGit?, Never> {
+            defer { review.readingGit = nil }
+            while reviews[key] === review {
+                let generation = review.branchGeneration
+                let reply = try? await connection.runGit(session: key)
+                guard reviews[key] === review else { return nil }
+                guard generation == review.branchGeneration else { continue }
+                guard let reply else { return nil }
+                let old = review.git?.git
+                let git = reply.git
+                let branch = review.git == nil ? review.branch : old?.branch
+                let revisionChanged = review.git != nil && (old?.headOID != git?.headOID
+                    || !RepositoryReview.sameRef(old?.base?.reference, git?.base?.reference))
+                review.git = reply
+                if !RepositoryReview.sameRef(branch, git?.branch) || revisionChanged || old?.fromBase?.mergeBase != git?.fromBase?.mergeBase {
+                    switch review.diff {
+                    case .idle: break
+                    default:
+                        review.invalidateDiff()
+                        loadDiff(key: key)
+                    }
+                }
+                return git
+            }
+            return nil
+        }
+        review.readingGit = reading
+        return await reading.value
     }
 
     /// Archives one run as Archive Session does, waiting for the computer's answer: nil once archived, else why not, in
@@ -4813,40 +4871,35 @@ public final class AppModel {
             }
             self.gitActions[key] = after
             // A read already on its way waits behind the action on the computer, so it shows the action's result.
-            if self.diffs[key]?.isLoading != true { self.loadDiff(key: key, force: true) }
-            self.loadRunGit(key: key)
+            self.loadChanges(key: key)
         }
+    }
+
+    public func loadChanges(key: String) {
+        loadDiff(key: key)
+        loadRunGit(key: key)
     }
 
     /// Reads the run's repository again, unless a read is on its way. A failed read keeps the last one: the panel's
     /// diff says what became of the link, in its own words, so this read adds no second account of it.
     public func loadRunGit(key: String) {
-        guard !sampleFleetActive, !fixturesActive, connection.capabilities?.readsRunGit == true,
-            connection.phase.isConnected, !runGitsReading.contains(key)
-        else { return }
-        runGitsReading.insert(key)
+        guard !sampleFleetActive, !fixturesActive else { return }
         Task { [weak self] in
-            guard let self else { return }
-            defer { self.runGitsReading.remove(key) }
-            guard let reply = try? await self.connection.runGit(session: key) else { return }
-            self.runGits[key] = reply
-            self.followBase(key: key)
-            if let git = reply.git { self.loadConflicts(key: key, git: git) }
+            guard let self, let git = await self.readRunGit(key: key) else { return }
+            self.loadConflicts(key: key, git: git)
             // A clean repository ends what a refused commit said: the next changes are another commit.
             // What the panel holds has passed once the repository shows it: a whole clean repository ends a commit's
             // refusal; a pull request ends a pull request's refusal, and the one just opened.
-            if let git = reply.git {
-                let passed =
-                    switch self.gitActions[key] {
-                    case .refused(_, .commit): git.changed.files == 0 && git.changed.complete
-                    case .refused(_, .pullRequest), .opened: git.pullRequest != nil
-                    // A merge's refusal holds while the pull request it was for stays open and unqueued.
-                    case .refused(_, .merge):
-                        git.pullRequest.map { $0.state != .open || $0.mergeQueued == true } ?? true
-                    default: false
-                    }
-                if passed { self.gitActions[key] = nil }
-            }
+            let passed =
+                switch self.gitActions[key] {
+                case .refused(_, .commit): git.changed.files == 0 && git.changed.complete
+                case .refused(_, .pullRequest), .opened: git.pullRequest != nil
+                // A merge's refusal holds while the pull request it was for stays open and unqueued.
+                case .refused(_, .merge):
+                    git.pullRequest.map { $0.state != .open || $0.mergeQueued == true } ?? true
+                default: false
+                }
+            if passed { self.gitActions[key] = nil }
         }
     }
 
@@ -4863,63 +4916,59 @@ public final class AppModel {
         // failure written in the link's vocabulary.
         if sampleFleetActive { return }
         // A fixture's preloaded diff likewise has no daemon to read it again.
-        if fixturesActive, case .loaded = diffs[key] { return }
-        if !force, diffs[key]?.isLoading == true { return }
+        let review = review(for: key)
+        if fixturesActive, case .loaded = review.diff { return }
+        if review.diff.isLoading { return }
         guard connection.phase.isConnected else {
-            // The app's own sentence about its own link. Tagged `.app` so the
-            // screen renders its link state instead of quoting this to the Mac.
-            diffs[key] = .failed(.app(linkHealth.disabledReason ?? "Not connected to \(HostDevice.current.computer("your computer"))."))
+            review.diff = .failed(.app(linkHealth.disabledReason ?? "Not connected to \(HostDevice.current.computer("your computer"))."))
+            review.previous = nil
             return
         }
-        diffs[key] = .loading
-        // Against the base once the computer has said it compares with one, so a branch's commits stay in its list.
-        let fromBase = runGits[key]?.git?.fromBase != nil
-        let askedAt = Date()
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let diff = try await self.connection.diff(session: key, fromBase: fromBase)
-                self.diffs[key] = .loaded(
-                    diff, parsed: UnifiedDiff.parse(diff.unified), fetchedAt: Date())
-                self.diffsFromBase[key] = fromBase
-                self.followBase(key: key)
-            } catch {
-                // A daemon that does not know `get_diff` never answers it. If it
-                // complained *on the wire* while we were waiting, quote the
-                // complaint; otherwise say plainly that nothing came back — in
-                // the app's own voice, because `ConnectionError`'s strings are
-                // the app's ("The daemon did not answer in time"), as are the
-                // connection's own notes about a closed socket, and only what
-                // actually arrived from the Mac may be quoted as the Mac's.
-                let hint =
-                    self.daemonProfile.servesDiff
-                    ? ""
-                    : " \(HostDevice.current.computer("The computer"))’s CodeConnect never said it can show diffs, which would explain it."
-                if let quoted = self.connection.daemonErrorReported(since: askedAt) {
-                    self.diffs[key] = .failed(.daemon(quoted + hint))
-                } else {
-                    let observed =
-                        self.connection.errorReported(since: askedAt)
-                        ?? error.localizedDescription
-                    self.diffs[key] = .failed(.app(observed + hint))
+        if case .loaded = review.diff { review.previous = review.diff }
+        review.diff = .loading
+        guard !review.readingDiff else { return }
+        review.readingDiff = true
+        Task {
+            defer { review.readingDiff = false }
+            while reviews[key] === review, review.diff.isLoading {
+                let generation = review.diffGeneration
+                let fromBase = review.git?.git?.fromBase != nil
+                let askedAt = Date()
+                do {
+                    let diff = try await connection.diff(session: key, fromBase: fromBase)
+                    guard generation == review.diffGeneration else { continue }
+                    review.diff = .loaded(diff, parsed: UnifiedDiff.parse(diff.unified), fetchedAt: Date())
+                } catch {
+                    guard generation == review.diffGeneration else { continue }
+                    // A daemon that does not know `get_diff` never answers it. If it
+                    // complained *on the wire* while we were waiting, quote the
+                    // complaint; otherwise say plainly that nothing came back — in
+                    // the app's own voice, because `ConnectionError`'s strings are
+                    // the app's ("The daemon did not answer in time"), as are the
+                    // connection's own notes about a closed socket, and only what
+                    // actually arrived from the Mac may be quoted as the Mac's.
+                    let hint =
+                        self.daemonProfile.servesDiff
+                        ? ""
+                        : " \(HostDevice.current.computer("The computer"))’s CodeConnect never said it can show diffs, which would explain it."
+                    if let quoted = self.connection.daemonErrorReported(since: askedAt) {
+                        review.diff = .failed(.daemon(quoted + hint))
+                    } else {
+                        let observed =
+                            self.connection.errorReported(since: askedAt)
+                            ?? error.localizedDescription
+                        review.diff = .failed(.app(observed + hint))
+                    }
                 }
+                review.previous = nil
             }
         }
     }
 
-    public func clearDiff(key: String) { diffs[key] = nil }
+    public func clearDiff(key: String) { reviews[key]?.invalidateDiff() }
 
     /// Whether the run's diff on hand is against its base, so it lists committed work too.
-    public func diffIsFromBase(key: String) -> Bool { diffsFromBase[key] ?? false }
-
-    /// Reads a shown diff again when the repository's read and the diff's disagree on whether there is a base to
-    /// compare with: the first read of a panel asks for both at once.
-    private func followBase(key: String) {
-        guard let state = diffs[key], !state.isLoading,
-            (runGits[key]?.git?.fromBase != nil) != (diffsFromBase[key] ?? false)
-        else { return }
-        loadDiff(key: key, force: true)
-    }
+    public func diffIsFromBase(key: String) -> Bool { reviews[key]?.git?.git?.fromBase != nil }
 
     // MARK: - Rewind (minor 77)
 
