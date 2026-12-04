@@ -175,7 +175,6 @@ release build:
 | `-CC_START_AGENTS claude` | the fixture computer has Claude Code and no Codex |
 | `-CC_FIXTURE_SECOND_LIVE YES` | with `-CC_FIXTURE_SECOND_MACHINE`, the second machine is online with its own two sessions and five projects, so a start can choose between two computers |
 | `-CC_FILTER <name>` | narrows the home to the computer of that name once the fleet has it, as the header's menu does; `FleetFilterUITests` uses it |
-| `-CC_FIXTURE_KEEP_ORDER YES` | the home screen keeps the order its cards are dragged into across launches; every other fixture run (and every test host) starts with no saved order and saves none, so one run's drag cannot reorder the next run's fleet |
 | `-CC_FIXTURE spoofedCommand` | one blocked agent whose command carries a **right-to-left override** (`git push origin <U+202E>niam ecrof--`, drawn as it arrives as `git push origin --force main`) and whose description carries a NUL. The only fixture whose command reads as a different command; every surface draws the override as U+FFFD |
 | `-CC_FIXTURE single` | the `deck` fleet with **one card**, the force-push on `fx-1`: the accessory bar's ordinary case, which every other fixture overstates |
 | `-CC_FIXTURE empty` | paired and connected with **no session at all**: the first screen after pairing. The only fixture that reaches the empty fleet: “Start an agent”, “Agents you start with CodeConnect appear here.”, and a Start an agent button when the computer can start one |

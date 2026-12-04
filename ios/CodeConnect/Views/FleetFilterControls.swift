@@ -3,15 +3,17 @@ import SwiftUI
 
 /// What the home can be narrowed to: every computer the list names, each with its mark and what it has for the
 /// person. Built with the screen, from the rows it already read, so a screen held behind a chat reads no session for it.
+/// Whether each computer is reached is read by the menu itself (`FleetFilterMenu`): a link is derived from the clock.
 struct FleetFilterChoices {
     struct Choice: Identifiable {
         let filter: FleetFilter
         let name: String
         /// `"macos"` or `"linux"` as the computer reported it when paired; nil draws no mark.
         let os: String?
-        /// What it has for the person: "Offline", how many need them, or how many run; nil with none of those.
+        /// What it has for the person: how many need them, or how many run; nil with neither.
         let note: String?
-        let offline: Bool
+        /// Its machine id, for its link.
+        let machineID: String
         var id: FleetFilter { filter }
     }
 
@@ -23,11 +25,9 @@ struct FleetFilterChoices {
         computers = machines.models.filter(\.showsFleet).compactMap { model in
             guard let name = model.machineName else { return nil }
             let id = model.machineID ?? ""
-            let offline = model.linkHealth.level == .offline
             return Choice(
                 filter: .computer(id), name: name, os: model.machineOS,
-                note: offline ? model.linkHealth.word : Self.note(fleet.filter { $0.machineID == id }),
-                offline: offline)
+                note: Self.note(fleet.filter { $0.machineID == id }), machineID: id)
         }
         allNote = Self.note(fleet)
     }
@@ -47,13 +47,14 @@ struct FleetFilterChoices {
 /// for the person or Offline, then Computers, which opens Settings at its Computers. The title names what the list
 /// shows: All computers, or the chosen computer with its mark.
 struct FleetFilterMenu: View {
+    @Environment(Machines.self) private var machines
     let choices: FleetFilterChoices
     @Binding var chosen: FleetFilter?
     let openComputers: () -> Void
 
-    /// 20pt bold, the header's one title.
+    /// 20pt semibold, the header's one title: the heaviest of the faces the app sets words in (`CCTextStyle.faceName`).
     static let titleStyle = CCTextStyle(
-        size: 20, lineHeight: 25, weight: .bold, tracking: -0.3, design: .default, relativeTo: .title3,
+        size: 20, lineHeight: 25, weight: .semibold, tracking: -0.3, design: .default, relativeTo: .title3,
         documentedColor: CC.text.primary, maxSize: 28)
 
     var body: some View {
@@ -61,7 +62,7 @@ struct FleetFilterMenu: View {
         Menu {
             item(RunListWords.allTitle, os: nil, note: choices.allNote, filter: nil)
             Section {
-                ForEach(choices.computers) { item($0.name, os: $0.os, note: $0.note, filter: $0.filter) }
+                ForEach(choices.computers) { item($0.name, os: $0.os, note: note($0), filter: $0.filter) }
             }
             Section {
                 Button(FleetWords.computers, action: openComputers)
@@ -83,6 +84,12 @@ struct FleetFilterMenu: View {
         .accessibilityAddTraits(.isHeader)
         .accessibilityHint(FleetWords.chooseComputer)
         .accessibilityIdentifier("fleet-filter-menu")
+    }
+
+    /// A computer's line under its name: "Offline" while it is not reached, else what it has for the person.
+    private func note(_ choice: FleetFilterChoices.Choice) -> String? {
+        let link = machines.model(for: choice.machineID)?.linkHealth
+        return link?.level == .offline ? link?.word : choice.note
     }
 
     /// One line of the menu, checked while it is the one shown: the name, its mark, and what it has as the subtitle.

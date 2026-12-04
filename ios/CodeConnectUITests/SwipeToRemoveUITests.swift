@@ -11,6 +11,9 @@ class SwipeToRemoveUITestsBase: XCTestCase {
     /// `CCSwipeToRemove.revealWidth` at a non-accessibility type size.
     let revealWidth: CGFloat = 112
 
+    /// A shut row's leading edge: the home's rows run edge to edge.
+    let restX: CGFloat = 0
+
     override func setUpWithError() throws {
         continueAfterFailure = false
     }
@@ -28,15 +31,14 @@ class SwipeToRemoveUITestsBase: XCTestCase {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
-    /// The ended band is collapsed to one footer row by default, which is the
-    /// whole point of it. Nothing below can happen until it is opened.
+    /// Done shows its latest three, then "N more in Done": opened, every ended row is listed.
     func revealEndedRows(_ app: XCUIApplication) {
-        let show = app.buttons["Show"]
-        XCTAssertTrue(show.waitForExistence(timeout: 20), "no collapsed ended band to open")
-        show.scrollClearOfTheBar(in: app)
-        show.tap()
+        let more = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " more in Done")).firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 20), "no Done rows held back to open")
+        more.scrollClearOfTheBar(in: app)
+        more.tap()
         XCTAssertTrue(
-            row(app, endedRow).waitForExistence(timeout: 10), "the ended band did not open")
+            row(app, endedRow).waitForExistence(timeout: 10), "Done did not open")
     }
 
     /// A press-and-drag from the middle of a row.
@@ -109,16 +111,26 @@ class SwipeToRemoveUITestsBase: XCTestCase {
 /// component is not installed and a green test would mean nothing.
 final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
     /// The link dropping takes the Mac's removal capability with it, which
-    /// switches every row's swipe off; its return switches them back on, shut.
-    /// Waited out through the one control that says so on screen: Select is
-    /// offered only while the Mac can remove.
-    private func dropAndReturnTheLink(_ app: XCUIApplication, _ signals: FixtureSignals) {
-        let select = app.buttons["Select"]
-        XCTAssertTrue(select.exists, "Select is offered while the Mac can remove")
+    /// switches every row's swipe off and stands `shut` down; its return
+    /// switches them back on, shut.
+    private func dropAndReturnTheLink(_ app: XCUIApplication, _ signals: FixtureSignals, shut id: String) {
         signals.send("link-drop")
-        XCTAssertTrue(select.waitForNonExistence(timeout: 15), "the link never dropped")
+        let closed = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in abs(self.row(app, id).frame.minX - self.restX) < 2 }, object: nil)
+        closed.expectationDescription = "the link dropped and the open row stood down"
+        wait(for: [closed], timeout: 15)
         signals.send("link-return")
-        XCTAssertTrue(select.waitForExistence(timeout: 15), "the link never came back")
+    }
+
+    /// Swiped open once the Mac can remove again: tried until it opens, since the
+    /// link's return is seen on the row and nowhere else.
+    private func openAgain(_ app: XCUIApplication, _ id: String, to x: CGFloat) {
+        let deadline = Date().addingTimeInterval(15)
+        repeat {
+            drag(app, from: id, dx: -180, dy: 0)
+            if abs(row(app, id).frame.minX - x) < 2 { return }
+        } while Date() < deadline
+        XCTFail("the row never opened again: \(row(app, id).frame)")
     }
 
     /// A refusal belongs to the opening that showed it. After the link drops
@@ -133,7 +145,7 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
 
         drag(app, from: middle, dx: -180, dy: 0)
         let open = row(app, middle).frame
-        XCTAssertLessThan(open.minX, 16 - revealWidth + 2, "the row is open")
+        XCTAssertLessThan(open.minX, restX - revealWidth + 2, "the row is open")
         let face = CGRect(x: open.maxX, y: open.minY, width: revealWidth, height: open.height)
         let resting = pixels(app.screenshot().image, in: face)
         let showsResting = { (expected: Bool) in
@@ -151,11 +163,10 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
         app.buttons["Remove"].tap()
         wait(for: [showsResting(false)], timeout: 5)
 
-        dropAndReturnTheLink(app, signals)
-        XCTAssertEqual(row(app, middle).frame.minX, 16, accuracy: 2, "the row comes back shut")
+        dropAndReturnTheLink(app, signals, shut: middle)
+        XCTAssertEqual(row(app, middle).frame.minX, restX, accuracy: 2, "the row comes back shut")
 
-        drag(app, from: middle, dx: -180, dy: 0)
-        XCTAssertEqual(row(app, middle).frame.minX, open.minX, accuracy: 2, "the row opens again")
+        openAgain(app, middle, to: open.minX)
         wait(for: [showsResting(true)], timeout: 3)
     }
 
@@ -168,10 +179,10 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
         liftRowsClearOfTheBar(app)
 
         drag(app, from: endedRow, dx: -180, dy: 0)
-        XCTAssertLessThan(row(app, endedRow).frame.minX, 16 - revealWidth + 2, "the row is open")
+        XCTAssertLessThan(row(app, endedRow).frame.minX, restX - revealWidth + 2, "the row is open")
 
-        dropAndReturnTheLink(app, signals)
-        XCTAssertEqual(row(app, endedRow).frame.minX, 16, accuracy: 2, "the row comes back shut")
+        dropAndReturnTheLink(app, signals, shut: endedRow)
+        XCTAssertEqual(row(app, endedRow).frame.minX, restX, accuracy: 2, "the row comes back shut")
 
         row(app, endedRow).tap()
         XCTAssertTrue(
@@ -191,7 +202,7 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
 
         drag(app, from: middle, dx: -180, dy: 0)
         let open = row(app, middle).frame
-        XCTAssertLessThan(open.minX, 16 - revealWidth + 2, "the row is open")
+        XCTAssertLessThan(open.minX, restX - revealWidth + 2, "the row is open")
         let face = CGRect(x: open.maxX, y: open.minY, width: revealWidth, height: open.height)
         let faceNow = { self.pixels(app.screenshot().image, in: face) }
         let resting = faceNow()
@@ -199,10 +210,9 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
             .withOffset(CGVector(dx: open.maxX + revealWidth / 2, dy: open.midY)).tap()
         XCTAssertTrue(app.buttons["Remove"].waitForExistence(timeout: 5), "Remove asks first")
 
-        dropAndReturnTheLink(app, signals)
+        dropAndReturnTheLink(app, signals, shut: middle)
         app.buttons["Remove"].tap()
-        drag(app, from: middle, dx: -180, dy: 0)
-        XCTAssertEqual(row(app, middle).frame.minX, open.minX, accuracy: 2, "the row opens again")
+        openAgain(app, middle, to: open.minX)
         let removing = faceNow()
         XCTAssertNotEqual(removing, resting, "the reopened row reads Removing while the answer is on its way")
         signals.send("remove")
@@ -279,7 +289,7 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
 
         drag(app, from: endedRow, dx: -180, dy: 0)
         XCTAssertLessThan(
-            row(app, endedRow).frame.minX, 16 - revealWidth + 2, "the row must be open first")
+            row(app, endedRow).frame.minX, restX - revealWidth + 2, "the row must be open first")
 
         // From a neighbouring wrapped row, not the live one: the lift above
         // scrolled the live row off-screen, and a drag from a stale element
@@ -288,7 +298,7 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
         drag(app, from: "session-01K1B3XQ8ZC0DE5FGH7JKMNP01", dx: 0, dy: -120)
 
         XCTAssertEqual(
-            row(app, endedRow).frame.minX, 16, accuracy: 2,
+            row(app, endedRow).frame.minX, restX, accuracy: 2,
             "scrolling the fleet must stand the open row down")
     }
 
@@ -301,14 +311,14 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
         let second = "session-01K1B3XQ8ZC0DE5FGH7JKMNP01"
 
         drag(app, from: endedRow, dx: -180, dy: 0)
-        XCTAssertLessThan(row(app, endedRow).frame.minX, 16 - revealWidth + 2)
+        XCTAssertLessThan(row(app, endedRow).frame.minX, restX - revealWidth + 2)
 
         drag(app, from: second, dx: -180, dy: 0)
 
         XCTAssertLessThan(
-            row(app, second).frame.minX, 16 - revealWidth + 2, "the second row is open")
+            row(app, second).frame.minX, restX - revealWidth + 2, "the second row is open")
         XCTAssertEqual(
-            row(app, endedRow).frame.minX, 16, accuracy: 2,
+            row(app, endedRow).frame.minX, restX, accuracy: 2,
             "the first must have stood down when the second opened")
     }
 
@@ -322,7 +332,7 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
 
         drag(app, from: middle, dx: -180, dy: 0)
         let content = row(app, middle).frame
-        XCTAssertLessThan(content.minX, 16 - revealWidth + 2, "the row is open")
+        XCTAssertLessThan(content.minX, restX - revealWidth + 2, "the row is open")
 
         // The button sits just past the row's content and spans its height.
         let button = CGRect(
@@ -354,7 +364,7 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
 
         drag(app, from: middle, dx: -180, dy: 0)
         let open = row(app, middle).frame
-        XCTAssertLessThan(open.minX, 16 - revealWidth + 2, "the row is open")
+        XCTAssertLessThan(open.minX, restX - revealWidth + 2, "the row is open")
         // The button is hidden from accessibility (VoiceOver has the row's own
         // action), so it is reached where it is drawn.
         let button = app.coordinate(withNormalizedOffset: .zero)
@@ -398,23 +408,9 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
         wait(for: [redrawn(true)], timeout: 2)
     }
 
-    /// An opened Ended band folds back from its own header, without a relaunch.
-    func testTheEndedBandHidesAgain() {
-        let app = launchFleet()
-        revealEndedRows(app)
-
-        let hide = app.buttons["Hide"]
-        XCTAssertTrue(hide.waitForExistence(timeout: 5), "the opened band offers Hide")
-        hide.tap()
-
-        XCTAssertTrue(app.buttons["Show"].waitForExistence(timeout: 5), "back to the footer")
-        XCTAssertFalse(row(app, endedRow).exists, "the ended rows are folded away")
-        XCTAssertFalse(app.buttons["Hide"].exists)
-    }
-
-    /// A chat opened from an Ended row and closed again leaves the fleet as it
-    /// was: the band still open, scrolled where it was.
-    func testAChatKeepsTheEndedBandOpenAndTheScroll() {
+    /// A chat opened from an ended row and closed again leaves the home as it
+    /// was: Done still open, scrolled where it was.
+    func testAChatKeepsDoneOpenAndTheScroll() {
         let app = launchFleet()
         revealEndedRows(app)
         liftRowsClearOfTheBar(app)
@@ -426,42 +422,10 @@ final class SwipeToRemoveUITests: SwipeToRemoveUITestsBase {
             "the row opens its session")
         app.navigationBars.buttons.firstMatch.tap()
 
-        XCTAssertTrue(app.buttons["Hide"].waitForExistence(timeout: 10), "the band is still open")
+        XCTAssertTrue(app.buttons["Show fewer"].waitForExistence(timeout: 10), "Done is still open")
         XCTAssertEqual(
             row(app, endedRow).frame.minY, before.minY, accuracy: 2,
             "the fleet is scrolled where it was")
-    }
-
-    /// A header button is a bordered control, so its border sits on the card's
-    /// edge below it, not on the text column inside the card.
-    func testHeaderButtonsSitOnTheCardEdge() {
-        let app = launchFleet()
-        revealEndedRows(app)
-        let hide = app.buttons["Hide"]
-        XCTAssertTrue(hide.waitForExistence(timeout: 5))
-        XCTAssertEqual(
-            hide.frame.maxX, row(app, endedRow).frame.maxX, accuracy: 1,
-            "Hide's right edge is the card's right edge")
-    }
-
-    /// A row left open when the band folds must not come back armed: Hide stands
-    /// it down, like any other way of leaving the rows.
-    func testHidingStandsAnOpenRowDown() {
-        let app = launchFleet()
-        revealEndedRows(app)
-        liftRowsClearOfTheBar(app)
-        drag(app, from: endedRow, dx: -180, dy: 0)
-        XCTAssertLessThan(row(app, endedRow).frame.minX, 16 - revealWidth + 2, "the row is open")
-
-        let hide = app.buttons["Hide"]
-        XCTAssertTrue(hide.waitForExistence(timeout: 5))
-        hide.tap()
-        app.buttons["Show"].scrollClearOfTheBar(in: app)
-        app.buttons["Show"].tap()
-
-        XCTAssertTrue(row(app, endedRow).waitForExistence(timeout: 5))
-        XCTAssertEqual(
-            row(app, endedRow).frame.minX, 16, accuracy: 2, "the row comes back shut")
     }
 
     // MARK: What is deliberately not tested here

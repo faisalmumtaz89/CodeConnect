@@ -772,8 +772,8 @@ enum RenderCatalog {
             purpose: "an ended run's Remove asks in the app's card",
             arguments: ["-CC_FIXTURE", "ended"],
             reach: { app, driver in
-                let show = app.buttons["Show"]
-                try driver.requireExists(show, "the Ended band's Show")
+                let show = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " more in Done")).firstMatch
+                try driver.requireExists(show, "Done's more")
                 func drag(_ id: String, _ dx: CGFloat, _ dy: CGFloat) {
                     let start = app.descendants(matching: .any).matching(identifier: id).firstMatch
                         .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -1766,36 +1766,18 @@ enum RenderCatalog {
             }),
 
         // ---- S-series: Stop --------------------------------------------
+        // The home's rows carry no Stop: each state is photographed on the session screen's own control.
         codexScenario(
             "stop-offered",
-            purpose: "the Stop pill on a running Codex row, in line with its Claude neighbour",
+            purpose: "the Stop control on a running Codex session",
+            route: "session",
             reach: { app, driver in
-                try driver.fleet(app)
-                // **Two subjects, because the button alone is not the picture.**
-                //
-                // The control has to be reachable — `require` on the button is
-                // hittability plus its hit point on screen. But at AX5 the row
-                // is two screens tall and XCUI answered "hittable, hit point in
-                // window" for a pill that was nowhere in the PNG: whatever frame
-                // it reports for that button is not where the pill is drawn.
-                // The pill's own LABEL is a `Text`, so it goes through the
-                // geometry rule, which is measured against what the shutter
-                // catches. Requiring both is what makes this render certify the
-                // thing it is named after.
-                try driver.require(
-                    app.buttons["stop-\(codexSessionKey)"], "the Stop control")
-                // `staticTexts["Stop"]` is the pill's own title — `CCButton`
-                // draws it as a `Text`, so this element's frame is where the
-                // words are, not where some ancestor claims to be. Matching by
-                // *containment* found a container again (the row carries the
-                // accessibility label "Stop the turn … is running"), which is
-                // how the last two attempts passed on a PNG with no pill in it.
-                try driver.require(app.staticTexts["Stop"], "the Stop pill's own label")
+                try driver.require(app.buttons["stop-\(codexSessionKey)"], "the Stop control")
             }),
         codexScenario(
             "stop-aborted", purpose: "the turn reached its aborted boundary",
+            route: "session",
             reach: { app, driver in
-                try driver.fleet(app)
                 try driver.require(
                     driver.element(containing: "Stopped", in: app), "the stopped banner")
             }),
@@ -1806,14 +1788,11 @@ enum RenderCatalog {
         codexScenario(
             "stop-link-down",
             purpose: "the phone's own refusal: no link, so no frame ever left",
+            route: "session",
             reach: { app, driver in
-                try driver.fleet(app)
                 try driver.require(
                     driver.element(containing: "Nothing was sent", in: app),
                     "the app's own words, not the daemon's")
-                try driver.require(
-                    driver.element(containing: "no live link", in: app),
-                    "why the phone would not send")
             }),
         // **The refusal after the fact**, which is a different screen and a
         // different author. The summary said `subscribed`, the frame left, and
@@ -1822,35 +1801,13 @@ enum RenderCatalog {
             "stop-refused-late",
             purpose:
                 "the daemon's refusal VERBATIM, and a Stop greyed for ten seconds — not for ever",
+            route: "session",
             reach: { app, driver in
-                try driver.fleet(app)
                 try driver.require(
                     driver.element(containing: "no connection to this session", in: app),
                     "the daemon's own sentence, unedited")
             }),
-        // **What a refusal said, opened from Stop's place on the row**, with
-        // Stop offered beside it.
-        RenderScenario(
-            name: "codex-stop-refused-late-sheet",
-            purpose: "the stop's outcome opened from its word on the row: the daemon's sentence, whole",
-            arguments: ["-CC_CODEX", "stop-refused-late"],
-            reach: { app, driver in
-                try driver.fleet(app)
-                try driver.require(app.buttons["stop-outcome-\(codexSessionKey)"], "the outcome's word").tap()
-                try driver.require(
-                    driver.text(containing: "no connection to this session", in: app),
-                    "the daemon's own sentence, unedited")
-                // Stop itself, on screen with nothing over it: while a word
-                // stands in its place on the row, this is the way to stop the
-                // turn.
-                try driver.require(app.buttons["stop-again-\(codexSessionKey)"], "Stop beside the sentence")
-            }),
-        // **The session route**, so the session screen's own Stop control is
-        // photographed too. The other three S-series scenarios drive the fleet
-        // row; this one drives the same mutation from the screen a reader is on
-        // when they are watching the turn they want to end, and the two draw the
-        // control differently — a pill beside the activity line there, a
-        // full-width button with its outcome beneath it here.
+        // **An outcome nobody knows**, on the session's own Stop.
         codexScenario(
             "stop-indeterminate",
             purpose: "issued, outcome unknown — NO retry offered, on the session's own Stop",

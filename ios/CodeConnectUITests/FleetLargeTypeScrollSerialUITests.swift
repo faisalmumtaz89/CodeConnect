@@ -60,7 +60,7 @@ final class FleetLargeTypeScrollSerialUITests: XCTestCase {
             }
             if step == 5 {
                 _ = settledTop(of: row)
-                XCTAssertTrue(app.buttons["Show"].isHittable, "six drags did not reach the fleet's end")
+                XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " more in Done")).firstMatch.isHittable, "six drags did not reach the home's end")
             }
         }
         XCTAssertEqual(settledTop(of: row), top, accuracy: 1, "six drags back did not return to the top")

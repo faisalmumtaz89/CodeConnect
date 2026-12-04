@@ -16,19 +16,28 @@ final class SwipeToRemoveSerialUITests: SwipeToRemoveUITestsBase {
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
 
-        let show = app.buttons["Show"]
+        let show = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " more in Done")).firstMatch
         XCTAssertTrue(show.waitForExistence(timeout: 20))
-        let last = "session-01K1B3XQ8ZC0DE5FGH7JKMNP44"
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "session-01K1B3XQ"))
 
+        // Done opens 25 at a time: the first reveal is the 25 rows timed; a second lists all 45.
         show.scrollClearOfTheBar(in: app)
+        let before = show.label
         let started = Date()
         show.tap()
-        XCTAssertTrue(
-            row(app, last).waitForExistence(timeout: 5),
-            "45 ended rows must all exist once the band expands; the band is eager")
+        let next = app.buttons.matching(
+            NSPredicate(format: "label ENDSWITH %@ AND label != %@", " more in Done", before)
+        ).firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 5), "Done opened 25 more")
         let elapsed = Date().timeIntervalSince(started)
-        print("MEASURE ended45 expansion wall-clock: \(Int(elapsed * 1000))ms")
-        XCTAssertLessThan(elapsed, 3.0, "expansion degraded from an animation to a stall")
+        next.scrollClearOfTheBar(in: app)
+        next.tap()
+        XCTAssertTrue(app.buttons["Show fewer"].waitForExistence(timeout: 5), "Done opened to its end")
+        let deadline = Date().addingTimeInterval(5)
+        while rows.count < 45, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+        XCTAssertEqual(rows.count, 45, "45 ended rows must all exist once Done is opened; the list is eager")
+        print("MEASURE ended45 first reveal (25 rows) wall-clock: \(Int(elapsed * 1000))ms")
+        XCTAssertLessThan(elapsed, 3.0, "opening Done degraded from an animation to a stall")
     }
 
     /// The control for the measurement above: identical instrument, 8 rows.
@@ -37,7 +46,7 @@ final class SwipeToRemoveSerialUITests: SwipeToRemoveUITestsBase {
     /// the fixed 180ms animation).
     func testExpandingEightRowsCalibratesTheInstrument() {
         let app = launchFleet()
-        let show = app.buttons["Show"]
+        let show = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " more in Done")).firstMatch
         XCTAssertTrue(show.waitForExistence(timeout: 20))
         let last = "session-01K1B3XQ8ZC0DE5FGH7JKMNP07"
 

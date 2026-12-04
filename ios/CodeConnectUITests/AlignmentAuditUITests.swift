@@ -114,25 +114,23 @@ final class AlignmentAuditUITests: XCTestCase {
             app, label: "Command", body: "This call does not run", size: .ax5)
     }
 
-    // MARK: Fleet — the Ended footer against the screen's own text
+    // MARK: Home — the Done heading against the screen's own text
 
-    func testFleetEndedFooterSharesTheScreenEdge() {
+    func testTheDoneHeadingSharesTheScreenEdge() {
         let app = launch(fixture: "ended", size: .medium)
-        sleep(3)
-        let all = edges(app)
-        // The header sits above the content area `edges` reads, so the menu is read off directly.
+        let done = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Done, "))
+            .firstMatch
+        // The header sits above the content area `edges` reads, so both are read off directly.
         let menu = app.buttons["fleet-filter-menu"]
-        guard let footer = all.first(where: { $0.label.hasSuffix(" ended") })?.x, menu.exists
-        else {
-            XCTFail("expected the Ended footer and the computer menu on the fleet screen")
+        guard done.waitForExistence(timeout: 20), menu.exists else {
+            XCTFail("expected the Done heading and the computer menu on the home")
             return
         }
-        let headline = menu.frame.minX
         XCTAssertEqual(
-            footer, headline, accuracy: tolerance,
+            done.frame.minX, menu.frame.minX, accuracy: tolerance,
             """
-            The Ended footer sits at \(footer) while the screen's own text sits at \
-            \(headline). Both are screen-level text and must share one edge.
+            The Done heading sits at \(done.frame.minX) while the header sits at \
+            \(menu.frame.minX). Both are screen-level text and must share one edge.
             """)
     }
 
@@ -154,7 +152,8 @@ final class AlignmentAuditUITests: XCTestCase {
             sleep(3)
             if fixture == "wideTool" {
                 // Without the wide row on screen this compares two plain fleets.
-                XCTAssertTrue(app.staticTexts[wideTool].exists, "the wideTool fleet shows no MCP row")
+                let wideRow = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", wideTool))
+                XCTAssertTrue(wideRow.firstMatch.exists, "the wideTool fleet shows no MCP row")
             }
             return menu.frame.minX
         }

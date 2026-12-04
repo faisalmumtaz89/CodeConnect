@@ -68,27 +68,6 @@ final class MultiMachineLiveUITests: XCTestCase {
         attachScreenshot(app, name: "deck")
     }
 
-    /// Every ended run, removed together: each from its own machine.
-    func testEndedRunsAreRemovedEachFromItsOwnMachine() throws {
-        let app = try launchApp()
-        let show = app.buttons["Show"]
-        XCTAssertTrue(show.waitForExistence(timeout: 45), "both machines have ended runs")
-        show.tap()
-        let select = app.buttons["Select"]
-        XCTAssertTrue(select.waitForExistence(timeout: 10))
-        select.tap()
-        app.buttons["Select all"].tap()
-        let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove ('"))
-            .firstMatch
-        XCTAssertTrue(remove.waitForExistence(timeout: 5))
-        attachScreenshot(app, name: "selected")
-        remove.tap()
-        app.buttons["remove.confirm"].tap()
-        XCTAssertTrue(
-            app.buttons["Show"].waitForNonExistence(timeout: 30), "no ended run is left on either")
-        attachScreenshot(app, name: "removed")
-    }
-
     private func attachScreenshot(_ app: XCUIApplication, name: String) {
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = name
