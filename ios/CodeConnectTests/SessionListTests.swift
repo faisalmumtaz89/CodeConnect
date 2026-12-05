@@ -40,6 +40,24 @@ final class SessionListTests: XCTestCase {
     private func ids(_ group: SessionList.Group) -> [String] { group.entries.map(\.id) }
     private func ids(_ list: SessionList) -> [[String]] { list.groups.map(ids) }
 
+    func testHomeCountsTheStatusRowsAndKeepsBothChildrenUnderTheirParent() {
+        let family = [row("Settings", .running), row("Folders", .blocked, startedBy: "Settings"),
+                      row("Devices", .running, startedBy: "Settings")]
+        let others = (1...4).map { row("ask-\($0)", .blocked) } + (1...3).map { row("run-\($0)", .running) }
+        for opened: Set<String> in [[], ["Settings"]] {
+            let list = SessionList(family + others, grouping: .status, opened: opened, homeStatus: true)
+            let needs = list.groups.first { $0.bucket == .needsYou }
+            let running = list.groups.first { $0.bucket == .running }
+            XCTAssertEqual(needs?.count, 5)
+            XCTAssertEqual(running?.count, 4)
+            XCTAssertTrue(needs?.entries.contains { $0.id == "Folders" } == true)
+            let parent = running?.entries.first { $0.id == "Settings" }
+            XCTAssertEqual(parent?.markOf.id, "Settings")
+            XCTAssertEqual(Set(parent?.children.map(\.id) ?? []), ["Folders", "Devices"])
+            XCTAssertEqual(parent?.open, opened.contains("Settings"))
+        }
+    }
+
     // MARK: Projects and their names
 
     /// A session in a worktree of its own (the worktree its folder's last component) belongs to the folder that

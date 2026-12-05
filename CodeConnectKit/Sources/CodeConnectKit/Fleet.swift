@@ -201,44 +201,8 @@ public struct FleetRow: Sendable, Identifiable, Hashable {
     public var lastActive: Date { lastActivityAt ?? summary.updatedDate }
 }
 
-// MARK: - The one number, and the one sentence that carries it
-
-/// **How many decisions the fleet is holding, and how the product says it.**
-///
-/// The fleet's display line and the accessory bar 631pt below it were computing
-/// this independently and counting different things: the headline counted
-/// *sessions* in the Blocked band, the bar counted *cards* in the Deck. Two
-/// agents holding three approvals rendered `2 need you` in the largest type on
-/// the screen and `3 need you` in the second largest, word for word identical,
-/// on one viewport. Invisible in a fixture where every agent holds exactly one
-/// card, which is why it shipped.
-///
-/// Both numbers were true. Neither string said which question it was answering,
-/// so the reader had no way to reconcile them and no reason to trust either.
-/// Both now count what the Deck behind the bar is a queue of — each thing you
-/// have to answer — in one sentence, and the arithmetic lives here, once, so
-/// the two call sites cannot drift apart again.
+/// The number of decisions waiting in the Deck.
 public enum FleetCount {
-    /// Every decision the fleet is waiting on a human for.
-    ///
-    /// Counted from the rows rather than from the Deck on purpose. `blocked_on`
-    /// is the daemon's authoritative statement that a request is open, and it
-    /// arrives before the card that carries the request's *contents* reaches the
-    /// event stream — so a Deck-derived count reads zero for the beat between a
-    /// row turning amber and its card landing, and no count would stand under
-    /// the fleet's title over a visibly blocked run.
-    public static func decisions(in rows: [FleetRow]) -> Int {
-        rows.filter { $0.status == .blocked }
-            // A blocked row is holding at least one, by the definition of
-            // blocked; `max` says so rather than trusting the two sources to
-            // agree on a row whose card has not arrived.
-            .reduce(0) { $0 + max(1, $1.blockedCount) }
-    }
-
-    /// The sentence, in the canonical words. One string, every surface: the
-    /// fleet's display line, the accessory bar's aggregate, and what a screen
-    /// reader hears from either. It names no noun, because what waits is
-    /// sometimes a command, sometimes a file, sometimes a question.
     public static func waitingForYou(_ count: Int) -> String {
         "\(count) waiting for you"
     }

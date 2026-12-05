@@ -1090,10 +1090,13 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     spans cleanly while keeping the SQLite event log strictly append-only. A daemon below 77
 ///     sends none of these.
 ///
-///   * `78` — `get_diff` can opt in to `byte_paths`. A file with a non-UTF-8 path on
+///   * `78` — [`ws::ServerMessage::SessionTitle`]: a run's title written by an AI from its first message, pushed at
+///     once to each connection that has read the session list, and its [`event::SessionSummary`] `title` from then on.
+///
+///   * `79` — `get_diff` can opt in to `byte_paths`. A file with a non-UTF-8 path on
 ///     either side carries its exact key and its captured patch in [`ws::BytePath`].
 ///     Without the opt-in, those files and their blocks are omitted.
-pub const PROTOCOL_MINOR: u32 = 78;
+pub const PROTOCOL_MINOR: u32 = 79;
 
 #[cfg(test)]
 mod ledger_tests {

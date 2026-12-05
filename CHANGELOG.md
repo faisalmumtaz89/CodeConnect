@@ -3,6 +3,40 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.53, with the iPhone app 1.1.53
+
+- A session starts with the first line of your first message as its title. If you're signed in to Claude or Codex,
+  CodeConnect sends your first message to that service through your account for a short title, even for another
+  agent's session. If neither is signed in, Qwen Code, Oh My Pi and OpenCode can title their own sessions, while
+  GitHub Copilot, Grok, Antigravity and Hermes sessions keep the first line. Sub-sessions keep the title shown when
+  you approved their start.
+- Settings › Accounts lists the supported agents installed on your Mac. You can now add and switch accounts for
+  Grok, Hermes, Oh My Pi, OpenCode and Qwen Code. For GitHub Copilot, the Default row shows how to sign in.
+- A hex nut marks Settings at the foot of the Mac sidebar. In the Theme Editor preview, “Reply to Claude” fades
+  when space is tight so Deny and Allow stay readable.
+- On the iPhone, the home screen groups sessions under Needs you, Running and Done. Tap a session to open it,
+  unfold its sub-sessions, or use Search to find a session by title. Long titles fade at the edge of the row.
+- The iPhone home no longer has project cards to arrange by hand. You now remove ended sessions one at a time,
+  and the Hide button for ended sessions is gone.
+- The home-screen Deck Review bar is gone. Review approvals in the session's row. When the whole command or path
+  is visible, swipe to allow or deny it. For a longer request, open its card to read it before deciding.
+  Failed sessions have no swipe actions.
+- If a session can be archived, its iPhone menu offers Archive in place of End Session.
+- When you archive a parent session, the confirmation includes eligible sub-sessions whose latest commit was
+  squash-merged. It shows which sub-sessions still have unmerged work.
+- When a computer is offline, you can still open its saved conversations. The home screen shows how to reconnect.
+
+## CodeConnect 0.19.52, with the iPhone app 1.1.52
+
+- In the Mac app's sidebar, "All computers" is plain words in the quieter colour, with a computer's mark only once
+  you have narrowed the list to one computer.
+- After an update restarts the app, the session you had open keeps its place in the list instead of moving a row once
+  the list settles.
+- On the iPhone, text that wraps and is cut at its last line now fades out there instead of ending in an ellipsis:
+  on cards, in the timeline, on the start screens and in the stopped messages strip. A path or a file name fades at its
+  start, so its end stays in view. The session list on the home screen still ends some cut lines in an ellipsis until
+  its new design arrives.
+
 ## CodeConnect 0.19.51, with the iPhone app 1.1.51
 
 - On the Mac, text too long for its place fades out instead of ending in an ellipsis: in the session list, Settings,

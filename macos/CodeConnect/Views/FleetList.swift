@@ -1093,12 +1093,13 @@ private struct ComputerFilter: View {
 
     var body: some View {
         Button { open.toggle() } label: {
-            HStack(spacing: Theme.size(6)) {
-                ComputerMark(os: chosen?.machineOS, size: 12).foregroundStyle(Theme.text2)
+            HStack(spacing: Theme.size(5)) {
+                // A mark only for the one computer the list is narrowed to (S14a).
+                if let chosen { ComputerMark(os: chosen.machineOS, size: 12).foregroundStyle(Theme.text2) }
                 // The name cut at its end.
-                Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
+                Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13)).foregroundStyle(Theme.text2)
                     .fadingLine()
-                Image(systemName: "chevron.down").font(.system(size: Theme.size(7), weight: .semibold)).foregroundStyle(Theme.faint)
+                Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold)).foregroundStyle(Theme.faint)
             }
             .padding(.horizontal, Theme.size(6))
             .frame(height: Theme.size(28))
@@ -1317,7 +1318,9 @@ struct ListFoot: View {
                 }
                 Spacer(minLength: Theme.size(4))
                 Button { openSettings() } label: {
-                    Image(systemName: "gearshape").font(.system(size: Theme.size(14))).foregroundStyle(Theme.text3)
+                    // Phosphor's nut, the iPhone's Settings tab; its art is drawn a quarter larger to read at 14 pt.
+                    Image("nut").resizable().frame(width: Theme.size(14) * 1.25, height: Theme.size(14) * 1.25)
+                        .foregroundStyle(Theme.text3)
                         .frame(width: Theme.size(28), height: Theme.size(28))
                         .contentShape(Rectangle())
                 }

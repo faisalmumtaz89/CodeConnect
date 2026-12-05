@@ -629,12 +629,6 @@ final class RiskAndDeckTests: XCTestCase {
     }
 }
 
-/// **The one number on the triage screen, and the one sentence that carries it.**
-///
-/// The fleet's display line and the accessory bar 631pt below it computed this
-/// independently and counted different things — sessions against cards — in
-/// word-for-word identical wording. Nothing in either test target referenced
-/// either count.
 final class FleetCountTests: XCTestCase {
 
     /// Built through the **real decoder**, from the daemon's own JSON.
@@ -670,38 +664,6 @@ final class FleetCountTests: XCTestCase {
             label: RunLabel(project: project ?? id, qualifier: nil),
             capability: .control, blockedCount: blockedCount, lastActivityAt: nil, cachedAt: nil,
             machineID: machine, machineName: machine.map { "\($0) name" })
-    }
-
-    /// The state that was invisible in the shipping fixture: three blocked
-    /// agents, one of them holding two decisions. Counting rows gives 3;
-    /// counting decisions gives 4, and 4 is the number of things a human has to
-    /// answer.
-    func testStackedDecisionsAreCountedNotRows() {
-        let rows = [
-            row("fx-1", .blocked, blockedCount: 1),
-            row("fx-2", .blocked, blockedCount: 2),
-            row("fx-3", .blocked, blockedCount: 1),
-            row("fx-4", .running, blockedCount: 0),
-        ]
-        XCTAssertEqual(FleetCount.decisions(in: rows), 4)
-        XCTAssertEqual(FleetCount.waitingForYou(4), "4 waiting for you")
-    }
-
-    /// **`blocked_on` before the card.** The daemon says a request is open one
-    /// frame before the card carrying its contents reaches the stream, so a
-    /// count taken from the Deck reads zero over a visibly blocked run, and no
-    /// count would stand under the title above it.
-    func testARowWhoseCardHasNotArrivedStillCounts() {
-        let rows = [row("fx-1", .blocked, blockedCount: 0)]
-        XCTAssertEqual(
-            FleetCount.decisions(in: rows), 1,
-            "a blocked row is holding at least one decision by definition")
-    }
-
-    func testNothingBlockedCountsNothing() {
-        XCTAssertEqual(FleetCount.decisions(in: []), 0)
-        XCTAssertEqual(
-            FleetCount.decisions(in: [row("fx-1", .running, blockedCount: 0)]), 0)
     }
 
     /// One sentence for one and for many: it names no noun to agree with.

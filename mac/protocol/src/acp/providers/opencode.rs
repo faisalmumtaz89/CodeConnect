@@ -5,7 +5,8 @@
 use serde_json::{json, Value};
 
 use crate::acp::spec::{
-    AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, ModelDiscoverySpec, NotTrustedPolicy,
+    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, ModelDiscoverySpec,
+    NotTrustedPolicy,
 };
 use crate::acp::AcpProvider;
 
@@ -38,8 +39,25 @@ pub const SPEC: AcpSpec = AcpSpec {
         "OPENCODE_DB",
         "OPENCODE_AUTH_CONTENT",
     ],
+    // An account's own XDG_DATA_HOME (OpenCode's only home variable): its sign-in, `opencode/auth.json`, is its own;
+    // its sessions (`opencode/opencode.db`) and every other app's data are the person's, linked (measured on opencode
+    // 1.19.6, 12-04). Its login asks which AI company, so it runs in the person's Terminal.
+    account_env_var: Some("XDG_DATA_HOME"),
+    account_outranking: &[
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "XAI_API_KEY",
+    ],
+    account_home_default: ".local/share",
+    account_credentials: &["opencode/auth.json"],
+    account_login: &["auth", "login"],
+    account_login_in_terminal: true,
+    account_status: AccountStatus::Command(&["auth", "list"], signed_in),
     capabilities: AcpCapabilities {
         advertise_elicitation_form: true,
+        supports_accounts: true,
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
@@ -58,6 +76,16 @@ pub const SPEC: AcpSpec = AcpSpec {
     },
     ..AcpSpec::base(AcpProvider::OpenCode)
 };
+
+/// `opencode auth list` counts at least one credential (`└  1 credentials`; `0 credentials` for none).
+fn signed_in(output: &str) -> bool {
+    output.lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        words.windows(2).any(|pair| {
+            pair[1] == "credentials" && pair[0].parse::<u32>().is_ok_and(|count| count > 0)
+        })
+    })
+}
 
 /// Normalize OpenCode's `{ output?, metadata?: { output?, exit? } }` `rawOutput` object in-place,
 /// hoisting `stdout` and `exitCode` only when those canonical fields are absent.

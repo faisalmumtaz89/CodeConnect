@@ -100,6 +100,9 @@ pub enum ClientMessage {
     /// credential for the same phone and leave the first one dangling.
     Hello {
         protocol_version: u32,
+        /// The client can read title updates after it asks for the session list.
+        #[serde(default, skip_serializing_if = "is_false")]
+        session_title: bool,
         /// Optional: a pairing hello has no token yet.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
@@ -771,6 +774,13 @@ pub enum ServerMessage {
     },
     Sessions {
         sessions: Vec<SessionSummary>,
+    },
+    /// The run `session_uid`'s new title (minor 78): the one an AI wrote from its first message, in place of that
+    /// message's first line. Sent once, at once, to every connection that has read the session list; the list says
+    /// it as the run's `title` from then on.
+    SessionTitle {
+        session_uid: String,
+        title: String,
     },
     Event {
         event: Event,
@@ -2879,6 +2889,7 @@ mod tests {
     #[test]
     fn hello_round_trip() {
         let msg = ClientMessage::Hello {
+            session_title: false,
             protocol_version: crate::PROTOCOL_VERSION,
             token: Some("t".into()),
             pairing_code: None,
@@ -3352,11 +3363,15 @@ mod tests {
         );
         const _: () = assert!(
             crate::PROTOCOL_MINOR >= 78,
-            "exact Git path identity (`byte_paths` on `get_diff`) is minor 78"
+            "a run's AI-written title (`session_title`) is minor 78"
+        );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 79,
+            "exact Git path identity (`byte_paths` on `get_diff`) is minor 79"
         );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 78);
+        assert_eq!(crate::PROTOCOL_MINOR, 79);
     }
 
     /// **The tags, pinned on this side too.**

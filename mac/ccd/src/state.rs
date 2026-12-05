@@ -240,13 +240,16 @@ pub struct Daemon {
     /// The runs' shells (`run_terminal`).
     pub(crate) terminals: crate::terminal::Terminals,
     /// Which agents could start, as last checked.
-    pub(crate) agents: crate::start_session::KnownAgents,
+    pub(crate) agents: Arc<crate::start_session::KnownAgents>,
     /// The account sign-in this computer is running, if any ([`crate::accounts::sign_in`]).
     pub(crate) sign_ins: Arc<crate::accounts::SignIns>,
     /// What each account says of itself (email, plan, usage), held in memory only ([`crate::accounts::Facts`]).
     pub(crate) account_facts: crate::accounts::Facts,
     /// The accounts listing, sent once whenever it changes, for each connection that reads accounts to push.
     pub(crate) accounts_tx: broadcast::Sender<protocol::ws::ServerMessage>,
+    /// A run's title an AI wrote ([`protocol::ws::ServerMessage::SessionTitle`]), for each connection that has read
+    /// the session list.
+    pub(crate) titles_tx: broadcast::Sender<protocol::ws::ServerMessage>,
 }
 
 /// **What the Claude-only gate found** — see [`Daemon::refuse_unless_claude`].
@@ -388,6 +391,8 @@ struct Inner {
     /// for the session list. Filled by [`Daemon::refresh_tree`] when a turn
     /// ends and at start; never on a listing.
     tree_facts: HashMap<String, crate::git::TreeFacts>,
+    /// The runs an AI was asked to title while this daemon runs ([`Daemon::title_from_first_message`]).
+    titling: HashSet<String>,
     /// When pairing attempts failed, inside the current window.
     ///
     /// Oldest first, and never longer than `pairing_max_attempts`, so this is a
@@ -684,10 +689,11 @@ impl Daemon {
             starts: crate::start_session::Starts::default(),
             uploads: crate::uploads::Uploads::default(),
             terminals: crate::terminal::Terminals::default(),
-            agents: crate::start_session::KnownAgents::default(),
+            agents: Arc::default(),
             sign_ins: Arc::default(),
             account_facts: crate::accounts::Facts::default(),
             accounts_tx: broadcast::channel(16).0,
+            titles_tx: broadcast::channel(64).0,
         })
     }
 
@@ -1327,6 +1333,7 @@ impl Daemon {
         if events.is_empty() {
             return;
         }
+        self.title_from_first_message(session_uid, events).await;
         let mut inner = self.inner.lock().await;
         for event in events {
             inner
@@ -7134,6 +7141,62 @@ impl Daemon {
         });
     }
 
+    /// A run's first real message, filed with its title that message's first line: an AI is asked to write a better
+    /// one ([`crate::titler`]), once while this daemon runs. A daemon not told its folder (a test's) asks none.
+    async fn title_from_first_message(&self, session_uid: &str, events: &[Event]) {
+        let Some((root, _)) = self.relaunch_from.get() else {
+            return;
+        };
+        let Some((text, line)) = events.iter().find_map(|event| {
+            if event.kind != EventKind::UserMessage
+                || !matches!(event.source, Source::Daemon | Source::Codex)
+            {
+                return None;
+            }
+            Some((
+                event.payload["text"].as_str()?.to_string(),
+                crate::store::title_of(&event.payload)?,
+            ))
+        }) else {
+            return;
+        };
+        if self
+            .db
+            .seed_title(session_uid.to_string())
+            .await
+            .ok()
+            .flatten()
+            != Some(line)
+            || !self
+                .inner
+                .lock()
+                .await
+                .titling
+                .insert(session_uid.to_string())
+        {
+            return;
+        }
+        let Ok(Some(row)) = self.db.get_session(session_uid.to_string()).await else {
+            return;
+        };
+        let writers = crate::titler::Writers {
+            db: self.db.clone(),
+            store: Arc::clone(&self.store),
+            root: root.clone(),
+            environment: crate::start_session::phone_environment(),
+            claude_bin: self.config.claude_bin.clone(),
+            codex_bin: self.config.codex_bin.clone(),
+            agents: Arc::clone(&self.agents),
+            titles: self.titles_tx.clone(),
+        };
+        tokio::spawn(crate::titler::title(
+            writers,
+            session_uid.to_string(),
+            row.agent,
+            text,
+        ));
+    }
+
     // --------------------------------------------------------- pairing
 
     /// Mint a single-use pairing code. Only the hash is stored.
@@ -11164,7 +11227,8 @@ mod tests {
     async fn a_titles_dots_still_make_a_branch_git_takes() {
         let _env = crate::ProcessEnvRead::take();
         let config = Config {
-            claude_bin: Some("/nonexistent/ccd-test/claude".into()),
+            // A claude that is there and refuses, so a start's check never looks along `PATH` for one installed.
+            claude_bin: Some("/usr/bin/false".into()),
             ..Config::default()
         };
         let daemon = daemon_on(shared_store(), config);
@@ -11722,7 +11786,8 @@ mod tests {
     async fn start_commits_first_then_branches_each_session_from_that_commit() {
         let _env = crate::ProcessEnvRead::take();
         let config = Config {
-            claude_bin: Some("/nonexistent/ccd-test/claude".into()),
+            // A claude that is there and refuses, so a start's check never looks along `PATH` for one installed.
+            claude_bin: Some("/usr/bin/false".into()),
             ..Config::default()
         };
         let daemon = daemon_on(shared_store(), config);
@@ -13038,7 +13103,8 @@ mod tests {
     async fn r3_start_ask_wire() -> serde_json::Value {
         let _env = crate::ProcessEnvRead::take();
         let config = Config {
-            claude_bin: Some("/nonexistent/ccd-test/claude".into()),
+            // A claude that is there and refuses, so a start's check never looks along `PATH` for one installed.
+            claude_bin: Some("/usr/bin/false".into()),
             ..Config::default()
         };
         let daemon = daemon_on(shared_store(), config);

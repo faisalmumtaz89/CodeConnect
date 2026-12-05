@@ -299,8 +299,7 @@ struct CCRow<Leading: View, Trailing: View, Meta: View>: View {
                 Text(title)
                     .ccType(titleText)
                     .foregroundStyle(isDimmed ? CC.text.tertiary : CC.text.primary)
-                    .lineLimit(titleLineLimit)
-                    .truncationMode(titleTruncation)
+                    .ccFade(lines: titleLineLimit, titleTruncation == .tail ? .end : .start)
                     .fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)
                 if let titleDetail {
@@ -319,7 +318,7 @@ struct CCRow<Leading: View, Trailing: View, Meta: View>: View {
                 Text(subtitle)
                     .ccType(CC.type.footnote)
                     .foregroundStyle(CC.text.secondary)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : subtitleLineLimit)
+                    .ccFade(lines: typeSize.isAccessibilitySize ? nil : subtitleLineLimit)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -394,7 +393,7 @@ struct CCRowMeta: View {
                 .foregroundStyle(CC.text.tertiary)
                 // Never truncate a fact. At AX sizes `started 09:05 · 12s`
                 // needs two lines and gets them.
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .ccFade(lines: typeSize.isAccessibilitySize ? nil : 1)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

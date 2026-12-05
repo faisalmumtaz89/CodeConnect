@@ -1,8 +1,6 @@
 import XCTest
 
-/// A list narrowed to one computer holds that computer's runs and nothing else: none of the other computer's cards,
-/// and no "ended" pill for the runs the filter left out. The list's held cards are drawn from the narrowed rows, the
-/// same rows as its summary.
+/// A list narrowed to one computer holds that computer's sessions and nothing else: none of the other computer's rows.
 final class FleetFilterUITests: XCTestCase {
 
     override func setUpWithError() throws {
@@ -11,7 +9,7 @@ final class FleetFilterUITests: XCTestCase {
 
     private let second = "build-server-eu-west-1"
 
-    /// A project's card, by the label its header starts with.
+    /// A session's row, by the title its label starts with.
     private func card(_ name: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "\(name),")).firstMatch
     }
@@ -25,19 +23,26 @@ final class FleetFilterUITests: XCTestCase {
         ]
         app.launch()
 
-        let summary = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "on \(second)")).firstMatch
-        XCTAssertTrue(summary.waitForExistence(timeout: 20), "the summary narrowed to the second computer")
-        XCTAssertTrue(app.buttons["fleet-filter-clear"].exists, "the chip that shows every run again")
+        XCTAssertTrue(card("ml-eval", in: app).waitForExistence(timeout: 20), "the list narrowed to the second computer")
+        XCTAssertEqual(app.buttons["fleet-filter-menu"].label, second, "the header names the computer shown")
         XCTAssertTrue(card("ml-eval", in: app).exists, "the second computer's project")
         XCTAssertFalse(card("app-1", in: app).exists, "the first computer's project is not in the list")
-        XCTAssertFalse(app.buttons["fleet-held-changes"].exists, "nothing is held back as ended")
 
-        app.buttons["fleet-filter-clear"].tap()
-        XCTAssertTrue(card("app-1", in: app).waitForExistence(timeout: 5), "every run again")
+        let elsewhere = app.buttons["fleet-elsewhere"]
+        XCTAssertEqual(elsewhere.label, "3 need you on other computers", "what waits elsewhere, counted")
+        elsewhere.tap()
+        XCTAssertTrue(card("app-1", in: app).waitForExistence(timeout: 5), "every session again")
+        XCTAssertEqual(app.buttons["fleet-filter-menu"].label, "All computers")
+
+        app.buttons["fleet-filter-menu"].tap()
+        let second = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", self.second)).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 5), "the menu's second computer")
+        second.tap()
+        XCTAssertFalse(card("app-1", in: app).waitForExistence(timeout: 3), "narrowed again from the menu")
     }
 
-    /// A computer with no runs, here one that is not answering: its empty line under the chip, and still none of the
-    /// other computer's cards.
+    /// A computer with no sessions, here one that is not answering: its empty line under the header, and still none of
+    /// the other computer's rows.
     func testANarrowedListOfNoRunsShowsNoOtherCards() {
         let app = XCUIApplication()
         app.launchArguments = [
@@ -46,10 +51,10 @@ final class FleetFilterUITests: XCTestCase {
         ]
         app.launch()
 
-        let empty = app.staticTexts["Nothing running on \(second)"]
+        let empty = app.staticTexts["None on \(second)"]
         XCTAssertTrue(empty.waitForExistence(timeout: 20), "the narrowed list's empty line")
-        XCTAssertTrue(app.buttons["fleet-filter-clear"].exists, "the chip that shows every run again")
+        XCTAssertEqual(app.buttons["fleet-filter-menu"].label, second, "the header names the computer shown")
         XCTAssertFalse(card("app-1", in: app).exists, "the first computer's project is not in the list")
-        XCTAssertFalse(app.buttons["fleet-held-changes"].exists, "nothing is held back as ended")
+        XCTAssertTrue(app.buttons["fleet-elsewhere"].exists, "what waits elsewhere still shows")
     }
 }

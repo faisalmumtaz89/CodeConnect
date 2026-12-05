@@ -46,6 +46,24 @@ pub struct AcpSpec {
     pub account_env_var: Option<&'static str>,
     /// CLI flag used when passing an account home directory (e.g. `Some("--gemini-dir")` for `agy`).
     pub account_home_flag: Option<&'static str>,
+    /// Environment credentials that outrank the provider's stored login (Grok's `XAI_API_KEY`): unset for a start on
+    /// a named account, so the account's own sign-in is what pays.
+    pub account_outranking: &'static [&'static str],
+    /// The person's own home of the provider, under `$HOME`, when `account_env_var` is not set (Grok's `.grok`).
+    pub account_home_default: &'static str,
+    /// Credential files kept in the account's home and cleared for providers without a logout command.
+    pub account_credentials: &'static [&'static str],
+    /// Other entries that stay in the account's home when linking the person's shared files.
+    pub account_own: &'static [&'static str],
+    /// The provider's own sign-in, run in an account's home with no terminal (empty: none from Settings).
+    pub account_login: &'static [&'static str],
+    /// The provider's own sign-out, run in an account's home before it is removed (empty: none).
+    pub account_logout: &'static [&'static str],
+    /// Its sign-in asks the person things (which AI company, a key), so it runs in the person's own Terminal, in the
+    /// account's home, rather than headless.
+    pub account_login_in_terminal: bool,
+    /// How an account's sign-in is read without asking anything.
+    pub account_status: AccountStatus,
     /// Optional `clientInfo` sent in ACP `initialize` (`None` omits `clientInfo`).
     pub client_info: Option<(&'static str, &'static str)>,
     /// Wire capabilities advertised on `initialize` and behavioral toggles for `cc-agent-host` & `ccd`.
@@ -93,6 +111,14 @@ impl AcpSpec {
             scrub_env: &[],
             account_env_var: None,
             account_home_flag: None,
+            account_outranking: &[],
+            account_home_default: "",
+            account_credentials: &[],
+            account_own: &[],
+            account_login: &[],
+            account_logout: &[],
+            account_login_in_terminal: false,
+            account_status: AccountStatus::Unread,
             client_info: None,
             capabilities: AcpCapabilities::DEFAULT,
             not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
@@ -172,6 +198,17 @@ impl AcpCapabilities {
         supports_agent_sign_in: false,
         launches_with_model: false,
     };
+}
+
+/// How an account's sign-in is read, in its own home, without asking anything.
+#[derive(Debug, Clone, Copy)]
+pub enum AccountStatus {
+    /// Not read: its row says nothing of its sign-in.
+    Unread,
+    /// Signed in while this file in the account's home holds more than an empty `{}`.
+    File(&'static str),
+    /// Signed in when the provider's command, run in the account's home, prints what this reads as a sign-in.
+    Command(&'static [&'static str], fn(&str) -> bool),
 }
 
 /// How an ACP provider enforces `Trust::NotTrusted` when launched in an untrusted repository.

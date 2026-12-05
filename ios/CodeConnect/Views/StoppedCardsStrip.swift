@@ -127,8 +127,7 @@ struct StoppedCardsStrip: View {
                     Text(card.text)
                         .ccType(CC.type.reading)
                         .foregroundStyle(CC.text.primary)
-                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-                        .truncationMode(.tail)
+                        .ccFade(lines: typeSize.isAccessibilitySize ? 3 : 1)
                         .accessibilityIdentifier("session.stopped.words.\(id)")
                     if let reason = reasons[id] {
                         Text(reason)

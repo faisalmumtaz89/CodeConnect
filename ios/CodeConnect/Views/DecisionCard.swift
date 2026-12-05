@@ -128,18 +128,8 @@ struct DecisionCardView: View {
     private var isClaudeCard: Bool { sessionAgent == .claude }
 
     private var answerSurface: DecisionCard.AnswerSurface {
-        DecisionCard.answerSurface(
-            card: approval.card,
-            agent: sessionAgent,
-            hold: hold,
-            hookOnlyApprovals: model.daemonProfile.answersApprovalsByHook,
-            resolvesCodexCards: model.daemonProfile.resolvesCodexCards,
-            showsReadMail: approval.card.mail != nil)
+        model.answerSurface(for: live ?? approval)
     }
-
-    /// Whether the phone can answer this card now, from the live lookup when
-    /// there is one: the hold moves while the card is open.
-    private var hold: QuestionHold? { (live ?? approval).questionHold }
 
     /// What Allow and Deny act on, as VoiceOver says it: a message card's step, or the tool's call.
     private var spokenCall: String {
@@ -332,8 +322,7 @@ struct DecisionCardView: View {
                     .foregroundStyle(CC.text.primary)
                     // Two lines at most, so a long tool name never stands between the reader and the command; whole at
                     // the accessibility sizes, as the timeline's rows are.
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                    .truncationMode(.tail)
+                    .ccFade(lines: typeSize.isAccessibilitySize ? nil : 2)
                 CCAdaptiveSpacer(minLength: CC.space.xs)
                 CCRiskTag(risk)
                     // A tag is a piece of text that happens to have a border.
@@ -360,11 +349,10 @@ struct DecisionCardView: View {
                     // **Bounded, because the decision comes first.** A project's
                     // name may be long, and at the largest accessibility sizes
                     // that is lines of provenance standing between the reader
-                    // and the command they came to answer. It gives way in its
-                    // middle, keeping its end; the full path is on the line
+                    // and the command they came to answer. It fades at its
+                    // start, keeping its end; the full path is on the line
                     // below, so nothing here is the only copy of anything.
-                    .lineLimit(2)
-                    .truncationMode(.middle)
+                    .ccFade(lines: 2, .start)
                 if let qualifier = label.qualifier {
                     Text("·")
                         .ccType(CC.type.footnote)
@@ -709,10 +697,9 @@ struct DecisionCardView: View {
                 Text(change.path)
                     .ccType(CC.type.monoSmall)
                     .foregroundStyle(CC.text.primary)
-                    // Head truncation: the file name is the end of a path, and
+                    // Faded at its start: the file name is the end of a path, and
                     // it is the part that identifies the change.
-                    .lineLimit(2)
-                    .truncationMode(.head)
+                    .ccFade(lines: 2, .start)
                 Spacer(minLength: CC.space.xs)
                 Text(change.kind)
                     .ccType(CC.type.monoSmall)
@@ -724,8 +711,7 @@ struct DecisionCardView: View {
                 Text("moves to \(movePath)")
                     .ccType(CC.type.monoSmall)
                     .foregroundStyle(CC.text.tertiary)
-                    .lineLimit(2)
-                    .truncationMode(.head)
+                    .ccFade(lines: 2, .start)
                     .padding(.bottom, CC.space.xxs)
             }
 
@@ -968,8 +954,7 @@ struct DecisionCardView: View {
             Text(value)
                 .ccType(CC.type.monoSmall)
                 .foregroundStyle(CC.text.secondary)
-                .lineLimit(3)
-                .truncationMode(.head)
+                .ccFade(lines: 3, .start)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1476,8 +1461,7 @@ struct DecisionCardView: View {
                     Text(CardWords.allowingGrants(caption))
                         .ccType(CC.type.footnote)
                         .foregroundStyle(CC.text.secondary)
-                        .lineLimit(DecisionCard.sessionCaptionLineLimit)
-                        .truncationMode(.tail)
+                        .ccFade(lines: DecisionCard.sessionCaptionLineLimit)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 CCButton(
@@ -1892,7 +1876,7 @@ private struct OptionRowLabel: View {
             Text(label)
                 .ccType(CC.type.callout)
                 .foregroundStyle(isEnabled ? CC.text.primary : CC.text.disabled)
-                .lineLimit(lineLimit)
+                .ccFade(lines: lineLimit)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: CC.space.xs)

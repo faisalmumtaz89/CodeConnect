@@ -112,6 +112,10 @@ db_ops! {
     fn commits_told(session_uid: String, request_id: String, through: u64) -> ();
     /// Each run's title ([`Store::run_titles`]).
     fn run_titles() -> std::collections::HashMap<String, String>;
+    /// A run's title while it is its first message's own ([`Store::seed_title`]).
+    fn seed_title(session_uid: String) -> Option<String>;
+    /// Put an AI's title over a run's first-message title ([`Store::set_ai_title`]).
+    fn set_ai_title(session_uid: String, title: String) -> bool;
     /// The archived runs ([`Store::archived_runs`]).
     fn archived_runs() -> std::collections::HashSet<String>;
     /// Keep a run's repository ([`Store::keep_run_repo`]).

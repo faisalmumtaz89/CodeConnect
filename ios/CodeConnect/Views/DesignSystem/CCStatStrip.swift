@@ -112,7 +112,7 @@ struct CCStatStrip: View {
             // whose whole job is to be trusted.
             Text(stat.label.uppercased())
                 .ccType(CC.type.fieldLabel, color: nil)
-                .lineLimit(2)
+                .ccFade(lines: 2)
                 .fixedSize(horizontal: false, vertical: true)
                 // Only while the columns share a line. Once the strip stacks at
                 // accessibility sizes there is no neighbour to align to, and

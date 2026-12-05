@@ -294,6 +294,13 @@ public enum DecisionCard {
 }
 
 extension AppModel {
+    public func answerSurface(for approval: ApprovalItem) -> DecisionCard.AnswerSurface {
+        DecisionCard.answerSurface(
+            card: approval.card, agent: shownSummary(for: approval.sessionKey)?.agent, hold: approval.questionHold,
+            hookOnlyApprovals: daemonProfile.answersApprovalsByHook, resolvesCodexCards: daemonProfile.resolvesCodexCards,
+            showsReadMail: approval.card.mail != nil)
+    }
+
     /// Why no control on `approval` can act now, in the order that matters — the
     /// same for every surface that answers a card.
     public func answerBlockedReason(for approval: ApprovalItem, inFlight: Bool) -> String? {

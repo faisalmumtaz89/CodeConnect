@@ -7,8 +7,8 @@ use serde_json::{json, Map, Value};
 use crate::acp::common::{content_text, parse_strict_i64, retain_content_excluding_text};
 use crate::acp::elicit::project_permission_question;
 use crate::acp::spec::{
-    AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec, NotTrustedPolicy, NotificationAction,
-    ProjectedInteraction, RpcError,
+    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec, NotTrustedPolicy,
+    NotificationAction, ProjectedInteraction, RpcError,
 };
 use crate::acp::AcpProvider;
 use crate::risk::is_read_only_tool_name;
@@ -27,9 +27,27 @@ pub const SPEC: AcpSpec = AcpSpec {
     home_install_dirs: &[".local/bin", ".hermes/bin"],
     static_env: &[],
     scrub_env: &[],
+    // An account's own HERMES_HOME (measured on hermes v0.23.6, 12-04): its keys and logins (auth.json, .env) and its
+    // gateway service; `installs` (the runtime), `sessions/`, memories and skills are the person's, linked, so the
+    // home needs no runtime of its own. Its sign-in asks which AI company, so it runs in the person's Terminal.
+    account_env_var: Some("HERMES_HOME"),
+    account_outranking: &[
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "XAI_API_KEY",
+    ],
+    account_home_default: ".hermes",
+    account_credentials: &["auth.json", ".env"],
+    account_own: &["auth.lock", "gateway", "gateway.lock", "gateway_state.json"],
+    account_login: &["auth", "add"],
+    account_login_in_terminal: true,
+    account_status: AccountStatus::Command(&["auth", "list"], signed_in),
     capabilities: AcpCapabilities {
         keeps_every_session: true,
         reopen_moves_session: true,
+        supports_accounts: true,
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
@@ -52,6 +70,13 @@ pub const SPEC: AcpSpec = AcpSpec {
     },
     ..AcpSpec::base(AcpProvider::Hermes)
 };
+
+/// `hermes auth list` names a provider with a credential (`openrouter (1 credentials):`); it prints nothing for none.
+fn signed_in(output: &str) -> bool {
+    output
+        .lines()
+        .any(|line| line.trim_end().ends_with("credentials):"))
+}
 
 const TERMINAL_HEADER: &str = "terminal result\n";
 const OUTPUT_PREFIX: &str = "- **output:** ";

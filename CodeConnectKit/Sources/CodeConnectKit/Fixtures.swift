@@ -59,6 +59,7 @@ enum Fixtures {
     enum Variant: String, CaseIterable {
         case deck
         case stacked
+        case twoCommands
         case ended
         /// The owner's real machine once held 45 ended soak runs, and the
         /// Ended band materializes every row the moment it expands — the
@@ -159,6 +160,12 @@ enum Fixtures {
             switch self {
             case .deck, .ended, .ended45, .longOutput: return deckCards
             case .stacked, .wideTool, .mcpApproval: return deckCards + [stackedCard]
+            case .twoCommands:
+                return ["pwd", "date"].enumerated().map { index, command in
+                    Card(sessionID: "fx-1", requestID: "req-\(command)", tool: "Bash",
+                         input: .object(["command": .string(command)]), riskClass: "low",
+                         matchedPattern: nil, ageSeconds: index == 0 ? 60 : 30)
+                }
             case .spoofedCommand: return [spoofedCard]
             case .empty, .timeline, .timelineLongName, .hostedSettings, .antigravity, .started, .startedWorking,
                 .startedWorked, .startAsk, .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty, .msgReadCodex,
@@ -179,7 +186,7 @@ enum Fixtures {
             switch self {
             case .ended: return 8
             case .ended45: return 45
-            case .deck, .stacked, .longOutput, .wideTool, .mcpApproval, .spoofedCommand, .empty,
+            case .deck, .stacked, .twoCommands, .longOutput, .wideTool, .mcpApproval, .spoofedCommand, .empty,
                 .single, .timeline, .timelineLongName, .hostedSettings, .sessionGrant, .antigravity, .started,
                 .startedWorking, .startedWorked, .startAsk, .askKept, .reported, .msgSend, .msgSendCodex, .msgSendCodexNoSession, .msgRead, .msgReadEmpty,
                 .msgReadCodex, .msgLog, .msgLogDenied, .msgReadDenied:
@@ -194,7 +201,7 @@ enum Fixtures {
         /// either.
         var sessionCount: Int {
             switch self {
-            case .deck, .ended, .ended45, .spoofedCommand, .single, .sessionGrant: return 4
+            case .deck, .ended, .ended45, .spoofedCommand, .single, .sessionGrant, .twoCommands: return 4
             case .stacked, .longOutput, .wideTool, .mcpApproval: return 5
             case .empty: return 0
             case .hostedSettings: return 5
@@ -340,6 +347,12 @@ enum Fixtures {
     }
 
     static func frames(now: Date = Fixtures.now, variant: Variant = .deck) -> [ServerMessage] {
+        #if DEBUG
+            if variant == .antigravity, UserDefaults.standard.string(forKey: "CC_FIXTURE_HOLD") == "at_mac" {
+                return recordedFrames(antigravityRunJSON.replacingOccurrences(of: #""question_hold":"held""#,
+                    with: #""question_hold":"at_mac""#), now: now)
+            }
+        #endif
         if variant == .antigravity { return recordedFrames(antigravityRunJSON, now: now) }
         if variant == .started { return recordedFrames(startedRunsJSON, now: now) }
         if variant == .startAsk { return recordedFrames(startedRunsJSON, now: now, askOpen: true) }
@@ -377,6 +390,15 @@ enum Fixtures {
             ackJSON = ackJSON.replacingOccurrences(of: #""send_text":true,"#, with: #""send_text":true,"uploads":true,"#)
         }
         #if DEBUG
+            // `-CC_FIXTURE_ARCHIVE YES|stays`: the computer reads a run's repository and archives runs, and the
+            // second ended run is in a worktree of its own, so its swipe is Archive (B9). `AppModel` answers both.
+            if UserDefaults.standard.string(forKey: "CC_FIXTURE_ARCHIVE") != nil {
+                ackJSON = ackJSON.replacingOccurrences(
+                    of: #""browse_folders":true"#, with: #""browse_folders":true,"changes":true,"git_actions":["archive"]"#)
+            }
+            if variant == .single, UserDefaults.standard.string(forKey: "CC_FIXTURE_ARCHIVE") == "live" {
+                ackJSON = ackJSON.replacingOccurrences(of: #""browse_folders":true"#, with: #""browse_folders":true,"stop_run":true"#)
+            }
             // `-CC_FIXTURE_REWIND YES|rewound|ended`: the computer rewinds (minor 77) and `fx-7` can be rewound; `rewound`
             // also files a rewind of its second turn (seq 12 through 15), as ccd notifies one; under `ended` `fx-7` has
             // exited and takes no reply, as a hosted Claude run ccd still rewinds.
@@ -493,6 +515,14 @@ enum Fixtures {
         #endif
         if let card = variant.heldCard, let event = decode(approvalEventJSON(card, seq: 25, now: now)) {
             messages.append(event)
+        }
+        if variant == .twoCommands, let resolved = decode("""
+            {"type":"event","event":{"seq":4,"session_id":"fx-1","ts":"\(rfc3339(now))",\
+            "kind":"approval_resolved","source":"daemon","payload":{"request_id":"req-pwd","session_id":"fx-1",\
+            "decision":{"type":"allow"},"resolved_by":"phone","answered_on":"mac","applied_via":"hook_return",\
+            "resolved_at":"\(rfc3339(now))"}}}
+            """) {
+            messages.append(resolved)
         }
         return messages
     }
@@ -1099,7 +1129,7 @@ enum Fixtures {
             #endif
             return """
                 {"session_uid":"01K1B3XQ8ZC0DE5FGH7JKMNP\(String(format: "%02d", offset))",\
-                "session_id":"fx-\(index)",\(relaunchable)\(resumable)\(model)\
+                "session_id":"fx-\(index)",\(relaunchable)\(resumable)\(model)\(archivable(offset))\
                 "cwd":"\(folder)","project_label":"\(projectLabel(index))",\
                 "lifecycle":"exited","link":"detached",\
                 "last_seq":10,"created_at":"\(stamp)","updated_at":"\(stamp)",\
@@ -1110,11 +1140,38 @@ enum Fixtures {
         return "{\"type\":\"sessions\",\"sessions\":[\(all)]}"
     }
 
+    /// The second ended run in a worktree of its own, on its own branch, under `-CC_FIXTURE_ARCHIVE`.
+    private static func archivable(_ offset: Int) -> String {
+        #if DEBUG
+            if offset == 1, UserDefaults.standard.string(forKey: "CC_FIXTURE_ARCHIVE") != nil {
+                return #""in_worktree":true,"git_branch":"fix/swipe-archive","#
+            }
+        #endif
+        return ""
+    }
+
+    /// What `-CC_FIXTURE_ARCHIVE` reads in that run's repository: clean and on its base, so it goes; or, `stays`, two
+    /// commits not on its base.
+    static func archiveGit(stays: Bool) -> RunGit? {
+        let json = """
+            {"branch":"fix/swipe-archive","head_oid":"5e1f00d",\
+            "base":{"name":"main","remote":"origin","ref":"refs/remotes/origin/main"},\
+            "changed":{"files":0,"added":0,"removed":0,"complete":true},"ahead":\(stays ? 2 : 0),\
+            "pushed":false,"unmerged":false,"read_at":"2026-07-31T09:14:00Z"}
+            """
+        return try? JSONDecoder().decode(RunGit.self, from: Data(json.utf8))
+    }
+
     /// The folder's branch and uncommitted +N −M, as ccd sends them
     /// (`git_branch`, `diff_stat`): a short branch on `fx-1`, a long one on
     /// `fx-2`, `fx-4` on main, a long one on the conversation `fx-6`, and none on
     /// the rest, as for a folder outside git.
     private static func gitFacts(_ index: Int) -> String {
+        #if DEBUG
+            if index == 4, UserDefaults.standard.string(forKey: "CC_FIXTURE_ARCHIVE") == "live" {
+                return archivable(1)
+            }
+        #endif
         switch index {
         case 1: return #""git_branch":"main","diff_stat":{"added":12,"removed":3},"#
         case 2:

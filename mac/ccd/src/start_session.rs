@@ -46,6 +46,38 @@ const BRANCH_READS_AT_ONCE: usize = 8;
 /// How long the login shell and the launcher may take to say an agent is there.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Each ACP provider that keeps accounts by commands of its own (all but Antigravity, which signs in over ACP), with its
+/// program where a start would find it on this computer.
+fn account_programs(
+    daemon: &Daemon,
+    environment: &HashMap<OsString, OsString>,
+    login_path: Option<&str>,
+) -> Vec<(protocol::acp::AcpProvider, PathBuf)> {
+    protocol::acp::AcpProvider::ALL
+        .iter()
+        .filter(|provider| {
+            **provider != protocol::acp::AcpProvider::Antigravity
+                && provider.spec().capabilities.supports_accounts
+        })
+        .filter_map(|provider| {
+            let agent = AgentKind::Acp(*provider);
+            if daemon.config.has_explicit_agent_bin(&agent)
+                && daemon.config.agent_bin(&agent).is_none()
+            {
+                return None;
+            }
+            crate::acp_probe::binary_path_in(
+                provider.spec(),
+                environment,
+                daemon.config.agent_bin(&agent),
+                login_path,
+                None,
+            )
+            .map(|path| (*provider, path))
+        })
+        .collect()
+}
+
 /// An account request answered. A change it made (anything but a listing) is pushed as that same listing, naming
 /// no request; a sign-in's end is pushed when its login ends.
 async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerMessage {
@@ -62,9 +94,10 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
             Ok(daemon.config.agent_bin(agent))
         }
     };
-    let (codex, claude, agy) = if runs_agent {
+    let (codex, claude, agy, acp) = if runs_agent {
         let login_path = login_shell_path(&environment).await;
         let login_path = login_path.as_deref();
+        let acp = account_programs(daemon, &environment, login_path);
         (
             configured_for(&AgentKind::Codex)
                 .ok()
@@ -83,14 +116,16 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
                         None,
                     )
                 }),
+            acp,
         )
     } else {
-        (None, None, None)
+        (None, None, None, Vec::new())
     };
     let agents = crate::accounts::Agents {
         codex: codex.as_deref(),
         claude: claude.as_deref(),
         agy: agy.as_deref(),
+        acp: &acp,
     };
     let changes = !matches!(message, ClientMessage::ListAccounts { .. });
     // An account added or removed: the sign-ins are read again behind the answer.
@@ -331,11 +366,13 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                 None,
             )
         });
+    let acp = account_programs(daemon, &environment, login_path);
     if let Some(asked) = signed {
         let agents = crate::accounts::Agents {
             codex: codex.as_deref(),
             claude: claude.as_deref(),
             agy: agy.as_deref(),
+            acp: &acp,
         };
         let store = daemon.store.clone();
         if let Ok(listing) =
@@ -2096,7 +2133,7 @@ pub(crate) fn startable(
 /// Find the claude a start runs ([`claude_path`]) and ask it its version and its
 /// sign-in, each from the user's login shell in `environment`. Each is run itself,
 /// never through `codeconnect`. An error is the refusal's reason and its sentence.
-async fn claude_probe(
+pub(crate) async fn claude_probe(
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
     claude_bin: Option<&str>,
@@ -3120,6 +3157,15 @@ pub(crate) async fn agent_output(
     mut command: tokio::process::Command,
     wait: std::time::Duration,
 ) -> Option<std::process::Output> {
+    child_output(crate::spawn::spawn(&mut command).ok()?, wait).await
+}
+
+/// The agent process `child` ([`agent_command`]) run to its end within `wait`, with what it printed; past `wait`, its
+/// group is ended and there is none.
+pub(crate) async fn child_output(
+    mut child: tokio::process::Child,
+    wait: std::time::Duration,
+) -> Option<std::process::Output> {
     async fn all<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> Vec<u8> {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
@@ -3127,7 +3173,6 @@ pub(crate) async fn agent_output(
         }
         bytes
     }
-    let mut child = crate::spawn::spawn(&mut command).ok()?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let ran = tokio::time::timeout(wait, async {
         let (stdout, stderr) = tokio::join!(all(stdout), all(stderr));

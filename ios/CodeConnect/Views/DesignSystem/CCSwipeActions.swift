@@ -49,7 +49,36 @@ final class CCSwipeCloseCoordinator {
     }
 }
 
-/// Swipe a row aside to reveal a single destructive action.
+/// One button a swipe reveals: what it says, what it says while its request is
+/// on its way, its colours and width, what it does, and the question it asks
+/// first, if any.
+struct CCSwipeAction {
+    var title: String
+    var working: String
+    /// Its name as the row's VoiceOver action.
+    var spoken: String
+    var fill: Color
+    var label: Color
+    /// Its width at a non-accessibility type size; half again at the
+    /// accessibility sizes, where its word grows.
+    var width: CGFloat
+    /// Returns `nil` when it worked, or the reason it did not.
+    ///
+    /// **A refusal has to come back here, and this signature is why.** The first
+    /// version returned `Void`: the Mac's answer — still running, could not,
+    /// a request that timed out — was discarded at the call site and the row
+    /// simply closed. `DaemonProfile` argues, about the capability gate, that "a
+    /// swipe that appeared and then failed would be worse than no swipe, because
+    /// the row would stay and the user would not know why". That was exactly the
+    /// shipped behaviour for every answer except success.
+    var action: () async -> String?
+    /// Asks before `action` runs, and calls the closure it is handed only if
+    /// the answer is yes; nil acts on the tap. The screen owns the question, so
+    /// every route to the action asks it the same way.
+    var confirm: ((@escaping () -> Void) -> Void)?
+}
+
+/// Swipe a row aside to reveal one or two actions, the first nearest the row.
 ///
 /// **Hand-built because the fleet is not a `List`.** `.swipeActions` exists only
 /// inside `List`, and the fleet is a `ScrollView` over a `VStack` of bands — a
@@ -85,26 +114,12 @@ final class CCSwipeCloseCoordinator {
 /// activating, rows navigating — is proven by the UI tests. A UIKit
 /// introspection workaround would trade a proven arbitration for an
 /// undemonstrated cosmetic.
-struct CCSwipeToRemove<Content: View>: View {
-    /// Hidden entirely when false, so a daemon that cannot delete offers
-    /// nothing rather than something that fails. Also the reason a live row
-    /// costs nothing: it is not wrapped in a scroll view at all.
-    var isEnabled: Bool
-    var title: String
-    /// Returns `nil` when it worked, or the reason it did not.
-    ///
-    /// **A refusal has to come back here, and this signature is why.** The first
-    /// version returned `Void`: the Mac's answer — still running, could not,
-    /// a request that timed out — was discarded at the call site and the row
-    /// simply closed. `DaemonProfile` argues, about the capability gate, that "a
-    /// swipe that appeared and then failed would be worse than no swipe, because
-    /// the row would stay and the user would not know why". That was exactly the
-    /// shipped behaviour for every answer except success.
-    var action: () async -> String?
-    /// Asks before `action` runs, and calls the closure it is handed only if
-    /// the answer is yes. The screen owns the question, so every route to a
-    /// removal asks it the same way.
-    var confirm: (@escaping () -> Void) -> Void
+struct CCSwipeActions<Content: View>: View {
+    /// None hides the swipe entirely, so a row with nothing to offer — or a
+    /// daemon that cannot do it — offers nothing rather than something that
+    /// fails. Also the reason a live row costs nothing: it is not wrapped in a
+    /// scroll view at all.
+    var actions: [CCSwipeAction]
     /// This row's stable identity with the coordinator — the session key.
     var rowID: String = ""
     /// The screen's close rules. Optional so the component stands alone, but
@@ -113,21 +128,24 @@ struct CCSwipeToRemove<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     /// The request and its answer, here rather than on the swipe: they belong
-    /// to the removal, not to the opening. A removal still running when the
+    /// to the action, not to the opening. An action still running when the
     /// swipe is switched off is still running when it comes back — it must
     /// still read "Removing" and refuse a second confirmation — and its
-    /// answer must reach the row as it is then, not the swipe that asked.
-    @State private var busy = false
+    /// answer must reach the row as it is then, not the swipe that asked. The
+    /// index of the action whose request is on its way.
+    @State private var busy: Int?
     /// Held rather than flashed. A message that clears itself is one the user
     /// can miss by looking away, and the row staying open is itself the signal
     /// that nothing happened to it.
     @State private var refusal: String?
+    /// The action `refusal` answers, so the reason shows on its own button.
+    @State private var refused = 0
 
     var body: some View {
-        if isEnabled {
+        if !actions.isEmpty {
             RevealingRow(
-                title: title, action: action, confirm: confirm, rowID: rowID,
-                coordinator: coordinator, busy: $busy, refusal: $refusal, content: content)
+                actions: actions, rowID: rowID,
+                coordinator: coordinator, busy: $busy, refusal: $refusal, refused: $refused, content: content)
         } else {
             content()
         }
@@ -144,13 +162,12 @@ struct CCSwipeToRemove<Content: View>: View {
 /// a close, so the next tap opened nothing, and its next opening, still
 /// believing itself open, did not clear the refusal and showed the old reason.
 private struct RevealingRow<Content: View>: View {
-    let title: String
-    let action: () async -> String?
-    let confirm: (@escaping () -> Void) -> Void
+    let actions: [CCSwipeAction]
     let rowID: String
     let coordinator: CCSwipeCloseCoordinator?
-    @Binding var busy: Bool
+    @Binding var busy: Int?
     @Binding var refusal: String?
+    @Binding var refused: Int
     @ViewBuilder var content: () -> Content
 
     /// This row's own account of being open. Row-local so the catcher overlay
@@ -166,9 +183,14 @@ private struct RevealingRow<Content: View>: View {
     @State private var closingSince: Date?
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    /// How far the row slides. Scaled, because the label inside grows: a fixed
-    /// width at AX5 is a button with its word cut in half.
-    private var revealWidth: CGFloat { typeSize.isAccessibilitySize ? 168 : 112 }
+    /// How far the row slides: its buttons side by side. Scaled, because the
+    /// label inside grows: a fixed width at AX5 is a button with its word cut in
+    /// half.
+    private var revealWidth: CGFloat { actions.map(width).reduce(0, +) }
+
+    private func width(_ action: CCSwipeAction) -> CGFloat {
+        typeSize.isAccessibilitySize ? action.width * 1.5 : action.width
+    }
 
     /// The closed position, as a scroll target.
     private static var closedID: Int { 0 }
@@ -195,7 +217,9 @@ private struct RevealingRow<Content: View>: View {
                                     .accessibilityHidden(true)
                             }
                         }
-                    removeButton(proxy)
+                    ForEach(actions.indices, id: \.self) { index in
+                        button(index, proxy)
+                    }
                 }
             }
             .onChange(of: coordinator?.signal ?? 0) {
@@ -258,53 +282,60 @@ private struct RevealingRow<Content: View>: View {
         }
     }
 
-    private func removeButton(_ proxy: ScrollViewProxy) -> some View {
-        Button {
-            guard !busy else { return }
-            confirm { remove(proxy) }
+    private func button(_ index: Int, _ proxy: ScrollViewProxy) -> some View {
+        let action = actions[index]
+        return Button {
+            guard busy == nil else { return }
+            if let confirm = action.confirm {
+                confirm { run(index, proxy) }
+            } else {
+                run(index, proxy)
+            }
         } label: {
-            // The reason only on an open row. One that arrived while the row
-            // was shut is cleared when the next opening settles, and must not
-            // show on the button while that opening is still being dragged out.
-            Text(busy ? "Removing" : ((openLocal ? refusal : nil) ?? title))
-                .ccType(CC.type.footnote.weight(.semibold))
-                .foregroundStyle(CC.color.onAccent)
-                .multilineTextAlignment(.center)
-                // The reason is longer than the word it replaces and the reveal
-                // cannot grow — the row beside it owns that width. Shrinking is
-                // the only honest option: truncating a refusal hides the half
-                // that says what to do about it.
-                .minimumScaleFactor(0.6)
-                .frame(width: revealWidth)
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
+            // The reason only on an open row, and on the button whose action it
+            // answers. One that arrived while the row was shut is cleared when
+            // the next opening settles, and must not show on the button while
+            // that opening is still being dragged out.
+            Text(
+                busy == index
+                    ? action.working : ((openLocal && refused == index ? refusal : nil) ?? action.title)
+            )
+            .ccType(CC.type.footnote.weight(.semibold))
+            .foregroundStyle(action.label)
+            .multilineTextAlignment(.center)
+            // The reason is longer than the word it replaces and the reveal
+            // cannot grow — the row beside it owns that width. Shrinking is
+            // the only honest option: truncating a refusal hides the half
+            // that says what to do about it.
+            .minimumScaleFactor(0.6)
+            .frame(width: width(action))
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
         }
-        // Red, and this is the one place on this screen that earns it: the row
-        // is being destroyed. Every other use of `danger` in the app is a
-        // failure or a destructive control, never emphasis.
-        //
         // The shape is named: on iOS 26 a bare `.background(style)` on a button
         // fills the button's own rounded shape, and the reveal is a full-height
         // rectangle beside the row.
-        .background(CC.color.danger, in: Rectangle())
-        // VoiceOver reaches removal by the row's own named action, which works
-        // whether or not the row is open. Left visible, it would be a second
-        // route to the same thing, reachable only after a gesture a screen
-        // reader user has no reason to perform.
+        .background(action.fill, in: Rectangle())
+        // VoiceOver reaches each action by the row's own named action, which
+        // works whether or not the row is open. Left visible, it would be a
+        // second route to the same thing, reachable only after a gesture a
+        // screen reader user has no reason to perform.
         .accessibilityHidden(true)
     }
 
-    private func remove(_ proxy: ScrollViewProxy) {
-        guard !busy else { return }
-        busy = true
+    private func run(_ index: Int, _ proxy: ScrollViewProxy) {
+        guard busy == nil else { return }
+        busy = index
+        refused = index
         refusal = nil
         Task {
-            let reason = await action()
-            busy = false
+            let reason = await actions[index].action()
+            busy = nil
             refusal = reason
             guard let reason else {
-                // On success the row is already gone and this does nothing.
-                // It matters for the answers that leave the row in place.
+                // On success a removed or archived row is already gone and this
+                // does nothing. It matters for the answers that leave the row in
+                // place.
                 close(proxy)
                 return
             }

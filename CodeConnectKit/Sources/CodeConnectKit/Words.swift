@@ -45,14 +45,32 @@ public struct AskWords: Sendable, Hashable {
 /// The fleet list: its title, the way to start a run, the empty states and the
 /// questions asked before a run ends or goes.
 public enum FleetWords {
-    public static let projects = "Projects"
-    public static let newSession = "New session"
+    public static let newSession = "New Session"
+    public static let settings = "Settings"
+    /// The computer menu's way to Settings › Computers.
+    public static let computers = "Computers"
+    /// The home's line for what needs the person on other computers, as VoiceOver hints it.
+    public static let showsEveryComputer = "Shows every computer's sessions"
+    /// The home's header, as VoiceOver hints it.
+    public static let chooseComputer = "Chooses which computer's sessions to show"
     public static let startAnAgent = "Start an agent"
     /// Under the launch's mark once it has waited a second for its computers (`LaunchMark`).
     public static func connecting(to computers: [String]) -> String {
         computers.count == 1 ? "Connecting to \(computers[0])" : "Connecting to your computers"
     }
     public static let agentsAppearHere = "Agents you start with CodeConnect appear here."
+    /// The iPhone home with no session yet: what to do, and which computers are ready for one.
+    public static let startOneAnywhere = "Start one here, or on any of your computers. It shows up here either way."
+    public static func readyOn(_ computers: [String]) -> String {
+        guard let last = computers.last else { return "" }
+        let names = computers.count > 1 ? "\(computers.dropLast().joined(separator: ", ")) and \(last)" : last
+        return "Ready on \(names)"
+    }
+    /// The iPhone home's card while no computer can be reached.
+    public static let cantReachComputers = "Can’t reach your computers"
+    public static func lastKnownState(_ age: String?) -> String {
+        age.map { "Last known state from \($0) ago · pull to retry" } ?? "Pull to retry"
+    }
     /// The Mac's run list with nothing in it: its title, then where runs come from.
     public static let noRunsYet = "No sessions yet"
     public static let runsComeFrom = "Start one here or from your iPhone; sessions started at a computer show up on their own."
@@ -592,6 +610,17 @@ public enum ChangesWords {
         return "\(reason) \(detail)"
     }
 
+    public static func commitWait(_ git: RunGit, status: FleetStatus) -> String? {
+        switch status {
+        case .running, .stopping: return ChangesWords.commitWaitsWorking
+        case .blocked: return ChangesWords.commitWaitsCard
+        default: break
+        }
+        if git.unmerged { return ChangesWords.commitWaitsMerge }
+        if git.branch == nil { return ChangesWords.commitWaitsBranch }
+        return nil
+    }
+
     /// Why the computer did not act, by its code, in the words every step shares.
     static func actionRefused(code: String, detail: String?) -> String {
         let reason: String
@@ -1061,8 +1090,8 @@ public enum StartedSessionWords {
 
     /// Ending `name`, whose started sessions `open` (their titles) have not ended: the shipped card, with a line that
     /// they end too (the one End ends them).
-    public static func endMainAsk(_ name: String, agent: String, open: [String]) -> AskWords {
-        let shipped = FleetWords.endAsk(name, agent: agent, then: FleetWords.joinsEarlier)
+    public static func endMainAsk(_ name: String, agent: String, open: [String], then: String = FleetWords.joinsEarlier) -> AskWords {
+        let shipped = FleetWords.endAsk(name, agent: agent, then: then)
         guard !open.isEmpty else { return shipped }
         let titles = open.map { "“\($0)”" }.joined(separator: ", ")
         let line = open.count == 1 ? "Its started session ends too: \(titles)" : "Its started sessions end too: \(titles)"
@@ -1075,8 +1104,9 @@ public enum StartedSessionWords {
     /// merged into `branch`), and under its note one line for each that stays (`plan.staying`).
     public static func archiveMainAsk(_ name: String, agent: String, plan: StartedArchive, branch: String) -> AskWords {
         let shipped = FleetWords.archiveAsk(name, agent: agent)
-        let going: [AskWords.Item] =
-            plan.goes ? [.init(mark: "archivebox", words: "Archives its started sessions already merged into \(branch)")] : []
+        let names = plan.going.map { "“\($0)”" }.joined(separator: ", ")
+        let going: [AskWords.Item] = plan.goes
+            ? [.init(mark: "archivebox", words: "Archives its started sessions already merged into \(branch): \(names)")] : []
         return AskWords(
             title: shipped.title, items: shipped.items + going, note: ([shipped.note] + plan.staying).joined(separator: "\n"),
             cancel: shipped.cancel, confirm: shipped.confirm)
@@ -1087,6 +1117,7 @@ public enum StartedSessionWords {
         "\(title) · \(commits == 1 ? "1 commit" : "\(commits) commits") not merged"
     }
     public static func staysUncommitted(_ title: String) -> String { "\(title) · has uncommitted changes" }
+    public static func staysUnarchivable(_ title: String) -> String { "\(title) · can’t be archived" }
     public static func staysWorking(_ title: String) -> String { "\(title) · is working" }
     public static func staysUnread(_ title: String) -> String { "\(title) · couldn’t be read" }
 }

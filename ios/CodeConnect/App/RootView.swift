@@ -1,8 +1,9 @@
 import CodeConnectKit
 import SwiftUI
 
-/// One root (Fleet), one detail stack (Session), sheets for everything else — a
-/// notification-led information architecture. No tab bar.
+/// One root (the home, `FleetView`, with its own tab bar), one detail stack
+/// (Session), sheets for everything else — a notification-led information
+/// architecture.
 ///
 /// Everything below is handed the model of the machine the app-wide surfaces
 /// speak for (`Machines.linkModel`); the screens under a session are handed

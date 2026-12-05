@@ -49,7 +49,6 @@ final class FleetRowChangeUITests: XCTestCase {
         XCTAssertTrue(
             waitUntil(timeout: 25) { high.label.contains("git push --force origin main") },
             "the card reaches its row: \(high.label)")
-        XCTAssertTrue(high.label.contains("risk HIGH"), high.label)
         XCTAssertTrue(
             high.label.contains("waiting 1 minute"), "the clock counts from the card: \(high.label)")
         XCTAssertTrue(
@@ -61,53 +60,6 @@ final class FleetRowChangeUITests: XCTestCase {
                 return label.contains("Running") && label.contains("--pass 8")
             },
             "fx-5's turn moves it to Running, on its last command: \(row(app, "fx-5").label)")
-    }
-
-    /// A refused Stop says so in Stop's own place on its row, the daemon's
-    /// sentence a tap away and Stop offered beside it: greyed for the
-    /// refusal's cooldown, saying why, and then back.
-    func testARefusedStopIsOfferedAgainBesideItsSentence() {
-        let app = launch(["-CC_CODEX", "stop-refused-late"])
-        let outcome = app.buttons["stop-outcome-cx-1"]
-        let again = app.buttons["stop-again-cx-1"]
-        let reason = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS %@", "Try again in a moment")
-        ).firstMatch
-        XCTAssertTrue(outcome.waitForExistence(timeout: 30), "the launch's refusal is in Stop's place")
-        XCTAssertTrue(
-            outcome.label.contains("no connection to this session"), "and speaks the daemon's sentence: \(outcome.label)")
-
-        outcome.tap()
-        XCTAssertTrue(again.waitForExistence(timeout: 10), "Stop is offered beside the sentence")
-        XCTAssertTrue(waitUntil(timeout: 15) { again.isEnabled }, "once the launch's refusal cools down")
-        again.tap()
-
-        XCTAssertTrue(outcome.waitForExistence(timeout: 10), "the new refusal is in Stop's place")
-        outcome.tap()
-        XCTAssertTrue(again.waitForExistence(timeout: 10))
-        XCTAssertFalse(again.isEnabled, "the refusal greys Stop")
-        XCTAssertTrue(reason.exists, "and says why")
-        XCTAssertTrue(waitUntil(timeout: 15) { again.isEnabled }, "and Stop comes back")
-    }
-
-    /// The link drops and returns: the run's capability is unknown while it is
-    /// away and known again after, on the row.
-    func testCapabilityFollowsTheLinkOnItsRow() {
-        let signals = FixtureSignals()
-        let app = launch(["-CC_FIXTURE", "ended", "-CC_FIXTURE_LINK_DROP", "YES"], signals: signals)
-        let live = row(app, "fx-1")
-        XCTAssertTrue(live.waitForExistence(timeout: 25))
-        XCTAssertTrue(
-            waitUntil(timeout: 5) { live.label.hasSuffix("control") },
-            "a known capability is spoken: \(live.label)")
-        signals.send("link-drop")
-        XCTAssertTrue(
-            waitUntil(timeout: 15) { !live.label.hasSuffix("control") },
-            "while the link is down nothing is claimed: \(live.label)")
-        signals.send("link-return")
-        XCTAssertTrue(
-            waitUntil(timeout: 15) { live.label.hasSuffix("control") },
-            "and it is claimed again when the link returns: \(live.label)")
     }
 
     private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {

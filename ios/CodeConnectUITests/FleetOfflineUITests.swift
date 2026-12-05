@@ -46,10 +46,10 @@ final class FleetOfflineUITests: XCTestCase {
         let app = launchUnresolvable()
 
         // The banner must arrive once the first dial has failed.
-        let banner = app.staticTexts["CONNECT TAILSCALE"]
+        let banner = app.descendants(matching: .any)["home-offline"]
         XCTAssertTrue(
             banner.waitForExistence(timeout: 15),
-            "an unresolvable tailnet host must produce the Tailscale banner")
+            "an unresolvable computer must show the offline card")
 
         // And then it must *stay*. Sampled at 4Hz across a window that spans
         // the fast attempts and the first calm-cadence redial: the pre-fix
@@ -69,20 +69,18 @@ final class FleetOfflineUITests: XCTestCase {
 
     func testTheBannerTellsTheUserWhatToDoWithoutACountdown() {
         let app = launchUnresolvable()
-        XCTAssertTrue(
-            app.staticTexts["CONNECT TAILSCALE"].waitForExistence(timeout: 15))
-
-        // The positive claim: the banner carries the static instruction and
-        // the way home. The negatives — no countdown, no scheme chatter —
-        // are swept here for the assembled screen, and pinned per-string in
-        // `LinkOfflineTests`, because the tailnet banner never renders the
-        // `detail` those regressions would land in.
+        let card = app.descendants(matching: .any)["home-offline"]
+        XCTAssertTrue(card.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["CONNECT TAILSCALE"].waitForExistence(timeout: 15))
         let instruction = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS 'reconnects on its own'")
         ).firstMatch
-        XCTAssertTrue(
-            instruction.exists,
-            "the banner must tell the user the app recovers by itself")
+        XCTAssertTrue(instruction.exists, "the banner must tell the user the app recovers by itself")
+        let recovery = app.buttons.matching(NSPredicate(format: "label IN %@", ["Open Tailscale", "Set up Tailscale"])).firstMatch
+        XCTAssertTrue(recovery.isHittable)
+        app.scrollViews.firstMatch.swipeDown()
+        XCTAssertTrue(card.exists, "a retry keeps the last known state visible")
+        XCTAssertFalse(app.buttons["start-entry"].isEnabled)
         XCTAssertFalse(
             app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'retrying in'"))
                 .firstMatch.exists,

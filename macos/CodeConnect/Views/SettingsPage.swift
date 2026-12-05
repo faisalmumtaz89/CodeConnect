@@ -752,14 +752,13 @@ private struct AccountSettings: View {
                 : "The accounts Claude Code and Codex use on this Mac."
         ) {
             if let model, keeps {
-                ForEach(StartAgent.withAccounts) { agent in AgentAccounts(model: model, agent: agent) }
-                // Antigravity, where it is installed on this Mac: its accounts, or, from a computer that keeps none of
-                // them, its one sign-in of its own.
-                if model.starter.availableAgents.contains(.antigravity) {
-                    if model.keepsAntigravityAccounts {
-                        AgentAccounts(model: model, agent: .antigravity)
+                // Every agent installed on this Mac, by one rule: its accounts where the computer keeps them (its
+                // descriptor says), else its Default and how it signs in.
+                ForEach(StartAgent.allCases.filter(model.starter.availableAgents.contains)) { agent in
+                    if model.keepsAccounts(for: agent) {
+                        AgentAccounts(model: model, agent: agent)
                     } else {
-                        AgentSignInGroup(model: model, agent: .antigravity)
+                        AgentSignInGroup(model: model, agent: agent)
                     }
                 }
                 if let problem = model.accountsProblem {
@@ -794,6 +793,10 @@ private struct AccountSettings: View {
             model?.listProjects()
             await model?.loadAccounts()
         }
+        // And when the person comes back from a sign-in in Terminal: the computer reads the sign-ins again.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model?.loadAccounts() }
+        }
     }
 }
 
@@ -826,7 +829,7 @@ private struct AgentSignInGroup: View {
                     AccountRow(
                         model: model, agent: agent, id: nil, facts: facts, label: "Default",
                         signedOut: signIn?.signedOut ?? false, signingIn: signIn?.signingIn ?? false,
-                        note: signIn?.line(plan: facts?.plan), columns: columns, inUse: true,
+                        note: signIn?.line(plan: facts?.plan) ?? agent.signInLine, columns: columns, inUse: true,
                         choose: {}, acts: model.signsAgentsIn ? signIn?.acts ?? [] : [], remove: {},
                         signOut: { signingOut = true })
                 } else {
@@ -1110,9 +1113,10 @@ private struct AccountRow: View {
     /// Its share used of each column's window, right-aligned, on the name's line, and beneath it, on the plan's, how long
     /// until that window resets (`AccountSwitchWords.resets`, kept current each minute while the page is shown); an
     /// empty cell where it names no such window. Or, in their place, "No plan limits" where its agent says none apply
-    /// (`limitsAvailable` false), else "Not reported yet"; nothing for a signed-out row.
+    /// (`limitsAvailable` false), else "Not reported yet"; nothing for a signed-out row, nor for an agent CodeConnect
+    /// reads nothing of (`StartAgent.signInLine`).
     @ViewBuilder private var figures: some View {
-        if signedOut {
+        if signedOut || agent.signInLine != nil {
             EmptyView()
         } else if let facts, !ReplyBar.limits(facts, now: .now).isEmpty {
             // Redrawn each minute while shown; each countdown is from the time of that drawing, since the schedule's own

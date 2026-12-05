@@ -1128,7 +1128,7 @@ struct SessionDetailView: View {
                 ])
         }
         .ccConfirmation(isPresented: $confirmingEndRun) {
-            let ask = FleetWords.endAsk(label.inline, agent: summary?.agent.displayName ?? "The agent")
+            let ask = model.endAsk(key: key, title: label.inline)
             return CCConfirmation(
                 title: ask.title, message: ask.message,
                 answers: [
@@ -2330,7 +2330,7 @@ private struct SessionComposeBar: View {
                 Text(prompt)
                     .ccType(CC.type.callout)
                     .foregroundStyle(CC.text.placeholder)
-                    .lineLimit(lines)
+                    .ccFade(lines: lines)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }

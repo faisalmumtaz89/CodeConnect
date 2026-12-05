@@ -38,5 +38,5 @@ figures shown can be up to a minute old. CodeConnect keeps them in
 memory only, never on disk or in its log.
 
 Removing an account runs `claude auth logout` with the same two variables, and the account is
-removed only once Claude Code says it is signed out; its folder is then deleted. An account a
+removed from the list once Claude Code confirms it is signed out. Its folder stays on disk. An account a
 running session is on is not removed.

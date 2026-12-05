@@ -34,10 +34,10 @@ final class WaitingLabelTests: XCTestCase {
         unsafeBitCast(symbol, to: SetAccessibilityEnabled.self)(enabled ? 1 : 0)
     }
 
-    private func stops(in object: NSObject) -> [(label: String, value: String)] {
+    private func stops(in object: NSObject) -> [String] {
         if object.accessibilityElementsHidden { return [] }
         if object.isAccessibilityElement {
-            return [(object.accessibilityLabel ?? "", object.accessibilityValue ?? "")]
+            return [object.accessibilityLabel ?? ""]
         }
         let count = object.accessibilityElementCount()
         let children: [NSObject]
@@ -55,15 +55,6 @@ final class WaitingLabelTests: XCTestCase {
 
     /// What VoiceOver stops on in `view`, drawn on an iPhone 17 Pro's screen.
     private func spoken(_ view: some View) throws -> [String] {
-        try stopsOnScreen(view).map(\.label)
-    }
-
-    /// The values of those stops, where VoiceOver reads a control's preview.
-    private func spokenValues(_ view: some View) throws -> [String] {
-        try stopsOnScreen(view).map(\.value)
-    }
-
-    private func stopsOnScreen(_ view: some View) throws -> [(label: String, value: String)] {
         try setAccessibility(true)
         defer { try? setAccessibility(false) }
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
@@ -151,16 +142,6 @@ final class WaitingLabelTests: XCTestCase {
                 CCWaitClock(since: now.addingTimeInterval(-72), now: now, prefix: prefix))
             XCTAssertEqual(found, ["waiting 1 minute"])
         }
-    }
-
-    /// The Deck bar speaks every risk level that holds something, riskiest
-    /// first, and no level that holds nothing.
-    func testTheDeckBarSpeaksHowManyWaitAtEachRisk() throws {
-        let found = try spokenValues(
-            DeckAccessoryBar(count: 4, risks: [.low: 1, .high: 1, .medium: 2], open: {}))
-        XCTAssertTrue(found.contains("1 high risk, 2 medium risk, 1 low risk"), "\(found)")
-        let medium = try spokenValues(DeckAccessoryBar(count: 1, risks: [.medium: 1], open: {}))
-        XCTAssertTrue(medium.contains("1 medium risk"), "\(medium)")
     }
 
     /// A tool call whose argument starts with a blank line is spoken as the

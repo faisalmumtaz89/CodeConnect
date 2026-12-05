@@ -349,7 +349,7 @@ struct RenderDriver {
     // MARK: Common routes
 
     func fleet(_ app: XCUIApplication) throws {
-        try require(app.navigationBars["Projects"], "the Fleet root")
+        try require(app.buttons["fleet-filter-menu"], "the Fleet root")
     }
 
     func openFirstSession(_ app: XCUIApplication) throws {
@@ -359,13 +359,6 @@ struct RenderDriver {
         ).firstMatch
         try require(row, "a session row on the fleet")
         row.tap()
-    }
-
-    func openDeck(_ app: XCUIApplication) throws {
-        let bar = app.buttons["deck-bar"]
-        try require(bar, "the Deck accessory bar")
-        bar.tap()
-        try require(app.navigationBars["Waiting for you"], "the Deck")
     }
 
     func openSettings(_ app: XCUIApplication) throws {
@@ -406,7 +399,7 @@ struct RenderDriver {
     /// suites use. Navigates only if the Fleet is still on screen, so a
     /// scenario that arrived by deep link is not sent back to the root.
     func typeIntoComposer(_ app: XCUIApplication, _ text: String) throws {
-        if app.navigationBars["Projects"].exists { try openFirstSession(app) }
+        if app.buttons["fleet-filter-menu"].exists { try openFirstSession(app) }
         let field =
             app.textViews.firstMatch.exists
             ? app.textViews.firstMatch : app.textFields.firstMatch
@@ -485,38 +478,11 @@ enum RenderCatalog {
     }
 
     static let product: [RenderScenario] = [
-        // The first screen, launched unpaired with no arguments, exactly as the
-        // App Store build opens. Taller than a phone at any type size, so it is
-        // photographed three times: the top, the steps, and the way to pair.
         RenderScenario(
-            name: "onboarding",
-            purpose: "the first screen a stranger sees: what this is, and the way in with no Mac",
+            name: "onboarding", purpose: "the Mac's pairing steps and the two ways to connect",
             arguments: [],
             reach: { app, driver in
-                try driver.require(app.buttons["pairing-sample-mode"], "the first screen")
-            }),
-
-        RenderScenario(
-            name: "onboarding-steps",
-            purpose: "the setup steps, from installing on the Mac onwards",
-            arguments: [],
-            reach: { app, driver in
-                try driver.require(app.buttons["pairing-sample-mode"], "the first screen")
-                try driver.scrollUntil(app, "the network step on screen") {
-                    driver.element(containing: "reach your computer", in: app).isHittable
-                }
-            }),
-
-        RenderScenario(
-            name: "onboarding-pair",
-            purpose: "the end of the steps and the button that pairs",
-            arguments: [],
-            reach: { app, driver in
-                try driver.require(app.buttons["pairing-sample-mode"], "the first screen")
-                try driver.scrollUntil(app, "the pairing button on screen") {
-                    app.buttons["Pair by hand"].isHittable
-                        || app.buttons["Scan pairing code"].isHittable
-                }
+                try driver.require(app.buttons["Scan Code"], "the first home")
             }),
 
         // A pairing link opened from outside the app, with the longest computer
@@ -562,19 +528,19 @@ enum RenderCatalog {
 
         RenderScenario(
             name: "fleet-single",
-            purpose: "one request waiting: the bar's ordinary case",
+            purpose: "one session waiting for a decision",
             arguments: ["-CC_FIXTURE", "single"],
-            reach: { app, driver in try driver.require(app.buttons["deck-bar"], "the Deck bar") }),
+            reach: { app, driver in try driver.fleet(app) }),
 
         RenderScenario(
             name: "fleet-empty",
-            purpose: "paired with no session: how to start an agent, and where",
+            purpose: "paired with no session: what to do, and the computers ready for one",
             arguments: ["-CC_FIXTURE", "empty"],
             reach: { app, driver in
                 try driver.fleet(app)
                 try driver.require(
-                    driver.element(containing: "Start an agent", in: app),
-                    "the empty fleet's instruction")
+                    driver.element(containing: "No sessions yet", in: app),
+                    "the empty home's instruction")
             }),
 
         RenderScenario(
@@ -598,9 +564,7 @@ enum RenderCatalog {
             arguments: ["-CC_FIXTURE", "stacked", "-CC_FIXTURE_LINK", "stale"],
             // `LinkHealth.staleAfter` is 30s and the fixture withholds its
             // keep-alive `pong`, so the state arrives on its own. There is no
-            // shorter way in, and without it the state is unaudited — which is
-            // how the accessory bar shipped with its blocked reason cut
-            // mid-word at `…but the daem…` and dimmed to 3.16:1.
+            // shorter way in.
             timeout: 90,
             reach: { app, driver in
                 try driver.fleet(app)
@@ -629,10 +593,6 @@ enum RenderCatalog {
         RenderScenario(
             name: "deck-high",
             purpose: "the HIGH card as it arrives, before the command has been read",
-            // The deep link rather than a tap on the accessory bar: at
-            // accessibility sizes the bar's decorative `Review` button is gone
-            // and its label-predicate tap resolves to a container whose centre
-            // misses the control. The bar itself is rendered by `fleet`.
             arguments: [
                 "-CC_FIXTURE", "deck",
                 "-CC_DEEPLINK", "codeconnect://deck/toolu_fixture_high",
@@ -772,8 +732,8 @@ enum RenderCatalog {
             purpose: "an ended run's Remove asks in the app's card",
             arguments: ["-CC_FIXTURE", "ended"],
             reach: { app, driver in
-                let show = app.buttons["Show"]
-                try driver.requireExists(show, "the Ended band's Show")
+                let show = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " more in Done")).firstMatch
+                try driver.requireExists(show, "Done's more")
                 func drag(_ id: String, _ dx: CGFloat, _ dy: CGFloat) {
                     let start = app.descendants(matching: .any).matching(identifier: id).firstMatch
                         .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -1766,36 +1726,18 @@ enum RenderCatalog {
             }),
 
         // ---- S-series: Stop --------------------------------------------
+        // The home's rows carry no Stop: each state is photographed on the session screen's own control.
         codexScenario(
             "stop-offered",
-            purpose: "the Stop pill on a running Codex row, in line with its Claude neighbour",
+            purpose: "the Stop control on a running Codex session",
+            route: "session",
             reach: { app, driver in
-                try driver.fleet(app)
-                // **Two subjects, because the button alone is not the picture.**
-                //
-                // The control has to be reachable — `require` on the button is
-                // hittability plus its hit point on screen. But at AX5 the row
-                // is two screens tall and XCUI answered "hittable, hit point in
-                // window" for a pill that was nowhere in the PNG: whatever frame
-                // it reports for that button is not where the pill is drawn.
-                // The pill's own LABEL is a `Text`, so it goes through the
-                // geometry rule, which is measured against what the shutter
-                // catches. Requiring both is what makes this render certify the
-                // thing it is named after.
-                try driver.require(
-                    app.buttons["stop-\(codexSessionKey)"], "the Stop control")
-                // `staticTexts["Stop"]` is the pill's own title — `CCButton`
-                // draws it as a `Text`, so this element's frame is where the
-                // words are, not where some ancestor claims to be. Matching by
-                // *containment* found a container again (the row carries the
-                // accessibility label "Stop the turn … is running"), which is
-                // how the last two attempts passed on a PNG with no pill in it.
-                try driver.require(app.staticTexts["Stop"], "the Stop pill's own label")
+                try driver.require(app.buttons["stop-\(codexSessionKey)"], "the Stop control")
             }),
         codexScenario(
             "stop-aborted", purpose: "the turn reached its aborted boundary",
+            route: "session",
             reach: { app, driver in
-                try driver.fleet(app)
                 try driver.require(
                     driver.element(containing: "Stopped", in: app), "the stopped banner")
             }),
@@ -1806,14 +1748,11 @@ enum RenderCatalog {
         codexScenario(
             "stop-link-down",
             purpose: "the phone's own refusal: no link, so no frame ever left",
+            route: "session",
             reach: { app, driver in
-                try driver.fleet(app)
                 try driver.require(
                     driver.element(containing: "Nothing was sent", in: app),
                     "the app's own words, not the daemon's")
-                try driver.require(
-                    driver.element(containing: "no live link", in: app),
-                    "why the phone would not send")
             }),
         // **The refusal after the fact**, which is a different screen and a
         // different author. The summary said `subscribed`, the frame left, and
@@ -1822,35 +1761,13 @@ enum RenderCatalog {
             "stop-refused-late",
             purpose:
                 "the daemon's refusal VERBATIM, and a Stop greyed for ten seconds — not for ever",
+            route: "session",
             reach: { app, driver in
-                try driver.fleet(app)
                 try driver.require(
                     driver.element(containing: "no connection to this session", in: app),
                     "the daemon's own sentence, unedited")
             }),
-        // **What a refusal said, opened from Stop's place on the row**, with
-        // Stop offered beside it.
-        RenderScenario(
-            name: "codex-stop-refused-late-sheet",
-            purpose: "the stop's outcome opened from its word on the row: the daemon's sentence, whole",
-            arguments: ["-CC_CODEX", "stop-refused-late"],
-            reach: { app, driver in
-                try driver.fleet(app)
-                try driver.require(app.buttons["stop-outcome-\(codexSessionKey)"], "the outcome's word").tap()
-                try driver.require(
-                    driver.text(containing: "no connection to this session", in: app),
-                    "the daemon's own sentence, unedited")
-                // Stop itself, on screen with nothing over it: while a word
-                // stands in its place on the row, this is the way to stop the
-                // turn.
-                try driver.require(app.buttons["stop-again-\(codexSessionKey)"], "Stop beside the sentence")
-            }),
-        // **The session route**, so the session screen's own Stop control is
-        // photographed too. The other three S-series scenarios drive the fleet
-        // row; this one drives the same mutation from the screen a reader is on
-        // when they are watching the turn they want to end, and the two draw the
-        // control differently — a pill beside the activity line there, a
-        // full-width button with its outcome beneath it here.
+        // **An outcome nobody knows**, on the session's own Stop.
         codexScenario(
             "stop-indeterminate",
             purpose: "issued, outcome unknown — NO retry offered, on the session's own Stop",

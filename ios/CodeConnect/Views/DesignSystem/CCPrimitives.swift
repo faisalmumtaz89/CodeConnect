@@ -363,8 +363,11 @@ extension View {
     /// One line that, when its room is too short for it, fades out over 24pt
     /// that end 4pt before the edge, in place of an ellipsis. It takes no more
     /// room than it needs.
-    func ccFade(_ edge: CCFadeEdge = .end) -> some View {
-        modifier(CCFade(edge: edge))
+    ///
+    /// `reportsCut` publishes whether it was cut as `CCLineCut`, for a screen that
+    /// acts on a line only while the whole of it is shown.
+    func ccFade(_ edge: CCFadeEdge = .end, reportsCut: Bool = false) -> some View {
+        modifier(CCFade(edge: edge, reportsCut: reportsCut))
     }
 
     /// The same fade at the end of a line that fits its room, where the text
@@ -372,14 +375,31 @@ extension View {
     func ccFadedEnd(_ fades: Bool = true) -> some View {
         mask { CCFadeMask(edge: .end, room: nil, cut: fades) }
     }
+
+    /// Text wrapped to at most `lines` lines that, when it runs longer, fades
+    /// out at the end of the last line shown — or, `.start`, keeps the text's
+    /// end and fades the start of the first line shown — in place of an
+    /// ellipsis. `nil` is no limit. It takes the height of the lines it shows.
+    func ccFade(lines: Int?, _ edge: CCFadeEdge = .end) -> some View {
+        modifier(CCFadeLines(lines: lines, edge: edge))
+    }
 }
 
 /// One text, laid out by `CCFadeLine` at the width it needs up to its room and
 /// drawn whole from the end that stays, so a row is its final size on its first
 /// pass. VoiceOver reads the line once, framed to the room it has. What is
 /// measured only decides whether it fades and how VoiceOver frames it.
+/// Whether a line that reports it (`ccFade(reportsCut:)`) was cut: true when any was.
+struct CCLineCut: PreferenceKey {
+    static let defaultValue: Bool? = nil
+    static func reduce(value: inout Bool?, nextValue: () -> Bool?) {
+        if let next = nextValue() { value = next || value == true }
+    }
+}
+
 private struct CCFade: ViewModifier {
     let edge: CCFadeEdge
+    var reportsCut = false
     @State private var whole: CGFloat = 0
     @State private var room: CGFloat = 0
 
@@ -391,15 +411,20 @@ private struct CCFade: ViewModifier {
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { whole = $0 }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
-        .clipped()
-        .mask { CCFadeMask(edge: edge, room: room, cut: cut) }
-        // Only a cut line runs on past its room, so only a cut line needs its
-        // VoiceOver element framed to the room rather than to the whole text.
-        if cut {
-            line.accessibilityRepresentation { content.lineLimit(1) }
-        } else {
-            line
+        // Only a cut line runs on past its room: only it is clipped, faded, and
+        // framed for VoiceOver to the room rather than to the whole text. A
+        // line that fits is drawn as it is.
+        Group {
+            if cut {
+                line
+                    .clipped()
+                    .mask { CCFadeMask(edge: edge, room: room, cut: true) }
+                    .accessibilityRepresentation { content.lineLimit(1) }
+            } else {
+                line
+            }
         }
+        .preference(key: CCLineCut.self, value: reportsCut && whole > 0 && room > 0 ? cut : nil)
     }
 }
 
@@ -418,6 +443,58 @@ private struct CCFadeLine: Layout {
         let line = subviews[0].sizeThatFits(.unspecified)
         let x = edge == .end ? bounds.minX : bounds.maxX - line.width
         subviews[0].place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(line))
+    }
+}
+
+/// `CCFade` for wrapped text: the copy that is never seen holds `lines` lines
+/// and is what VoiceOver reads, and the whole text drawn over it fades at the
+/// end of the last of them.
+private struct CCFadeLines: ViewModifier {
+    let lines: Int?
+    let edge: CCFadeEdge
+    @State private var whole: CGFloat = 0
+    @State private var shown: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        if lines == 1 {
+            content.modifier(CCFade(edge: edge))
+        } else if let lines {
+            let text = content
+                .lineLimit(lines)
+                .hidden()
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
+                .overlay(alignment: edge == .end ? .topLeading : .bottomLeading) {
+                    content
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { whole = $0 }
+                }
+            // Text that fits is drawn as it is; only cut text is clipped and
+            // faded at the line it stops on. VoiceOver reads it whole. Cut at
+            // its end, it is framed from where it starts; cut at its start, the
+            // whole text runs up past its room, so VoiceOver frames it to the
+            // room, as a cut single line is.
+            if whole > shown + 0.5 {
+                let faded = text
+                    .clipped()
+                    .mask {
+                        VStack(spacing: 0) {
+                            if edge == .end { Color.black }
+                            CCFadeMask(edge: edge, room: nil, cut: true).frame(height: shown / CGFloat(lines))
+                            if edge == .start { Color.black }
+                        }
+                    }
+                if edge == .start {
+                    faded.accessibilityRepresentation { content.lineLimit(lines) }
+                } else {
+                    faded
+                }
+            } else {
+                text
+            }
+        } else {
+            content.lineLimit(nil)
+        }
     }
 }
 

@@ -803,8 +803,7 @@ struct StartStepsSheet: View {
                         Text(verbatim: value)
                             .ccType(mono ? CC.type.monoSmall : CC.type.body)
                             .foregroundStyle(CC.text.primary)
-                            .lineLimit(oneLine && !typeSize.isAccessibilitySize ? 1 : nil)
-                            .truncationMode(.head)
+                            .ccFade(lines: oneLine && !typeSize.isAccessibilitySize ? 1 : nil, .start)
                             .fixedSize(horizontal: false, vertical: !oneLine)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -159,8 +159,7 @@ struct CCFactRow<Value: View, Detail: View>: View {
                 // A hostname's *tail* identifies it, so the head is what goes.
                 // At accessibility sizes it wraps instead: an identifier is
                 // never truncated when there is room to wrap it.
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                .truncationMode(.head)
+                .ccFade(lines: typeSize.isAccessibilitySize ? nil : 1, .start)
                 .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
         }
     }

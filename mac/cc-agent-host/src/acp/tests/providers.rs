@@ -470,6 +470,28 @@ async fn opencode_preserves_config_dir_scrubs_overlay_uses_effort_and_refuses_st
     assert!(plan
         .env_set
         .contains(&("OPENCODE_ENABLE_QUESTION_TOOL".into(), "false".into())));
+    // An account's home ccd set is kept through the scrub; the person's own XDG_DATA_HOME is not.
+    let account = protocol::root_dir()
+        .join("accounts")
+        .join("opencode")
+        .join("01ACCOUNT")
+        .display()
+        .to_string();
+    let on_account = build_spawn_plan(spec, &base_options(Trust::Trusted), |key| {
+        (key == "XDG_DATA_HOME").then(|| account.clone())
+    })
+    .unwrap();
+    assert!(on_account
+        .env_set
+        .contains(&("XDG_DATA_HOME".into(), account.clone())));
+    let persons = build_spawn_plan(spec, &base_options(Trust::Trusted), |key| {
+        (key == "XDG_DATA_HOME").then(|| "/Users/person/.local/share".to_string())
+    })
+    .unwrap();
+    assert!(!persons
+        .env_set
+        .iter()
+        .any(|(key, _)| key == "XDG_DATA_HOME"));
 
     let mut opts = base_options(Trust::Trusted);
     opts.effort = Some("high".into());
