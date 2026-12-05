@@ -1143,6 +1143,11 @@ enum Fixtures {
     /// `fx-2`, `fx-4` on main, a long one on the conversation `fx-6`, and none on
     /// the rest, as for a folder outside git.
     private static func gitFacts(_ index: Int) -> String {
+        #if DEBUG
+            if index == 4, UserDefaults.standard.string(forKey: "CC_FIXTURE_ARCHIVE") == "live" {
+                return archivable(1)
+            }
+        #endif
         switch index {
         case 1: return #""git_branch":"main","diff_stat":{"added":12,"removed":3},"#
         case 2:

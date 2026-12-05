@@ -4789,6 +4789,15 @@ public final class AppModel {
     /// The computer opens a pull request from a run's branch (minor 61).
     public var opensPullRequests: Bool { connection.capabilities?.opensPullRequests == true }
 
+    public func canReadArchive(for row: FleetRow) -> Bool {
+        archivesRuns && linkHealth.level != .offline && !row.summary.archived && row.summary.inWorktree
+    }
+
+    public func archiveTarget(for row: FleetRow, git: RunGit) -> ArchiveEnded.Going? {
+        guard canReadArchive(for: row), !(mergesPullRequests && git.pullRequest?.state == .open) else { return nil }
+        return ArchiveEnded([row], gits: [row.id: git]).going.first
+    }
+
     /// Where the run's action from its Changes panel stands.
     public func gitActionState(for key: String) -> GitActionState { gitActions[key] ?? .idle }
 

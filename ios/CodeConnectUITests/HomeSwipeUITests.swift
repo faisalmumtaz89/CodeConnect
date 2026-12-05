@@ -59,6 +59,24 @@ final class HomeSwipeUITests: SwipeToRemoveUITestsBase {
         XCTAssertTrue(command.firstMatch.exists, "the sheet shows the command from that row")
     }
 
+    func testAQuietLiveWorktreeOffersArchive() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_FIXTURE", "single", "-CC_FIXTURE_ARCHIVE", "live"]
+        app.launch()
+        let id = "session-fx-4"
+        let cell = row(app, id)
+        XCTAssertTrue(cell.waitForExistence(timeout: 20))
+        XCTAssertTrue(cell.label.contains("Done"), cell.label)
+        let shown = open(id, in: app, width: 96)
+        tap(48, past: shown, in: app)
+        XCTAssertTrue(app.buttons["archive.confirm"].waitForExistence(timeout: 8))
+        app.buttons["Cancel"].tap()
+        app.launch()
+        XCTAssertTrue(cell.waitForExistence(timeout: 20))
+        cell.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Archive"].waitForExistence(timeout: 5))
+    }
+
     func testArchiveAsksFirstAndCancelKeepsTheSameWorktreeSession() {
         let app = launchFleet(["-CC_FIXTURE_ARCHIVE", "YES"])
         revealEndedRows(app)

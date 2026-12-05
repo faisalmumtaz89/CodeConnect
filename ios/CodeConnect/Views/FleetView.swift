@@ -739,6 +739,9 @@ struct FleetView: View {
                 }
                 .disabled(offline)
         }
+        .task(id: owner.canReadArchive(for: row) ? row.summary.lastSeq : nil) {
+            if owner.canReadArchive(for: row) { _ = await owner.readRunGit(key: row.id) }
+        }
     }
 
     /// A session's own actions, the same from its long press and from VoiceOver: copy its branch's name and its
@@ -755,8 +758,9 @@ struct FleetView: View {
         Button(RunListWords.newSession(in: SessionList.projectName(row))) { newSession(like: row) }
         if owner(of: row).canEndRun(row.summary) {
             Button(RunListWords.endSession, role: .destructive) { ending = row }
-        } else if archivable(row) {
-            Button("Archive", role: .destructive) { archive(row) }
+        }
+        if let target = archiveTarget(row) {
+            Button("Archive", role: .destructive) { archive(row, target: target) }
         } else if removable {
             Button("Remove from CodeConnect", role: .destructive, action: remove)
         }
@@ -777,42 +781,38 @@ struct FleetView: View {
         if opened.contains(parent) { opened.remove(parent) } else { opened.insert(parent) }
     }
 
-    /// A finished session in a worktree of its own, on a computer that archives runs.
-    private func archivable(_ row: FleetRow) -> Bool {
-        row.status == .ended && row.summary.inWorktree && owner(of: row).archivesRuns
+    private func archiveTarget(_ row: FleetRow) -> ArchiveEnded.Going? {
+        let owner = owner(of: row)
+        guard let git = owner.runGit(for: row.id)?.git, ChangesWords.commitWait(git, status: row.status) == nil,
+            owner.gitActionState(for: row.id) != .working else { return nil }
+        return owner.archiveTarget(for: row, git: git)
     }
 
-    /// Archives `row` as Archive Session does: asks once its branch, head and pull request are read, then archives,
-    /// saying why where it could not. The long-press menu's Archive.
-    func archive(_ row: FleetRow) {
-        askArchive(row) {
+    private func archive(_ row: FleetRow, target: ArchiveEnded.Going) {
+        let owner = owner(of: row)
+        askArchive(row, target: target) {
             Task {
-                if let why = await archiveNow(row) { pendingRemoval = PendingRemoval(stays: why) }
+                if let why = await owner.archive(key: target.key, branch: target.branch, headOID: target.headOID) {
+                    pendingRemoval = PendingRemoval(stays: why)
+                }
             }
         }
     }
 
-    /// Asks to archive `row` once its branch, head and pull request are read, as the Mac asks, and runs `archive` on
-    /// yes; one that cannot go says why instead.
-    private func askArchive(_ row: FleetRow, then archive: @escaping () -> Void) {
+    private func askArchive(_ row: FleetRow, target: ArchiveEnded.Going, then archive: @escaping () -> Void) {
         let owner = owner(of: row)
         Task {
-            let plan = ArchiveEnded([row], gits: await owner.readRunGit(key: row.id).map { [row.id: $0] } ?? [:])
-            if let going = plan.going.first {
-                pendingRemoval = PendingRemoval(archive: await owner.archiveAsk(for: row, branch: going.branch), run: archive)
-            } else {
-                pendingRemoval = PendingRemoval(stays: plan.staying.joined(separator: " "))
+            guard let git = await owner.readRunGit(key: row.id) else {
+                pendingRemoval = PendingRemoval(stays: FleetWords.staysUnread(row.title))
+                return
             }
+            guard archiveTarget(row) == target else {
+                pendingRemoval = PendingRemoval(stays: ArchiveEnded([row], gits: [row.id: git]).staying.first
+                    ?? ChangesWords.actionRefused(code: "head_moved", detail: nil, step: .archive))
+                return
+            }
+            pendingRemoval = PendingRemoval(archive: await owner.archiveAsk(for: row, branch: target.branch), run: archive)
         }
-    }
-
-    /// Archives `row`, reading its repository again so the branch goes only while it is where it was read: nil once
-    /// archived, else why not.
-    private func archiveNow(_ row: FleetRow) async -> String? {
-        let owner = owner(of: row)
-        let plan = ArchiveEnded([row], gits: await owner.readRunGit(key: row.id).map { [row.id: $0] } ?? [:])
-        guard let going = plan.going.first else { return plan.staying.first ?? ChangesWords.actionUnknown }
-        return await owner.archive(key: going.key, branch: going.branch, headOID: going.headOID)
     }
 
     /// What a row swipes to. An approval whose whole ask its second line shows: Allow, nearest the row, then Deny, each
@@ -852,13 +852,13 @@ struct FleetView: View {
                     label: CC.color.accent, width: 80, action: { await answer(.deny) }),
             ]
         }
-        if archivable(row) {
+        if let target = archiveTarget(row) {
             return [
                 CCSwipeAction(
                     title: "Archive", working: "Archiving", spoken: "Archive", fill: CC.color.danger,
                     label: CC.color.accent, width: 96,
-                    action: { await archiveNow(row) },
-                    confirm: { archive in askArchive(row, then: archive) })
+                    action: { await owner.archive(key: target.key, branch: target.branch, headOID: target.headOID) },
+                    confirm: { archive in askArchive(row, target: target, then: archive) })
             ]
         }
         guard removable else { return [] }

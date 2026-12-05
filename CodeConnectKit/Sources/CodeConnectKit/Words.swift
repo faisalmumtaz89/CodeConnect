@@ -610,6 +610,17 @@ public enum ChangesWords {
         return "\(reason) \(detail)"
     }
 
+    public static func commitWait(_ git: RunGit, status: FleetStatus) -> String? {
+        switch status {
+        case .running, .stopping: return ChangesWords.commitWaitsWorking
+        case .blocked: return ChangesWords.commitWaitsCard
+        default: break
+        }
+        if git.unmerged { return ChangesWords.commitWaitsMerge }
+        if git.branch == nil { return ChangesWords.commitWaitsBranch }
+        return nil
+    }
+
     /// Why the computer did not act, by its code, in the words every step shares.
     static func actionRefused(code: String, detail: String?) -> String {
         let reason: String

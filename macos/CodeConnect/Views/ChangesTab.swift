@@ -83,12 +83,9 @@ struct ChangesPanel: View {
                         MergeRow(
                             row: row, model: model, pr: pr, conflicts: compared, quiet: commitWait(git) == nil,
                             line: line)
-                    } else if !offline, model.archivesRuns, !row.summary.archived,
-                        ChangesWords.archivable(git, inWorktree: row.summary.inWorktree),
-                        let branch = git.branch, let head = git.headOID
-                    {
+                    } else if let target = model.archiveTarget(for: row, git: git) {
                         ArchiveRow(
-                            row: row, model: model, branch: branch, headOID: head, quiet: commitWait(git) == nil,
+                            row: row, model: model, branch: target.branch, headOID: target.headOID, quiet: commitWait(git) == nil,
                             line: line)
                     } else if !offline, let main, !committable, (git.ahead ?? 0) > 0 {
                         MergedByRow(line: line, title: main.title)
@@ -152,14 +149,7 @@ struct ChangesPanel: View {
     /// Why the run's changes cannot be committed yet: its agent works, a card waits for the person, a merge is
     /// unresolved or no branch is checked out; nil when they can.
     private func commitWait(_ git: RunGit) -> String? {
-        switch row.status {
-        case .running, .stopping: return ChangesWords.commitWaitsWorking
-        case .blocked: return ChangesWords.commitWaitsCard
-        default: break
-        }
-        if git.unmerged { return ChangesWords.commitWaitsMerge }
-        if git.branch == nil { return ChangesWords.commitWaitsBranch }
-        return nil
+        ChangesWords.commitWait(git, status: row.status)
     }
 
     /// The run's commit's conflicts with its base, when the computer compared the commit checked out and found some.
