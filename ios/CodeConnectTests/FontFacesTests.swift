@@ -36,6 +36,7 @@ final class FontFacesTests: XCTestCase {
         XCTAssertEqual(CC.type.body.uiFont(ofSize: 17).fontName, "InterVariable")
         XCTAssertEqual(CC.type.micro.uiFont(ofSize: 11).fontName, "InterVariable-Medium")
         XCTAssertEqual(CC.type.headline.uiFont(ofSize: 17).fontName, "InterVariable-SemiBold")
+        XCTAssertEqual(CC.type.homeTitle.uiFont(ofSize: 20).fontName, "InterVariable-Bold")
     }
 
     /// Menlo has no semibold: a heavier run of code is its bold.

@@ -41,8 +41,7 @@ private struct CCTypeModifier: ViewModifier {
 }
 
 extension CCTextStyle {
-    /// The face this style is set in. The type uses regular, medium and
-    /// semibold; Menlo has no semibold, so a heavier run of code is its bold.
+    /// A named Inter instance for words, or one of Menlo’s two weights for code.
     var faceName: String {
         if design == .monospaced {
             return weight == .semibold || weight == .bold ? CCFace.codeBold : CCFace.code
@@ -50,6 +49,7 @@ extension CCTextStyle {
         switch weight {
         case .medium: return "InterVariable-Medium"
         case .semibold: return "InterVariable-SemiBold"
+        case .bold: return "InterVariable-Bold"
         default: return CCFace.words
         }
     }

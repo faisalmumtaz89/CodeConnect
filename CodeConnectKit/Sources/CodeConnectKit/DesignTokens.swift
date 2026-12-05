@@ -40,6 +40,7 @@ enum Hex {
     static let text: UInt32 = 0xEDEDF0
     static let textSecondary: UInt32 = 0xA1A1A6
     static let textTertiary: UInt32 = 0x7C7C82
+    static let tabInactive: UInt32 = 0x8E8E93
     static let textDisabled: UInt32 = 0x545458
     static let textPlaceholder: UInt32 = 0x5E5E5E
 
@@ -159,6 +160,7 @@ extension CC {
         public static let primary = Color(cc: Hex.text)
         public static let secondary = Color(cc: Hex.textSecondary)
         public static let tertiary = Color(cc: Hex.textTertiary)
+        public static let tabInactive = Color(cc: Hex.tabInactive)
         public static let disabled = Color(cc: Hex.textDisabled)
         public static let placeholder = Color(cc: Hex.textPlaceholder)
         /// The label that sits on top of `color.accent`.
@@ -496,6 +498,11 @@ extension CC {
             design: .default, relativeTo: .title2, documentedColor: CC.text.primary,
             maxSize: 30)
 
+        /// The home header, whether it names all computers or a single one.
+        public static let homeTitle = CCTextStyle(
+            size: 20, lineHeight: 25, weight: .bold, tracking: -0.3,
+            design: .default, relativeTo: .title3, documentedColor: CC.text.primary, maxSize: 28)
+
         /// 17/22 semibold. Row titles, card titles, button labels at `lg`.
         public static let headline = CCTextStyle(
             size: 17, lineHeight: 22, weight: .semibold, tracking: 0,
@@ -542,8 +549,7 @@ extension CC {
             design: .monospaced, relativeTo: .body, documentedColor: CC.text.secondary,
             monospacedDigits: true)
 
-        /// 15/20 semibold. The fleet row's session name — one step under
-        /// `headline`, so a band of rows reads as a list rather than as titles.
+        /// 15/20 semibold. Fleet section headings and row titles.
         public static let rowTitle = CCTextStyle(
             size: 15, lineHeight: 20, weight: .semibold, tracking: 0,
             design: .default, relativeTo: .callout, documentedColor: CC.text.primary)

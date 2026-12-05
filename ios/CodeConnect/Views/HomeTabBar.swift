@@ -43,7 +43,7 @@ struct HomeTabBar: View {
     private func item(_ tab: Tab) -> some View {
         let isCurrent = tab == current
         let isDimmed = dimmed.contains(tab)
-        let colour = isDimmed ? CC.text.disabled : isCurrent ? CC.text.primary : CC.text.tertiary
+        let colour = isDimmed ? CC.text.disabled : isCurrent ? CC.text.primary : CC.text.tabInactive
         return Button {
             CCHaptic.light.fire()
             choose(tab)
