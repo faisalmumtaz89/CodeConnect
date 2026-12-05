@@ -11,12 +11,11 @@ struct AttachButton: View {
 
     var body: some View {
         Button { FileIntake.choose(take) } label: {
-            // As the bar's other icon controls draw (the run's "…"): 12 pt of glyph in the chip's insets.
             Image(systemName: "paperclip")
-                .font(InputBoxChip.font)
+                .font(.system(size: Theme.size(11)))
                 .foregroundStyle(Theme.text2)
-                .frame(width: Theme.size(12))
-                .inputBoxChip(open: false)
+                .frame(width: Theme.size(13))
+                .inputBoxChip(open: false, side: Theme.size(6))
         }
         .buttonStyle(.hover(radius: metrics.chipRadius, id: id))
         .help("Attach files")

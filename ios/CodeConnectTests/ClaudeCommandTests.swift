@@ -242,6 +242,7 @@ final class CommandConfirmationTests: XCTestCase {
     }
 
     func testEffortLabelsAreTheHumanWords() {
+        XCTAssertEqual(EffortConfirmation.label(for: "default"), "Default")
         XCTAssertEqual(EffortConfirmation.label(for: "xhigh"), "Extra high")
         XCTAssertEqual(EffortConfirmation.label(for: "max"), "Maximum")
         XCTAssertEqual(EffortConfirmation.label(for: "high"), "High")

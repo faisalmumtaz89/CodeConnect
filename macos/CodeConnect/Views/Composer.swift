@@ -306,6 +306,7 @@ private struct Composer: View {
                     .lineSpacing(InputBoxLayout.lineSpacing)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1...5)
+                    .frame(minHeight: Theme.size(22), alignment: .leading)
                     .accessibilityLabel(prompt(agent))
                     .accessibilityIdentifier("session.composer.field")
                     // Inside `sendsOnReturn`: over the palette, ↑ ↓ move its light and Return runs the lit row; anything

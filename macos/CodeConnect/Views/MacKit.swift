@@ -203,10 +203,12 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
     let choose: (Option) -> Void
     /// The track's corners; a segment's are this less the track's inset.
     var radius: CGFloat = trackRadius
+    var spacing: CGFloat = trackInset
+    var bordered = true
     @ViewBuilder let segment: (Option, Bool) -> Segment
 
     var body: some View {
-        HStack(spacing: trackInset) {
+        HStack(spacing: spacing) {
             ForEach(Array(options.enumerated()), id: \.offset) { offset, option in
                 let isChosen = option == chosen
                 let offered = offers?(option) ?? !isChosen
@@ -221,7 +223,7 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
                         .background(isChosen ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: radius - trackInset))
                         .overlay(
                             RoundedRectangle(cornerRadius: radius - trackInset)
-                                .strokeBorder(isChosen ? Theme.selectedBorder : .clear)
+                                .strokeBorder(isChosen ? Theme.selectedBorder : .clear, lineWidth: bordered ? 1 : 0.5)
                         )
                         .contentShape(Rectangle())
                 }
@@ -235,7 +237,9 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
         }
         .padding(trackInset)
         .background(fill, in: RoundedRectangle(cornerRadius: radius))
-        .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Theme.hairline))
+        .overlay {
+            if bordered { RoundedRectangle(cornerRadius: radius).strokeBorder(Theme.hairline) }
+        }
     }
 }
 
@@ -540,10 +544,11 @@ extension View {
     /// Row `index` of an open panel, in reading order, which `choose` chooses as a click does: lit when it is the panel's
     /// light, its `MenuRow` filled or, on a track's segment, by lightening (`lifts`). A disabled row, or one `choosable` says
     /// isn't, never lights. A test launch's `-CC_HOVER id` lights it as the pointer does.
-    func panelRow(_ index: Int, id: String, choosable: Bool = true, lifts: Bool = false, choose: @escaping () -> Void)
-        -> some View
-    {
-        modifier(PanelRow(index: index, id: id, choosable: choosable, lifts: lifts, choose: choose))
+    func panelRow(
+        _ index: Int, id: String, choosable: Bool = true, lifts: Bool = false, gapAbove: Bool = true,
+        choose: @escaping () -> Void
+    ) -> some View {
+        modifier(PanelRow(index: index, id: id, choosable: choosable, lifts: lifts, gapAbove: gapAbove, choose: choose))
     }
 }
 
@@ -552,6 +557,7 @@ private struct PanelRow: ViewModifier {
     let id: String
     let choosable: Bool
     let lifts: Bool
+    let gapAbove: Bool
     let choose: () -> Void
     @Environment(\.panelLight) private var light
     @Environment(\.isEnabled) private var isEnabled
@@ -578,7 +584,7 @@ private struct PanelRow: ViewModifier {
             }
             .brightness(lit && lifts && isDark ? Theme.segmentLift : 0)
             .onHover { if $0 && active { light?.enter(index) } }
-            .padding(.top, lifts ? 0 : MenuMetrics.rowGap)
+            .padding(.top, !lifts && gapAbove ? MenuMetrics.rowGap : 0)
             .onAppear {
                 register()
                 if active && HoverButtonStyle.forced(id) { light?.enter(index) }

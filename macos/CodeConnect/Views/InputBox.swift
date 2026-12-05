@@ -46,8 +46,8 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
                 colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom))
             shape.strokeBorder(p.inputBorder)
             Rectangle().fill(p.inputSheen).frame(height: 1)
-                .padding(.horizontal, metrics.radius)
-                .padding(.top, Theme.size(1))
+                .padding(.horizontal, metrics.radius + 1)
+                .padding(.top, 2)
         }
     }
 
@@ -188,20 +188,21 @@ extension View {
     /// A chip in the box's bar, drawn around its label to the box's measures (`InputBoxMetrics`): its side inset, height
     /// and corners, filled while its menu is `open`; `bordered`, the model chip's fine border. Its whole frame takes a
     /// click.
-    func inputBoxChip(open: Bool, bordered: Bool = false) -> some View {
-        modifier(InputBoxChipShape(open: open, bordered: bordered))
+    func inputBoxChip(open: Bool, bordered: Bool = false, side: CGFloat? = nil) -> some View {
+        modifier(InputBoxChipShape(open: open, bordered: bordered, side: side))
     }
 }
 
 private struct InputBoxChipShape: ViewModifier {
     let open: Bool
     let bordered: Bool
+    let side: CGFloat?
     @Environment(\.inputBoxMetrics) private var metrics
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: metrics.chipRadius)
         content
-            .padding(.horizontal, metrics.chipSide)
+            .padding(.horizontal, side ?? metrics.chipSide)
             .frame(height: metrics.chipHeight)
             .background(open ? Theme.selected : .clear, in: shape)
             .overlay {

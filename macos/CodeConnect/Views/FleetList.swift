@@ -1875,9 +1875,10 @@ struct StateIcon: View {
 /// same circle, named by its product on hover.
 struct AgentMark: View {
     let agent: AgentKind
+    var iconSize: CGFloat = AgentIcon.markSize
 
     var body: some View {
-        AgentIcon(agent, size: Theme.size(AgentIcon.markSize))
+        AgentIcon(agent, size: Theme.size(iconSize))
             .foregroundStyle(Theme.text2)
             .frame(width: Theme.size(18), height: Theme.size(18))
             .background(Circle().fill(Theme.buttonFill))
