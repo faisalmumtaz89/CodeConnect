@@ -34,6 +34,7 @@ struct AppearanceSettings: View {
 
     @Environment(AppearanceStore.self) private var store
     @State private var fonts = MonospaceFonts.shared
+    @State private var showsMoreOptions = false
     /// Which polarity slot is being browsed when `mode == .system && separateLightDark`.
     @State private var inspectedSlot: ThemePolarity?
     /// Active in-place Theme Editor session (replaces overview cleanly while keeping SettingsList live).
@@ -106,6 +107,7 @@ struct AppearanceSettings: View {
                             themeGroup
                             startScreenGroup
                             typographyGroup
+                            moreOptions
                         }
                     }
                     #if DEBUG
@@ -206,25 +208,6 @@ struct AppearanceSettings: View {
                 }
                 .fixedSize()
             }
-
-            if store.preferences.mode == .system {
-                SettingsRow(
-                    title: "Separate light and dark themes",
-                    line: "Choose a different theme for macOS's light and dark appearance."
-                ) {
-                    SettingsSwitch(
-                        label: "Separate light and dark themes",
-                        id: "settings.appearance.separateLightDark",
-                        isOn: Binding(
-                            get: { store.preferences.separateLightDark },
-                            set: { enabled in
-                                applyInstant { store.setSeparateLightDark(enabled) }
-                                if enabled { inspectedSlot = store.desiredPolarity }
-                            }
-                        )
-                    )
-                }
-            }
         }
     }
 
@@ -324,7 +307,7 @@ struct AppearanceSettings: View {
         ) {
             // Five to a row at the page's full width; fewer when the window is narrower, so none spills off the card.
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: StartPreview.size.width + Theme.size(7)), spacing: Theme.size(8), alignment: .leading)],
+                columns: [GridItem(.adaptive(minimum: StartPreview.size.width + Theme.size(7)), spacing: Theme.size(12), alignment: .leading)],
                 alignment: .leading, spacing: Theme.size(16)
             ) {
                 ForEach(StartAnimationStyle.allCases) { style in
@@ -363,7 +346,8 @@ struct AppearanceSettings: View {
                     .accessibilityIdentifier(id)
                 }
             }
-            .padding(.horizontal, Theme.size(16))
+            .padding(.leading, Theme.size(16))
+            .padding(.trailing, Theme.size(1))
             .padding(.top, Theme.size(18))
             .padding(.bottom, Theme.size(20))
 
@@ -408,7 +392,6 @@ struct AppearanceSettings: View {
 
     private var typographyGroup: some View {
         let typo = store.activeTypography
-        let systemContrast = store.systemIncreasedContrast
         return SettingsGroup(title: "Size and type") {
             SettingsRow(title: "Interface size", line: "The whole window: sidebar, icons, text and spacing together.") {
                 SettingsSegmented(
@@ -446,47 +429,91 @@ struct AppearanceSettings: View {
             SettingsRow(title: "Code font", line: codeFontSubtitle(typo.codeFont)) {
                 codeFontPicker(current: typo.codeFont)
             }
+        }
+    }
 
-            SettingsRow(title: "Code size", line: "Code blocks, inline code, diffs and commands.") {
-                sizeStepper(
-                    value: typo.codeSize,
-                    range: TypographyPreferences.codeSizeRange,
-                    step: 1.0,
-                    idPrefix: "settings.appearance.codeSize",
-                    label: "Code size"
-                ) { next in
-                    store.updateTypography { $0.codeSize = next }
+    private var moreOptions: some View {
+        VStack(alignment: .leading, spacing: Theme.size(12)) {
+            Button {
+                showsMoreOptions.toggle()
+            } label: {
+                HStack(spacing: Theme.size(6)) {
+                    Image(systemName: showsMoreOptions ? "chevron.down" : "chevron.right")
+                        .font(.system(size: Theme.size(9), weight: .medium))
+                    Text("More appearance settings").font(Theme.ui(13))
                 }
+                .foregroundStyle(Theme.text2)
             }
-
-            SettingsRow(title: "Terminal size", line: "The shell panel at the foot of a session.") {
-                sizeStepper(
-                    value: typo.terminalSize,
-                    range: TypographyPreferences.terminalSizeRange,
-                    step: 0.5,
-                    idPrefix: "settings.appearance.terminalSize",
-                    label: "Terminal size"
-                ) { next in
-                    store.updateTypography { $0.terminalSize = next }
-                }
+            .buttonStyle(.hover(bare: true, flush: .leading, id: "settings.appearance.more"))
+            .accessibilityIdentifier("settings.appearance.more")
+            .accessibilityValue(showsMoreOptions ? "Expanded" : "Collapsed")
+            if showsMoreOptions {
+                SettingsCard { additionalRows }
             }
+        }
+    }
 
+    @ViewBuilder private var additionalRows: some View {
+        let typo = store.activeTypography
+        let systemContrast = store.systemIncreasedContrast
+        if store.preferences.mode == .system {
             SettingsRow(
-                title: "Increase contrast",
-                line: systemContrast
-                    ? "On in macOS Accessibility: borders, secondary text and selection are stronger."
-                    : "Stronger borders, secondary text and selection."
+                title: "Separate light and dark themes",
+                line: "Choose a different theme for macOS's light and dark appearance."
             ) {
                 SettingsSwitch(
-                    label: "Increase contrast",
-                    id: "settings.appearance.increaseContrast",
+                    label: "Separate light and dark themes",
+                    id: "settings.appearance.separateLightDark",
                     isOn: Binding(
-                        get: { store.effectiveIncreasedContrast },
-                        set: { enabled in applyInstant { store.setIncreaseContrast(enabled) } }
+                        get: { store.preferences.separateLightDark },
+                        set: { enabled in
+                            applyInstant { store.setSeparateLightDark(enabled) }
+                            if enabled { inspectedSlot = store.desiredPolarity }
+                        }
                     )
                 )
-                .disabled(systemContrast)
             }
+        }
+
+        SettingsRow(title: "Code size", line: "Code blocks, inline code, diffs and commands.") {
+            sizeStepper(
+                value: typo.codeSize,
+                range: TypographyPreferences.codeSizeRange,
+                step: 1.0,
+                idPrefix: "settings.appearance.codeSize",
+                label: "Code size"
+            ) { next in
+                store.updateTypography { $0.codeSize = next }
+            }
+        }
+
+        SettingsRow(title: "Terminal size", line: "The shell panel at the foot of a session.") {
+            sizeStepper(
+                value: typo.terminalSize,
+                range: TypographyPreferences.terminalSizeRange,
+                step: 0.5,
+                idPrefix: "settings.appearance.terminalSize",
+                label: "Terminal size"
+            ) { next in
+                store.updateTypography { $0.terminalSize = next }
+            }
+        }
+
+        SettingsRow(
+            title: "Increase contrast",
+            line: systemContrast
+                ? "On in macOS Accessibility: borders, secondary text and selection are stronger."
+                : "Stronger borders, secondary text and selection."
+        ) {
+            SettingsSwitch(
+                label: "Increase contrast",
+                id: "settings.appearance.increaseContrast",
+                isOn: Binding(
+                    get: { store.effectiveIncreasedContrast },
+                    set: { enabled in applyInstant { store.setIncreaseContrast(enabled) } }
+                )
+            )
+            .disabled(systemContrast)
         }
     }
 
