@@ -657,3 +657,18 @@ test('a start after the first is ignored, while its initialize is outstanding an
   expect(ccd.lines.filter((line) => line.type === 'outcome').length).toBe(1);
   expect(stubLog(dir).filter((event) => event.argv).length).toBe(1);
 }, 10_000);
+
+test('a live Claude checkpoint previews paths and line totals before restoring', async () => {
+  const base = { ...trustedStart, options: { ...trustedStart.options, enable_file_checkpointing: true } };
+  const { ccd, stub } = await run(base, { checkpoint: { filesChanged: ['/work/setup/Brewfile', '/work/README.md'], insertions: 0, deletions: 4 } });
+  expect(stub()[0].env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING).toBe('true');
+  for (const dry of [true, false]) {
+    const uuid = dry ? 'preview' : 'restore';
+    ccd.send({ type: 'rewind_files', uuid, user_message_id: 'prompt-1', dry_run: dry });
+    const reply = await ccd.line(uuid, (line) => line.uuid === uuid);
+    expect(reply.result.Ok).toEqual(dry
+      ? { canRewind: true, filesChanged: ['/work/setup/Brewfile', '/work/README.md'], insertions: 0, deletions: 4 }
+      : { canRewind: true, skippedLinks: 1 });
+    expect(stdinOf(stub()).at(-1).request).toEqual({ subtype: 'rewind_files', user_message_id: 'prompt-1', dry_run: dry });
+  }
+});

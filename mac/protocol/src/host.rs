@@ -102,6 +102,11 @@ pub enum ToHost {
         uuid: String,
         turn_id: String,
     },
+    RewindFiles {
+        uuid: String,
+        user_message_id: String,
+        dry_run: bool,
+    },
     /// Ends the run: the host interrupts, ends Claude's input and closes the query.
     Stop {
         uuid: String,
@@ -132,6 +137,8 @@ pub struct StartOptions {
     /// Fork the resumed Claude session into a new session ID (`--fork-session`, minor 77).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fork_session: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable_file_checkpointing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The effort claude starts at (`--effort`): a relaunch's, the effort the run ended with. Absent, claude's own
@@ -190,6 +197,23 @@ pub enum Decision {
     },
 }
 
+/// The Claude SDK's rewindFiles response. Only a dry run lists paths and line totals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileCheckpoint {
+    pub can_rewind: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_changed: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub insertions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped_links: Option<u64>,
+}
+
 /// A line the host sends ccd. Each carries its sequence number.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -215,6 +239,11 @@ pub enum FromHost {
     },
     /// The request's signal aborted: its card closes.
     Withdrawn { seq: u64, tool_use_id: String },
+    FileCheckpoint {
+        seq: u64,
+        uuid: String,
+        result: Result<FileCheckpoint, String>,
+    },
     /// What became of command `uuid`.
     Outcome {
         seq: u64,
@@ -325,6 +354,7 @@ mod tests {
             ToHost::SetModel { .. } => "set_model",
             ToHost::SetMode { .. } => "set_mode",
             ToHost::Interrupt { .. } => "interrupt",
+            ToHost::RewindFiles { .. } => "rewind_files",
             ToHost::Stop { .. } => "stop",
         }
     }
@@ -337,11 +367,12 @@ mod tests {
             FromHost::Withdrawn { .. } => "withdrawn",
             FromHost::Outcome { .. } => "outcome",
             FromHost::State { .. } => "state",
+            FromHost::FileCheckpoint { .. } => "file_checkpoint",
             FromHost::Exited { .. } => "exited",
         }
     }
 
-    const TO_HOST: [&str; 10] = [
+    const TO_HOST: [&str; 11] = [
         "attach",
         "ack",
         "start",
@@ -350,16 +381,18 @@ mod tests {
         "answer",
         "set_model",
         "set_mode",
+        "rewind_files",
         "interrupt",
         "stop",
     ];
-    const FROM_HOST: [&str; 7] = [
+    const FROM_HOST: [&str; 8] = [
         "sdk",
         "acp",
         "permission",
         "withdrawn",
         "outcome",
         "state",
+        "file_checkpoint",
         "exited",
     ];
 
@@ -403,6 +436,7 @@ mod tests {
                     resume: None,
                     resume_session_at: None,
                     fork_session: false,
+                    enable_file_checkpointing: false,
                     model: None,
                     effort: None,
                     worktree: Some("feature-x".into()),
@@ -424,6 +458,7 @@ mod tests {
                     resume: Some("5f0c1e2a-0000-4000-8000-000000000001".into()),
                     resume_session_at: None,
                     fork_session: false,
+                    enable_file_checkpointing: false,
                     model: Some("opus".into()),
                     effort: Some("high".into()),
                     worktree: None,
@@ -443,6 +478,7 @@ mod tests {
                     resume: None,
                     resume_session_at: None,
                     fork_session: false,
+                    enable_file_checkpointing: false,
                     model: None,
                     effort: None,
                     worktree: None,
@@ -496,12 +532,22 @@ mod tests {
                 uuid: "c-mode".into(),
                 mode: "plan".into(),
             }),
+            to(ToHost::RewindFiles {
+                uuid: "c-preview".into(),
+                user_message_id: "prompt-1".into(),
+                dry_run: true,
+            }),
             to(ToHost::Interrupt {
                 uuid: "c-interrupt".into(),
                 turn_id: "9d1f0000-0000-4000-8000-000000000002".into(),
             }),
             to(ToHost::Stop {
                 uuid: "c-stop".into(),
+            }),
+            from(FromHost::FileCheckpoint {
+                seq: 9,
+                uuid: "c-preview".into(),
+                result: Err("checkpoint unavailable".into()),
             }),
             from(FromHost::Sdk {
                 seq: 1,

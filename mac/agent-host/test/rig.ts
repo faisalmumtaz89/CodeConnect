@@ -1,7 +1,7 @@
 // What the host's tests share: the golden lines, the built executable started as ccd starts it, ccd's end of a
 // connection, and the stand-ins a run can be given as its claude (stub-claude.ts) or its agy (stub-agy.ts).
 import { spawn } from 'node:child_process';
-import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -146,6 +146,7 @@ export class Ccd {
 
 export async function open(dir: string): Promise<Ccd> {
   const path = join(dir, 'host.sock');
+  await waitFor('the host socket', () => existsSync(path));
   const until = Date.now() + 3000;
   for (;;) {
     const socket = await new Promise<Socket | null>((resolve) => {
@@ -176,6 +177,7 @@ export interface StubScript {
   /** Answer an interrupt with a receipt listing `cancelled`, then write `lines` (or the lines first). */
   interrupt?: { cancelled?: string[]; lines?: string[]; result_first?: boolean };
   /** A get_usage request's answer. */
+  checkpoint?: Record<string, unknown>;
   usage?: Record<string, unknown>;
   /** Settings requests: refused with the error given for their subtype; set_model answered after `delay_ms`. */
   settings?: { refuse?: Record<string, string>; delay_ms?: number };

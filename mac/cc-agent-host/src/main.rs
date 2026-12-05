@@ -476,6 +476,18 @@ fn apply_line(
                 Driver::Acp(drv) => drv.setting(link, SettingCommand::SetMode { uuid, mode }),
             }
         }
+        ToHost::RewindFiles {
+            uuid,
+            user_message_id,
+            dry_run,
+        } => {
+            tokio::task::spawn_local(claude::rewind_files(
+                Rc::clone(state_rc),
+                uuid,
+                user_message_id,
+                dry_run,
+            ));
+        }
         ToHost::Interrupt { uuid, turn_id } => {
             let mut st = state_rc.borrow_mut();
             let HostState { link, driver, .. } = &mut *st;
@@ -514,6 +526,7 @@ mod tests {
             resume: None,
             resume_session_at: None,
             fork_session: false,
+            enable_file_checkpointing: false,
             model: None,
             effort: None,
             worktree: None,

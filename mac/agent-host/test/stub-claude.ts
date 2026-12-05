@@ -46,6 +46,9 @@ for await (const text of createInterface({ input: process.stdin })) {
       write(receipt);
       process.stdout.write(lines);
     }
+  } else if (message.type === 'control_request' && message.request?.subtype === 'rewind_files' && script.checkpoint) {
+    const result = message.request.dry_run ? script.checkpoint : { skippedLinks: 1 };
+    write({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { canRewind: true, ...result } } });
   } else if (message.type === 'control_request' && SETTINGS.includes(message.request?.subtype)) {
     const subtype: string = message.request.subtype;
     record({ setting: message.request });
