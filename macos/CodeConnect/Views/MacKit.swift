@@ -976,6 +976,25 @@ private struct RightClick: NSViewRepresentable {
     }
 }
 
+/// A menu button’s current bounds in the content view, including when it sits in a separately hosted table row.
+struct MenuAnchor: NSViewRepresentable {
+    @MainActor final class Position {
+        fileprivate weak var view: NSView?
+
+        var rect: CGRect? {
+            guard let view, let content = view.window?.contentView else { return nil }
+            var rect = content.convert(view.bounds, from: view)
+            if !content.isFlipped { rect.origin.y = content.bounds.maxY - rect.maxY }
+            return rect
+        }
+    }
+
+    let position: Position
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) { position.view = view }
+}
+
 /// The one "…" panel the main window shows for a row: where it was asked for, what it holds, and whose it is. A row
 /// opens it at the click with what it knows (its "…"'s frame, or a point where a right-click landed) and the items it
 /// builds over its own subject, so the panel never looks its row up.
@@ -1001,15 +1020,16 @@ private struct RightClick: NSViewRepresentable {
         var panel: ((CGFloat) -> AnyView)? = nil
         /// A panel that opens below its rect, as a menu does, rather than above it where it fits.
         var below = false
+        var minimumWidth: CGFloat?
     }
 
     private(set) var shown: Shown?
 
     /// Opens `items` by `rect`, in the window's coordinates, ending at the rect's trailing edge when `trailing`; the same
     /// control asking again closes it.
-    func toggle(_ rect: CGRect, owner: String, items: [Item], trailing: Bool = false) {
+    func toggle(_ rect: CGRect, owner: String, items: [Item], trailing: Bool = false, minimumWidth: CGFloat? = nil) {
         shown = shown?.owner == owner && shown?.rect == rect
-            ? nil : Shown(owner: owner, rect: rect, items: items, trailing: trailing)
+            ? nil : Shown(owner: owner, rect: rect, items: items, trailing: trailing, minimumWidth: minimumWidth)
     }
 
     /// Opens `panel`, made for the room it is given, by `rect`, in the window's coordinates, `below` it as a menu
@@ -1068,7 +1088,7 @@ private struct RowMenuHost: ViewModifier {
                                         }
                                     }
                                 }
-                                .frame(minWidth: Self.minWidth - 2 * MenuMetrics.inset)
+                                .frame(minWidth: (shown.minimumWidth ?? Self.minWidth) - 2 * MenuMetrics.inset)
                             }
                         }
                         .fixedSize()

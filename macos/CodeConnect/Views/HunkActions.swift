@@ -61,17 +61,18 @@ struct HunkHeader: View {
 
     @Environment(RowMenu.self) private var menu
     @State private var hovered = false
-    @State private var frame: CGRect = .zero
+    @State private var anchor = MenuAnchor.Position()
 
     private var id: String { "changes.hunk.\(HunkActions.id(file: file, hunk: hunk))" }
     private var open: Bool { menu.shown?.owner == id }
 
     var body: some View {
-        Text(hunk.header.displaySafe).font(Theme.code(11)).foregroundStyle(Theme.text3)
-            .padding(.leading, Theme.size(12))
+        Text(verbatim: hunk.header.displaySafe).font(Theme.code(11)).foregroundStyle(Theme.text3)
+            .padding(.leading, Theme.size(10))
             .padding(.trailing, Theme.size(12) + RunMore.width)
-            .padding(.vertical, Theme.size(3))
+            .padding(.vertical, Theme.size(4))
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.text.opacity(0.025))
             .overlay(alignment: .trailing) {
                 // The dots' ink ends on the file header's +N −M above (12 pt in); their plate stands 6 pt in.
                 if hovered || open || HoverButtonStyle.forced(id) { more.padding(.trailing, Theme.size(6)) }
@@ -93,7 +94,7 @@ struct HunkHeader: View {
                         // As a click on the dots: drawn as the pointer draws them, measured, then opened from them.
                         hovered = true
                         try? await Task.sleep(for: .milliseconds(300))
-                        show(at: frame)
+                        openMenu()
                     case "sent": actions.sent = hunkID
                     default: actions.commenting = hunkID
                     }
@@ -102,9 +103,9 @@ struct HunkHeader: View {
     }
 
     private var more: some View {
-        Button { show(at: frame) } label: {
+        Button { openMenu() } label: {
             PanelGlyph("ellipsis", size: 12)
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(Theme.text2)
                 .frame(width: RunMore.width, height: Theme.size(18))
                 .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(5)))
                 .contentShape(Rectangle())
@@ -114,11 +115,15 @@ struct HunkHeader: View {
         .accessibilityLabel("Hunk actions")
         .accessibilityIdentifier("\(id).more")
         .accessibilityValue(open ? "open" : "closed")
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+        .background(MenuAnchor(position: anchor).allowsHitTesting(false).accessibilityHidden(true))
+    }
+
+    private func openMenu() {
+        if let rect = anchor.rect { show(at: rect) }
     }
 
     private func show(at rect: CGRect) {
-        menu.toggle(rect, owner: id, items: actions.items(file: file, hunk: hunk, id: id), trailing: true)
+        menu.toggle(rect, owner: id, items: actions.items(file: file, hunk: hunk, id: id), trailing: true, minimumWidth: Theme.size(210))
     }
 }
 
@@ -157,6 +162,7 @@ struct HunkCommentField: View {
                     .textFieldStyle(.plain)
                     .font(Theme.ui(15))
                     .lineSpacing(InputBoxLayout.lineSpacing)
+                    .frame(minHeight: Theme.size(22), alignment: .leading)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1...5)
                     .sendsOnReturn(send)
@@ -174,8 +180,9 @@ struct HunkCommentField: View {
             }
             if let note { KitNote(text: note.text, tone: note.tone, id: "changes.comment.note") }
         }
-        .padding(.horizontal, Theme.size(12))
-        .padding(.vertical, Theme.size(6))
+        .padding(.horizontal, Theme.size(10))
+        .padding(.top, Theme.size(8))
+        .padding(.bottom, Theme.size(12))
         .focusedValue(\.composerHoldsEscape, focused ? true : nil)
         .focusedValue(\.changesFieldFocused, focused ? true : nil)
         #if DEBUG

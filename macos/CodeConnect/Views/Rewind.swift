@@ -78,7 +78,7 @@ struct MessageMore: ViewModifier {
     @Environment(\.messageEdit) private var edit
     @Environment(RowMenu.self) private var menu
     @State private var hovering = false
-    @State private var frame: CGRect = .zero
+    @State private var anchor = MenuAnchor.Position()
 
     private var id: String { "session.message.\(item.id).more" }
     private var open: Bool { menu.shown?.owner == id }
@@ -88,7 +88,7 @@ struct MessageMore: ViewModifier {
         content
             .overlay(alignment: .trailing) {
                 if hovering || open {
-                    Button { menu.toggle(frame, owner: id, items: items, trailing: true) } label: {
+                    Button(action: showMenu) {
                         PanelGlyph("ellipsis", size: 11)
                             .foregroundStyle(Theme.text2)
                             .frame(width: Theme.size(26), height: Theme.size(18))
@@ -97,8 +97,8 @@ struct MessageMore: ViewModifier {
                     }
                     .buttonStyle(.hover(radius: Theme.size(5), id: id))
                     .help("More")
+                    .background(MenuAnchor(position: anchor).allowsHitTesting(false).accessibilityHidden(true))
                     .padding(.trailing, Theme.size(6))
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
                     .accessibilityLabel("Message actions")
                     .accessibilityIdentifier(id)
                     .accessibilityValue(open ? "open" : "closed")
@@ -107,6 +107,10 @@ struct MessageMore: ViewModifier {
             .onHover { hovering = $0 }
             .accessibilityAction(named: RewindWords.copyAction) { copy() }
             .modifier(EditAction(offered: editable) { start() })
+    }
+
+    private func showMenu() {
+        if let rect = anchor.rect { menu.toggle(rect, owner: id, items: items, trailing: true) }
     }
 
     private var items: [RowMenu.Item] {
