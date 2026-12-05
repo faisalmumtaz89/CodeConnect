@@ -415,13 +415,15 @@ struct KeyCap: View {
 
     var body: some View {
         let p = Theme.palette
+        let shape = RoundedRectangle(cornerRadius: Theme.size(3.5), style: .circular)
         Text(key)
             .font(Theme.ui(10.5, .medium))
             .foregroundStyle(onLight ? p.keyCapOnProminentText : Theme.text2)
-            .padding(.horizontal, Theme.size(4))
-            .frame(minWidth: Theme.size(16), minHeight: Theme.size(16))
-            .background(onLight ? p.keyCapOnProminentFill : p.keyCapRestFill, in: RoundedRectangle(cornerRadius: Theme.size(3.5)))
-            .overlay(RoundedRectangle(cornerRadius: Theme.size(3.5)).strokeBorder(onLight ? p.keyCapOnProminentBorder : p.keyCapRestBorder))
+            .padding(.horizontal, Theme.size(5)) // Four points of inset inside the one-point border.
+            .frame(minWidth: Theme.size(16))
+            .frame(height: Theme.size(16))
+            .background(onLight ? p.keyCapOnProminentFill : p.keyCapRestFill, in: shape)
+            .overlay(shape.strokeBorder(onLight ? p.keyCapOnProminentBorder : p.keyCapRestBorder, lineWidth: Theme.size(1)))
     }
 }
 

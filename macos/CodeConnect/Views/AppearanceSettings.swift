@@ -1072,8 +1072,8 @@ struct AppearancePreviewStage: View {
 
                     VStack(alignment: .leading, spacing: Theme.size(1)) {
                         previewDiffRow("14", " ", "func send() async {", color: p.text2, bg: .clear, size: codeSize)
-                        previewDiffRow("15", "−", "  return token", color: p.red, bg: p.diffRemoveBg, size: codeSize)
-                        previewDiffRow("15", "+", "  return refresh()", color: p.green, bg: p.diffAddBg, size: codeSize)
+                        previewDiffRow("15", "−", "  return token", color: p.diffRemoveTextColor.color, bg: p.diffRemoveBg, size: codeSize)
+                        previewDiffRow("15", "+", "  return refresh()", color: p.diffAddTextColor.color, bg: p.diffAddBg, size: codeSize)
                         previewDiffRow("16", " ", "}", color: p.text2, bg: .clear, size: codeSize)
                     }
                     .padding(.vertical, Theme.size(5))

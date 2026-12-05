@@ -63,6 +63,10 @@ enum Hex {
     static let successWord: UInt32 = 0x11281D
     static let dangerWord: UInt32 = 0x321617
 
+    // Default dark Mac patch text; line counts use the semantic colours above.
+    static let diffAddText: UInt32 = 0x8FD4B0
+    static let diffRemoveText: UInt32 = 0xEBA3A7
+
     // Syntax highlighting. **Three roles, and only three** — "more
     // colours than three turns a diff into a Christmas tree at phone scale".
     // Everything that is not a keyword, a string or a comment stays `text`.

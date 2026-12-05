@@ -77,14 +77,11 @@ private struct Bar: View {
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: Theme.size(8)) {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: Theme.size(8), weight: .semibold))
-                    .rotationEffect(.degrees(open ? 0 : -90))
+                PanelGlyph(open ? "chevron.down" : "chevron.right", size: 8)
                     .foregroundStyle(Theme.text3)
                 Text("Terminal").font(Theme.ui(11.5, .medium)).foregroundStyle(Theme.text)
                 Text("·").font(Theme.ui(11.5)).foregroundStyle(Theme.text3)
-                Image(systemName: model.connection.helloAck?.machineOS == "linux" ? "server.rack" : "desktopcomputer")
-                    .font(.system(size: Theme.size(10)))
+                PanelGlyph(model.machineOS == "linux" ? "server.rack" : "desktopcomputer", size: 11)
                     .foregroundStyle(offline ? Theme.text3 : Theme.text2)
                 Text(row.machineName ?? "This computer")
                     .font(Theme.ui(11.5, offline ? .regular : .medium))

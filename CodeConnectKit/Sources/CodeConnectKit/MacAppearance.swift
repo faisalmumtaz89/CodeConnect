@@ -716,10 +716,10 @@ public struct ThemePalette: Codable, Hashable, Sendable {
                 ratio: resolved.onAccentColor.contrastRatio(against: resolved.accentColor), required: 4.5),
             ContrastCheck(
                 foregroundRole: "Added", backgroundRole: "Diff addition",
-                ratio: resolved.greenColor.contrastRatio(against: resolved.diffAddBgColor), required: 4.5),
+                ratio: resolved.diffAddTextColor.contrastRatio(against: resolved.diffAddBgColor), required: 4.5),
             ContrastCheck(
                 foregroundRole: "Removed", backgroundRole: "Diff deletion",
-                ratio: resolved.redColor.contrastRatio(against: resolved.diffRemoveBgColor), required: 4.5),
+                ratio: resolved.diffRemoveTextColor.contrastRatio(against: resolved.diffRemoveBgColor), required: 4.5),
             ContrastCheck(
                 foregroundRole: "Attention", backgroundRole: "Background",
                 ratio: resolved.amberColor.contrastRatio(against: resolved.windowColor), required: 4.5),
@@ -1066,6 +1066,8 @@ public struct ResolvedPalette: Equatable, Sendable {
     public let greenColor: ThemeColor
     public let redColor: ThemeColor
     public let amberColor: ThemeColor
+    public var diffAddTextColor: ThemeColor { isLegacyDefaultDark ? ThemeColor(Hex.diffAddText) : greenColor }
+    public var diffRemoveTextColor: ThemeColor { isLegacyDefaultDark ? ThemeColor(Hex.diffRemoveText) : redColor }
     public let diffAddBgColor: ThemeColor
     public let diffRemoveBgColor: ThemeColor
 

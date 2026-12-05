@@ -45,6 +45,8 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertEqual(p.greenColor.hex, 0x4CB782)
         XCTAssertEqual(p.redColor.hex, 0xE5636A)
         XCTAssertEqual(p.amberColor.hex, 0xE9A23B)
+        XCTAssertEqual(p.diffAddTextColor.hex, 0x8FD4B0)
+        XCTAssertEqual(p.diffRemoveTextColor.hex, 0xEBA3A7)
         XCTAssertEqual(p.diffAddBgColor.hex, 0x091610)
         XCTAssertEqual(p.diffRemoveBgColor.hex, 0x1B0C0D)
         XCTAssertEqual(p.numericStops.last?.hex, 0xD8D8DC)

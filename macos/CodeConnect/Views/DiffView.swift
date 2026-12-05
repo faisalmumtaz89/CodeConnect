@@ -68,7 +68,7 @@ struct FileDiffView: View {
                 .buttonStyle(.hover(corners: headerCorners, id: "changes.file.\(file.id).toggle"))
                 .accessibilityIdentifier("changes.file.\(file.id).toggle")
             } else {
-                heading(mark: "doc.text")
+                heading(mark: "doc")
             }
             if expanded?.wrappedValue != false {
                 Rectangle().fill(Theme.hairline).frame(height: 1)
@@ -91,7 +91,7 @@ struct FileDiffView: View {
     /// The file's path, what became of it and its lines, behind `mark`.
     private func heading(mark: String) -> some View {
         HStack(spacing: Theme.size(6)) {
-            Image(systemName: mark).font(.system(size: Theme.size(10))).accessibilityHidden(true)
+            PanelGlyph(mark, size: mark == "doc" ? 11 : 8).foregroundStyle(Theme.text3).accessibilityHidden(true)
             Text((path ?? file.displayPath).displaySafe).font(Theme.mono(11.5)).fadingLine(start: true)
             Text((status ?? file.status).label).font(Theme.ui(11)).foregroundStyle(Theme.text3)
             Spacer(minLength: Theme.size(8))
@@ -206,8 +206,8 @@ private struct DiffLine: View {
 
     private var color: Color {
         switch line.kind {
-        case .addition: Theme.green
-        case .deletion: Theme.red
+        case .addition: Theme.palette.diffAddTextColor.color
+        case .deletion: Theme.palette.diffRemoveTextColor.color
         case .context: Theme.text2
         case .note: Theme.text3
         }
