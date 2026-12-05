@@ -43,6 +43,20 @@ struct ConversationActions {
         guard screenY == 160, !layout.following else { exit(EXIT_FAILURE) }
 
         checkReplyWrapping()
+        checkReplySpacing()
+        column.scroll.frame = CGRect(x: 0, y: 0, width: 804, height: 600)
+        column.scroll.layoutSubtreeIfNeeded()
+        let messages = [
+            TimelineItem(id: "prompt", seq: 7, date: .now, content: .userMessage("Hello")),
+            TimelineItem(id: "reply", seq: 8, date: .now, content: .agentMessage("Hello")),
+        ]
+        column.show(
+            messages, drawnThrough: 8, gap: nil, working: nil, model: model, machines: Machines(holding: model),
+            folder: nil, openSession: OpenSession { _ in }, rowMenu: RowMenu(), edit: nil)
+        let prompt = table.rect(ofRow: 1).height - 14
+        let reply = table.rect(ofRow: 2).height - 14
+        print("User bubble and one-line reply heights: \(prompt), \(reply)")
+        guard abs(prompt - 38.85) < 0.01, abs(reply - 20.15) < 0.01 else { exit(EXIT_FAILURE) }
     }
 
     @MainActor private static func checkReplyWrapping() {
@@ -61,5 +75,28 @@ struct ConversationActions {
         print("Reply wraps into \(lines.count) lines in the 640 pt column")
         guard lines.count == 3, lines.last == "import.", lines.joined() == text.replacingOccurrences(of: "`", with: "")
         else { exit(EXIT_FAILURE) }
+    }
+
+    @MainActor private static func checkReplySpacing() {
+        let words = "First\n\nSecond\n\n### Heading\n\n- Outer\n  - Inner"
+        let storage = NSTextStorage(attributedString: Prose.flow(AgentProse.segments(words), fileLinks: false))
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 640, height: 1000))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        var origins: [CGFloat] = []
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, used, _, _, _ in
+            origins.append(used.minY)
+        }
+        let expected: [CGFloat] = [0, 28.15, 52.30, 77, 100.15]
+        print("Paragraph, heading and list origins: \(origins)")
+        guard origins.count == expected.count, zip(origins, expected).allSatisfy({ abs($0 - $1) < 0.01 })
+        else { exit(EXIT_FAILURE) }
+        for (word, indent) in [("Outer", CGFloat(18)), ("Inner", CGFloat(36))] {
+            let start = (storage.string as NSString).range(of: word).location
+            let x = layout.location(forGlyphAt: layout.glyphIndexForCharacter(at: start)).x
+            guard abs(x - indent) < 0.01 else { exit(EXIT_FAILURE) }
+        }
     }
 }

@@ -355,7 +355,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     private func measure(_ entry: Entry) -> CGFloat {
         sizer.rootView = AnyView(ThemeRoot(content: view(entry)))
         measured.insert(entry.place)
-        return ceil(sizer.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        return sizer.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
     }
 
     /// Rows still on estimates within a pane of the screen are measured, then one `apply`.
@@ -385,10 +385,10 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     /// opened to read (the column stopped following: `left()`) grows below its top.
     private func reported(_ place: String, _ height: CGFloat) {
         guard let index = entries.firstIndex(where: { $0.place == place }), nearScreen().contains(index),
-            abs(layout.rows[index].height - ceil(height)) > 0.5
+            abs(layout.rows[index].height - height) > 0.5
         else { return }
         let first = reports.isEmpty
-        reports[place] = ceil(height)
+        reports[place] = height
         measured.insert(place)
         guard first else { return }
         RunLoop.main.perform { [weak self] in
