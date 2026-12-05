@@ -95,6 +95,12 @@ final class ChangesStateWordsTests: XCTestCase {
         XCTAssertEqual(ChangesWords.checksNote(failing), "6 of 7 checks passed · ui-tests failed", "07")
         XCTAssertEqual(ChangesWords.checksTab(failing.pullRequest!.checks!), "Checks 6/7", "07")
         let five = Array(passed.dropLast())
+        let label = "ui-tests · LiveDaemonUITests"
+        let single = try git(ahead: 1, pushed: true, pr: pr(checks: passed + [check(label, "fail")]))
+        XCTAssertEqual(ChangesWords.checksNote(single), "6 of 7 checks passed · ui-tests failed")
+        let ambiguous = try git(ahead: 1, pushed: true, pr: pr(checks: [check(label, "fail"), check("ui-tests · Desktop", "pass")]))
+        XCTAssertEqual(ChangesWords.checksNote(ambiguous), "1 of 2 checks passed · ui-tests · LiveDaemonUITests failed")
+
         let two = try git(ahead: 1, pushed: true, pr: pr(checks: five + [check("lint2", "fail"), check("ui", "fail")]))
         XCTAssertEqual(ChangesWords.state(two), "PR #412 · 2 checks failed")
         XCTAssertEqual(ChangesWords.checksNote(two), "5 of 7 checks passed · lint2, ui failed")
@@ -271,6 +277,12 @@ final class ChangesStateWordsTests: XCTestCase {
     /// computer will open it in (a fork's parent when it has one), so a pull request into another repository is never a
     /// surprise.
     func testCreatePRNamesItsRepositoryBeforeThePress() {
+        XCTAssertEqual(
+            ChangesWords.pullRequestTarget(repo: "Acme/App", base: "main", origin: "github.com/acme/app"),
+            "Pushes the branch, then opens a PR into main")
+        XCTAssertEqual(
+            ChangesWords.pullRequestTarget(repo: "upstream/app", base: "main", origin: "github.com/acme/app"),
+            "Pushes the branch, then opens a PR into main on upstream/app")
         XCTAssertEqual(
             ChangesWords.pullRequestTarget(repo: "acme/app", base: "main"),
             "Pushes the branch, then opens a PR into main on acme/app")

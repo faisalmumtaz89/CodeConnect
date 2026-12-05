@@ -58,7 +58,10 @@ struct ChangesPanel: View {
                 // session another session started stops at Commit: that session merges its branch.
                 let committable = !offline && model.commitsChanges && git.changed.files > 0
                 let reviewed = committable && diff.map { $0.raw.note == nil || !$0.parsed.isEmpty || $0.raw.files?.isEmpty == false } == true
-                let target = git.ghRepo.map { ChangesWords.pullRequestTarget(repo: $0, base: git.base?.name) }
+                let target = git.ghRepo.map {
+                    ChangesWords.pullRequestTarget(
+                        repo: $0, base: git.base?.name, origin: git.ghHost == "github.com" ? row.summary.repo?.remote : nil)
+                }
                 let proposable =
                     !offline && !committable && model.opensPullRequests && git.pullRequest == nil && opened == nil
                     && (git.ahead ?? 0) > 0 && git.branch != nil && target != nil && row.summary.startedBy == nil

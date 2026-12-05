@@ -571,9 +571,10 @@ public enum ChangesWords {
     public static let commitWaitsBranch = "No branch is checked out · check one out to commit"
     /// Where Create PR opens its pull request: the base branch, when the computer knows it, on the repository it opens
     /// it in (a fork's parent when there is one).
-    public static func pullRequestTarget(repo: String, base: String?) -> String {
-        base.map { "Pushes the branch, then opens a PR into \($0) on \(repo)" }
-            ?? "Pushes the branch, then opens a PR into \(repo)"
+    public static func pullRequestTarget(repo: String, base: String?, origin: String? = nil) -> String {
+        guard let base else { return "Pushes the branch, then opens a PR into \(repo)" }
+        let target = origin == "github.com/\(repo.lowercased())" ? base : "\(base) on \(repo)"
+        return "Pushes the branch, then opens a PR into \(target)"
     }
     /// Why the computer did not do `step` (commit, open a pull request, merge it, archive the run), by its code
     /// (`git_refusal`), with git's or gh's own words after where it gave them.
@@ -798,7 +799,16 @@ public enum ChangesWords {
     public static func checksNote(_ git: RunGit, conflicts: RunConflicts? = nil) -> String? {
         guard let pr = git.pullRequest, pr.state == .open, let checks = pr.checks, !checks.isEmpty else { return nil }
         var parts = ["\(passed(checks)) of \(checks.count) checks passed"]
-        let failed = checks.filter { $0.state == .fail }.map(\.name.displaySafe)
+        let failed = checks.filter { $0.state == .fail }.map { check in
+            let name = check.name.displaySafe
+            guard let divider = name.range(of: " · "), divider.lowerBound > name.startIndex else { return name }
+            let short = String(name[..<divider.lowerBound])
+            let ambiguous = checks.contains {
+                let other = $0.name.displaySafe
+                return other != name && (other == short || other.hasPrefix(short + " · "))
+            }
+            return ambiguous ? name : short
+        }
         if !failed.isEmpty { parts.append("\(failed.joined(separator: ", ")) failed") }
         let running = checks.filter { $0.state == .pending }.count
         if running > 0 { parts.append("\(running) running") }
