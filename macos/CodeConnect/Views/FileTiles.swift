@@ -12,13 +12,18 @@ struct AttachButton: View {
     var body: some View {
         Button { FileIntake.choose(take) } label: {
             // As the bar's other icon controls draw (the run's "…"): 12 pt of glyph in the chip's insets.
-            Image(systemName: "paperclip")
-                .font(InputBoxChip.font)
-                .foregroundStyle(Theme.text2)
-                .frame(width: Theme.size(12))
-                .inputBoxChip(open: false)
+            Group {
+                if metrics == .start {
+                    StartGlyph.attach
+                } else {
+                    Image(systemName: "paperclip").font(InputBoxChip.font)
+                }
+            }
+            .foregroundStyle(Theme.text2)
+            .frame(width: Theme.size(metrics == .start ? 11 : 12))
+            .inputBoxChip(open: false)
         }
-        .buttonStyle(.hover(radius: metrics.chipRadius, id: id))
+        .buttonStyle(.hover(radius: metrics.chipRadius, fades: metrics != .start, id: id))
         .help("Attach files")
         .accessibilityLabel("Attach files")
         .accessibilityIdentifier(id)

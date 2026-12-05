@@ -27,14 +27,14 @@ struct ModelButton: View {
             open.toggle()
         } label: {
             HStack(spacing: Theme.size(5)) {
-                if let pick { AgentMark(agent: AgentKind(pick.agent)) }
+                if let pick { AgentMark(agent: AgentKind(pick.agent), diameter: 16) }
                 Text(label).font(InputBoxChip.font).fadingLine()
-                Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
+                StartGlyph.chevron
             }
             .foregroundStyle(pick == nil ? Theme.text3 : Theme.text2)
             .inputBoxChip(open: open, bordered: true)
         }
-        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, id: "start.model"))
+        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: checking || context.modelChoices.isEmpty, id: "start.model"))
         .help(label)
         // Nothing to choose while the computer is asked, or when no agent can start here (the form says why).
         .disabled(checking || context.modelChoices.isEmpty)
@@ -58,7 +58,7 @@ struct ModelButton: View {
     private var menu: some View {
         PanelScroll {
             StartModelSections(
-                context: context, chosen: { $0 == pick },
+                context: context, chosen: { $0 == pick }, detailSize: 12,
                 id: { "start.model.\($0.agent.rawValue).\($0.isDefault ? "default" : $0.model ?? "default")" }
             ) { choice in
                 choose(choice)
@@ -81,6 +81,7 @@ struct StartModelSections: View {
     let context: StartContext
     let chosen: (StartModelChoice) -> Bool
     var detail: (StartModelChoice) -> String? = { $0.detail }
+    var detailSize: CGFloat = 11.5
     let id: (StartModelChoice) -> String
     let choose: (StartModelChoice) -> Void
 
@@ -150,7 +151,7 @@ struct StartModelSections: View {
             MenuRow(chosen: marked) {
                 Text(choice.label).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1).fixedSize()
                 if let detail = detail(choice) {
-                    ModelDetail(text: detail)
+                    ModelDetail(text: detail, size: detailSize)
                 }
             }
         }

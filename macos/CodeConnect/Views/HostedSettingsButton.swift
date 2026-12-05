@@ -330,8 +330,9 @@ extension SettingOutcome.Tone {
 /// sent, quieter, on the label's line, cut at the end.
 struct ModelDetail: View {
     let text: String
+    var size: CGFloat = 11.5
 
     var body: some View {
-        Text(text).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fadingLine()
+        Text(text).font(Theme.ui(size)).foregroundStyle(Theme.text3).fadingLine()
     }
 }

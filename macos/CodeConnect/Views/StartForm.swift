@@ -385,15 +385,16 @@ struct StartForm: View {
             folderOpen.toggle()
         } label: {
             HStack(spacing: Theme.size(5)) {
-                Image(systemName: "folder").font(.system(size: Theme.size(11))).accessibilityHidden(true)
+                StartGlyph.folder
                 Text(folder?.name ?? Self.chooseFolder).font(InputBoxChip.font).fadingLine()
-                Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
+                    .frame(maxWidth: Theme.size(110), alignment: .leading)
+                StartGlyph.chevron
             }
             // While none is chosen, the folder is the piece still missing: the bar's one lit, bordered chip.
             .foregroundStyle(Theme.text)
             .inputBoxChip(open: folderOpen, bordered: folder == nil)
         }
-        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, id: "start.folder"))
+        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: false, id: "start.folder"))
         .help(folder?.path ?? Self.chooseFolder)
         .accessibilityIdentifier("start.folder")
         .accessibilityValue(folderOpen ? "open" : "closed")
@@ -580,6 +581,8 @@ struct StartForm: View {
                     .accessibilityIdentifier("start.message")
                     .textFieldStyle(.plain)
                     .font(Theme.ui(InputBoxMetrics.start.textSize))
+                    .foregroundStyle(Theme.text)
+                    .padding(.top, Theme.size(1))
                     .lineSpacing(InputBoxMetrics.start.lineSpacing)
                     .lineLimit(short ? 1...6 : 1...8)
                     .focused($messageFocused)
@@ -595,8 +598,8 @@ struct StartForm: View {
             if context.takesUploads { AttachButton(id: "start.attach", take: draft.attach) }
             // Short of room, the words cut first where they say least for their length: the computer's name, then
             // the branch, then the folder; the model's last.
-            computerChip(context).yields(0)
-            folderButton(context).yields(2)
+            computerChip(context).yields(0).zIndex(computerMenuOpen ? 1 : 0)
+            folderButton(context).yields(2).zIndex(folderOpen ? 1 : 0)
             if let folder, context.branchAhead(folder) {
                 BranchRow(
                     context: context, folder: folder, agent: pick?.agent, place: choice(\.place),
@@ -607,11 +610,11 @@ struct StartForm: View {
                         giveKeyboard($messageFocused)
                     }
                 }
-                .yields(1)
+                .yields(1).zIndex(branchMenuOpen ? 1 : 0)
             }
         } trailing: {
             ModelButton(context: context, pick: pick, open: $menuOpen) { choice(\.model).wrappedValue = $0 }
-                .yields(3)
+                .yields(3).zIndex(menuOpen ? 1 : 0)
             startButton
         }
         .pastesFiles(context.takesUploads && messageFocused, draft.attach)
@@ -628,7 +631,8 @@ struct StartForm: View {
     /// while an ask or a panel of the form is up, its keys are that ask's or panel's.
     private var startButton: some View {
         InputBoxSubmit(
-            enabled: startable, id: "start.start", label: "Start", help: blocked ?? "Start (↩)", action: start)
+            enabled: blocked == nil, id: "start.start", label: "Start", help: blocked ?? "Start (↩)", action: start)
+            .disabled(!startable)
             .keyboardShortcut(startable ? KeyboardShortcut(.return, modifiers: .command) : nil)
     }
 }
@@ -893,14 +897,14 @@ private struct ComputerButton: View {
             open.toggle()
         } label: {
             HStack(spacing: Theme.size(5)) {
-                ComputerMark(os: chosen.machineOS)
+                chosen.machineOS == "linux" ? StartGlyph.server : StartGlyph.monitor
                 Text(chosen.machineName).font(InputBoxChip.font).fadingLine()
-                Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
+                StartGlyph.chevron
             }
             .foregroundStyle(Theme.text2)
             .inputBoxChip(open: open)
         }
-        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, id: "start.computer"))
+        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: false, id: "start.computer"))
         .help(chosen.machineName)
         .accessibilityIdentifier("start.computer")
         .accessibilityValue(open ? "open" : "closed")
