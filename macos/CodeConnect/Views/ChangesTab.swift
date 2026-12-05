@@ -291,7 +291,7 @@ private struct BranchLine: View {
 
     var body: some View {
         HStack(spacing: Theme.size(8)) {
-            PanelGlyph("arrow.triangle.branch", size: 13).foregroundStyle(Theme.text2)
+            Image(.gitBranch).resizable().frame(width: Theme.size(13), height: Theme.size(13)).foregroundStyle(Theme.text2)
                 .accessibilityHidden(true)
             // The branch and its base read as one; the pull request's link stands on its own.
             HStack(spacing: Theme.size(8)) {
@@ -300,7 +300,7 @@ private struct BranchLine: View {
                 if let base, base != branch {
                     Text(verbatim: "→").font(Theme.ui(12)).foregroundStyle(Theme.text3)
                         .accessibilityLabel("onto")
-                    Text(verbatim: base).font(Theme.mono(11.5)).foregroundStyle(Theme.text3).fadingLine()
+                    Text(verbatim: base).font(Theme.mono(11.5)).foregroundStyle(Theme.text2).fadingLine()
                 }
             }
             .accessibilityElement(children: .combine)
@@ -308,7 +308,7 @@ private struct BranchLine: View {
             Spacer(minLength: 0)
             if let pullRequest {
                 Link(destination: pullRequest) { Text(verbatim: "\(host) ↗") }
-                    .font(Theme.ui(12))
+                    .font(Theme.ui(11.5))
                     .foregroundStyle(Theme.text3)
                     .accessibilityIdentifier("changes.pullRequest.link")
             }
@@ -359,9 +359,8 @@ private struct StateLine: View {
                 AgeText(since: merged?.mergedAt.flatMap(ISO8601.parse) ?? read) { now in
                     merged.flatMap { ChangesWords.mergeDetail($0, now: now) } ?? ChangesWords.checked(since: read, now: now)
                 }
-                .font(Theme.ui(12))
+                .font(merged?.state == .merged ? Theme.ui(11.5) : Theme.ui(12).monospacedDigit())
                 .foregroundStyle(Theme.text3)
-                .monospacedDigit()
                 .accessibilityIdentifier("changes.age")
             }
         }
@@ -838,7 +837,7 @@ private struct MergeRow: View {
                             KeyCap("⇧⌘M", onLight: ready)
                         }
                         .foregroundStyle(ink)
-                        .padding(.horizontal, Theme.size(10))
+                        .padding(.horizontal, Theme.size(10) + 1)
                         .frame(height: Theme.size(26))
                         .background(face(ready: ready, corners: .init(topLeading: Theme.size(6), bottomLeading: Theme.size(6))))
                     }
@@ -850,7 +849,8 @@ private struct MergeRow: View {
                     Button { menuOpen.toggle() } label: {
                         PanelGlyph("chevron.down", size: 8)
                             .foregroundStyle(ink)
-                            .padding(.horizontal, Theme.size(7))
+                            .frame(width: Theme.size(8))
+                            .padding(.horizontal, Theme.size(7) + 1)
                             .frame(height: Theme.size(26))
                             .background(face(ready: ready, corners: .init(bottomTrailing: Theme.size(6), topTrailing: Theme.size(6))))
                     }
@@ -953,13 +953,14 @@ private struct PanelTabs: View {
     var body: some View {
         HStack(spacing: Theme.size(8)) {
             SegmentedTrack(
-                options: [PanelTab.changes, .checks], chosen: tab, fill: Theme.window,
-                id: { $0 == .changes ? "changes.tab.changes" : "changes.tab.checks" }, choose: { tab = $0 }
+                options: [PanelTab.changes, .checks], chosen: tab, fill: Theme.raised.opacity(0.6),
+                id: { $0 == .changes ? "changes.tab.changes" : "changes.tab.checks" }, choose: { tab = $0 },
+                radius: Theme.size(6), spacing: 0, border: .clear
             ) { option, chosen in
                 Text(option == .changes ? "Changes" : ChangesWords.checksTab(checks))
-                    .font(Theme.ui(12, chosen ? .medium : .regular))
+                    .font(Theme.ui(11.5, chosen ? .medium : .regular))
                     .foregroundStyle(chosen ? Theme.text : Theme.text3)
-                    .padding(.horizontal, Theme.size(10))
+                    .padding(.horizontal, Theme.size(9))
                     .frame(height: Theme.size(22))
             }
             .fixedSize()
@@ -1271,8 +1272,8 @@ private struct FileRow: View {
 
     private var row: some View {
         HStack(spacing: Theme.size(8)) {
-            PanelGlyph("doc", size: 11).foregroundStyle(Theme.text3)
-                .frame(width: Theme.size(11)).accessibilityHidden(true)
+            Image(.changedFile).resizable().foregroundStyle(Theme.text3)
+                .frame(width: Theme.size(11), height: Theme.size(11)).accessibilityHidden(true)
             Text(
                 "\(Text(verbatim: file.folder.displaySafe).foregroundStyle(Theme.text3))\(Text(verbatim: file.name.displaySafe).foregroundStyle(Theme.text))"
             )

@@ -480,7 +480,7 @@ struct ActionButton: View {
                 if let key { KeyCap(key, onLight: prominent) }
             }
             .foregroundStyle(prominent ? Theme.onProminent : destructive ? Theme.red : Theme.text)
-            .padding(.horizontal, small ? Theme.size(8) : Theme.size(10))
+            .padding(.horizontal, Theme.size(small ? 8 : 10) + 1)
             .frame(height: small ? Theme.size(22) : Theme.size(26))
             .background(prominent ? Theme.prominentFill : Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
             .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(prominent ? Color.clear : Theme.buttonBorder))

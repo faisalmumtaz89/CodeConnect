@@ -203,10 +203,12 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
     let choose: (Option) -> Void
     /// The track's corners; a segment's are this less the track's inset.
     var radius: CGFloat = trackRadius
+    var spacing: CGFloat = trackInset
+    var border: Color = Theme.hairline
     @ViewBuilder let segment: (Option, Bool) -> Segment
 
     var body: some View {
-        HStack(spacing: trackInset) {
+        HStack(spacing: spacing) {
             ForEach(Array(options.enumerated()), id: \.offset) { offset, option in
                 let isChosen = option == chosen
                 let offered = offers?(option) ?? !isChosen
@@ -235,7 +237,7 @@ struct SegmentedTrack<Option: Equatable, Segment: View>: View {
         }
         .padding(trackInset)
         .background(fill, in: RoundedRectangle(cornerRadius: radius))
-        .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Theme.hairline))
+        .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(border))
     }
 }
 
