@@ -66,7 +66,7 @@ struct TailscaleNote: View {
         VStack(alignment: .leading, spacing: 0) {
             if let status {
                 card(status)
-                    .padding(.horizontal, Theme.size(18))
+                    .padding(.horizontal, Theme.size(20))
                     .padding(.top, Theme.size(14))
             }
         }
@@ -120,7 +120,7 @@ struct TailscaleNote: View {
                 }
             }
         }
-        .padding(.vertical, Theme.size(10)).padding(.horizontal, Theme.size(12))
+        .padding(.vertical, Theme.size(11)).padding(.horizontal, Theme.size(13))
         .background(Theme.cardGround, in: RoundedRectangle(cornerRadius: Theme.size(9)))
         .overlay(RoundedRectangle(cornerRadius: Theme.size(9)).strokeBorder(Theme.hairline))
     }
