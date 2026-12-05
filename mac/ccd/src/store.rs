@@ -1628,6 +1628,7 @@ impl Store {
         if needs_column_additions(&tx)? {
             add_missing_columns(&tx)?;
         }
+        tx.execute("UPDATE accounts SET slot_id = id WHERE slot_id IS NULL", [])?;
         if titles_predate_sources {
             tx.execute(
                 "UPDATE run_titles SET source = 'started'
@@ -2646,7 +2647,8 @@ impl Store {
             ],
         )?;
         tx.execute(
-            "INSERT INTO run_hosts(session_uid, request_id, start, account_id) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO run_hosts(session_uid, request_id, start, account_id, slot_id)
+             VALUES (?1, ?2, ?3, ?4, (SELECT slot_id FROM accounts WHERE id = ?4))",
             params![row.session_uid, request_id, start, account],
         )?;
         tx.execute(
@@ -4028,13 +4030,17 @@ impl Store {
         {
             return Err(LabelTaken.into());
         }
+        let id = protocol::uid::new()?;
         let account = Account {
-            id: protocol::uid::new()?,
+            slot_id: id.clone(),
+            id,
+            provider_id: None,
+            email: None,
             agent: agent.to_owned(),
             label: label.to_owned(),
         };
         conn.execute(
-            "INSERT INTO accounts(id, agent, label, created_at) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO accounts(id, agent, label, created_at, slot_id) VALUES (?1, ?2, ?3, ?4, ?1)",
             params![
                 account.id,
                 account.agent,
@@ -4049,7 +4055,7 @@ impl Store {
     pub fn accounts(&self) -> Result<Vec<Account>> {
         let conn = self.read();
         let mut stmt =
-            conn.prepare("SELECT id, agent, label FROM accounts ORDER BY created_at, id")?;
+            conn.prepare("SELECT id, agent, label, slot_id, provider_id, email FROM accounts ORDER BY created_at, id")?;
         let rows = stmt
             .query_map([], account_from)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -4061,7 +4067,7 @@ impl Store {
         Ok(self
             .read()
             .query_row(
-                "SELECT a.id, a.agent, a.label
+                "SELECT a.id, a.agent, a.label, a.slot_id, a.provider_id, a.email
                    FROM account_selection AS s JOIN accounts AS a ON a.id = s.account_id
                   WHERE s.agent = ?1 AND a.agent = ?1",
                 params![agent],
@@ -4123,7 +4129,7 @@ impl Store {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let removed = tx
             .query_row(
-                "SELECT id, agent, label FROM accounts WHERE id = ?1",
+                "SELECT id, agent, label, slot_id, provider_id, email FROM accounts WHERE id = ?1",
                 params![id],
                 account_from,
             )
@@ -4257,10 +4263,23 @@ impl Store {
     /// so a relaunch that did not leaves the account its process ran on.
     pub fn set_run_account(&self, session_uid: &str, account: Option<&str>) -> Result<()> {
         self.write().execute(
-            "UPDATE run_hosts SET account_id = ?2 WHERE session_uid = ?1",
+            "UPDATE run_hosts SET account_id = ?2, slot_id = (SELECT slot_id FROM accounts WHERE id = ?2) WHERE session_uid = ?1",
             params![session_uid, account],
         )?;
         Ok(())
+    }
+
+    /// The home a session started in, including sessions from before homes could change.
+    pub fn run_slot(&self, uid: &str) -> Result<Option<String>> {
+        Ok(self
+            .read()
+            .query_row(
+                "SELECT coalesce(slot_id, account_id) FROM run_hosts WHERE session_uid = ?1",
+                [uid],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
     }
 
     /// The id of the account the run `session_uid` records, whether that account is still here or removed since; `None`
@@ -4284,7 +4303,7 @@ impl Store {
         Ok(self
             .read()
             .query_row(
-                "SELECT a.id, a.agent, a.label
+                "SELECT a.id, a.agent, a.label, a.slot_id, a.provider_id, a.email
                    FROM run_hosts AS h JOIN accounts AS a ON a.id = h.account_id
                   WHERE h.session_uid = ?1",
                 params![session_uid],
@@ -7749,6 +7768,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             commands_at     TEXT,
             screen_only     TEXT,
             account_id      TEXT,
+            slot_id         TEXT,
             switching       INTEGER,
             launch_account  TEXT,
             acp_usage       TEXT,
@@ -7763,6 +7783,9 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         -- account each agent's starts use now; no row is its Default.
         CREATE TABLE IF NOT EXISTS accounts(
             id         TEXT PRIMARY KEY,
+            slot_id    TEXT,
+            provider_id TEXT,
+            email      TEXT,
             agent      TEXT NOT NULL,
             label      TEXT NOT NULL,
             created_at TEXT NOT NULL
@@ -7918,6 +7941,9 @@ const MAX_PROJECTS: u32 = 200;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub id: String,
+    pub slot_id: String,
+    pub provider_id: Option<String>,
+    pub email: Option<String>,
     /// `claude`, `codex` or `antigravity`.
     pub agent: String,
     pub label: String,
@@ -7940,6 +7966,9 @@ fn account_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         id: row.get(0)?,
         agent: row.get(1)?,
         label: row.get(2)?,
+        slot_id: row.get(3)?,
+        provider_id: row.get(4)?,
+        email: row.get(5)?,
     })
 }
 
@@ -7965,6 +7994,9 @@ const RECORD_PROJECTS_NEWEST: &str = "ON CONFLICT(path) DO UPDATE SET
 /// NULL` column without one, and a migration that fails leaves a daemon that
 /// cannot open its own database.
 const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
+    ("accounts", "slot_id", "TEXT"),
+    ("accounts", "provider_id", "TEXT"),
+    ("accounts", "email", "TEXT"),
     ("devices", "push_token", "TEXT"),
     ("devices", "push_environment", "TEXT"),
     ("devices", "push_credential", "TEXT"),
@@ -7990,6 +8022,7 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     ("mutation_ledger", "question_decision", "TEXT"),
     // The account a run started on (minor 48); null is its agent's Default, and every run recorded before accounts.
     ("run_hosts", "account_id", "TEXT"),
+    ("run_hosts", "slot_id", "TEXT"),
     ("run_hosts", "switching", "INTEGER"),
     ("run_hosts", "launch_account", "TEXT"),
     // An ACP run's context not yet filed, kept with its cursor.
@@ -10127,6 +10160,30 @@ mod tests {
             .unwrap()
             .unwrap()
             .transcript_path
+    }
+
+    #[test]
+    fn existing_accounts_keep_their_home_until_a_verified_sign_in() {
+        let (store, path) = temp_store();
+        drop(store);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE accounts;
+            CREATE TABLE accounts(id TEXT PRIMARY KEY, agent TEXT, label TEXT, created_at TEXT);
+            INSERT INTO accounts VALUES ('old', 'claude', 'Work', 'yesterday');",
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path).unwrap();
+        let binding: (String, Option<String>, Option<String>) = store
+            .read()
+            .query_row(
+                "SELECT slot_id, provider_id, email FROM accounts WHERE id = 'old'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(binding, ("old".into(), None, None));
     }
 
     /// **A database from before accounts takes them on, and keeps them** (N4 G2). Built as the last release left it

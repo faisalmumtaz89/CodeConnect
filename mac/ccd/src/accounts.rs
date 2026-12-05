@@ -76,6 +76,8 @@ fn outranking(agent: &str) -> &'static [&'static str] {
             "ANTHROPIC_AUTH_TOKEN",
             "ANTHROPIC_API_KEY",
             "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+            "CLAUDE_CODE_OAUTH_SCOPES",
             "ANTHROPIC_PROFILE",
             "ANTHROPIC_FEDERATION_RULE_ID",
         ],
@@ -140,10 +142,13 @@ impl AccountEnv {
             return Ok(None);
         };
         // The id is ccd's own (`protocol::uid`), never anything a person typed: it is the only name in the path.
-        if !protocol::uid::is_well_formed(&account.id) {
+        if !protocol::uid::is_well_formed(&account.slot_id) {
             return Err(std::io::Error::other("an account id ccd did not make"));
         }
-        let folder = root.join("accounts").join(&account.agent).join(&account.id);
+        let folder = root
+            .join("accounts")
+            .join(&account.agent)
+            .join(&account.slot_id);
         protocol::fsperm::private_dir(&folder)?;
         Ok(Some(AccountEnv {
             id: account.id.clone(),
@@ -1005,6 +1010,7 @@ pub(crate) const SIGN_IN_WAIT: std::time::Duration = std::time::Duration::from_s
 /// directory the account's folder; Antigravity's agy, asked as a start asks it, in the account's folder. Not known
 /// for an agent not on this computer.
 pub(crate) async fn with_signed_in(
+    rows: &[Account],
     environment: &HashMap<OsString, OsString>,
     agents: Agents<'_>,
     mut reply: protocol::ws::ServerMessage,
@@ -1015,16 +1021,13 @@ pub(crate) async fn with_signed_in(
     let root = protocol::root_dir();
     // Every account asked at once: each ask is a login shell and the agent's own start.
     let asked = accounts.iter_mut().map(|account| {
-        let row = Account {
-            id: account.id.clone(),
-            agent: account.agent.as_str().to_string(),
-            label: account.label.clone(),
-        };
+        let row = rows.iter().find(|row| row.id == account.id);
         let root = &root;
         async move {
+            let Some(row) = row else { return };
             if row.agent == AgentKind::ANTIGRAVITY.as_str() {
                 if let (Some(agy), Ok(Some(home))) =
-                    (agents.agy, AccountEnv::for_account(root, &row))
+                    (agents.agy, AccountEnv::for_account(root, row))
                 {
                     let known = crate::start_session::KnownAgents::default();
                     account.signed_in =
@@ -1035,14 +1038,14 @@ pub(crate) async fn with_signed_in(
                 return;
             }
             if let Some(spec) = account_spec(&row.agent) {
-                if let Ok(Some(home)) = AccountEnv::for_account(root, &row) {
+                if let Ok(Some(home)) = AccountEnv::for_account(root, row) {
                     account.signed_in =
                         provider_signed_in(environment, &home, agents.path(&row.agent), spec).await;
                 }
                 return;
             }
             let (Some(program), Ok(Some(home))) =
-                (agents.path(&row.agent), AccountEnv::for_account(root, &row))
+                (agents.path(&row.agent), AccountEnv::for_account(root, row))
             else {
                 return;
             };
@@ -1607,13 +1610,16 @@ pub(crate) async fn remove_with(
     let root = protocol::root_dir();
     if let Some(spec) = account_spec(&account.agent).filter(|spec| spec.account_logout.is_empty()) {
         for name in spec.account_credentials {
-            if let Err(err) = remove_credential(&root, &account.agent, &account.id, name) {
+            if let Err(err) = remove_credential(&root, &account.agent, &account.slot_id, name) {
                 if err.kind() != std::io::ErrorKind::NotFound {
                     return unavailable(request_id, "clear the account's files", err.into());
                 }
             }
         }
-        let folder = root.join("accounts").join(&account.agent).join(&account.id);
+        let folder = root
+            .join("accounts")
+            .join(&account.agent)
+            .join(&account.slot_id);
         if !spec
             .account_credentials
             .iter()
@@ -1793,6 +1799,16 @@ pub(crate) mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
+    #[test]
+    fn named_claude_accounts_clear_inherited_oauth_grants() {
+        for name in [
+            "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+            "CLAUDE_CODE_OAUTH_SCOPES",
+        ] {
+            assert!(super::outranking("claude").contains(&name), "{name}");
+        }
+    }
+
     /// A stand-in codex in `dir`: `login` writes `auth.json` into its `CODEX_HOME`, or, while `dir/hang` exists, waits
     /// as the npm launcher does: its native login a child (pid in `dir/kid`), passed SIGTERM and nothing else (its own
     /// pid in `dir/pid`); `login status` succeeds once that home has one, after 3 s while `dir/slowstatus` exists.
@@ -1944,6 +1960,7 @@ pub(crate) mod tests {
         let reply = serde_json::to_value(
             sign_ins.marked(
                 super::with_signed_in(
+                    &store.accounts().unwrap(),
                     &environment,
                     super::Agents {
                         codex: Some(&codex),
@@ -2218,7 +2235,13 @@ pub(crate) mod tests {
             "the account's identity is in its own folder"
         );
         let listed = serde_json::to_value(
-            super::with_signed_in(&environment, agents, super::listing(&store, None)).await,
+            super::with_signed_in(
+                &store.accounts().unwrap(),
+                &environment,
+                agents,
+                super::listing(&store, None),
+            )
+            .await,
         )
         .unwrap();
         assert_eq!(listed["accounts"][0]["signed_in"], true, "{listed}");
@@ -2461,6 +2484,7 @@ pub(crate) mod tests {
         running.unwrap().await.unwrap();
         let reply = serde_json::to_value(
             super::with_signed_in(
+                &store.accounts().unwrap(),
                 &environment,
                 super::Agents {
                     codex: Some(&codex),
@@ -2583,6 +2607,7 @@ done
         std::fs::write(folder(&a).join("signed"), "").unwrap();
         let listed = serde_json::to_value(
             super::with_signed_in(
+                &store.accounts().unwrap(),
                 &environment,
                 super::Agents {
                     codex: None,
@@ -3112,6 +3137,7 @@ done
         let (changed, heard) = std::sync::mpsc::channel::<()>();
         let signed_in = || async {
             let reply = super::with_signed_in(
+                &store.accounts().unwrap(),
                 &environment,
                 super::Agents {
                     codex: Some(&codex),
@@ -3497,6 +3523,9 @@ done
             HashMap::from([(OsString::from("CODEX_HOME"), own.clone().into_os_string())]);
         let account = |label: &str| {
             let account = crate::store::Account {
+                slot_id: protocol::uid::new().unwrap(),
+                provider_id: None,
+                email: None,
                 id: protocol::uid::new().unwrap(),
                 agent: "codex".into(),
                 label: label.into(),
@@ -3569,6 +3598,9 @@ done
         let environment: HashMap<OsString, OsString> =
             HashMap::from([(OsString::from("GROK_HOME"), own.clone().into_os_string())]);
         let account = crate::store::Account {
+            slot_id: protocol::uid::new().unwrap(),
+            provider_id: None,
+            email: None,
             id: protocol::uid::new().unwrap(),
             agent: "grok".into(),
             label: "Work".into(),
@@ -3938,8 +3970,13 @@ done
             "T2: linked"
         );
         let facts = super::Facts::default();
-        let before =
-            super::with_signed_in(&environment, agents(), super::listing(&store, None)).await;
+        let before = super::with_signed_in(
+            &store.accounts().unwrap(),
+            &environment,
+            agents(),
+            super::listing(&store, None),
+        )
+        .await;
         assert_eq!(
             serde_json::to_value(&before).unwrap()["accounts"][0]["signed_in"],
             false,
@@ -3979,8 +4016,13 @@ done
                 .is_file(),
             "T3: its own"
         );
-        let told =
-            super::with_signed_in(&environment, agents(), super::listing(&store, None)).await;
+        let told = super::with_signed_in(
+            &store.accounts().unwrap(),
+            &environment,
+            agents(),
+            super::listing(&store, None),
+        )
+        .await;
         assert_eq!(
             serde_json::to_value(&told).unwrap()["accounts"][0]["signed_in"],
             true,
@@ -4026,6 +4068,9 @@ done
             own.clone().into_os_string(),
         )]);
         let account = crate::store::Account {
+            slot_id: protocol::uid::new().unwrap(),
+            provider_id: None,
+            email: None,
             id: protocol::uid::new().unwrap(),
             agent: "opencode".into(),
             label: "Work".into(),
@@ -4088,6 +4133,9 @@ done
         let environment: HashMap<OsString, OsString> =
             HashMap::from([(OsString::from("CODEX_HOME"), own.clone().into_os_string())]);
         let account = crate::store::Account {
+            slot_id: protocol::uid::new().unwrap(),
+            provider_id: None,
+            email: None,
             id: protocol::uid::new().unwrap(),
             agent: "codex".into(),
             label: "A".into(),

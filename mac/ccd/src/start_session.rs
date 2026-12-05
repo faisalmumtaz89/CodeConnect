@@ -378,7 +378,8 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
         if let Ok(listing) =
             tokio::task::spawn_blocking(move || crate::accounts::listing(&store, None)).await
         {
-            let listing = crate::accounts::with_signed_in(&environment, agents, listing).await;
+            let listing =
+                crate::accounts::with_signed_in(&accounts, &environment, agents, listing).await;
             daemon.account_facts.keep_signed(&listing, asked);
         }
     }
@@ -6158,6 +6159,9 @@ mod tests {
         ));
         let on = |label: &str| {
             let account = crate::store::Account {
+                slot_id: protocol::uid::new().unwrap(),
+                provider_id: None,
+                email: None,
                 id: protocol::uid::new().unwrap(),
                 agent: "codex".into(),
                 label: label.into(),
@@ -6246,6 +6250,9 @@ mod tests {
                 .to_string()
         };
         let account = |agent: &str| crate::store::Account {
+            slot_id: protocol::uid::new().unwrap(),
+            provider_id: None,
+            email: None,
             id: protocol::uid::new().unwrap(),
             agent: agent.into(),
             label: "Work".into(),
@@ -6319,6 +6326,9 @@ mod tests {
             ("PATH", "/usr/bin:/bin"),
         ]);
         let account = crate::store::Account {
+            slot_id: protocol::uid::new().unwrap(),
+            provider_id: None,
+            email: None,
             id: protocol::uid::new().unwrap(),
             agent: "codex".into(),
             label: "Work".into(),
@@ -7595,6 +7605,9 @@ esac"#;
         let rig = recording("auth-accounts");
         let account = |label: &str| {
             let row = crate::store::Account {
+                slot_id: protocol::uid::new().unwrap(),
+                provider_id: None,
+                email: None,
                 id: protocol::uid::new().unwrap(),
                 agent: "claude".into(),
                 label: label.into(),

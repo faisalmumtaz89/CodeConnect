@@ -3418,9 +3418,12 @@ fn agy_homes(
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
 ) -> Result<Option<(PathBuf, PathBuf)>, String> {
-    let was = match daemon.store.run_account_id(uid) {
+    let was = match daemon.store.run_slot(uid) {
         Ok(Some(id)) => {
             let was = crate::store::Account {
+                slot_id: id.clone(),
+                provider_id: None,
+                email: None,
                 id,
                 agent: AgentKind::ANTIGRAVITY.as_str().into(),
                 label: String::new(),
