@@ -397,13 +397,14 @@ struct FleetList: View {
                 // 12 from the group above: its last row keeps 2 of them, a "N more" line none.
                 let above = index > 0 ? list.groups[index - 1] : nil
                 statusLabel(
-                    bucket, count: group.count,
-                    top: above.map { $0.more > 0 || $0.showsFewer ? 12 : 10 } ?? 4)
+                    bucket, count: group.entries.count + group.more,
+                    top: above.map { $0.more > 0 || $0.showsFewer ? 12 : 10 } ?? 2)
             } else if index > 0 {
                 Color.clear.frame(height: Theme.size(8))
             }
             ForEach(group.entries) { entry in
-                entryRows(entry, context: context, selectable: selectable, highlight: highlight)
+                entryRows(entry, context: context, selectable: selectable, highlight: highlight,
+                          computerFirst: layout.grouping == .computer && highlight == nil)
             }
             more(group)
         }
@@ -411,10 +412,11 @@ struct FleetList: View {
 
     /// A session's row, and under it, unfolded, the sessions it started, on its guide line.
     @ViewBuilder private func entryRows(
-        _ entry: SessionList.Entry, context: MenuContext, selectable: [String], highlight: String? = nil
+        _ entry: SessionList.Entry, context: MenuContext, selectable: [String], highlight: String? = nil,
+        computerFirst: Bool = false
     ) -> some View {
         let reserveMark = entry.open && (RowMark.shows(entry.row) || entry.children.contains(where: RowMark.shows))
-        runRow(entry.row, entry: entry, reserveMark: reserveMark, context: context,
+        runRow(entry.row, entry: entry, computerFirst: computerFirst, reserveMark: reserveMark, context: context,
                choosable: selectable.contains(entry.row.id), highlight: highlight)
         if entry.open {
             ForEach(Array(entry.children.enumerated()), id: \.element.id) { index, child in
@@ -577,7 +579,7 @@ struct FleetList: View {
     /// left gutter that unfolds them; a sub-session sits on its parent's `guide` line.
     private func runRow(
         _ row: FleetRow, entry: SessionList.Entry? = nil, guide: FleetLine.Guide? = nil,
-        reserveMark: Bool = false, context: MenuContext,
+        computerFirst: Bool = false, reserveMark: Bool = false, context: MenuContext,
         choosable: Bool, highlight: String? = nil
     ) -> some View {
         let selected = opened == row.id
@@ -607,7 +609,7 @@ struct FleetList: View {
         return Button(action: activate) {
             FleetLine(
                 row: row, project: SessionList.projectName(row),
-                computerFirst: layout.grouping == .computer && highlight == nil, selected: selected,
+                computerFirst: computerFirst, selected: selected,
                 bright: entry?.needsYou ?? SessionList.needsYou(row), mark: entry?.markOf ?? row, reserveMark: reserveMark,
                 subSessions: parent.flatMap { $0.open ? nil : $0.children.count }, roomForMore: more && !selecting,
                 os: model?.machineOS, offline: offline,
@@ -722,7 +724,7 @@ struct FleetList: View {
                 Text(RunListWords.searchCovers).font(Theme.ui(12)).foregroundStyle(Theme.text3).lineSpacing(Theme.size(2.5))
                     .padding(.leading, Theme.size(20))
                     .padding(.trailing, Theme.size(20.5))
-                    .padding(.top, Theme.size(8))
+                    .padding(.top, Theme.size(14))
                     .accessibilityIdentifier("fleet.search.covers")
             }
             .padding(.bottom, Theme.size(4))
@@ -1505,7 +1507,7 @@ struct FleetLine: View {
                 } else if computerFirst {
                     computer(dot: false)
                     Fading {
-                        HStack(spacing: Theme.size(4)) {
+                        HStack(spacing: Theme.size(6)) {
                             separator
                             Text(project)
                         }
@@ -1582,8 +1584,12 @@ struct FleetLine: View {
 
     /// At a usage limit, when it resets ("6:00 PM", "Mon"); else how long since the session last did anything.
     private func time(now: Date) -> String {
-        guard row.summary.atLimit, let resets else { return Format.age(since: since, now: now) }
-        return Format.clock(resets, now: now)
+        if row.summary.atLimit, let resets { return Format.clock(resets, now: now) }
+        let elapsed = now.timeIntervalSince(since)
+        if elapsed < 1 { return "now" }
+        let week: TimeInterval = 7 * 24 * 60 * 60
+        if elapsed >= week { return "\(Int(elapsed / week))w" }
+        return Format.age(elapsed)
     }
 }
 

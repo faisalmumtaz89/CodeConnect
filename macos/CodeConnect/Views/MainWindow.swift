@@ -153,7 +153,7 @@ struct MainWindow: View {
                 if listHidden { runHidden = false }
             }
             .disabled(!runIsOpen || settings != nil)
-            .padding(.leading, hidden ? Theme.size(84) : Theme.size(256) - Theme.size(13.5) - Theme.size(28))
+            .padding(.leading, hidden ? Theme.size(84) : FleetList.width - Theme.size(13.5) - Theme.size(28))
             .padding(.top, (Theme.titleRowHeight - Theme.size(28)) / 2)
         }
         .focusedSceneValue(\.runIsOpen, runIsOpen)
