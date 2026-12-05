@@ -612,6 +612,19 @@ pub enum ClientMessage {
     ListAccounts {
         request_id: String,
     },
+    /// Change one placement preference for this agent on the computer.
+    UpdateAccountSettings {
+        request_id: String,
+        agent: crate::agent::AgentKind,
+        #[serde(default)]
+        account_id: Option<String>,
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        position: Option<usize>,
+        #[serde(default)]
+        spread: Option<bool>,
+    },
     /// Sign in through a new home and add the verified account. Before minor 82 an app sends a
     /// label and expects a provisional id for its following SignInAccount.
     AddAccount {
@@ -1009,6 +1022,8 @@ pub enum ServerMessage {
         /// last read; omitted when none is.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         agent_sign_ins: Vec<AgentSignIn>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        settings: Vec<AccountSettings>,
     },
     /// A refused account request (any of [`ClientMessage::ListAccounts`], [`ClientMessage::AddAccount`],
     /// [`ClientMessage::ActivateAccount`], [`ClientMessage::SignInAccount`], [`ClientMessage::RemoveAccount`]), naming
@@ -1276,6 +1291,19 @@ pub enum StartSessionResult {
     /// Nothing ran: this computer keeps no answer to "trust this folder?" for
     /// `path`, the folder's real path, and the start gave none.
     NeedsTrust { path: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSettings {
+    pub agent: crate::agent::AgentKind,
+    pub spread: bool,
+    pub rows: Vec<AccountPlacement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountPlacement {
+    pub account_id: Option<String>,
+    pub enabled: bool,
 }
 
 /// One of an agent's accounts on a computer.
@@ -3346,7 +3374,7 @@ mod tests {
         );
         // The equality is the point: every bump has to come here and say what it
         // added, so the list above stays a record rather than a guess.
-        assert_eq!(crate::PROTOCOL_MINOR, 82);
+        assert_eq!(crate::PROTOCOL_MINOR, 83);
     }
 
     /// **The tags, pinned on this side too.**
@@ -4536,6 +4564,7 @@ mod tests {
                 account_id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
             }],
             defaults: Vec::new(),
+            settings: Vec::new(),
             agent_sign_ins: Vec::new(),
         };
         let expected = serde_json::json!({"type": "accounts", "request_id": "a2",
@@ -4613,6 +4642,7 @@ mod tests {
                     ..facts
                 },
             }],
+            settings: Vec::new(),
             agent_sign_ins: Vec::new(),
         };
         assert_eq!(
@@ -4646,6 +4676,7 @@ mod tests {
             accounts: Vec::new(),
             active: Vec::new(),
             defaults: Vec::new(),
+            settings: Vec::new(),
             agent_sign_ins: Vec::new(),
         };
         assert_eq!(
@@ -4672,6 +4703,7 @@ mod tests {
             accounts: Vec::new(),
             active: Vec::new(),
             defaults: Vec::new(),
+            settings: Vec::new(),
             agent_sign_ins: vec![AgentSignIn {
                 agent: crate::agent::AgentKind::ANTIGRAVITY,
                 signed_in: Some(false),

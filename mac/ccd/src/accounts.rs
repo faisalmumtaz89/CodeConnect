@@ -30,6 +30,7 @@ use protocol::agent::AgentKind;
 use crate::store::Account;
 
 mod login;
+pub(crate) mod spread;
 pub(crate) use login::{bind_verified, clean_slots, legacy_add, staged_login};
 
 /// `agent`'s ACP provider when it keeps accounts (`supports_accounts`), its account facts read from its spec.
@@ -453,6 +454,23 @@ pub(crate) fn answer(
     let request_id = request_id(&message);
     match message {
         ClientMessage::ListAccounts { .. } => {}
+        ClientMessage::UpdateAccountSettings {
+            agent,
+            account_id,
+            enabled,
+            position,
+            spread,
+            ..
+        } => {
+            if variable(agent.as_str()).is_none() {
+                return refused(request_id, "This agent has no separate accounts.".into());
+            }
+            if let Err(err) =
+                store.update_placement(&agent, account_id.as_deref(), enabled, position, spread)
+            {
+                return refused(request_id, err.to_string());
+            }
+        }
         ClientMessage::ActivateAccount { agent, .. } if variable(agent.as_str()).is_none() => {
             return refused(
                 request_id,
@@ -484,6 +502,7 @@ pub(crate) fn request_id(message: &protocol::ws::ClientMessage) -> String {
     use protocol::ws::ClientMessage;
     match message {
         ClientMessage::ListAccounts { request_id }
+        | ClientMessage::UpdateAccountSettings { request_id, .. }
         | ClientMessage::AddAccount { request_id, .. }
         | ClientMessage::ActivateAccount { request_id, .. }
         | ClientMessage::SignInAgent { request_id, .. }
@@ -507,6 +526,7 @@ pub(crate) fn listing(
         }
     };
     let mut active = Vec::new();
+    let mut settings = Vec::new();
     let keeping = protocol::acp::AcpProvider::ALL
         .iter()
         .filter(|provider| provider.spec().capabilities.supports_accounts)
@@ -515,6 +535,13 @@ pub(crate) fn listing(
         .into_iter()
         .chain(keeping)
     {
+        match store.placement(&agent) {
+            Ok(Some(prefs)) => settings.push(prefs),
+            Ok(None) => {}
+            Err(err) => {
+                return unavailable(request_id.unwrap_or_default(), "read account settings", err)
+            }
+        }
         match store.active_account(agent.as_str()) {
             Ok(Some(account)) => active.push(protocol::ws::ActiveAccount {
                 agent,
@@ -547,6 +574,7 @@ pub(crate) fn listing(
             .collect(),
         active,
         defaults: Vec::new(),
+        settings,
         agent_sign_ins: Vec::new(),
     }
 }
@@ -1789,6 +1817,34 @@ pub(crate) mod tests {
     use std::ffi::OsString;
     use std::path::Path;
     use std::sync::Arc;
+
+    #[test]
+    fn spread_settings_round_trip_including_default_and_survive_reopen() {
+        let store = crate::store::Store::open_temp("ccd-spread");
+        let db = store.temp_db();
+        let work = store.add_account("claude", "Work").unwrap();
+        for change in [
+            serde_json::json!({"spread":true}),
+            serde_json::json!({"enabled":false}),
+            serde_json::json!({"account_id":work.id,"position":0}),
+        ] {
+            let mut frame = serde_json::json!({"type":"update_account_settings","agent":"claude","request_id":"prefs"});
+            frame
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            let reply = super::answer(&store, serde_json::from_value(frame).unwrap());
+            assert_eq!(serde_json::to_value(reply).unwrap()["type"], "accounts");
+        }
+        drop(store);
+        let reopened = crate::store::Store::open(db.path()).unwrap();
+        let book = serde_json::to_value(super::listing(&reopened, None)).unwrap();
+        let prefs = &book["settings"][0];
+        assert_eq!(prefs["spread"], true);
+        assert_eq!(prefs["rows"][0]["account_id"], work.id);
+        assert_eq!(prefs["rows"][1]["enabled"], false);
+        assert!(prefs["rows"][1]["account_id"].is_null());
+    }
 
     #[test]
     fn named_claude_accounts_clear_inherited_oauth_grants() {

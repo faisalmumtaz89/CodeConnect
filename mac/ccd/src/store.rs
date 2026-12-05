@@ -7921,6 +7921,7 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             ON rewind_ops(created_at)
             WHERE state IN ('prepared', 'provider_rewound');
 
+        CREATE TABLE IF NOT EXISTS account_placement(agent TEXT PRIMARY KEY, settings TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS run_hosts(
             session_uid     TEXT PRIMARY KEY,
             request_id      TEXT    NOT NULL UNIQUE,

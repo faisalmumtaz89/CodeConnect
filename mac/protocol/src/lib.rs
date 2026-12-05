@@ -1101,7 +1101,9 @@ pub const PROTOCOL_MISMATCH: &str =
 ///
 ///   * `82` — [`ws::ClientMessage::AddAccount`] without a label signs in before adding the account.
 ///     Reconnecting checks the previous identity in a fresh home. Both reply with the outcome.
-pub const PROTOCOL_MINOR: u32 = 82;
+///
+///   * `83` — Per-agent spread settings, including Default and the ordered enabled accounts.
+pub const PROTOCOL_MINOR: u32 = 83;
 
 #[cfg(test)]
 mod ledger_tests {

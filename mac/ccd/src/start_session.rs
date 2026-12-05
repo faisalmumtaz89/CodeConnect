@@ -315,6 +315,7 @@ async fn account_change(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerM
             active,
             defaults,
             agent_sign_ins,
+            settings,
             ..
         },
     ) = (changes, &reply)
@@ -324,6 +325,7 @@ async fn account_change(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerM
             accounts: accounts.clone(),
             active: active.clone(),
             defaults: defaults.clone(),
+            settings: settings.clone(),
             agent_sign_ins: agent_sign_ins.clone(),
         });
     }
@@ -586,6 +588,7 @@ pub async fn answer(
             }
         }
         ClientMessage::ListAccounts { .. }
+        | ClientMessage::UpdateAccountSettings { .. }
         | ClientMessage::AddAccount { .. }
         | ClientMessage::ActivateAccount { .. }
         | ClientMessage::SignInAccount { .. }
