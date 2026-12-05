@@ -1630,6 +1630,13 @@ impl Store {
             add_missing_columns(&tx)?;
         }
         tx.execute("UPDATE accounts SET slot_id = id WHERE slot_id IS NULL", [])?;
+        // An earlier daemon could leave a failed or abandoned move approved across restart.
+        tx.execute(
+            "DELETE FROM spread_destination WHERE approved=1 AND EXISTS
+            (SELECT 1 FROM run_hosts h WHERE h.session_uid=spread_destination.session_uid
+             AND (h.switching=?1 OR (h.switching=?2 AND spread_destination.delivery IS NULL)))",
+            (Self::SWITCH_FAILED, Self::SWITCH_WAITING),
+        )?;
         // A rolled-back daemon writes only account_id and launches that id's home.
         tx.execute_batch("CREATE TRIGGER IF NOT EXISTS run_account_home AFTER UPDATE OF account_id ON run_hosts
             BEGIN UPDATE run_hosts SET slot_id = NEW.account_id, launch_slot = NULL WHERE session_uid = NEW.session_uid; END;
@@ -4365,10 +4372,19 @@ impl Store {
 
     /// The run `session_uid`'s switch now stands at `state` (`None`: it has none).
     pub fn set_switch_state(&self, session_uid: &str, state: Option<i64>) -> Result<()> {
-        self.write().execute(
+        let mut conn = self.write();
+        let tx = conn.transaction()?;
+        if matches!(state, Some(Self::SWITCH_FAILED | Self::SWITCH_WAITING)) {
+            tx.execute(
+                "DELETE FROM spread_destination WHERE session_uid=?1 AND approved=1",
+                [session_uid],
+            )?;
+        }
+        tx.execute(
             "UPDATE run_hosts SET switching = ?2 WHERE session_uid = ?1",
             params![session_uid, state],
         )?;
+        tx.commit()?;
         Ok(())
     }
 

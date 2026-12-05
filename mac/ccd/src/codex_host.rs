@@ -10229,8 +10229,14 @@ mod tests {
         let _env = crate::ProcessEnvRead::take();
         let mut rig = rig();
         rig.daemon = relauncher(&rig);
-        let (uid, mut ws) =
-            engine_run_on(&rig, "req-continue", "thr-keep", "turn-1", "exec sleep 30").await;
+        let (uid, mut ws) = engine_run_on(
+            &rig,
+            "req-continue",
+            "thr-keep",
+            "turn-1",
+            r#"echo "${CODEX_HOME:-Default}" >> "$0.homes"; exec sleep 30"#,
+        )
+        .await;
         let mut report = settings_report(
             "gpt-test",
             "medium",
@@ -10419,6 +10425,33 @@ mod tests {
             .unwrap()
             .iter()
             .all(|(_, limit)| limit.next_account.is_none()));
+        if matches!(reply, SpreadReply::Missing) {
+            let homes = rig.root.join("stand-in-codex.homes");
+            let before = std::fs::read_to_string(&homes).unwrap().lines().count();
+            let ordinary = saying(
+                &rig.daemon,
+                &uid,
+                "ordinary-retry",
+                "Continue on the original account",
+            );
+            let launched = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let list = std::fs::read_to_string(&homes).unwrap();
+                    if list.lines().count() > before {
+                        break list;
+                    }
+                    tokio::time::sleep(POLL).await;
+                }
+            })
+            .await
+            .unwrap();
+            ordinary.abort();
+            assert_eq!(
+                launched.lines().last(),
+                launched.lines().next(),
+                "ordinary retry must use its source home"
+            );
+        }
     }
 
     /// **An empty Codex run's first message goes on the account it is on** (306, decision 311 v4; G2): a run started

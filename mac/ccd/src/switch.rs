@@ -252,7 +252,6 @@ pub(crate) async fn ended(daemon: &Arc<Daemon>, uid: &str) {
 /// The relaunch by the message of the run `uid`, marked switching, did not go through (`why`): its mark becomes
 /// `failed`, with a line of its own saying why. One that goes live is [`settle`]d.
 pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String) {
-    set(daemon, uid, Some(Store::SWITCH_FAILED)).await;
     crate::log_warn!("{uid}: its switch's start failed: {why}");
     // The run is ended now, not moved: its shell goes with it.
     daemon
@@ -274,6 +273,7 @@ pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String
                 label: active.map_or_else(|| "Default".into(), |a| a.label),
             }
         });
+    set(daemon, uid, Some(Store::SWITCH_FAILED)).await;
     let notice = protocol::event::PendingEvent::new(
         &protocol::event::SessionKey::new(uid, uid),
         protocol::event::EventKind::Notification,

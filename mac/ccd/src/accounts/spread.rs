@@ -451,10 +451,7 @@ impl Store {
         let pending = self.delivery(uid)?;
         ensure!(
             match pending.as_deref() {
-                Some(id) =>
-                    request == id
-                        || self.switch_state(uid)? == Some(Store::SWITCH_FAILED)
-                            && !request.starts_with(CONTINUE_PREFIX),
+                Some(id) => request == id,
                 None => !request.starts_with(CONTINUE_PREFIX),
             },
             "The session's account has changed. Check its account and try again."

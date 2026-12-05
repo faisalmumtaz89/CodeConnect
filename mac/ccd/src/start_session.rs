@@ -3696,6 +3696,94 @@ mod tests {
         requests: std::sync::atomic::AtomicUsize,
     }
 
+    async fn spread_accounts(rig: &Rig) -> crate::store::Account {
+        use crate::accounts::AccountEnv;
+        let agent = AgentKind::Claude;
+        let store = &rig.daemon.store;
+        let work = store.add_account("claude", "Work").unwrap();
+        let home = AccountEnv::for_account(&rig.root, &work).unwrap().unwrap();
+        let offer = |value: &str| Offer {
+            signed_in: Some(true),
+            default_model: Some(value.into()),
+            models: vec![AgentModel {
+                value: value.into(),
+                label: value.into(),
+                detail: None,
+            }],
+            ..Default::default()
+        };
+        let version = claude_probe_in(&rig.env, None, rig.claude.to_str(), None)
+            .await
+            .unwrap()
+            .version;
+        rig.daemon
+            .agents
+            .keep(&agent, None, &version, offer("sonnet"));
+        rig.daemon
+            .agents
+            .keep(&agent, Some(&home), &version, offer("opus"));
+        work
+    }
+
+    #[tokio::test]
+    async fn spread_checks_the_cache_again_after_a_failed_stop() {
+        use protocol::event::{EventKind, Lifecycle, PendingEvent, SessionKey, Source};
+        let _env = crate::ProcessEnvRead::take();
+        let rig = Rig::new("warm", "exit 1");
+        let _accounts = spread_accounts(&rig).await;
+        let store = &rig.daemon.store;
+        let agent = AgentKind::Claude;
+        let old = protocol::time::rfc3339_from_unix_ms(protocol::time::now_unix_ms() - 3_700_000);
+        let uid = protocol::uid::new().unwrap();
+        let row = crate::store::SessionRow {
+            session_uid: uid.clone(),
+            session_id: uid.clone(),
+            agent: agent.clone(),
+            cwd: rig.project.display().to_string(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Live,
+            created_at: old.clone(),
+            updated_at: old.clone(),
+            codex_thread_id: None,
+        };
+        store.begin_run(&row, "warm", None, None).unwrap();
+        store
+            .update_placement(&agent, None, Some(false), None, Some(true))
+            .unwrap();
+        let append = |kind, ts: &str, payload| {
+            let mut ev =
+                PendingEvent::new(&SessionKey::new(&uid, &uid), kind, payload, Source::Sdk);
+            ev.ts = ts.into();
+            store.append_event(&ev).unwrap();
+        };
+        append(
+            EventKind::SessionStart,
+            &old,
+            serde_json::json!({"model":"opus"}),
+        );
+        append(EventKind::TurnComplete, &old, serde_json::json!({}));
+        let gate = rig.daemon.move_gate(&uid).await;
+        let _guard = gate.lock().await;
+        assert!(!crate::switch::moves(&rig.daemon, &uid, "cold", false).await);
+        assert_eq!(
+            store.switch_state(&uid).unwrap(),
+            Some(crate::store::Store::SWITCH_WAITING)
+        );
+        assert!(store.destination(&uid).unwrap().is_none());
+        let fresh = protocol::time::now_rfc3339();
+        append(
+            EventKind::AgentMessage,
+            &fresh,
+            serde_json::json!({"message":{"content":"Fresh reply"}}),
+        );
+        append(EventKind::TurnComplete, &fresh, serde_json::json!({}));
+        assert!(
+            !crate::accounts::spread::cold_destination(&rig.daemon, &uid, &agent, "fresh")
+                .await
+                .unwrap()
+        );
+    }
     #[tokio::test]
     async fn spread_chooses_by_the_limiting_window_with_the_exact_model_and_enabled_order() {
         use crate::accounts::{spread::choose, AccountEnv};
