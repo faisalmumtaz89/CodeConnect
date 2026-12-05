@@ -19,22 +19,18 @@ struct ReplyUsage: View {
                     .fixedSize()
                     .contentShape(Rectangle())
                     .onHover { hovered = $0 }
-                    // Above the figures, its trailing edge on theirs, clear of them by the panels' one gap: its foot on
-                    // theirs, then raised by their height and the gap.
                     .overlay(alignment: .bottomTrailing) {
                         // Or as if, for a test launch's `-CC_HOVER session.composer.usage`.
                         if hovered || HoverButtonStyle.forced("session.composer.usage") {
                             card(bar)
                                 .fixedSize()
-                                .offset(y: -(Self.figuresHeight + Theme.panelGap))
+                                .offset(x: -Theme.size(2), y: -Theme.size(28))
                         }
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(bar.spoken)
                     .accessibilityIdentifier("session.composer.usage")
-                    // As far from Send as the bar's chips stand from each other, label to label: 8 + 2 + 8 pt, of
-                    // which the bar's own spacing gives 6.
-                    .padding(.trailing, Theme.size(12))
+                    .padding(.trailing, Theme.size(6))
             }
         }
     }
@@ -69,12 +65,12 @@ struct ReplyUsage: View {
             if let note = bar.limitsNote { row(note) }
             if let account = bar.account { row("Account", rest: account) }
         }
-        // A tip, not a menu: as wide as its rows, its own fill, border, corners and room, under the box's shadows.
-        .padding(.vertical, Theme.size(9))
-        .padding(.horizontal, Theme.size(13))
+        .padding(.vertical, Theme.size(10))
+        .padding(.horizontal, Theme.size(14))
+        .frame(width: Theme.size(250))
         .background {
-            BoxShadow(radius: Theme.size(12))
             RoundedRectangle(cornerRadius: Theme.size(12)).fill(Theme.palette.cardFill)
+                .shadow(color: Theme.palette.menuShadowColor, radius: Theme.palette.menuShadowRadius, y: Theme.palette.menuShadowY)
         }
         .overlay(RoundedRectangle(cornerRadius: Theme.size(12)).strokeBorder(Theme.menuBorder))
     }
@@ -82,13 +78,17 @@ struct ReplyUsage: View {
     /// A card row: its label muted in a 62 pt column, its value bright in Menlo beside it, then the rest muted at the
     /// trailing side.
     private func row(_ label: String, value: String? = nil, rest: String? = nil) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.size(8)) {
+        HStack(spacing: Theme.size(8)) {
             Text(label).font(Theme.ui(12)).foregroundStyle(Theme.palette.cardMuted).frame(width: Theme.size(62), alignment: .leading)
             if let value { Text(value).font(Theme.mono(11.5)).foregroundStyle(Theme.text) }
-            Spacer(minLength: Theme.size(8))
-            if let rest { Text(rest).font(Theme.ui(11.5)).foregroundStyle(Theme.palette.cardMuted).fadingLine() }
+            if let rest {
+                Text(rest).font(Theme.ui(11.5)).foregroundStyle(Theme.palette.cardMuted).fadingLine()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            } else {
+                Spacer(minLength: 0)
+            }
         }
-        .padding(.vertical, Theme.size(4))
+        .frame(minHeight: Theme.size(24))
     }
 }
 
@@ -102,7 +102,7 @@ struct UsageRing: View {
             // Inside its frame: the track's border and the share's arc stand within the 14 pt, never across its edge.
             Circle().strokeBorder(Theme.palette.usageTrack, lineWidth: Theme.size(2.6))
             Circle().inset(by: Theme.size(1.3)).trim(from: 0, to: CGFloat(percent) / 100)
-                .stroke(red ? Theme.red : Theme.palette.usageFill, lineWidth: Theme.size(2.6))
+                .stroke(red ? Theme.red : Theme.palette.usageFill, style: StrokeStyle(lineWidth: Theme.size(2.6), lineCap: .butt))
                 .rotationEffect(.degrees(-90))
         }
         .frame(width: Theme.size(14), height: Theme.size(14))

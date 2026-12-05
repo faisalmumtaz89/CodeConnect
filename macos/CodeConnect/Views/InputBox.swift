@@ -280,8 +280,7 @@ enum InputBoxChip {
     static var floor: CGFloat { Theme.size(40) }
 }
 
-/// The input box's shadows, which the usage tip casts too: a deep soft one and a close one. A shadow's spread is the
-/// inset of the shape that casts it.
+/// The input box's deep and close shadows. Insetting the backing shapes controls their spread.
 struct BoxShadow: View {
     let radius: CGFloat
 
