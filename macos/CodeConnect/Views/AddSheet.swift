@@ -123,6 +123,11 @@ private struct ComputerForm: View {
     init(address: String?, reports: @escaping (TailscaleNote.Status?) -> Void) {
         _address = State(initialValue: address ?? "")
         _usesCode = State(initialValue: address != nil)
+        #if DEBUG
+            if let draft = UserDefaults.standard.string(forKey: "CC_PAIR_DRAFT_CODE") {
+                _code = State(initialValue: draft)
+            }
+        #endif
         self.reports = reports
     }
 
@@ -371,7 +376,7 @@ private struct IPhoneSide: View {
                     return
                 }
                 if let shown = RenderWindow.pairCode {
-                    code = .shown(PairingQRPayload(host: "100.64.0.1", port: 8787, code: shown))
+                    code = .shown(PairingQRPayload(host: RenderWindow.pairHost, port: DaemonEndpoint.defaultPort, code: shown))
                     return
                 }
             #endif

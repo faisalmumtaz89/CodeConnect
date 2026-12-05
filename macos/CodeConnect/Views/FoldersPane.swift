@@ -39,7 +39,7 @@ struct FoldersPane: View {
         .task(id: contexts.map(\.id)) {
             #if DEBUG
                 if let shown = RenderWindow.folders {
-                    for context in contexts { lists[context.id] = shown }
+                    for context in contexts { lists[context.id] = shown[context.id] ?? shown[""] ?? [] }
                     return
                 }
             #endif

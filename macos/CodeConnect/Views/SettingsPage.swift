@@ -597,7 +597,13 @@ private struct ComputerSettings: View {
         }
         .removesComputer($removing)
         #if DEBUG
-            .task(id: computers.count) { if RenderWindow.confirm == "computer" { removing = computers.last } }
+            .task(id: computers.count) {
+                if RenderWindow.confirm == "computer" {
+                    removing = computers.last
+                } else if let id = RenderWindow.confirmComputer {
+                    removing = computers.first { $0.machineID == id }
+                }
+            }
         #endif
         .task(id: computers.map(\.machineID)) {
             guard let root = setup.installer?.root else { return }
