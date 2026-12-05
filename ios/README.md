@@ -1148,29 +1148,18 @@ measures.
 
 ## Accessibility verification
 
-Measured with the WCAG 2.1 relative-luminance formula; every pairing the kit can
-actually produce was checked.
+Text contrast on the iPhone surfaces, measured with WCAG relative luminance.
 
-**Text on surface** — all ✅ at AA (4.5:1) except where noted:
-
-| | `bg` #000000 | `surface` #0A0A0A | `surfaceRaised` #131313 | `surfaceOverlay` #1A1A1A |
+| | `bg` #000000 | `surface` #0B0B0C | `surfaceRaised` #1C1C1E | `surfaceOverlay` #1C1C1E |
 |---|---|---|---|---|
-| `text` #D8D8DC | 14.78 | 13.93 | 13.07 | 12.25 |
-| `textSecondary` #9C9CA3 | 7.70 | 7.26 | 6.81 | 6.38 |
-| `textTertiary` #83838A | 5.58 | 5.26 | 4.94 | 4.62 |
-| `textDisabled` #525252 | 2.69 | 2.53 | 2.38 | 2.23 — exempt |
-| `textPlaceholder` #5E5E5E | 3.24 | 3.05 | 2.87 | 2.68 — below AA |
+| `text` #EDEDF0 | 17.97 | 16.84 | 14.56 | 14.56 |
+| `textSecondary` #A1A1A6 | 8.16 | 7.65 | 6.61 | 6.61 |
+| `textTertiary` #7C7C82 | 5.06 | 4.74 | 4.10 | 4.10 |
+| `textDisabled` #545458 | 2.79 | 2.61 | 2.26 | 2.26 |
+| `textPlaceholder` #5E5E5E | 3.24 | 3.03 | 2.62 | 2.62 |
 
-- **`textTertiary` was #737373 and failed AA on all four surfaces** (4.43 / 4.18
-  / 3.92 / 3.67). A first correction to #7D7D7D cleared the first three but sat
-  at 4.23 on `surfaceOverlay` — which would have needed a "don't use it there" rule.
-  It is now **#83838A**, which clears AA on all four, so the rule is deleted
-  rather than documented: a token that is safe everywhere cannot be misused
-  anywhere. It also clears AA on every ground of the Mac app (4.52 on its
-  raised #1C1C1F, the lightest).
-- **Shared with the Mac.** The three text greys and success, warning and danger
-  are one set across both apps, defined here and read by the Mac's `Theme`.
-  Each app keeps its own grounds.
+- The iPhone’s tertiary text clears 4.5:1 on the window and tab bar. On a raised surface or sheet it falls below 4.5:1.
+- The Mac and iPhone share the semantic colors. Each platform has its own surfaces and text palette.
 - `textDisabled` is intentionally below AA and is exempt under WCAG 1.4.3
   ("inactive user interface component"). Permitted uses only: diff gutter line
   numbers, the cwd breadcrumb, the `·` between a project and its start time, disabled-button
@@ -1179,23 +1168,17 @@ actually produce was checked.
   composer's empty-field prompt, which recedes behind the chat. The field's
   accessibility label names it, so VoiceOver does not depend on the prompt.
 
-**Semantic on surface** — all ✅: success #4CB782 8.40 / info 5.71 / warning
-#E9A23B 9.70 / danger #E5636A 6.32 on `bg`; the tightest is info on
-`surfaceOverlay` at 4.73. Semantic-on-its-own-12%-wash on `surface`: success
-6.80, warning 7.74, danger 5.30, info 4.84. Diff tints carry `text` at 10.98:1
-or better. Primary button: `#000` on `#EDEDED`
-= 17.94, pressed `#D4D4D4` = 14.17.
+**Semantic colors.** The lowest contrast on a raised surface is info at 4.63:1. Primary buttons use black on #EDEDF0 (17.97:1) and on #D4D4D4 when pressed (14.17:1).
 
 **Syntax** — measured against every background a diff line can have. The
 deciding one is not `bg`, it is the 22% word-diff tint `successWord` #11281D:
 keyword #C792EA 8.73 / 6.49, string #C3E88D 15.25 / 11.34, comment #909090
 6.58 / 4.89. Comments are deliberately **not** set in `textDisabled`, for the
 same reason `textTertiary` was corrected: `textDisabled` is reserved for
-genuinely inactive text, and a code comment — at 2.69:1 — is something you have
+genuinely inactive text, and a code comment — at 2.79:1 — is something you have
 to read.
 
-**Borders are not AA-rated and do not need to be.** `border` #262626 measures
-1.39:1 on `bg` and `borderStrong` #383838 measures 1.79:1. They are *separation*,
+**Borders are not AA-rated and do not need to be.** `border` uses 14% white and measures 1.35:1 on `bg`. `borderStrong` #3A3A3C measures 1.85:1. They are *separation*,
 never the sole identifier of a control: every CC control is identified by its
 label (≥ 4.5:1) and, when focused, by a 2pt `borderFocus` ring at **17.94:1**.
 WCAG 1.4.11 and 2.4.11 are met through the label and the focus ring. The one

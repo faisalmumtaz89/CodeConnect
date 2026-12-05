@@ -66,6 +66,10 @@ enum Theme {
     static var diffRemoveBg: Color { palette.diffRemoveBg }
 
     // MARK: Geometry Constants (nonisolated)
+    nonisolated static var promptRadius: CGFloat { size(8) }
+    nonisolated static var promptStroke: CGFloat { size(1) }
+    nonisolated static var promptHorizontalInset: CGFloat { size(12) + promptStroke }
+    nonisolated static var promptVerticalInset: CGFloat { size(9) + promptStroke }
     nonisolated static var boxRadius: CGFloat { Theme.size(7) }
     nonisolated static var rowInset: CGFloat { Theme.size(10) }
     nonisolated static let hoverLift = 0.04
@@ -79,9 +83,9 @@ enum Theme {
     nonisolated static var conversationColumn: CGFloat { Theme.size(640 + 2 * 28) }
 
     /// The words' face: Inter Variable, bundled in Resources/Fonts.
-    nonisolated static let wordsFace = "InterVariable"
+    nonisolated static let wordsFace = CCFace.words
     /// Default code face: Menlo.
-    nonisolated static let codeFace = "Menlo-Regular"
+    nonisolated static let codeFace = CCFace.code
 
     // MARK: Fonts (with bounded NSFont cache)
 

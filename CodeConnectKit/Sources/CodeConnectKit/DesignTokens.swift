@@ -27,44 +27,23 @@ import SwiftUI
 
 /// Every literal colour value in the product. If you are adding a hex here,
 /// you are changing the design language, not just adding a colour.
-private enum Hex {
-    // Surface — a four-step luminance ladder. The steps are deliberately tiny
-    // (L = 0, 0.0030, 0.0065, 0.0103) so separation reads as *depth* rather
-    // than as grey blocks. Hairlines do the actual separating.
+enum Hex {
+    // iPhone surfaces and text.
     static let bg: UInt32 = 0x000000
-    static let surface: UInt32 = 0x0A0A0A
-    static let surfaceRaised: UInt32 = 0x131313
-    static let surfaceOverlay: UInt32 = 0x1A1A1A
+    static let surface: UInt32 = 0x0B0B0C
+    static let surfaceRaised: UInt32 = 0x1C1C1E
+    static let surfaceOverlay = surfaceRaised
 
-    // Border
-    static let border: UInt32 = 0x262626
-    static let borderStrong: UInt32 = 0x383838
+    static let borderStrong: UInt32 = 0x3A3A3C
     static let borderFocus: UInt32 = 0xEDEDED
 
-    // Text. The three greys, and the semantic colours below, are shared with
-    // the Mac app, whose `Theme` reads them from here; the grounds are each
-    // app's own.
-    /// 85% white, macOS's own label level, with the greys' slight cool tint: 14.78:1 on `bg`, 13.27 on the Mac's
-    /// window #111113.
-    static let text: UInt32 = 0xD8D8DC
-    static let textSecondary: UInt32 = 0x9C9CA3
-    /// The dimmest grey that still clears AA on every ground of both apps:
-    /// 5.58 / 5.26 / 4.94 / 4.62 on the four surfaces here, 4.52 on the Mac's
-    /// raised #1C1C1F, its lightest. A token that is safe everywhere cannot be
-    /// misused anywhere.
-    static let textTertiary: UInt32 = 0x83838A
-    /// 2.69:1 on `bg`. Intentionally below AA and explicitly exempt: WCAG
-    /// 1.4.3 excludes "text that is part of an inactive user interface
-    /// component". A disabled control must *look* disabled; the reason it is
-    /// disabled is carried by the accessibility hint, not by the contrast.
-    static let textDisabled: UInt32 = 0x525252
-    /// The composer's placeholder: a grey under `textTertiary`, 3.05:1 on
-    /// `surface`. Below AA by choice — an empty composer's prompt recedes
-    /// behind the chat, and the field's accessibility label carries its name.
+    static let text: UInt32 = 0xEDEDF0
+    static let textSecondary: UInt32 = 0xA1A1A6
+    static let textTertiary: UInt32 = 0x7C7C82
+    static let textDisabled: UInt32 = 0x545458
     static let textPlaceholder: UInt32 = 0x5E5E5E
 
-    // Accent — the Vercel signature: the primary action is white-on-black.
-    static let accent: UInt32 = 0xEDEDED
+    static let accent = text
     static let accentPressed: UInt32 = 0xD4D4D4
     static let onAccent: UInt32 = 0x000000
 
@@ -98,7 +77,7 @@ private enum Hex {
     /// #909090 clears AA on the *darkest* background a syntax token can land
     /// on, which is not `bg` but the 22% word-diff tint
     /// `successWord` #11281D: 4.89 there, 5.21 on `dangerWord`, 6.58 on `bg`.
-    /// Still unmistakably quieter than code at `text` (14.78).
+    /// Code without syntax highlighting uses the primary text color.
     static let syntaxComment: UInt32 = 0x909090
 }
 
@@ -120,6 +99,13 @@ private extension Color {
 /// The design system's entire public surface.
 public enum CC {}
 
+/// The bundled variable face for words and the system monospace face for code.
+public enum CCFace {
+    public static let words = "InterVariable"
+    public static let code = "Menlo-Regular"
+    public static let codeBold = "Menlo-Bold"
+}
+
 // MARK: - Colour
 
 extension CC {
@@ -131,14 +117,7 @@ extension CC {
         public static let surfaceRaised = Color(cc: Hex.surfaceRaised)
         public static let surfaceOverlay = Color(cc: Hex.surfaceOverlay)
 
-        // Border. `border` and `borderStrong` measure 1.39:1 and 1.79:1 on
-        // `bg` — they are *separation*, never the sole identifier of a
-        // control. Every CC control is identified by its label (≥ 4.5:1) and,
-        // when focused, by a `borderFocus` ring at 17.94:1 (WCAG 1.4.11 and
-        // 2.4.11 are met through the label and the focus ring, not the resting
-        // hairline; the session composer is the one exception). See README
-        // "Contrast verification".
-        public static let border = Color(cc: Hex.border)
+        public static let border = Color.white.opacity(0.14)
         public static let borderStrong = Color(cc: Hex.borderStrong)
         public static let borderFocus = Color(cc: Hex.borderFocus)
 
@@ -154,7 +133,7 @@ extension CC {
         public static let danger = Color(cc: Hex.danger)
 
         /// The muted wash behind a semantic label. 12%, never a full-saturation
-        /// fill — measured on `surface` at 4.84:1 (info, the tightest) up to 7.74:1.
+        /// fill.
         public static func muted(_ tone: CCTone) -> Color { tone.color.opacity(CC.opacity.muted) }
 
         // Diff row and word tints.
@@ -497,7 +476,7 @@ public struct CCTextStyle: Equatable, Sendable {
 }
 
 extension CC {
-    /// SF Pro throughout; `mono`/`monoSmall` are SF Mono.
+    /// Inter for words and Menlo for code in the iPhone interface.
     ///
     /// Identifiers, commands, paths, diffs, sequence numbers and durations are
     /// monospace — always. Prose is monospace — never.
@@ -527,7 +506,7 @@ extension CC {
             size: 16, lineHeight: 22, weight: .regular, tracking: 0,
             design: .default, relativeTo: .body, documentedColor: CC.text.primary)
 
-        /// 13.5/18.75 regular, uncapped. **The conversation's text: Claude's
+        /// 13.5/20.25 regular, uncapped. **The conversation's text: Claude's
         /// reply, and every row's own words** — a tool call's name, what you
         /// said, a notice, an approval's or a question's title — so the
         /// conversation reads at one size.
@@ -538,10 +517,10 @@ extension CC {
         /// Uncapped on purpose: this is the one run a reader enlarged the type to
         /// read, so it must keep growing to AX5 rather than meet a ceiling.
         public static let reading = CCTextStyle(
-            size: 13.5, lineHeight: 18.75, weight: .regular, tracking: 0,
+            size: 13.5, lineHeight: 20.25, weight: .regular, tracking: 0,
             design: .default, relativeTo: .body, documentedColor: CC.text.primary)
 
-        /// 13.5/18.75 **semibold**, uncapped. **A heading inside agent reading
+        /// 13.5/20.25 **semibold**, uncapped. **A heading inside agent reading
         /// prose.**
         ///
         /// The same size and leading as `reading`, heavier only, so a heading is
@@ -549,7 +528,7 @@ extension CC {
         /// ramp as `reading`, so the two scale in lockstep at every Dynamic Type
         /// step.
         public static let readingHeading = CCTextStyle(
-            size: 13.5, lineHeight: 18.75, weight: .semibold, tracking: 0,
+            size: 13.5, lineHeight: 20.25, weight: .semibold, tracking: 0,
             design: .default, relativeTo: .body, documentedColor: CC.text.primary)
 
         /// 12.5/18.75 monospaced, uncapped. **A command in the conversation**

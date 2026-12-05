@@ -61,10 +61,10 @@ struct CCSheetChrome<Content: View, Trailing: View>: View {
             content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .background(CC.color.bg)
+        .background(CC.color.surfaceOverlay)
         // The sheet's own backdrop, so the corners of the presentation do not
         // reveal the system's material underneath.
-        .presentationBackground(CC.color.bg)
+        .presentationBackground(CC.color.surfaceOverlay)
         // Ours is drawn above; the system's would be a second one.
         .presentationDragIndicator(.hidden)
     }

@@ -663,7 +663,7 @@ struct AppearanceSettings: View {
     }
 
     private static func closestReadingStep(_ size: Double) -> Double {
-        TypographyPreferences.readingSizeSteps.min { abs($0 - size) < abs($1 - size) } ?? 13.5
+        TypographyPreferences.readingSizeSteps.min { abs($0 - size) < abs($1 - size) } ?? TypographyPreferences.defaultReadingSize
     }
 
     private static func readingStepLabel(_ size: Double) -> String {

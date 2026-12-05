@@ -13,7 +13,7 @@ struct Prose: View {
     /// The longest a line of prose runs (about 85 characters), so a wide pane still reads as a column. Tables and code
     /// take the pane.
     static var measure: CGFloat { Theme.size(680) }
-    static let size: CGFloat = 13.5
+    static let size = CGFloat(TypographyPreferences.defaultReadingSize)
     static var leading: CGFloat { Theme.size(5) }
     /// Between blocks: paragraphs, a heading and what follows it, a list, a table, a code block.
     static var gap: CGFloat { Theme.size(14) }
@@ -85,7 +85,7 @@ struct Prose: View {
             out.addAttribute(.paragraphStyle, value: style, range: range)
         }
         for (index, segment) in segments.enumerated() {
-            let after: CGFloat = index == segments.count - 1 ? 0 : gap
+            let after: CGFloat = index == segments.count - 1 ? 0 : Theme.size(8)
             switch segment {
             case .prose(let words):
                 add(inline(trimmingBlankEdges(words), size: size, fileLinks: fileLinks), paragraph { _ in })
@@ -94,7 +94,7 @@ struct Prose: View {
                     range: (out.string as NSString).paragraphRange(for: NSRange(location: out.length - 1, length: 0)))
             case .heading(let words):
                 add(
-                    inline(words, size: 15, weight: .semibold, fileLinks: fileLinks),
+                    inline(words, size: 14, weight: .semibold, fileLinks: fileLinks),
                     paragraph {
                         $0.paragraphSpacingBefore = 4
                         $0.paragraphSpacing = after
@@ -137,7 +137,7 @@ struct Prose: View {
         let out = NSMutableAttributedString()
         for run in string.runs {
             let intent = run.inlinePresentationIntent ?? []
-            var face = font(size, intent.contains(.stronglyEmphasized) ? .bold : weight)
+            var face = font(size, intent.contains(.stronglyEmphasized) ? .semibold : weight)
             if intent.contains(.emphasized) { face = NSFontManager.shared.convert(face, toHaveTrait: .italicFontMask) }
             var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: NSColor(Theme.text)]
             if intent.contains(.code) {
