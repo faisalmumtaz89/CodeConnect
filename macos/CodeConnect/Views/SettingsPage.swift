@@ -360,6 +360,36 @@ struct SettingsSegmented<Option: Equatable>: View {
     }
 }
 
+/// The page type's switch, 30×18: on, the prominent fill with its knob on the right; off, the button fill and border.
+struct SettingsSwitch: View {
+    let label: String
+    let id: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(isOn ? Theme.prominentFill : Theme.buttonFill)
+                    .overlay(Capsule().strokeBorder(isOn ? Color.clear : Theme.buttonBorder))
+                Circle()
+                    .fill(isOn ? Theme.onProminent : Theme.text2)
+                    .frame(width: Theme.size(14), height: Theme.size(14))
+                    .padding(Theme.size(2))
+            }
+            .frame(width: Theme.size(30), height: Theme.size(18))
+            .contentShape(Capsule())
+        }
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityIdentifier(id)
+        .buttonStyle(.hover(radius: Theme.size(9), over: isOn, id: id))
+    }
+}
+
 /// A state in words, quiet: no dot, for none is coloured.
 struct SettingsState: View {
     let words: String

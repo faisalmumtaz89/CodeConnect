@@ -60,7 +60,7 @@ private struct PreviewGrid: Layout {
 }
 
 /// Settings › Appearance: Mode (System, Light, Dark), the theme (six built-ins, then custom themes, each a tiny window
-/// in its own colours), the start screen's background, interface size, reading text, and code font.
+/// in its own colours), contrast, the start screen's background, interface size, and typography.
 struct AppearanceSettings: View {
     @Binding var editorActive: Bool
     @Binding var pendingNavigation: SettingsNavigationTarget?
@@ -247,6 +247,7 @@ struct AppearanceSettings: View {
 
     private var themeGroup: some View {
         let activeID = previewTheme.id
+        let systemContrast = store.systemIncreasedContrast
         let themes = AppTheme.builtIn + store.preferences.customThemes
         return SettingsGroup(
             title: "Theme",
@@ -312,6 +313,42 @@ struct AppearanceSettings: View {
             .padding(.horizontal, Theme.size(13.5))
             .padding(.top, Theme.size(20))
             .padding(.bottom, Theme.size(16))
+
+            SettingsRow(
+                title: "Increase contrast",
+                line: systemContrast
+                    ? "On in macOS Accessibility: borders, secondary text and selection are stronger."
+                    : "Stronger borders, secondary text and selection."
+            ) {
+                SettingsSwitch(
+                    label: "Increase contrast",
+                    id: "settings.appearance.increaseContrast",
+                    isOn: Binding(
+                        get: { store.effectiveIncreasedContrast },
+                        set: { enabled in applyInstant { store.setIncreaseContrast(enabled) } }
+                    )
+                )
+                .disabled(systemContrast)
+            }
+
+            if store.preferences.mode == .system {
+                SettingsRow(
+                    title: "Separate light and dark themes",
+                    line: "Choose a different theme for macOS's light and dark appearance."
+                ) {
+                    SettingsSwitch(
+                        label: "Separate light and dark themes",
+                        id: "settings.appearance.separateLightDark",
+                        isOn: Binding(
+                            get: { store.preferences.separateLightDark },
+                            set: { enabled in
+                                applyInstant { store.setSeparateLightDark(enabled) }
+                                if enabled { inspectedSlot = store.desiredPolarity }
+                            }
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -458,6 +495,30 @@ struct AppearanceSettings: View {
             SettingsRow(title: "Code font", line: codeFontSubtitle(typo.codeFont)) {
                 codeFontPicker(current: typo.codeFont)
             }
+
+            SettingsRow(title: "Code size", line: "Code blocks, inline code, diffs and commands.") {
+                sizeStepper(
+                    value: typo.codeSize,
+                    range: TypographyPreferences.codeSizeRange,
+                    step: 1.0,
+                    idPrefix: "settings.appearance.codeSize",
+                    label: "Code size"
+                ) { next in
+                    store.updateTypography { $0.codeSize = next }
+                }
+            }
+
+            SettingsRow(title: "Terminal size", line: "The shell panel at the foot of a session.") {
+                sizeStepper(
+                    value: typo.terminalSize,
+                    range: TypographyPreferences.terminalSizeRange,
+                    step: 0.5,
+                    idPrefix: "settings.appearance.terminalSize",
+                    label: "Terminal size"
+                ) { next in
+                    store.updateTypography { $0.terminalSize = next }
+                }
+            }
         }
     }
 
@@ -533,6 +594,39 @@ struct AppearanceSettings: View {
         .frame(width: Theme.size(224))
         .frame(maxHeight: Theme.size(260))
         .background(Theme.sheet)
+    }
+
+    private func sizeStepper(
+        value: Double,
+        range: ClosedRange<Double>,
+        step: Double,
+        idPrefix: String,
+        label: String,
+        update: @escaping (Double) -> Void
+    ) -> some View {
+        let formatted = value.truncatingRemainder(dividingBy: 1) == 0
+            ? "\(Int(value)) pt"
+            : String(format: "%.1f pt", value)
+        return HStack(spacing: Theme.size(4)) {
+            SettingsButton(title: "−", id: "\(idPrefix).decrease") {
+                update(max(range.lowerBound, value - step))
+            }
+            .disabled(value <= range.lowerBound)
+            .accessibilityLabel("Decrease \(label)")
+
+            Text(formatted)
+                .font(Theme.mono(12).monospacedDigit())
+                .foregroundStyle(Theme.text)
+                .fadingLine()
+                .frame(width: Theme.size(62), alignment: .center)
+                .accessibilityIdentifier("\(idPrefix).value")
+
+            SettingsButton(title: "+", id: "\(idPrefix).increase") {
+                update(min(range.upperBound, value + step))
+            }
+            .disabled(value >= range.upperBound)
+            .accessibilityLabel("Increase \(label)")
+        }
     }
 
     // MARK: - Actions
