@@ -11,6 +11,33 @@ import XCTest
 @MainActor
 final class AccountsWireTests: XCTestCase {
 
+    func testPlacementUpdateAndBothAccountListings() throws {
+        let change = try encoded(.updateAccountSettings(requestID: "s", agent: "claude", accountID: nil,
+            enabled: false, position: 1, spread: true))
+        XCTAssertEqual(change, try JSONDecoder().decode(JSONValue.self, from: Data(
+            #"{"type":"update_account_settings","request_id":"s","agent":"claude","account_id":null,"enabled":false,"position":1,"spread":true}"#.utf8)))
+        let frame = #"{"type":"accounts","active":[],"accounts":[],"settings":[{"agent":"claude","spread":true,"rows":[{"account_id":null,"enabled":false}]}]}"#
+        guard case .accounts(_, let updated) = try JSONDecoder().decode(ServerMessage.self, from: Data(frame.utf8)) else {
+            return XCTFail("Expected accounts")
+        }
+        XCTAssertTrue(updated.placement(for: .claude).spread)
+        XCTAssertEqual(updated.placement(for: .claude).rows.first?.enabled, false)
+        XCTAssertFalse(updated.placement(for: .codex).spread)
+        XCTAssertEqual(updated.placement(for: .codex).rows.first?.enabled, true)
+        let old = try model(minor: 82).0
+        XCTAssertFalse(old.supportsAccountSettings)
+    }
+
+    func testOlderComputerReceivesNoPlacementMutation() async throws {
+        let (older, sent) = try model(minor: 82)
+        await older.updateAccountSettings(agent: .claude, spread: true)
+        XCTAssertTrue(sent.sent.isEmpty)
+        XCTAssertNotNil(older.accountsProblem)
+        let message = try encoded(.continueAccount(requestID: "r", sessionUID: "s", accountID: nil))
+        XCTAssertEqual(message, try JSONDecoder().decode(JSONValue.self, from: Data(
+            #"{"type":"continue_account","request_id":"r","session_uid":"s","account_id":null}"#.utf8)))
+    }
+
     // MARK: Harness
 
     private func wire() throws -> [String: JSONValue] {

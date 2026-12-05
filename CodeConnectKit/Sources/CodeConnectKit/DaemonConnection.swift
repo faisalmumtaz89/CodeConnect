@@ -1198,6 +1198,18 @@ public final class DaemonConnection {
         try await accountsRequest { .signOutAgent(requestID: $0, agent: agent) }
     }
 
+    func updateAccountSettings(agent: StartAgent, id: String?, enabled: Bool?, position: Int?, spread: Bool?) async throws -> AccountBook {
+        guard profile.protocolMinor >= 83 else { throw ConnectionError.transport("Update CodeConnect on this computer to spread usage.") }
+        return try await accountsRequest {
+            .updateAccountSettings(requestID: $0, agent: agent.rawValue, accountID: id, enabled: enabled, position: position, spread: spread)
+        }
+    }
+
+    func continueAccount(sessionUID: String, accountID: String?) async throws -> AccountBook {
+        guard profile.protocolMinor >= 83 else { throw ConnectionError.transport("Update CodeConnect on this computer to continue on another account.") }
+        return try await accountsRequest { .continueAccount(requestID: $0, sessionUID: sessionUID, accountID: accountID) }
+    }
+
     private func accountLogin(_ message: (String) -> ClientMessage) async throws -> AccountBook {
         guard profile.protocolMinor >= 82 else {
             throw ConnectionError.transport("Update CodeConnect on this computer to sign in to an account.")

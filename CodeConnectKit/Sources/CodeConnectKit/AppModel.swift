@@ -1336,6 +1336,28 @@ public final class AppModel {
         return connection.capabilities?.keepsAccounts == true
     }
 
+    public var supportsAccountSettings: Bool {
+        #if DEBUG
+            if let fixture = fixtureAccountBook { return !fixture.settings.isEmpty }
+        #endif
+        return keepsAccounts && connection.profile.protocolMinor >= 83
+    }
+
+    public func updateAccountSettings(agent: StartAgent, id: String? = nil, enabled: Bool? = nil, position: Int? = nil, spread: Bool? = nil) async {
+        _ = await accountsRequest { try await $0.updateAccountSettings(agent: agent, id: id, enabled: enabled, position: position, spread: spread) }
+    }
+
+    public func nextAccount(for key: String) -> RunAccount? { summary(for: key)?.limit?.nextAccount }
+
+    public func continueOnAccount(_ account: RunAccount, for key: String) async -> String? {
+        guard let uid = summary(for: key)?.sessionUID, nextAccount(for: key) == account else {
+            return "This session’s account has changed."
+        }
+        let accepted = await accountsRequest { try await $0.continueAccount(sessionUID: uid, accountID: account.id) }
+        refreshFleet()
+        return accepted ? nil : accountsProblem ?? "The account is busy. Try again."
+    }
+
     /// Asks this computer for its accounts.
     public func loadAccounts() async {
         #if DEBUG

@@ -7,6 +7,7 @@ import SwiftUI
 struct LimitBand: View {
     let model: AppModel
     let key: String
+    @State private var problem: String?
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -37,13 +38,22 @@ struct LimitBand: View {
                             }
                         }
                     }
+                    if let account = model.nextAccount(for: key) {
+                        Button { Task { problem = await model.continueOnAccount(account, for: key) } } label: {
+                            Text("Continue on \(account.label)")
+                        }
+                        .buttonStyle(.hover(radius: Theme.size(5), id: "session.limit.continue"))
+                        .disabled(model.accountsBusy)
+                        .accessibilityIdentifier("session.limit.continue")
+                    }
+                    if let problem { Text(problem).accessibilityIdentifier("session.limit.problem") }
                 }
                 .padding(.horizontal, Theme.size(24))
                 .padding(.vertical, Theme.size(14))
                 .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
                 .padding(.horizontal, Theme.size(4))
                 .onConversationColumn()
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("session.limit")
             }
         }

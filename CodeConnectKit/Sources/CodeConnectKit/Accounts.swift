@@ -159,6 +159,22 @@ public struct ActiveAccount: Decodable, Hashable, Sendable {
     }
 }
 
+public struct AccountPlacement: Decodable, Hashable, Sendable {
+    public let accountID: String?
+    public let enabled: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case enabled
+    }
+}
+
+public struct AgentAccountSettings: Decodable, Hashable, Sendable {
+    public let agent: String
+    public let spread: Bool
+    public let rows: [AccountPlacement]
+}
+
 /// Each agent's accounts on one computer, oldest first, and the one its new starts use (`accounts` reply). An agent
 /// missing from `active` starts on its Default: the agent as it is on that computer.
 public struct AccountBook: Hashable, Sendable {
@@ -167,16 +183,24 @@ public struct AccountBook: Hashable, Sendable {
     /// What each agent's Default says of itself, where the computer has read it.
     public let defaults: [DefaultAccount]
     /// The sign-in of each agent that keeps one and no accounts (minor 51: Antigravity).
+    public let settings: [AgentAccountSettings]
     public let agentSignIns: [AgentSignIn]
 
     public init(
         accounts: [AgentAccount], active: [ActiveAccount], defaults: [DefaultAccount] = [],
-        agentSignIns: [AgentSignIn] = []
+        agentSignIns: [AgentSignIn] = [], settings: [AgentAccountSettings] = []
     ) {
+        self.settings = settings
         self.accounts = accounts
         self.active = active
         self.defaults = defaults
         self.agentSignIns = agentSignIns
+    }
+
+    public func placement(for agent: StartAgent) -> AgentAccountSettings {
+        if let saved = settings.first(where: { $0.agent == agent.rawValue }) { return saved }
+        return AgentAccountSettings(agent: agent.rawValue, spread: false,
+            rows: ([nil] + accounts(for: agent).map(\.id)).map { AccountPlacement(accountID: $0, enabled: true) })
     }
 
     /// `agent`'s own sign-in, where the computer has said it.
