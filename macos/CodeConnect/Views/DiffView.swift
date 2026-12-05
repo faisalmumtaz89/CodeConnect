@@ -96,9 +96,7 @@ struct FileDiffView: View {
         HStack(spacing: Theme.size(6)) {
             PanelGlyph(mark, size: mark == "doc" ? 11 : 8).foregroundStyle(Theme.text3).accessibilityHidden(true)
             Text((path ?? file.displayPath).displaySafe).font(Theme.mono(11.5)).fadingLine(start: true)
-            if expanded == nil || (status ?? file.status) != .modified {
-                Text((status ?? file.status).label).font(Theme.ui(11)).foregroundStyle(Theme.text3)
-            }
+            Text((status ?? file.status).label).font(Theme.ui(11)).foregroundStyle(Theme.text3).fixedSize()
             Spacer(minLength: Theme.size(8))
             LineDelta(added: listed?.added ?? UInt64(file.additions), removed: listed?.removed ?? UInt64(file.deletions))
         }

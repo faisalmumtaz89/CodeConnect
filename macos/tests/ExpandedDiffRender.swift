@@ -26,6 +26,13 @@ struct ExpandedDiffRender {
         AppearanceStore.shared.configure(defaults: nil, systemIsDark: true)
         let blank = try render(middle: " ")
         var failures: [String] = []
+        let statusVisible = (24..<72).contains { y in
+            (180..<269).contains { x in
+                let c = blank.colorAt(x: x, y: y)!
+                return min(c.redComponent, c.greenComponent, c.blueComponent) > 0.25
+            }
+        }
+        if !statusVisible { failures.append("Modified file heading has no visible status") }
         let space = try render(middle: "  ")
         if blank.pixelsHigh != space.pixelsHigh {
             failures.append("Empty context line changed the patch height from \(space.pixelsHigh) to \(blank.pixelsHigh)")
