@@ -1875,7 +1875,11 @@ shared `/tmp` is not yours to change.
   leaves the cut and says `edited_prompt_sent: false`. Nothing is deleted from the log: a
   committed rewind adds a cut, the run's summary carries `active_cuts`, `rewind_epoch` and
   `rewind {available}`, a `rewound` notice is filed, and `history` with `skip_cut` pages past
-  cuts. A rewind interrupted by a restart of ccd ends rewound or untouched.
+  cuts. If Codex loses the reply to a rewind, ccd checks the same thread on reconnect or
+  when a device retries the edit; it does not send another revert. Until the history
+  confirms the result, that session stays readable but takes no messages or further
+  rewinds. If its history cannot be verified, start a separate session in the same folder
+  to continue working; this does not resolve the original rewind.
 * **On a Codex run started from an app, Codex asks before each `msg_send` and each
   `msg_read`** until its card is answered "Allow for this session"; `msg_sessions`, marked
   as only reading, runs without a card (codex 0.170.0).

@@ -99,6 +99,7 @@ pub struct RewindOpRow {
     pub cut_from_seq: u64,
     pub cut_through_seq: u64,
     pub provider_state_json: Option<String>,
+    pub edited_prompt: Option<String>,
     pub error: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -152,11 +153,12 @@ fn rewind_op_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RewindOpRow> 
         error: row.get(9)?,
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
+        edited_prompt: row.get(12)?,
     })
 }
 
 const REWIND_OP_COLUMNS: &str = "op_id, session_uid, request_id, target_prompt_seq, state, \
-    rewind_epoch, cut_from_seq, cut_through_seq, provider_state_json, error, created_at, updated_at";
+    rewind_epoch, cut_from_seq, cut_through_seq, provider_state_json, error, created_at, updated_at, edited_prompt";
 
 const CHECKPOINT_COLUMNS: &str = "prompt_seq, request_uuid, claude_user_uuid, codex_turn_id";
 
@@ -446,6 +448,7 @@ impl Store {
             cut_from_seq: cut.from_seq,
             cut_through_seq: cut.through_seq,
             provider_state_json: None,
+            edited_prompt: None,
             error: None,
             created_at: now.to_string(),
             updated_at: now.to_string(),
@@ -486,6 +489,7 @@ impl Store {
                 "UPDATE rewind_ops
                     SET state = ?2,
                         error = COALESCE(?3, error),
+                        edited_prompt = CASE WHEN ?2 = 'failed' THEN NULL ELSE edited_prompt END,
                         updated_at = ?4
                   WHERE op_id = ?1 AND state = ?5",
             )?
@@ -624,6 +628,17 @@ impl Store {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub fn inflight_rewind(&self, uid: &str) -> Result<Option<RewindOpRow>> {
+        Ok(self
+            .read()
+            .prepare_cached(&format!(
+                "SELECT {REWIND_OP_COLUMNS} FROM rewind_ops
+             WHERE session_uid = ?1 AND state IN ('prepared', 'provider_rewound')"
+            ))?
+            .query_row([uid], rewind_op_from_row)
+            .optional()?)
     }
 
     /// Fetch a rewind operation by its idempotency key `(session_uid, request_id)`.
