@@ -342,7 +342,7 @@ struct MainWindow: View {
             },
             addComputer: { adding = .computer }, openSettings: { settings = .general }
         )
-        .frame(width: besideAPane ? Theme.size(256) : nil)
+        .frame(width: besideAPane ? FleetList.width : nil)
         .overlay(alignment: .trailing) { if besideAPane { sidebarRule } }
         .environment(\.headerClearance, clearance(first: true))
         .onKeyPress(keys: [.return]) { press in

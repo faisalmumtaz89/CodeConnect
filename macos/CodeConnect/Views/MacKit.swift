@@ -1230,6 +1230,7 @@ extension NSApplication {
 /// or a branch. It takes no more room than it needs.
 struct Fading<Label: View>: View {
     var start = false
+    var clearEnd: CGFloat = 4
     @ViewBuilder let label: Label
 
     var body: some View {
@@ -1247,7 +1248,7 @@ struct Fading<Label: View>: View {
                     if cut {
                         context.clipToLayer { mask in
                             mask.fill(Path(room), with: .linearGradient(
-                                Gradient(stops: fadeStops(room: size.width)),
+                                Gradient(stops: fadeStops(room: size.width, clearEnd: clearEnd)),
                                 startPoint: CGPoint(x: start ? size.width : 0, y: 0),
                                 endPoint: CGPoint(x: start ? 0 : size.width, y: 0)))
                         }
@@ -1275,12 +1276,12 @@ private struct UpToWhole: Layout {
     }
 }
 
-/// The stops that fade a line `room` wide over its last 28 pt, clear for the last 4.
-private func fadeStops(room: CGFloat) -> [Gradient.Stop] {
+/// The stops for a 24 pt fade followed by the clear space at the edge of the line.
+private func fadeStops(room: CGFloat, clearEnd: CGFloat = 4) -> [Gradient.Stop] {
     [
         .init(color: .black, location: 0),
-        .init(color: .black, location: max(0, 1 - Theme.size(28) / max(room, 1))),
-        .init(color: .clear, location: max(0, 1 - Theme.size(4) / max(room, 1))),
+        .init(color: .black, location: max(0, 1 - Theme.size(24 + clearEnd) / max(room, 1))),
+        .init(color: .clear, location: max(0, 1 - Theme.size(clearEnd) / max(room, 1))),
         .init(color: .clear, location: 1),
     ]
 }

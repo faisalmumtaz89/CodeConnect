@@ -35,6 +35,9 @@ struct ListLayout: Equatable {
 /// the list is grouped by (`SessionList`), with no headings but Group by Status's labels, each group's finished sessions
 /// revealed in place ("N more in <group> ›"); in its foot this Mac's Tailscale and Settings.
 struct FleetList: View {
+    /// The 256 pt sidebar includes the 1 pt divider beside it.
+    static var width: CGFloat { Theme.size(256) - 1 }
+
     @Environment(Machines.self) private var machines
     @Binding var layout: ListLayout
     /// The computer the list is narrowed to, if any; the Mac narrows by computer alone.
@@ -122,7 +125,7 @@ struct FleetList: View {
             }
             .padding(.leading, Theme.size(14))
             .padding(.trailing, Theme.size(13.5))
-            .frame(width: Theme.size(256), height: Theme.size(40))
+            .frame(width: Self.width, height: Theme.size(40))
             .frame(maxWidth: .infinity, alignment: .leading)
             // Once the list has scrolled from its top, a hairline under the tools: the headings went up with the list.
             .overlay(alignment: .bottom) {
@@ -1370,7 +1373,7 @@ extension TailscaleNote.Status {
 /// and its computer's mark and name, and flush at the line's end its agent's icon and its state's mark (`RowMark`),
 /// when it has one. A running session has no mark: its title shimmers (`Shimmer`). Text too long for its line fades out
 /// (`Fading`).
-private struct FleetLine: View {
+struct FleetLine: View {
     let row: FleetRow
     /// Its project's name, on its second line.
     let project: String
@@ -1384,7 +1387,7 @@ private struct FleetLine: View {
     let mark: FleetRow
     /// Folded, how many sub-sessions it has: its second line says so after its agent.
     var subSessions: Int? = nil
-    /// The session's "…" stands in its age's place, which hides while it shows: nothing else in the row moves.
+    /// The session's "…" stands in its age's place on hover.
     let roomForMore: Bool
     /// Its computer's system ("linux" or a Mac's), for its mark.
     var os: String? = nil
@@ -1439,15 +1442,15 @@ private struct FleetLine: View {
                 // The name fills the row up to its age: no spacer of its own, which would cost the row's gap twice. The
                 // band sweeps the faded name, so it is never drawn inside the fade's canvas.
                 Shimmer(on: moving) {
-                    Text(lit).font(Theme.ui(13)).fadingLine()
+                    Fading(clearEnd: 0) { Text(lit).font(Theme.ui(13)) }
                 } base: { offline ? Theme.text3 : (selected || bright) && !moving ? Theme.text : Theme.text2 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Text(time(now: AgeTick.renderTime(lastTick: lastTick)))
                     .font(Theme.ui(12))
                     .foregroundStyle(Theme.text3)
                     .monospacedDigit()
-                    // As wide as the "…" that stands in its place, so the "…" never covers the title.
-                    .frame(minWidth: RunMore.width, alignment: .trailing)
+                    // The menu needs its full hit area only while it stands in for the age.
+                    .frame(minWidth: roomForMore ? RunMore.width : nil, alignment: .trailing)
                     .opacity(roomForMore ? 0 : 1)
             }
             // Its project, then its computer by its everyday name (grouped by computer, the other way round): the
@@ -1475,10 +1478,10 @@ private struct FleetLine: View {
                     }
                     .layoutPriority(1)
                 }
-                Spacer(minLength: Theme.size(6))
+                Spacer(minLength: 0)
                 // A row with no mark keeps it, with no width, for VoiceOver, which reads it as the session's state.
                 let marked = RowMark.shows(status: mark.status, limited: mark.summary.atLimit)
-                HStack(spacing: Theme.size(6)) {
+                HStack(spacing: 0) {
                     Group {
                         if let chosen {
                             ChooseBox(on: chosen).accessibilityIdentifier("fleet.row.\(row.id).chosen")
@@ -1492,22 +1495,22 @@ private struct FleetLine: View {
                             Image(systemName: "arrow.turn.down.right").font(.system(size: Theme.size(9)))
                             Text("\(subSessions)").monospacedDigit()
                         }
+                        .padding(.leading, Theme.size(6))
                     }
+                    RowMark(status: mark.status, limited: mark.summary.atLimit)
+                        .frame(width: marked ? nil : 0)
+                        .padding(.leading, marked ? Theme.size(6) : 0)
+                        .accessibilityIdentifier("fleet.row.\(row.id).status")
                 }
                 // The icons at the right never shrink: the text before them gives way.
                 .fixedSize()
-                .padding(.trailing, marked ? Theme.size(6) : 0)
-                RowMark(status: mark.status, limited: mark.summary.atLimit)
-                    .frame(width: marked ? nil : 0)
-                    .accessibilityIdentifier("fleet.row.\(row.id).status")
             }
             .font(Theme.ui(12))
             .foregroundStyle(Theme.text3)
             .frame(height: Theme.size(16))
         }
         .opacity(greyed ? 0.45 : 1)
-        .padding(.leading, Theme.size(12))
-        .padding(.trailing, Theme.size(12.5))
+        .padding(.horizontal, Theme.size(12))
         .frame(height: Self.height)
         .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(8)))
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(selected ? Theme.selectedBorder : .clear))
@@ -1537,7 +1540,9 @@ private struct FleetLine: View {
         HStack(spacing: Theme.size(4)) {
             Fading {
                 HStack(spacing: Theme.size(4)) {
-                    ComputerMark(os: os, size: 10)
+                    Image(os == "linux" ? .sidebarServer : .sidebarMac)
+                        .resizable().frame(width: Theme.size(10), height: Theme.size(10))
+                        .accessibilityHidden(true)
                     Text(SessionList.everydayName(row.machineName ?? ""))
                 }
             }
