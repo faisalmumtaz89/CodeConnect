@@ -180,10 +180,11 @@ struct SettingsColumn<Content: View>: View {
         VStack(alignment: .leading, spacing: Theme.size(36)) {
             VStack(alignment: .leading, spacing: Theme.size(8)) {
                 Text(title).font(Theme.ui(22, .medium)).tracking(Theme.size(-0.22)).foregroundStyle(Theme.text)
-                    .frame(minHeight: Theme.size(27))
+                    .lineHeight(.exact(points: Theme.size(27)))
                     .accessibilityAddTraits(.isHeader)
                 if let intro {
-                    Text(intro).font(Theme.ui(14)).foregroundStyle(Theme.text3).fixedSize(horizontal: false, vertical: true)
+                    Text(intro).font(Theme.ui(14)).foregroundStyle(Theme.text3)
+                        .lineHeight(.exact(points: Theme.size(17))).fixedSize(horizontal: false, vertical: true)
                 }
             }
             content
@@ -212,10 +213,12 @@ struct SettingsGroup<Accessory: View, Rows: View>: View {
                     VStack(alignment: .leading, spacing: Theme.size(4)) {
                         if let title {
                             Text(title).font(Theme.ui(14, .medium)).foregroundStyle(Theme.text)
+                                .lineHeight(.exact(points: Theme.size(17)))
                                 .accessibilityAddTraits(.isHeader)
                         }
                         if let line {
                             Text(line).font(Theme.ui(13)).foregroundStyle(Theme.text3)
+                                .lineHeight(.exact(points: Theme.size(15.5)))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
