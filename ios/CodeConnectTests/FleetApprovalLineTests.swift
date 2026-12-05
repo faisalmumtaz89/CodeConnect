@@ -269,7 +269,7 @@ final class FleetApprovalLineTests: XCTestCase {
                 """
                 {"session_uid":"\(uid)","session_id":"cc-1",
                  "cwd":"/tmp/x","lifecycle":"live","link":"attached","last_seq":0,
-                 "created_at":"2026-10-28T10:00:00Z","updated_at":"2026-10-28T10:00:00Z",
+                 "created_at":"2026-10-28T10:00:00Z","updated_at":"\(Date().ISO8601Format())",
                  "blocked_on":[]}
                 """.utf8))
     }
@@ -325,13 +325,17 @@ final class FleetApprovalLineTests: XCTestCase {
         laptop.connection.setPhaseForTesting(.waiting(until: Date(), reason: "down"))
         let after = try await screen()
         XCTAssertTrue(after.cards.contains { $0.contains(", on laptop.example.net, Offline") }, after.spoken)
+        let contact = try XCTUnwrap(laptop.connection.lastContactAt)
+        let activity = try XCTUnwrap(laptop.fleet.first).lastActive
+        let wait = Format.spokenDuration(contact.timeIntervalSince(activity))
+        XCTAssertTrue(after.cards.contains { $0.hasSuffix("on laptop.example.net, Offline, waiting " + wait) }, after.spoken)
         XCTAssertFalse(
             after.cards.contains { $0.contains(", on studio.example.net, Offline") }, after.spoken)
     }
 
-    /// A live fleet with no runs is one instruction: how to start an agent,
-    /// with nothing naming the same empty state in other words above it. The
-    /// computer menu heads the screen, then the instruction's title.
+    /// A live home with no sessions is one instruction, with no second New
+    /// Session button: the tab bar has it. The computer menu heads the screen,
+    /// then the instruction's title.
     func testAnEmptyLiveFleetSaysItOnce() async throws {
         try setAccessibility(true)
         defer { try? setAccessibility(false) }
@@ -356,8 +360,9 @@ final class FleetApprovalLineTests: XCTestCase {
         let headings = found.filter { $0.accessibilityTraits.contains(.header) }
             .map { $0.accessibilityLabel ?? "" }
         window.isHidden = true
-        XCTAssertEqual(headings, ["All computers", "Start an agent"], spoken)
-        XCTAssertTrue(spoken.contains("Agents you start with CodeConnect appear here."), spoken)
+        XCTAssertEqual(headings, ["All computers", "No sessions yet"], spoken)
+        XCTAssertTrue(spoken.contains("It shows up here either way."), spoken)
+        XCTAssertFalse(names.contains("Start an agent"), "no second New Session button: \(spoken)")
         XCTAssertFalse(spoken.contains("codeconnect "), spoken)
         XCTAssertFalse(spoken.contains("Nothing is waiting for you"), spoken)
         XCTAssertFalse(spoken.contains("Nothing running"), spoken)

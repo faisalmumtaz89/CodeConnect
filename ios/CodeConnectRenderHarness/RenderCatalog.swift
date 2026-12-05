@@ -568,13 +568,13 @@ enum RenderCatalog {
 
         RenderScenario(
             name: "fleet-empty",
-            purpose: "paired with no session: how to start an agent, and where",
+            purpose: "paired with no session: what to do, and the computers ready for one",
             arguments: ["-CC_FIXTURE", "empty"],
             reach: { app, driver in
                 try driver.fleet(app)
                 try driver.require(
-                    driver.element(containing: "Start an agent", in: app),
-                    "the empty fleet's instruction")
+                    driver.element(containing: "No sessions yet", in: app),
+                    "the empty home's instruction")
             }),
 
         RenderScenario(

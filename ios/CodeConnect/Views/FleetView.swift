@@ -185,7 +185,10 @@ struct FleetView: View {
         )
         .background(CC.color.bg)
         .scrollIndicators(.hidden)
-        .refreshable { machines.refreshFleet() }
+        .refreshable {
+            machines.retryNow()
+            machines.refreshFleet()
+        }
     }
 
     private func navigation(_ list: some View, _ screen: FleetScreen) -> some View {
@@ -308,7 +311,7 @@ struct FleetView: View {
             // that read belonged to the whole home.
             if !typeSize.isAccessibilitySize { FleetBanner { showSettings = true } }
             deckBar(screen)
-            HomeTabBar(current: searching ? .search : .sessions, dimmed: []) { tab in
+            HomeTabs(current: searching ? .search : .sessions, nothingToSearch: screen.isEmpty) { tab in
                 switch tab {
                 case .sessions:
                     query = ""
@@ -590,6 +593,8 @@ struct FleetView: View {
         // everything there wraps and moves anyway; at reading sizes it is at the
         // foot of the screen (the bottom inset).
         if typeSize.isAccessibilitySize { FleetBanner { showSettings = true } }
+        // No computer can be reached: one card on top says so, and the times below are the last known ones.
+        HomeOfflineCard()
 
         if let results = screen.results {
             Text(RunListWords.found(results.count))
@@ -603,9 +608,9 @@ struct FleetView: View {
                 if let cell = screen.cells[id] { rowView(cell, removable: screen.removable.contains(id)) }
             }
         } else if filter == nil, screen.isEmpty {
-            emptyState
+            if !HomeOfflineCard.shows(model) { HomeEmptyState() }
         } else if filter == nil, screen.rows.isEmpty {
-            loadingState
+            if !HomeOfflineCard.shows(model) { loadingState }
         } else {
             let groups = screen.list.groups
             // Nothing needs you: one quiet line in its place, and Running leads; narrowed to a computer with no
@@ -731,12 +736,15 @@ struct FleetView: View {
             rowID: cell.row.id, coordinator: swipeCloses,
             actions: { swipeActions(cell, removable: removable, lineCut: $0) }
         ) {
+            let offline = HomeOfflineCard.shows(owner)
             HomeRow(content: cell, fold: cell.subSessions.map { _ in { fold(row.id) } }) {
                 path.append(SessionRoute(key: cell.row.id))
             }
-                .contextMenu { actions(row, removable: removable, remove: removeAsking) }
+                .contextMenu {
+                    if !offline { actions(row, removable: removable, remove: removeAsking) }
+                }
                 .accessibilityActions {
-                    if let subSessions = cell.subSessions {
+                    if !offline, let subSessions = cell.subSessions {
                         Button(RunListWords.subSessions(shown: subSessions.open)) { fold(row.id) }
                     }
                     // VoiceOver reads the row's whole label, the ask with it, so an approval's Allow and Deny are
@@ -753,8 +761,9 @@ struct FleetView: View {
                             }
                         }
                     }
-                    actions(row, removable: removable, remove: removeAsking)
+                    if !offline { actions(row, removable: removable, remove: removeAsking) }
                 }
+                .disabled(offline)
         }
     }
 
@@ -839,6 +848,7 @@ struct FleetView: View {
         let row = cell.row
         let summary = row.summary
         let owner = owner(of: row)
+        guard !HomeOfflineCard.shows(owner) else { return [] }
         if row.status == .blocked {
             guard !cell.asksQuestion, let item = frontCard(row), StartAsk.verified(item.card) == nil else { return [] }
             guard !lineCut else {
@@ -981,23 +991,6 @@ struct FleetView: View {
     }
 
     // MARK: States
-
-    /// How an agent gets onto this screen, in words and never a command, with a
-    /// button to start one from here; with no computer able to, the flow says
-    /// why. Centred in the viewport.
-    private var emptyState: some View {
-        ZStack {
-            // At least the viewport's height, so the instruction sits on its
-            // centre; taller content at the largest sizes still scrolls.
-            Color.clear.containerRelativeFrame(.vertical)
-            CCEmptyState(
-                glyph: "terminal-window",
-                title: FleetWords.startAnAgent,
-                message: FleetWords.agentsAppearHere,
-                actionTitle: FleetWords.startAnAgent,
-                action: { openStart() })
-        }
-    }
 
     /// A shape, a sentence, and a ticking counter. No shimmer: a stalled link
     /// must not look busy.
@@ -1204,6 +1197,8 @@ private struct FleetBanner: View {
                     icon: "arrow-circle-down")
             ]
         }
+        // No computer can be reached: the home's own card says so, on top (`HomeOfflineCard`).
+        if HomeOfflineCard.shows(model) { return [] }
         let link = model.pairing.isPaired || model.fixturesActive ? linkBannerItem : nil
         let stamp = cachedStamp
         // The decision is a value (`FleetFreshness.bannerChoice`) so the rule is

@@ -16,8 +16,10 @@ struct HomeRow: View {
     let action: () -> Void
 
     var body: some View {
+        let owner = machines.model(for: content.row.machineID)
+        let offline = owner.map { HomeOfflineCard.shows($0) } ?? false
         HomeRowFace(
-            content: content, offline: machines.model(for: content.row.machineID)?.linkHealth.level == .offline,
+            content: content, offline: offline, observedAt: offline ? owner?.fleetCachedAt ?? owner?.connection.lastContactAt : nil,
             fold: fold, action: action
         )
         .equatable()
@@ -60,11 +62,12 @@ private struct HomeRowFace: View, Equatable {
     let content: HomeRow.Content
     /// Its computer is not reached: nothing of it moves, and its times are the last known.
     let offline: Bool
+    let observedAt: Date?
     let fold: (() -> Void)?
     let action: () -> Void
 
     nonisolated static func == (lhs: HomeRowFace, rhs: HomeRowFace) -> Bool {
-        lhs.content == rhs.content && lhs.offline == rhs.offline
+        lhs.content == rhs.content && lhs.offline == rhs.offline && lhs.observedAt == rhs.observedAt
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -78,7 +81,8 @@ private struct HomeRowFace: View, Equatable {
     private var row: FleetRow { content.row }
     private var needsYou: Bool { SessionList.needsYou(content.mark) }
     private var running: Bool { row.status == .running && !offline }
-    private var clock: AgeClock { AgeClock(since: content.since, scale: .age) }
+    private var clock: AgeClock? { offline ? nil : AgeClock(since: content.since, scale: .age) }
+    private var ageAt: Date { offline ? observedAt ?? lastTick : AgeTick.renderTime(lastTick: lastTick) }
 
     var body: some View {
         #if DEBUG
@@ -88,7 +92,7 @@ private struct HomeRowFace: View, Equatable {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 10) {
                     title.ccFade().frame(maxWidth: .infinity, alignment: .leading)
-                    Text(Format.age(since: content.since, now: AgeTick.renderTime(lastTick: lastTick)))
+                    Text(Format.age(since: content.since, now: ageAt))
                         .ccType(CC.type.reading)
                         .monospacedDigit()
                         .foregroundStyle(CC.text.tertiary)
@@ -117,7 +121,7 @@ private struct HomeRowFace: View, Equatable {
         .accessibilityLabel(spoken)
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("session-\(row.id)")
-        .task(id: clock) { await AgeTick.follow(clock) { lastTick = $0 } }
+        .task(id: clock) { if let clock { await AgeTick.follow(clock) { lastTick = $0 } } }
         #if DEBUG
             .onAppear { FleetRowRenders.mounted(row.id) }
         #endif
@@ -246,11 +250,10 @@ private struct HomeRowFace: View, Equatable {
 
     /// Its title, its state, its line, its computer, and how long since: what the row draws, in reading order.
     private var spoken: String {
-        let now = AgeTick.renderTime(lastTick: lastTick)
         let state =
             content.mark.summary.atLimit
             ? HomeLine.limitReached : content.mark.status == .idle ? "Your turn" : content.mark.statusWord
-        let ago = now.timeIntervalSince(content.since)
+        let ago = ageAt.timeIntervalSince(content.since)
         return [
             row.title, state, content.line ?? content.project, content.computer.map { "on \($0)" },
             content.subSessions.map { RunListWords.subSessionCount($0.count) },

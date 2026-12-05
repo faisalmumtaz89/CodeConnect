@@ -59,6 +59,18 @@ public enum FleetWords {
         computers.count == 1 ? "Connecting to \(computers[0])" : "Connecting to your computers"
     }
     public static let agentsAppearHere = "Agents you start with CodeConnect appear here."
+    /// The iPhone home with no session yet: what to do, and which computers are ready for one.
+    public static let startOneAnywhere = "Start one here, or on any of your computers. It shows up here either way."
+    public static func readyOn(_ computers: [String]) -> String {
+        guard let last = computers.last else { return "" }
+        let names = computers.count > 1 ? "\(computers.dropLast().joined(separator: ", ")) and \(last)" : last
+        return "Ready on \(names)"
+    }
+    /// The iPhone home's card while no computer can be reached.
+    public static let cantReachComputers = "Can’t reach your computers"
+    public static func lastKnownState(_ age: String?) -> String {
+        age.map { "Last known state from \($0) ago · pull to retry" } ?? "Pull to retry"
+    }
     /// The Mac's run list with nothing in it: its title, then where runs come from.
     public static let noRunsYet = "No sessions yet"
     public static let runsComeFrom = "Start one here or from your iPhone; sessions started at a computer show up on their own."
