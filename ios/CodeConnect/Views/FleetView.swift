@@ -857,7 +857,7 @@ struct FleetView: View {
                         title: "Open", working: "Open", spoken: "Open", fill: CC.color.borderStrong,
                         label: CC.color.accent, width: 80,
                         action: {
-                            path.append(SessionRoute(key: row.id))
+                            path.append(SessionRoute(key: item.sessionKey, openRequestID: item.card.requestID))
                             return nil
                         })
                 ]

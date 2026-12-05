@@ -1,0 +1,69 @@
+import XCTest
+
+final class HomeSwipeUITests: SwipeToRemoveUITestsBase {
+    private func open(_ id: String, in app: XCUIApplication, width: CGFloat) -> CGRect {
+        let cell = row(app, id)
+        XCTAssertTrue(cell.waitForExistence(timeout: 20))
+        let shut = cell.frame
+        let start = cell.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
+        let end = cell.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        XCTAssertEqual(cell.frame.minX, shut.minX - width, accuracy: 2, "the swipe only reveals the actions")
+        return cell.frame
+    }
+
+    private func tap(_ dx: CGFloat, past cell: CGRect, in app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: cell.maxX + dx, dy: cell.midY)).tap()
+    }
+
+    func testAllowAnswersTheWholeCommand() { answer(at: 40, outcome: "Allowed") }
+
+    func testDenyAnswersTheWholeCommand() { answer(at: 120, outcome: "Denied") }
+
+    private func answer(at dx: CGFloat, outcome: String) {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_FIXTURE", "antigravity"]
+        app.launch()
+        let id = "session-01M89BDTQGTG8HPJQ7KRK60QVR"
+        let cell = row(app, id)
+        let shown = open(id, in: app, width: 160)
+        XCTAssertTrue(cell.label.contains("cat NOTE.txt"), cell.label)
+        tap(dx, past: shown, in: app)
+        let closed = NSPredicate { _, _ in cell.exists && abs(cell.frame.minX) < 2 }
+        wait(for: [XCTNSPredicateExpectation(predicate: closed, object: nil)], timeout: 5)
+        cell.tap()
+        app.buttons["Review"].tap()
+        let receipt = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", outcome + ", confirmed by your computer"))
+        XCTAssertTrue(receipt.firstMatch.waitForExistence(timeout: 5), "the tapped answer reached the fixture computer")
+    }
+
+    func testAFadedCommandOpensItsDecision() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_CODEX", "card-command-worst"]
+        app.launch()
+        let shown = open("session-cx-1", in: app, width: 80)
+        tap(40, past: shown, in: app)
+        XCTAssertTrue(app.staticTexts["Decision"].waitForExistence(timeout: 6))
+        let command = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "cc-label-d.0000000000000000000 spaced.txt"))
+        XCTAssertTrue(command.firstMatch.exists, "the sheet shows the command from that row")
+    }
+
+    func testArchiveAsksFirstAndCancelKeepsTheSameWorktreeSession() {
+        let app = launchFleet(["-CC_FIXTURE_ARCHIVE", "YES"])
+        revealEndedRows(app)
+        liftRowsClearOfTheBar(app)
+        let id = "session-01K1B3XQ8ZC0DE5FGH7JKMNP01"
+        let shown = open(id, in: app, width: 96)
+        let confirm = app.buttons["archive.confirm"]
+        XCTAssertFalse(confirm.exists)
+        tap(48, past: shown, in: app)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        let detail = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Removes the worktree"))
+        XCTAssertTrue(detail.firstMatch.exists)
+        app.buttons["Cancel"].tap()
+        XCTAssertFalse(confirm.exists)
+        XCTAssertTrue(row(app, id).exists)
+    }
+}
