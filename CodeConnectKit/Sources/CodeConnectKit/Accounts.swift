@@ -14,8 +14,8 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
     public let signingIn: Bool
     /// Its agent says it is signed in, but with the computer's own credential, so it is not a separate account.
     public let notSeparate: Bool
-    /// Another of its agent's accounts on the computer, the Default included, is signed in as the same address.
-    public let sameAsAnother: Bool
+    /// The verified address kept while the account is signed out.
+    public let email: String?
     /// What its agent says of it; nil until the computer has read it.
     public let facts: AccountFacts?
 
@@ -28,7 +28,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         case signedIn = "signed_in"
         case signingIn = "signing_in"
         case notSeparate = "not_separate"
-        case sameAsAnother = "same_as_another"
+        case email
     }
 
     public init(from decoder: Decoder) throws {
@@ -40,7 +40,7 @@ public struct AgentAccount: Decodable, Hashable, Sendable, Identifiable {
         // Each omitted when false.
         signingIn = try c.decodeIfPresent(Bool.self, forKey: .signingIn) ?? false
         notSeparate = try c.decodeIfPresent(Bool.self, forKey: .notSeparate) ?? false
-        sameAsAnother = try c.decodeIfPresent(Bool.self, forKey: .sameAsAnother) ?? false
+        email = try c.decodeIfPresent(String.self, forKey: .email)
         facts = try c.decodeIfPresent(AccountFacts.self, forKey: .facts)
     }
 }
@@ -159,6 +159,22 @@ public struct ActiveAccount: Decodable, Hashable, Sendable {
     }
 }
 
+public struct AccountPlacement: Decodable, Hashable, Sendable {
+    public let accountID: String?
+    public let enabled: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case enabled
+    }
+}
+
+public struct AgentAccountSettings: Decodable, Hashable, Sendable {
+    public let agent: String
+    public let spread: Bool
+    public let rows: [AccountPlacement]
+}
+
 /// Each agent's accounts on one computer, oldest first, and the one its new starts use (`accounts` reply). An agent
 /// missing from `active` starts on its Default: the agent as it is on that computer.
 public struct AccountBook: Hashable, Sendable {
@@ -167,16 +183,24 @@ public struct AccountBook: Hashable, Sendable {
     /// What each agent's Default says of itself, where the computer has read it.
     public let defaults: [DefaultAccount]
     /// The sign-in of each agent that keeps one and no accounts (minor 51: Antigravity).
+    public let settings: [AgentAccountSettings]
     public let agentSignIns: [AgentSignIn]
 
     public init(
         accounts: [AgentAccount], active: [ActiveAccount], defaults: [DefaultAccount] = [],
-        agentSignIns: [AgentSignIn] = []
+        agentSignIns: [AgentSignIn] = [], settings: [AgentAccountSettings] = []
     ) {
+        self.settings = settings
         self.accounts = accounts
         self.active = active
         self.defaults = defaults
         self.agentSignIns = agentSignIns
+    }
+
+    public func placement(for agent: StartAgent) -> AgentAccountSettings {
+        if let saved = settings.first(where: { $0.agent == agent.rawValue }) { return saved }
+        return AgentAccountSettings(agent: agent.rawValue, spread: false,
+            rows: ([nil] + accounts(for: agent).map(\.id)).map { AccountPlacement(accountID: $0, enabled: true) })
     }
 
     /// `agent`'s own sign-in, where the computer has said it.
@@ -272,10 +296,6 @@ public enum AccountSwitchWords {
     public static let notReported = "Not reported yet"
     /// A row's second line while its sign-in waits on the browser; the computer ends it after ten minutes.
     public static let signingIn = "Finish signing in in your browser. This stops by itself after 10 minutes."
-
-    /// A row's second line when another account is signed in as the same address: the row's title already is that
-    /// address, so the line names none.
-    public static let sameSignIn = "The same sign-in as another account here"
 
     /// A row's second line when Codex keeps its sign-in in the computer's own store.
     public static let notSeparate = "Uses this computer's own Codex sign-in, so it isn't a separate account"

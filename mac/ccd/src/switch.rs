@@ -48,24 +48,33 @@ pub(crate) async fn moves(
     request_id: &str,
     turn_running: bool,
 ) -> bool {
-    match daemon.db.switch_state(uid.to_string()).await {
-        Ok(Some(Store::SWITCH_WAITING)) => {}
-        Ok(Some(Store::SWITCH_MOVED)) => return true,
-        _ => return false,
+    let state = daemon.db.switch_state(uid.to_string()).await.ok().flatten();
+    if state == Some(Store::SWITCH_MOVED) {
+        return true;
     }
     let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
         return false;
     };
-    let active = daemon
+    let spread = daemon
         .store
-        .active_account(row.agent.as_str())
+        .placement(&row.agent)
         .ok()
         .flatten()
-        .map(|account| account.id);
-    let current = daemon.store.run_account_id(uid).ok().flatten();
-    if active == current {
-        set(daemon, uid, None).await;
-        return false;
+        .is_some_and(|p| p.spread);
+    if !spread {
+        if state != Some(Store::SWITCH_WAITING) {
+            return false;
+        }
+        let active = daemon
+            .store
+            .active_account(row.agent.as_str())
+            .ok()
+            .flatten()
+            .map(|a| a.id);
+        if active == daemon.store.run_account_id(uid).ok().flatten() {
+            set(daemon, uid, None).await;
+            return false;
+        }
     }
     if turn_running
         || daemon.replaying(uid).await
@@ -75,6 +84,13 @@ pub(crate) async fn moves(
             .await
             .unwrap_or(false)
         || daemon.has_pending_card(uid).await
+    {
+        return false;
+    }
+    if spread
+        && !crate::accounts::spread::cold_destination(daemon, uid, &row.agent, request_id)
+            .await
+            .unwrap_or(false)
     {
         return false;
     }
@@ -94,6 +110,33 @@ pub(crate) async fn settle(daemon: &Daemon, uid: &str, doubt: bool) {
     let Ok(Some(row)) = daemon.db.get_session(uid.to_string()).await else {
         return;
     };
+    if let Ok(Some(dest)) = daemon.store.destination(uid) {
+        if daemon.store.run_account_id(uid).ok().flatten() == dest.id {
+            let event = protocol::event::PendingEvent::new(
+                &protocol::event::SessionKey::new(uid, uid),
+                protocol::event::EventKind::Notification,
+                serde_json::json!({"message":format!("Continued on {}",dest.label),"notification_type":"account_continued"}),
+                protocol::event::Source::Daemon,
+            );
+            let Ok(move_id) = daemon.store.move_id(uid) else {
+                return;
+            };
+            let event = event.with_source_event_id(format!("account-continued:{move_id}"));
+            if daemon.ingest(event).await.is_ok() {
+                let _ = daemon.store.clear_destination(uid);
+            }
+        }
+    }
+    if daemon
+        .store
+        .placement(&row.agent)
+        .ok()
+        .flatten()
+        .is_some_and(|p| p.spread)
+    {
+        set(daemon, uid, None).await;
+        return;
+    }
     let active = daemon
         .store
         .active_account(row.agent.as_str())
@@ -209,7 +252,6 @@ pub(crate) async fn ended(daemon: &Arc<Daemon>, uid: &str) {
 /// The relaunch by the message of the run `uid`, marked switching, did not go through (`why`): its mark becomes
 /// `failed`, with a line of its own saying why. One that goes live is [`settle`]d.
 pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String) {
-    set(daemon, uid, Some(Store::SWITCH_FAILED)).await;
     crate::log_warn!("{uid}: its switch's start failed: {why}");
     // The run is ended now, not moved: its shell goes with it.
     daemon
@@ -219,10 +261,19 @@ pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String
         Ok(Some(row)) => row.agent,
         _ => return,
     };
-    let active = daemon.store.active_account(agent.as_str()).ok().flatten();
-    let label = active
-        .as_ref()
-        .map_or("Default", |account| account.label.as_str());
+    let dest = daemon
+        .store
+        .destination(uid)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| {
+            let active = daemon.store.active_account(agent.as_str()).ok().flatten();
+            protocol::event::RunAccount {
+                id: active.as_ref().map(|a| a.id.clone()),
+                label: active.map_or_else(|| "Default".into(), |a| a.label),
+            }
+        });
+    set(daemon, uid, Some(Store::SWITCH_FAILED)).await;
     let notice = protocol::event::PendingEvent::new(
         &protocol::event::SessionKey::new(uid, uid),
         protocol::event::EventKind::Notification,
@@ -236,10 +287,7 @@ pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String
             } else {
                 "The session could not be started on the new account. Try again, or choose the account it ran on."
             },
-            protocol::event::SWITCHED_TO: {
-                "account_id": active.as_ref().map(|account| account.id.clone()),
-                "label": label,
-            },
+            protocol::event::SWITCHED_TO: { "account_id":dest.id, "label":dest.label },
         }),
         protocol::event::Source::Daemon,
     );
@@ -250,7 +298,11 @@ pub(crate) async fn relaunch_failed(daemon: &Arc<Daemon>, uid: &str, why: String
 
 /// A switched run's end: the account it goes on, its agent's active one (Default for none), typed
 /// ([`protocol::event::SWITCHED_TO`]) and in words.
-pub(crate) fn switched_end(daemon: &Daemon, agent: &AgentKind) -> serde_json::Value {
+pub(crate) fn switched_end(daemon: &Daemon, agent: &AgentKind, uid: &str) -> serde_json::Value {
+    if let Ok(Some(next)) = daemon.store.destination(uid) {
+        return serde_json::json!({"exit_code":null,"reason":switched_reason(&next.label),
+            protocol::event::SWITCHED_TO:{"account_id":next.id,"label":next.label}});
+    }
     let active = daemon.store.active_account(agent.as_str()).ok().flatten();
     let label = active
         .as_ref()

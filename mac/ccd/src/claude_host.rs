@@ -243,7 +243,7 @@ async fn start_within(daemon: &Arc<Daemon>, run: Run<'_>, timeout: Duration) -> 
             row,
             run.request_id.to_string(),
             Some(line),
-            run.account.map(|a| a.id().to_string()),
+            run.account.cloned(),
         )
         .await
     {
@@ -746,13 +746,32 @@ fn claude_limit(info: &serde_json::Value) -> Option<protocol::event::LimitKind> 
 }
 
 /// The run `uid` stopped at the usage limit `which`, now ([`protocol::event::SessionSummary::limit`]).
-pub(crate) async fn set_limit(daemon: &Daemon, uid: &str, which: protocol::event::LimitKind) {
+pub(crate) async fn set_limit(
+    daemon: &Arc<Daemon>,
+    uid: &str,
+    which: protocol::event::LimitKind,
+    reset: Option<i64>,
+) {
+    let current = daemon.store.run_account_id(uid);
     let limit = protocol::event::RunLimit {
+        next_account: None,
         which,
         at: protocol::time::now_rfc3339(),
     };
-    if let Err(err) = daemon.db.set_run_limit(uid.to_string(), Some(limit)).await {
+    if let Err(err) = daemon
+        .db
+        .set_run_limit(uid.to_string(), Some(limit.clone()))
+        .await
+    {
         crate::log_error!("{uid}: could not keep its usage limit: {err:#}");
+    } else {
+        let daemon = Arc::clone(daemon);
+        let uid = uid.to_owned();
+        tokio::spawn(async move {
+            if let Ok(current) = current {
+                let _ = crate::accounts::spread::limit(&daemon, &uid, &limit, reset, current).await;
+            }
+        });
     }
 }
 
@@ -792,7 +811,13 @@ async fn apply_sdk(
     // the SDK's word.
     if text("type") == Some("rate_limit_event") {
         if let Some(which) = claude_limit(&message["rate_limit_info"]) {
-            set_limit(daemon, uid, which).await;
+            set_limit(
+                daemon,
+                uid,
+                which,
+                message["rate_limit_info"]["resetsAt"].as_i64(),
+            )
+            .await;
         }
         let daemon = Arc::clone(daemon);
         tokio::spawn(async move { crate::start_session::refresh_facts(&daemon).await });
@@ -1445,6 +1470,19 @@ async fn link(
                 let Some((provider, mut events)) = acp_events else {
                     unreachable!("a live run's acp line is read above")
                 };
+                if provider == protocol::acp::AcpProvider::Antigravity {
+                    if let Some(reset) =
+                        crate::accounts::spread::gemini_reset(&daemon, &uid, &message).await
+                    {
+                        set_limit(
+                            &daemon,
+                            &uid,
+                            protocol::event::LimitKind::Weekly,
+                            Some(reset),
+                        )
+                        .await;
+                    }
+                }
                 // Context usage, several times a turn: the newest is filed once, as the turn ends.
                 let before = turns.acp_usage;
                 if let Some(sample) = protocol::acp::map::usage_of(provider, &message) {
@@ -1517,7 +1555,7 @@ async fn link(
                     };
                     (
                         Lifecycle::Live,
-                        crate::switch::switched_end(&daemon, &agent),
+                        crate::switch::switched_end(&daemon, &agent, &uid),
                     )
                 } else if stopping {
                     (Lifecycle::Stopping, stopped_end())
@@ -1861,7 +1899,7 @@ pub(crate) async fn end_if_host_gone(daemon: &Arc<Daemon>, uid: &str) {
         _ => None,
     };
     let payload = if let Some(agent) = &switched {
-        crate::switch::switched_end(daemon, agent)
+        crate::switch::switched_end(daemon, agent, uid)
     } else if watch.lifecycle == Lifecycle::Stopping {
         stopped_end()
     } else {
@@ -2652,6 +2690,10 @@ pub(crate) async fn send_text(
             return refuse("could not record that this message is being sent; nothing was sent");
         }
     }
+    if let Err(err) = daemon.store.check_delivery(uid, &request_id) {
+        release_send(daemon, uid, &request_id).await;
+        return refuse(&err.to_string());
+    }
     let deadline = arrived + RELAUNCH_WAIT;
     if lifecycle == Lifecycle::Exited {
         // Ended by its move, whose wait for its old group to empty a restart may have cut short: that wait first.
@@ -2670,6 +2712,10 @@ pub(crate) async fn send_text(
             return refuse_relaunch(daemon, uid, &request_id, STILL_ENDING).await;
         }
         return relaunch(daemon, uid, &request_id, &text, deadline).await;
+    }
+    if request_id.starts_with(crate::accounts::spread::CONTINUE_PREFIX) {
+        release_send(daemon, uid, &request_id).await;
+        return refuse("The session could not move to that account.");
     }
     if lifecycle != Lifecycle::Live {
         release_send(daemon, uid, &request_id).await;
@@ -2796,7 +2842,7 @@ async fn relaunch(
     let environment = crate::start_session::phone_environment();
     // The account its agent's starts use now (306 Slice E): a run relaunched, by a message or by a switch, goes on the
     // active one, and records it.
-    let account = match crate::accounts::AccountEnv::active(&daemon.store, root, &kept.agent) {
+    let account = match daemon.store.spread_home(root, &kept.agent, uid) {
         Ok(account) => account,
         Err(err) => {
             crate::log_error!("{uid}: could not read its account to relaunch it: {err:#}");
@@ -2919,12 +2965,28 @@ async fn relaunch(
             return refuse_relaunch(daemon, uid, request_id, &reason).await;
         }
     }
-    let model = match daemon.selected_model(uid).await {
-        Ok(Some(selected)) => Some(selected),
-        Ok(None) => kept.model.clone(),
-        Err(err) => {
-            crate::log_error!("{uid}: could not read its model to relaunch it: {err:#}");
-            kept.model.clone()
+    let model = if kept.agent == AgentKind::Claude
+        && daemon.store.destination(uid).ok().flatten().is_some()
+    {
+        let Some(id) = crate::accounts::spread::session_model(daemon, uid, &kept.agent).await
+        else {
+            return refuse_relaunch(
+                daemon,
+                uid,
+                request_id,
+                "The session’s model could not be verified. Nothing was sent.",
+            )
+            .await;
+        };
+        Some(id)
+    } else {
+        match daemon.selected_model(uid).await {
+            Ok(Some(selected)) => Some(selected),
+            Ok(None) => kept.model.clone(),
+            Err(err) => {
+                crate::log_error!("{uid}: could not read its model to relaunch it: {err:#}");
+                kept.model.clone()
+            }
         }
     };
     // The run goes on with the settings it ended with: its model, its mode (stripping any
@@ -3001,7 +3063,7 @@ async fn relaunch(
     };
     let swapped = match serde_json::to_string(&start) {
         Ok(line) => {
-            let launched = account.as_ref().map(|account| account.id().to_string());
+            let launched = account.clone();
             daemon
                 .db
                 .begin_claude_relaunch(uid.to_string(), line, launched)
@@ -3165,20 +3227,19 @@ pub(crate) async fn relaunch_for_rewind(
         let store = Arc::clone(&daemon.store);
         let root_buf = root.to_path_buf();
         let agent = kept.agent.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::accounts::AccountEnv::active(&store, &root_buf, &agent)
-        })
-        .await
-        .map_err(|err| {
-            RelaunchRewindError::Definitive(format!(
-                "could not join active account lookup for rewind launch: {err}"
-            ))
-        })?
-        .map_err(|err| {
-            RelaunchRewindError::Definitive(format!(
-                "could not read active account for rewind launch: {err:#}"
-            ))
-        })?
+        let session_uid = uid.to_owned();
+        tokio::task::spawn_blocking(move || store.spread_home(&root_buf, &agent, &session_uid))
+            .await
+            .map_err(|err| {
+                RelaunchRewindError::Definitive(format!(
+                    "could not join active account lookup for rewind launch: {err}"
+                ))
+            })?
+            .map_err(|err| {
+                RelaunchRewindError::Definitive(format!(
+                    "could not read active account for rewind launch: {err:#}"
+                ))
+            })?
     };
 
     // Wait briefly up to `deadline` for the old host process to finish exiting after stop.
@@ -3302,7 +3363,7 @@ pub(crate) async fn relaunch_for_rewind(
     let line = serde_json::to_string(&start).map_err(|err| {
         RelaunchRewindError::Definitive(format!("could not serialize rewind start message: {err}"))
     })?;
-    let launched = account.as_ref().map(|acc| acc.id().to_string());
+    let launched = account.clone();
     let swapped = daemon
         .db
         .begin_rewind_relaunch(uid.to_string(), line, launched)
@@ -3390,19 +3451,9 @@ fn agy_homes(
     environment: &HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
 ) -> Result<Option<(PathBuf, PathBuf)>, String> {
-    let was = match daemon.store.run_account_id(uid) {
-        Ok(Some(id)) => {
-            let was = crate::store::Account {
-                id,
-                agent: AgentKind::ANTIGRAVITY.as_str().into(),
-                label: String::new(),
-            };
-            crate::accounts::AccountEnv::for_account(root, &was)
-                .map_err(|err| format!("its account's folder could not be made: {err}"))?
-        }
-        Ok(None) => None,
-        Err(err) => return Err(format!("its account could not be read: {err:#}")),
-    };
+    let was =
+        crate::accounts::AccountEnv::for_session(&daemon.store, root, &AgentKind::ANTIGRAVITY, uid)
+            .map_err(|err| format!("its account's folder could not be read: {err:#}"))?;
     let from = crate::accounts::agy_home(was.as_ref(), environment);
     let to = crate::accounts::agy_home(account, environment);
     Ok(match (from, to) {
@@ -16149,7 +16200,7 @@ mod tests {
         assert_eq!(
             rig.daemon
                 .store
-                .begin_run(&row, &uid, None, Some(&a.id))
+                .begin_run(&row, &uid, None, Some((&a.id, &a.slot_id)))
                 .unwrap(),
             None
         );
@@ -18095,7 +18146,7 @@ mod tests {
                     assert!(rig
                         .daemon
                         .store
-                        .begin_claude_relaunch(&uid, &kept.start, Some(&b.id))
+                        .begin_claude_relaunch(&uid, &kept.start, Some((&b.id, &b.slot_id)))
                         .unwrap());
                 }
                 restarted.recover().await;
@@ -19260,7 +19311,7 @@ mod tests {
         assert!(rig
             .daemon
             .store
-            .begin_claude_relaunch(&uid, &kept.start, Some(&b.id))
+            .begin_claude_relaunch(&uid, &kept.start, Some((&b.id, &b.slot_id)))
             .unwrap());
         let claude = rig.root.join("bin").join("claude");
         let host = rig.root.join("stub-host");
@@ -21396,5 +21447,102 @@ mod tests {
             })),
             None
         );
+    }
+    #[tokio::test]
+    async fn a_released_daemons_account_switch_keeps_the_latest_conversation() {
+        let root = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        std::fs::create_dir_all(&root).unwrap();
+        let path_to_db = root.join("events.db");
+        let open = || {
+            let store = Arc::new(crate::store::Store::open(&path_to_db).unwrap());
+            let daemon = Daemon::new(
+                protocol::config::Config::default(),
+                store.clone(),
+                Arc::new(crate::apns::LoggingPushSender::new()),
+                crate::state::Endpoint {
+                    host: "127.0.0.1".into(),
+                    port: 0,
+                    tls: false,
+                },
+            );
+            (store, daemon)
+        };
+        let (store, daemon) = open();
+        let uid = "01K1B3XQ8ZC0DE5FGH7JKMNPQR";
+        let agent = AgentKind::ANTIGRAVITY;
+        let file = "antigravity-cli/conversations/transcript.db";
+        let environment = std::collections::HashMap::new();
+        let a = store.add_account(agent.as_str(), "A").unwrap();
+        store.add_account(agent.as_str(), "B").unwrap();
+        store.activate_account(agent.as_str(), Some(&a.id)).unwrap();
+        let now = protocol::time::now_rfc3339();
+        store
+            .begin_run(
+                &crate::store::SessionRow {
+                    session_uid: uid.into(),
+                    session_id: "cc-1".into(),
+                    cwd: root.display().to_string(),
+                    claude_session_id: None,
+                    transcript_path: None,
+                    lifecycle: Lifecycle::Live,
+                    created_at: now.clone(),
+                    updated_at: now,
+                    agent: agent.clone(),
+                    codex_thread_id: None,
+                },
+                uid,
+                None,
+                Some((&a.id, &a.slot_id)),
+            )
+            .unwrap();
+        let home = crate::accounts::AccountEnv::for_account(&root, &a)
+            .unwrap()
+            .unwrap();
+        let path = home.folder().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "turn 1").unwrap();
+        let b = store
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.label == "B")
+            .unwrap();
+        let home = crate::accounts::AccountEnv::for_account(&root, &b)
+            .unwrap()
+            .unwrap();
+        store.activate_account(agent.as_str(), Some(&b.id)).unwrap();
+        let path = home.folder().join(file);
+        let moving = agy_homes(&daemon, uid, &root, &environment, Some(&home)).unwrap();
+        if let Some((from, to)) = &moving {
+            crate::accounts::carry_agy_session(from, to, "transcript").unwrap();
+        }
+        // The released daemon knows the row id alone. This is its set_run_account statement.
+        store
+            .write()
+            .execute(
+                "UPDATE run_hosts SET account_id = ?2 WHERE session_uid = ?1",
+                (uid, &b.id),
+            )
+            .unwrap();
+        std::fs::write(&path, "turn 1 + turn 2").unwrap();
+        drop(daemon);
+        drop(store);
+        let (store, daemon) = open();
+        let moving = agy_homes(&daemon, uid, &root, &environment, Some(&home)).unwrap();
+        if let Some((from, to)) = &moving {
+            crate::accounts::carry_agy_session(from, to, "transcript").unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "turn 1 + turn 2");
+        store
+            .write()
+            .execute(
+                "UPDATE run_hosts SET account_id = NULL WHERE session_uid = ?1",
+                [uid],
+            )
+            .unwrap();
+        assert_eq!(store.run_slot(uid).unwrap(), None);
+        drop(daemon);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

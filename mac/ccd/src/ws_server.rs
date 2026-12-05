@@ -892,6 +892,8 @@ where
                         | ClientMessage::ListFolderTrust { .. }
                         | ClientMessage::SetFolderTrust { .. }
                         | ClientMessage::ForgetFolderTrust { .. }
+                        | ClientMessage::UpdateAccountSettings { .. }
+                        | ClientMessage::ContinueAccount { .. }
                         | ClientMessage::ListAccounts { .. }
                         | ClientMessage::AddAccount { .. }
                         | ClientMessage::ActivateAccount { .. }
@@ -1337,6 +1339,8 @@ where
         | ClientMessage::ListFolderTrust { .. }
         | ClientMessage::SetFolderTrust { .. }
         | ClientMessage::ForgetFolderTrust { .. }
+        | ClientMessage::UpdateAccountSettings { .. }
+        | ClientMessage::ContinueAccount { .. }
         | ClientMessage::ListAccounts { .. }
         | ClientMessage::AddAccount { .. }
         | ClientMessage::ActivateAccount { .. }
@@ -7910,21 +7914,19 @@ mod tests {
             "not read yet: {added}"
         );
         let b = added["accounts"][0]["id"].as_str().unwrap().to_string();
-        until(&mut phone, None, |frame| {
-            frame["accounts"][0]["signed_in"] == false
-        })
-        .await;
+        assert!(server.store.accounts().unwrap().is_empty());
 
         // Signed in: answered at once; at the login's end its sign-in and its own facts are pushed, with no list.
         phone
             .send(send(ClientMessage::SignInAccount {
                 request_id: "p2".into(),
                 account_id: b.clone(),
+                wait: false,
             }))
             .await
             .unwrap();
         let signing = until(&mut phone, Some("p2"), |_| true).await;
-        assert_eq!(signing["accounts"][0]["signing_in"], true, "{signing}");
+        assert_eq!(signing["request_id"], "p2");
         let read = until(&mut phone, None, |frame| {
             frame["accounts"][0]["signed_in"] == true
                 && frame["accounts"][0]["facts"]["email"].is_string()
@@ -7963,7 +7965,19 @@ mod tests {
             .await
             .unwrap();
         let added = until(&mut phone, Some("p4"), |_| true).await;
-        let x = added["accounts"][1]["id"].as_str().unwrap().to_string();
+        let x = added["accounts"].as_array().unwrap().last().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        phone
+            .send(send(ClientMessage::SignInAccount {
+                request_id: "p4-sign".into(),
+                account_id: x.clone(),
+                wait: true,
+            }))
+            .await
+            .unwrap();
+        until(&mut phone, Some("p4-sign"), |_| true).await;
         let started = std::time::Instant::now();
         phone
             .send(send(ClientMessage::RemoveAccount {
@@ -8044,6 +8058,15 @@ mod tests {
             panic!("not within 30 s: {frames:#?}");
         }
         let mut ids = Vec::new();
+        let row = |frame: &serde_json::Value, id: &str| {
+            frame["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .cloned()
+                .unwrap_or_default()
+        };
         for (n, (agent, label)) in [
             (AgentKind::Codex, "B"),
             (AgentKind::Claude, "C"),
@@ -8077,24 +8100,16 @@ mod tests {
                 (None, None),
                 "not read yet: {row}"
             );
-            ids.push(row["id"].as_str().unwrap().to_string());
-        }
-        std::fs::write(agents.join(format!("nolimits-{}", ids[1])), "").unwrap();
-        let row = |frame: &serde_json::Value, id: &str| {
-            frame["accounts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["id"] == id)
-                .cloned()
-                .unwrap_or_default()
-        };
-        for (n, id) in ids.iter().enumerate() {
+            let id = row["id"].as_str().unwrap().to_string();
+            if n == 1 {
+                std::fs::write(agents.join(format!("nolimits-{id}")), "").unwrap();
+            }
             let request = format!("sign-in-{n}");
             phone
                 .send(send(ClientMessage::SignInAccount {
                     request_id: request.clone(),
                     account_id: id.clone(),
+                    wait: true,
                 }))
                 .await
                 .unwrap();
@@ -8102,11 +8117,7 @@ mod tests {
                 frame["request_id"] == request.as_str()
             })
             .await;
-            // One sign-in at a time: a newer one replaces the one going, so each is let end first.
-            read_until(&mut phone, &mut frames, |frame| {
-                frame.get("request_id").is_none() && row(frame, id)["signed_in"] == true
-            })
-            .await;
+            ids.push(id);
         }
         let whole = |frame: &serde_json::Value| {
             frame.get("request_id").is_none()
@@ -8644,7 +8655,11 @@ mod tests {
             .status()
             .unwrap();
         let (server, _) = live_server(protocol::config::Config {
-            codex_bin: Some(stand_in.display().to_string()),
+            codex_bin: Some(
+                crate::accounts::tests::stand_in_codex(&agents)
+                    .display()
+                    .to_string(),
+            ),
             claude_bin: Some(stand_in.display().to_string()),
             ..protocol::config::Config::default()
         })
@@ -8727,13 +8742,25 @@ mod tests {
         assert_eq!(empty["active"], serde_json::json!([]), "{empty}");
 
         let added = ask(&mut phone, add("a2", AgentKind::Codex, "Work"), "a2").await;
+        assert!(server.store.accounts().unwrap().is_empty());
+        let work = added["accounts"][0]["id"].as_str().unwrap().to_string();
+        ask(
+            &mut phone,
+            frame(ClientMessage::SignInAccount {
+                request_id: "sign".into(),
+                account_id: work,
+                wait: true,
+            }),
+            "sign",
+        )
+        .await;
         let pushed = loop {
             let frame =
                 tokio::time::timeout(std::time::Duration::from_secs(10), next_json(&mut watcher))
                     .await
                     .expect("a push within 10 s")
                     .expect("a frame");
-            if frame["type"] == "accounts" {
+            if frame["type"] == "accounts" && frame["accounts"][0]["label"] == "Work" {
                 break frame;
             }
         };

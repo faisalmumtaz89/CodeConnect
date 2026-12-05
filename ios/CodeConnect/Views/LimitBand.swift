@@ -7,6 +7,7 @@ import SwiftUI
 struct LimitBand: View {
     let model: AppModel
     let key: String
+    @State private var problem: String?
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -35,11 +36,19 @@ struct LimitBand: View {
                             .ccFade()
                             .padding(.leading, 22)
                     }
+                    if let account = model.nextAccount(for: key) {
+                        Button { Task { problem = await model.continueOnAccount(account, for: key) } } label: {
+                            Text("Continue on \(account.label)")
+                        }
+                        .disabled(model.accountsBusy)
+                        .accessibilityIdentifier("session.limit.continue")
+                    }
+                    if let problem { Text(problem).accessibilityIdentifier("session.limit.problem") }
                 }
                 .padding(.horizontal, 4)
                 .padding(.bottom, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("session.limit")
             }
         }

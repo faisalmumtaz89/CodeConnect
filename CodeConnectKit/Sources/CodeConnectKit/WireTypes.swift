@@ -18,6 +18,7 @@ public enum Wire {
     public static let protocolVersion: UInt32 = 2
     /// First daemon minor that verifies each file still matches its preview.
     static let confirmedRewindFilesMinor: UInt32 = 81
+    static let accountSettingsMinor: UInt32 = 82
     /// Matches `MAX_CLIENT_MESSAGE_BYTES`; the daemon closes anything larger.
     public static let maxClientMessageBytes = 1024 * 1024
     /// `MAX_COMPOSE_BYTES` (`ws.rs`), enforced at the Mac on `text.len()` —
@@ -1138,6 +1139,12 @@ public struct RunLimit: Codable, Sendable, Hashable {
     public let which: LimitKind
     /// When the agent said so (RFC 3339).
     public let at: String
+    public var nextAccount: RunAccount? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case at, which
+        case nextAccount = "next_account"
+    }
 }
 
 /// Which usage limit a run stopped at (`RunLimit.which`). A word this build does not know is `unknown`.
@@ -2990,7 +2997,9 @@ public enum ClientMessage: Sendable {
     case listAccounts(requestID: String)
     /// Adds an account for `agent` named `label` (1 to 64 characters); it is not made the one its starts use.
     /// Answered `accounts` or `accounts_refused`.
-    case addAccount(requestID: String, agent: String, label: String)
+    case addAccount(requestID: String, agent: String)
+    case updateAccountSettings(requestID: String, agent: String, accountID: String?, enabled: Bool?, position: Int?, spread: Bool?)
+    case continueAccount(requestID: String, sessionUID: String, accountID: String?)
     /// Makes `accountID` the account `agent`'s next starts use, or its Default for nil. Answered `accounts` or
     /// `accounts_refused`.
     case activateAccount(requestID: String, agent: String, accountID: String?)
@@ -3025,6 +3034,7 @@ public enum ClientMessage: Sendable {
 
 extension ClientMessage: Encodable {
     private enum CodingKeys: String, CodingKey {
+        case enabled, position, spread
         case type
         case sessionTitle = "session_title"
         case protocolVersion = "protocol_version"
@@ -3062,7 +3072,7 @@ extension ClientMessage: Encodable {
         case submit
         case turnID = "turn_id"
         case trust
-        case label
+        case wait
         case accountID = "account_id"
         case attachments
         case uploadID = "upload_id"
@@ -3315,11 +3325,23 @@ extension ClientMessage: Encodable {
         case .listAccounts(let requestID):
             try c.encode("list_accounts", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
-        case .addAccount(let requestID, let agent, let label):
+        case .updateAccountSettings(let requestID, let agent, let accountID, let enabled, let position, let spread):
+            try c.encode("update_account_settings", forKey: .type)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encode(agent, forKey: .agent)
+            try c.encode(accountID, forKey: .accountID)
+            try c.encodeIfPresent(enabled, forKey: .enabled)
+            try c.encodeIfPresent(position, forKey: .position)
+            try c.encodeIfPresent(spread, forKey: .spread)
+        case .continueAccount(let requestID, let sessionUID, let accountID):
+            try c.encode("continue_account", forKey: .type)
+            try c.encode(requestID, forKey: .requestID)
+            try c.encode(sessionUID, forKey: .sessionUID)
+            try c.encode(accountID, forKey: .accountID)
+        case .addAccount(let requestID, let agent):
             try c.encode("add_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(agent, forKey: .agent)
-            try c.encode(label, forKey: .label)
         case .activateAccount(let requestID, let agent, let accountID):
             try c.encode("activate_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
@@ -3327,6 +3349,7 @@ extension ClientMessage: Encodable {
             // Null names the Default, as the daemon reads an absent or null id.
             try c.encode(accountID, forKey: .accountID)
         case .signInAccount(let requestID, let accountID):
+            try c.encode(true, forKey: .wait)
             try c.encode("sign_in_account", forKey: .type)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(accountID, forKey: .accountID)
@@ -3720,6 +3743,7 @@ extension ServerMessage: Decodable {
         case active
         case defaults
         case uploadID = "upload_id"
+        case settings
         case agentSignIns = "agent_sign_ins"
         case attachmentID = "attachment_id"
         case inputCredit = "input_credit"
@@ -3892,7 +3916,8 @@ extension ServerMessage: Decodable {
                     accounts: try c.decode([AgentAccount].self, forKey: .accounts),
                     active: try c.decode([ActiveAccount].self, forKey: .active),
                     defaults: try c.decodeIfPresent([DefaultAccount].self, forKey: .defaults) ?? [],
-                    agentSignIns: try c.decodeIfPresent([AgentSignIn].self, forKey: .agentSignIns) ?? []))
+                    agentSignIns: try c.decodeIfPresent([AgentSignIn].self, forKey: .agentSignIns) ?? [],
+                    settings: try c.decodeIfPresent([AgentAccountSettings].self, forKey: .settings) ?? []))
         case "accounts_refused":
             self = .accountsRefused(
                 requestID: try c.decode(String.self, forKey: .requestID),

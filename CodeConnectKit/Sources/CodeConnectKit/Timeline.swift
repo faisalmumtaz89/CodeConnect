@@ -1210,6 +1210,9 @@ public enum TimelineBuilder {
             return NoticeItem(
                 kind: .other, symbol: "gauge", title: effort.map { "Effort set to \($0)" } ?? "Effort set",
                 detail: nil, severity: .info)
+        case "account_continued":
+            guard let line = event.notificationMessage else { return nil }
+            return NoticeItem(kind: .other, symbol: "arrows-clockwise", title: line, detail: nil, severity: .info)
         case EngineNotice.switchFailed:
             // ccd's own notice that a run moved to another account could not start there: a warning by the account
             // it names, ccd's sentence beneath. Drawn by its type, it read a grey "Switch Failed".

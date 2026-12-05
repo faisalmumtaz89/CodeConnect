@@ -1099,7 +1099,11 @@ pub const PROTOCOL_MISMATCH: &str =
 ///     and its head's checks. A [`ws::ConflictHunk`] can include the line before and after its markers.
 ///
 ///   * `81` — A file rewind confirms the current contents of each previewed path.
-pub const PROTOCOL_MINOR: u32 = 81;
+///
+///   * `82` — [`ws::ClientMessage::AddAccount`] without a label signs in before adding the account.
+///     Reconnecting checks the previous identity in a fresh home. Both reply with the outcome.
+///     Per-agent settings set the order of enabled accounts (including Default) and whether to spread usage.
+pub const PROTOCOL_MINOR: u32 = 82;
 
 #[cfg(test)]
 mod ledger_tests {

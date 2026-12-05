@@ -81,11 +81,83 @@ fn account_programs(
 /// An account request answered. A change it made (anything but a listing) is pushed as that same listing, naming
 /// no request; a sign-in's end is pushed when its login ends.
 async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerMessage {
+    if let ClientMessage::ContinueAccount {
+        request_id,
+        session_uid,
+        account_id,
+    } = message
+    {
+        return match crate::accounts::spread::continue_on(
+            daemon,
+            &session_uid,
+            account_id.as_deref(),
+            &request_id,
+        )
+        .await
+        {
+            Ok(()) => daemon
+                .account_facts
+                .told(crate::accounts::listing(&daemon.store, Some(request_id))),
+            Err(err) => crate::accounts::refused(request_id, err.to_string()),
+        };
+    }
+    if let ClientMessage::AddAccount {
+        request_id,
+        agent,
+        label,
+    } = &message
+    {
+        if !label.is_empty() {
+            return crate::accounts::legacy_add(
+                &daemon.store,
+                &daemon.sign_ins,
+                agent.clone(),
+                label.clone(),
+                request_id.clone(),
+            );
+        }
+    }
+    if let ClientMessage::SignInAccount {
+        request_id,
+        account_id,
+        wait: false,
+    } = message
+    {
+        // Older clients wait only twenty seconds. Send their acknowledgement now.
+        let mut reply = crate::accounts::listing(&daemon.store, Some(request_id.clone()));
+        if let ServerMessage::Accounts { accounts, .. } = &mut reply {
+            if let Some(row) = accounts.iter_mut().find(|row| row.id == account_id) {
+                row.signing_in = true;
+            }
+        }
+        let daemon = Arc::clone(daemon);
+        tokio::spawn(async move {
+            let reply = account_change(
+                &daemon,
+                ClientMessage::SignInAccount {
+                    request_id,
+                    account_id,
+                    wait: true,
+                },
+            )
+            .await;
+            if let ServerMessage::AccountsRefused { .. } = reply {
+                push_accounts(&daemon).await;
+            }
+        });
+        return reply;
+    }
+    account_change(daemon, message).await
+}
+
+async fn account_change(daemon: &Arc<Daemon>, message: ClientMessage) -> ServerMessage {
     let environment = phone_environment();
     // Only a sign-in and a removal run their agent; every other call is answered from the store and what is held.
     let runs_agent = matches!(
         message,
-        ClientMessage::SignInAccount { .. } | ClientMessage::RemoveAccount { .. }
+        ClientMessage::AddAccount { .. }
+            | ClientMessage::SignInAccount { .. }
+            | ClientMessage::RemoveAccount { .. }
     );
     let configured_for = |agent: &AgentKind| -> Result<Option<&str>, ()> {
         if daemon.config.has_explicit_agent_bin(agent) && daemon.config.agent_bin(agent).is_none() {
@@ -136,29 +208,23 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
         daemon.account_facts.forget_signed();
     }
     let reply = match message {
-        ClientMessage::SignInAccount {
-            request_id,
-            account_id,
-        } => {
-            let ended = Arc::clone(daemon);
-            let signed = account_id.clone();
-            crate::accounts::sign_in(
+        message @ (ClientMessage::SignInAccount { .. } | ClientMessage::AddAccount { .. }) => {
+            let reply = crate::accounts::staged_login(
                 &daemon.store,
                 &daemon.sign_ins,
-                move || {
-                    // What the account said of itself was its old sign-in's: read again, with its sign-in.
-                    ended.account_facts.forget(&signed);
-                    ended.account_facts.forget_signed();
-                    tokio::spawn(async move { refresh_facts(&ended).await });
-                },
                 &environment,
                 agents,
-                request_id,
-                account_id,
+                message,
                 crate::accounts::SIGN_IN_WAIT,
             )
-            .await
-            .0
+            .await;
+            if let ServerMessage::Accounts { accounts, .. } = &reply {
+                for account in accounts {
+                    daemon.account_facts.forget(&account.id);
+                }
+                daemon.account_facts.forget_signed();
+            }
+            reply
         }
         // Antigravity's one sign-in: what it said of itself, and its offer to a start, are its old sign-in's.
         ClientMessage::SignInAgent { request_id, agent } => {
@@ -269,6 +335,7 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
             active,
             defaults,
             agent_sign_ins,
+            settings,
             ..
         },
     ) = (changes, &reply)
@@ -278,6 +345,7 @@ async fn accounts_answer(daemon: &Arc<Daemon>, message: ClientMessage) -> Server
             accounts: accounts.clone(),
             active: active.clone(),
             defaults: defaults.clone(),
+            settings: settings.clone(),
             agent_sign_ins: agent_sign_ins.clone(),
         });
     }
@@ -304,15 +372,8 @@ pub(crate) async fn push_accounts(daemon: &Arc<Daemon>) {
 /// The accounts' sign-ins and facts read again where they are old ([`crate::accounts::Facts`]), then pushed once.
 /// One refresh at a time: a call during one has it go round once more, so what that call changed is read too.
 pub(crate) async fn refresh_facts(daemon: &Arc<Daemon>) {
-    if !daemon.account_facts.begin_refresh() {
-        return;
-    }
-    loop {
-        refresh_once(daemon).await;
-        if !daemon.account_facts.end_refresh() {
-            break;
-        }
-    }
+    let _guard = daemon.account_facts.refresh_lock.lock().await;
+    refresh_once(daemon).await;
 }
 
 /// One round of [`refresh_facts`]: when the sign-ins are old, every account's read again at once; each account, and
@@ -336,7 +397,7 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
     let keys: Vec<String> = wanted.iter().map(|(key, _, _)| key.clone()).collect();
     let claimed = daemon.account_facts.claim_stale(&keys);
     let signed = daemon.account_facts.signed_stale();
-    if claimed.is_empty() && signed.is_none() {
+    if claimed.is_empty() && signed.is_none() && !daemon.store.has_slot_cleanup().unwrap_or(false) {
         return;
     }
     let environment = phone_environment();
@@ -367,18 +428,20 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
             )
         });
     let acp = account_programs(daemon, &environment, login_path);
+    let agents = crate::accounts::Agents {
+        codex: codex.as_deref(),
+        claude: claude.as_deref(),
+        agy: agy.as_deref(),
+        acp: &acp,
+    };
+    crate::accounts::clean_slots(&daemon.store, &daemon.sign_ins, &environment, agents).await;
     if let Some(asked) = signed {
-        let agents = crate::accounts::Agents {
-            codex: codex.as_deref(),
-            claude: claude.as_deref(),
-            agy: agy.as_deref(),
-            acp: &acp,
-        };
         let store = daemon.store.clone();
         if let Ok(listing) =
             tokio::task::spawn_blocking(move || crate::accounts::listing(&store, None)).await
         {
-            let listing = crate::accounts::with_signed_in(&environment, agents, listing).await;
+            let listing =
+                crate::accounts::with_signed_in(&accounts, &environment, agents, listing).await;
             daemon.account_facts.keep_signed(&listing, asked);
         }
     }
@@ -484,6 +547,11 @@ async fn refresh_once(daemon: &Arc<Daemon>) {
                     }
                     _ => None,
                 };
+                if let (Some(row), Some(home), Some(facts)) =
+                    (account, home.as_ref(), facts.as_ref())
+                {
+                    crate::accounts::bind_verified(&daemon.store, row, home, facts, environment);
+                }
                 daemon.account_facts.read(key, facts);
             }
         });
@@ -533,6 +601,8 @@ pub async fn answer(
             }
         }
         ClientMessage::ListAccounts { .. }
+        | ClientMessage::ContinueAccount { .. }
+        | ClientMessage::UpdateAccountSettings { .. }
         | ClientMessage::AddAccount { .. }
         | ClientMessage::ActivateAccount { .. }
         | ClientMessage::SignInAccount { .. }
@@ -587,6 +657,9 @@ pub async fn answer(
             trust,
             attachments,
         } => {
+            if let Some(result) = existing_run(&daemon.db, &request_id).await {
+                return ServerMessage::StartSessionResult { request_id, result };
+            }
             let state_dir = protocol::root_dir();
             // This connection's uploads for the run, moved into its folder once it is named.
             let attachments = crate::uploads::Pending {
@@ -597,19 +670,26 @@ pub async fn answer(
             // same login shell, since `auth status` turns on variables alone.
             let environment = phone_environment();
             // The account the agent's starts use now, read once for this start: its checks and its run go on it.
-            let account =
-                match crate::accounts::AccountEnv::active(&daemon.store, &state_dir, &agent) {
-                    Ok(account) => account,
-                    Err(err) => {
-                        let detail =
-                            format!("could not read {}'s account: {err:#}", agent.as_str());
-                        crate::log_error!("{detail}");
-                        return ServerMessage::StartSessionResult {
-                            result: failed(StartFailure::LaunchFailed, detail),
-                            request_id,
-                        };
-                    }
-                };
+            let account = match crate::accounts::spread::choose(
+                daemon,
+                &state_dir,
+                &agent,
+                model.as_deref(),
+                &environment,
+                None,
+            )
+            .await
+            {
+                Ok(account) => account,
+                Err(err) => {
+                    let detail = format!("could not read {}'s account: {err:#}", agent.as_str());
+                    crate::log_error!("{detail}");
+                    return ServerMessage::StartSessionResult {
+                        result: failed(StartFailure::LaunchFailed, detail),
+                        request_id,
+                    };
+                }
+            };
             // A start without a first message, or with one of only white space, starts
             // the run waiting for the person's message: its prompt is empty.
             let prompt = prompt
@@ -749,6 +829,27 @@ impl KnownAgents {
             .map(|(_, offer)| offer.clone())
     }
 
+    pub(crate) fn routing(
+        &self,
+        agent: &AgentKind,
+        account: Option<&crate::accounts::AccountEnv>,
+        model: Option<&str>,
+    ) -> (Option<String>, Option<String>) {
+        let offers = self.offers.lock().unwrap_or_else(|p| p.into_inner());
+        let Some((_, offer)) = offers.get(&offer_key(agent, account)) else {
+            return (None, None);
+        };
+        let resolved = match model {
+            Some(id) => offer.resolved.get(id).cloned().or_else(|| {
+                (offer.resolved.values().any(|value| value == id)
+                    || offer.models.iter().any(|m| m.value == id))
+                .then(|| id.to_owned())
+            }),
+            None => offer.default_model.clone(),
+        };
+        (offer.upstream.clone(), resolved)
+    }
+
     /// What `agent` offered on `account` (an account's id; `None`, its Default) is forgotten, so the next list asks it
     /// again: its sign-in has changed.
     pub(crate) fn forget(&self, agent: &AgentKind, account: Option<&str>) {
@@ -844,15 +945,12 @@ fn selections(accounts: &[Option<crate::accounts::AccountEnv>]) -> Selections {
 async fn check_and_keep(
     daemon: &Arc<Daemon>,
     accounts: &[Option<crate::accounts::AccountEnv>],
+    settings: &[Option<protocol::ws::AccountSettings>],
 ) -> Vec<AgentAvailability> {
-    let checked = check_agents(
-        &daemon.agents,
-        &phone_environment(),
-        accounts,
-        &daemon.config,
-    )
-    .await;
-    daemon.agents.set(selections(accounts), checked.clone());
+    let checked = check_agents(daemon, &phone_environment(), accounts, settings).await;
+    if !settings.iter().any(Option::is_some) {
+        daemon.agents.set(selections(accounts), checked.clone());
+    }
     checked
 }
 
@@ -869,11 +967,12 @@ fn include_in_projects(entry: &AgentAvailability, config: &protocol::config::Con
 const AGENT_PROBES_AT_ONCE: usize = 4;
 
 async fn check_agents(
-    known: &KnownAgents,
+    daemon: &Daemon,
     environment: &HashMap<OsString, OsString>,
     accounts: &[Option<crate::accounts::AccountEnv>],
-    config: &protocol::config::Config,
+    settings: &[Option<protocol::ws::AccountSettings>],
 ) -> Vec<AgentAvailability> {
+    let config = &daemon.config;
     let agents = all_agents();
     let login_path = login_shell_path(environment).await;
     let login_path = login_path.as_deref();
@@ -896,17 +995,15 @@ async fn check_agents(
                         signed_in: None,
                     };
                 }
-                let configured = config.agent_bin(agent);
-                agent_availability_in(
-                    agent,
-                    known,
-                    environment,
-                    account,
-                    configured,
-                    login_path,
-                    launcher,
-                )
-                .await
+                let check = AgentCheck { daemon, agent, environment, login_path, launcher };
+                let mut available = check.availability(account).await;
+                if let Some(settings) = settings.get(idx).and_then(Option::as_ref) {
+                    if let Err(err) = check.spread(account, &mut available, settings).await {
+                        available.models.clear();
+                        available.detail = Some(err.to_string());
+                    }
+                }
+                available
             }
         })
         .buffered(AGENT_PROBES_AT_ONCE)
@@ -916,6 +1013,114 @@ async fn check_agents(
         .into_iter()
         .filter(|entry| include_in_projects(entry, config))
         .collect()
+}
+
+struct AgentCheck<'a> {
+    daemon: &'a Daemon,
+    agent: &'a AgentKind,
+    environment: &'a HashMap<OsString, OsString>,
+    login_path: Option<&'a str>,
+    launcher: Option<&'a Path>,
+}
+
+impl AgentCheck<'_> {
+    async fn availability(&self, home: Option<&crate::accounts::AccountEnv>) -> AgentAvailability {
+        agent_availability_in(
+            self.agent,
+            &self.daemon.agents,
+            self.environment,
+            home,
+            self.daemon.config.agent_bin(self.agent),
+            self.login_path,
+            self.launcher,
+        )
+        .await
+    }
+
+    /// The Start menu uses the same enabled rows as the chooser, in their placement order.
+    async fn spread(
+        &self,
+        active: Option<&crate::accounts::AccountEnv>,
+        active_offer: &mut AgentAvailability,
+        settings: &protocol::ws::AccountSettings,
+    ) -> anyhow::Result<()> {
+        let daemon = self.daemon;
+        let agent = self.agent;
+        let accounts = daemon.store.accounts()?;
+        let mut models = Vec::<AgentModel>::new();
+        let mut eligible = false;
+        let mut known_signed = false;
+        let now = protocol::time::now_unix_ms() / 1000;
+        for row in settings.rows.iter().filter(|r| r.enabled) {
+            let id = row.account_id.as_deref();
+            let Some(home) = crate::accounts::spread::row_home(
+                daemon,
+                &protocol::root_dir(),
+                agent,
+                id,
+                &accounts,
+            )?
+            else {
+                continue;
+            };
+            let mut offer = if active == home.as_ref() {
+                active_offer.clone()
+            } else {
+                self.availability(home.as_ref()).await
+            };
+            if !offer.available
+                || offer.signed_in == Some(false)
+                || daemon
+                    .store
+                    .exhausted(agent, id, None, now, &daemon.account_facts)?
+            {
+                continue;
+            }
+            eligible = true;
+            known_signed |= offer.signed_in == Some(true);
+            if matches!(agent, AgentKind::Acp(p) if *p != protocol::acp::AcpProvider::Antigravity)
+                && offer.models.is_empty()
+            {
+                offer.models = daemon.store.observed_models(agent, home.as_ref())?;
+            }
+            for model in offer.models {
+                let route = daemon
+                    .agents
+                    .routing(agent, home.as_ref(), Some(&model.value));
+                let source = daemon.agents.routing(agent, active, Some(&model.value));
+                if home.as_ref() != active
+                    && !crate::accounts::spread::same_route(
+                        agent,
+                        Some(&model.value),
+                        Some(&source),
+                        &route,
+                    )
+                {
+                    continue;
+                }
+                if !models.iter().any(|known| known.value == model.value)
+                    && !daemon.store.exhausted(
+                        agent,
+                        id,
+                        route.1.as_deref().or(Some(&model.value)),
+                        now,
+                        &daemon.account_facts,
+                    )?
+                {
+                    models.push(model);
+                }
+            }
+        }
+        active_offer.models = models;
+        if eligible {
+            active_offer.available = true;
+            active_offer.signed_in = known_signed.then_some(true);
+            active_offer.detail = None;
+        } else if active_offer.available {
+            active_offer.detail = Some("No enabled account can start a session right now.".into());
+        }
+        Ok(())
+    }
 }
 
 /// Starts already asked for, by `request_id`: in memory, so a repeat on this
@@ -1671,17 +1876,23 @@ pub(crate) async fn start_started(
     trust: Option<Trust>,
     started: Started<'_>,
 ) -> StartSessionResult {
+    if let Some(result) = existing_run(&daemon.db, request_id).await {
+        return result;
+    }
     let root = protocol::root_dir();
     let environment = phone_environment();
-    let account = match crate::accounts::AccountEnv::active(&daemon.store, &root, &agent) {
-        Ok(account) => account,
-        Err(err) => {
-            return failed(
-                StartFailure::LaunchFailed,
-                format!("could not read {}'s account: {err:#}", agent.as_str()),
-            )
-        }
-    };
+    let account =
+        match crate::accounts::spread::choose(daemon, &root, &agent, model, &environment, None)
+            .await
+        {
+            Ok(account) => account,
+            Err(err) => {
+                return failed(
+                    StartFailure::LaunchFailed,
+                    format!("could not read {}'s account: {err:#}", agent.as_str()),
+                )
+            }
+        };
     let attachments = crate::uploads::Pending::default();
     match agent {
         AgentKind::Codex => {
@@ -1925,11 +2136,27 @@ pub(crate) async fn list_projects(
     };
     // Each agent's account, read once for this list: the last check answers only if it was made on these.
     let accounts = active_accounts(daemon);
-    let known = daemon.agents.get(&selections(&accounts));
+    let settings: Vec<_> = all_agents()
+        .iter()
+        .map(|agent| {
+            daemon
+                .store
+                .placement(agent)
+                .ok()
+                .flatten()
+                .filter(|p| p.spread)
+        })
+        .collect();
+    let known = if settings.iter().any(Option::is_some) {
+        refresh_facts(daemon).await;
+        None
+    } else {
+        daemon.agents.get(&selections(&accounts))
+    };
     let agents = async {
         match &known {
             Some(known) => known.clone(),
-            None => check_and_keep(daemon, &accounts).await,
+            None => check_and_keep(daemon, &accounts, &settings).await,
         }
     };
     let (projects, agents) = tokio::join!(projects, agents);
@@ -1942,7 +2169,7 @@ pub(crate) async fn list_projects(
     }
     // The connection is let write the answer before the check starts its shells, whose starts hold this worker.
     tokio::task::yield_now().await;
-    let checked = check_and_keep(daemon, &accounts).await;
+    let checked = check_and_keep(daemon, &accounts, &settings).await;
     if checked != agents {
         let _ = replies.send(ServerMessage::Projects {
             projects,
@@ -1987,7 +2214,7 @@ async fn agent_availability(
     .await
 }
 
-async fn agent_availability_in(
+pub(crate) async fn agent_availability_in(
     agent: &AgentKind,
     known: &KnownAgents,
     environment: &HashMap<OsString, OsString>,
@@ -2542,6 +2769,9 @@ async fn claude_models(
 /// What an agent offers a start: the models it lists, and whether it is signed in.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Offer {
+    pub(crate) upstream: Option<String>,
+    pub(crate) resolved: HashMap<String, String>,
+    pub(crate) default_model: Option<String>,
     pub(crate) models: Vec<AgentModel>,
     pub(crate) signed_in: Option<bool>,
     /// Antigravity's plan, as agy names it (`_meta.antigravity.tier.name`); none for any other agent, and when agy
@@ -2665,6 +2895,9 @@ async fn ask(
     };
     let mut args = program.to_vec();
     args.extend(flags.iter().map(OsStr::new));
+    if *agent == AgentKind::Codex {
+        args.extend(crate::accounts::codex_store(account));
+    }
     let mut command = agent_command(environment, account, &args);
     command
         .current_dir(home_in(environment))
@@ -2784,6 +3017,10 @@ pub(crate) struct Agy {
 }
 
 impl Agy {
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     pub(crate) fn start(
         environment: &HashMap<OsString, OsString>,
         agy: &Path,
@@ -2900,6 +3137,14 @@ pub(crate) async fn agy_offer(
             })
             .collect();
         Some(Offer {
+            upstream: None,
+            resolved: HashMap::new(),
+            default_model: opened["result"]["configOptions"]
+                .as_array()?
+                .iter()
+                .find(|o| o["category"] == "model")
+                .and_then(|o| o["currentValue"].as_str())
+                .map(str::to_owned),
             models,
             signed_in: Some(true),
             menu: Vec::new(),
@@ -2952,6 +3197,27 @@ fn offer_from(agent: &AgentKind, said: &[serde_json::Value]) -> Option<Offer> {
                 .find(|line| line["type"] == "control_response")?;
             let answer = &reply["response"]["response"];
             Some(Offer {
+                upstream: answer["account"]["apiProvider"].as_str().map(str::to_owned),
+                resolved: answer["models"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|entry| {
+                        Some((
+                            entry["value"].as_str()?.to_owned(),
+                            entry["resolvedModel"].as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect(),
+                default_model: answer["models"]
+                    .as_array()?
+                    .iter()
+                    .find(|m| m["value"] == "default")
+                    .and_then(|m| {
+                        m["resolvedModel"]
+                            .as_str()
+                            .or_else(|| m["description"].as_str())
+                    })
+                    .map(str::to_owned),
                 models: answer["models"]
                     .as_array()?
                     .iter()
@@ -2974,6 +3240,13 @@ fn offer_from(agent: &AgentKind, said: &[serde_json::Value]) -> Option<Offer> {
                 .filter(|entry| entry["hidden"] != true)
                 .collect();
             Some(Offer {
+                upstream: None,
+                resolved: HashMap::new(),
+                default_model: listed
+                    .iter()
+                    .find(|m| m["isDefault"] == true)
+                    .and_then(|m| m["model"].as_str())
+                    .map(str::to_owned),
                 models: listed
                     .iter()
                     .filter_map(|entry| model(entry, "model"))
@@ -3541,6 +3814,368 @@ mod tests {
         claude: PathBuf,
         env: HashMap<OsString, OsString>,
         requests: std::sync::atomic::AtomicUsize,
+    }
+
+    async fn spread_accounts(rig: &Rig) -> crate::store::Account {
+        use crate::accounts::AccountEnv;
+        let agent = AgentKind::Claude;
+        let store = &rig.daemon.store;
+        let work = store.add_account("claude", "Work").unwrap();
+        let home = AccountEnv::for_account(&rig.root, &work).unwrap().unwrap();
+        let offer = |value: &str| Offer {
+            signed_in: Some(true),
+            default_model: Some(value.into()),
+            models: vec![AgentModel {
+                value: value.into(),
+                label: value.into(),
+                detail: None,
+            }],
+            ..Default::default()
+        };
+        let version = claude_probe_in(&rig.env, None, rig.claude.to_str(), None)
+            .await
+            .unwrap()
+            .version;
+        rig.daemon
+            .agents
+            .keep(&agent, None, &version, offer("sonnet"));
+        rig.daemon
+            .agents
+            .keep(&agent, Some(&home), &version, offer("opus"));
+        work
+    }
+
+    #[tokio::test]
+    async fn spread_lists_the_models_of_enabled_accounts_in_start() {
+        let _env = crate::ProcessEnvRead::take();
+        let rig = Rig::new("models", "exit 1");
+        let work = spread_accounts(&rig).await;
+        let store = &rig.daemon.store;
+        let agent = AgentKind::Claude;
+        for (default, work_enabled, expected) in [
+            (false, true, vec!["opus"]),
+            (true, true, vec!["sonnet", "opus"]),
+            (true, false, vec!["sonnet"]),
+        ] {
+            store
+                .update_placement(&agent, None, Some(default), None, Some(true))
+                .unwrap();
+            store
+                .update_placement(&agent, Some(&work.id), Some(work_enabled), None, None)
+                .unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            list_projects(&rig.daemon, &tx).await;
+            drop(tx);
+            while let Some(ServerMessage::Projects { agents, .. }) = rx.recv().await {
+                let offered = agents.iter().find(|a| a.agent == agent).unwrap();
+                assert_eq!(
+                    offered
+                        .models
+                        .iter()
+                        .map(|m| m.value.as_str())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn spread_checks_the_cache_again_after_a_failed_stop() {
+        use protocol::event::{EventKind, Lifecycle, PendingEvent, SessionKey, Source};
+        let _env = crate::ProcessEnvRead::take();
+        let rig = Rig::new("warm", "exit 1");
+        let _accounts = spread_accounts(&rig).await;
+        let store = &rig.daemon.store;
+        let agent = AgentKind::Claude;
+        let old = protocol::time::rfc3339_from_unix_ms(protocol::time::now_unix_ms() - 3_700_000);
+        let uid = protocol::uid::new().unwrap();
+        let row = crate::store::SessionRow {
+            session_uid: uid.clone(),
+            session_id: uid.clone(),
+            agent: agent.clone(),
+            cwd: rig.project.display().to_string(),
+            claude_session_id: None,
+            transcript_path: None,
+            lifecycle: Lifecycle::Live,
+            created_at: old.clone(),
+            updated_at: old.clone(),
+            codex_thread_id: None,
+        };
+        store.begin_run(&row, "warm", None, None).unwrap();
+        store
+            .update_placement(&agent, None, Some(false), None, Some(true))
+            .unwrap();
+        let append = |kind, ts: &str, payload| {
+            let mut ev =
+                PendingEvent::new(&SessionKey::new(&uid, &uid), kind, payload, Source::Sdk);
+            ev.ts = ts.into();
+            store.append_event(&ev).unwrap();
+        };
+        append(
+            EventKind::SessionStart,
+            &old,
+            serde_json::json!({"model":"opus"}),
+        );
+        append(EventKind::TurnComplete, &old, serde_json::json!({}));
+        let gate = rig.daemon.move_gate(&uid).await;
+        let _guard = gate.lock().await;
+        assert!(!crate::switch::moves(&rig.daemon, &uid, "cold", false).await);
+        assert_eq!(
+            store.switch_state(&uid).unwrap(),
+            Some(crate::store::Store::SWITCH_WAITING)
+        );
+        assert!(store.destination(&uid).unwrap().is_none());
+        let fresh = protocol::time::now_rfc3339();
+        append(
+            EventKind::AgentMessage,
+            &fresh,
+            serde_json::json!({"message":{"content":"Fresh reply"}}),
+        );
+        append(EventKind::TurnComplete, &fresh, serde_json::json!({}));
+        assert!(
+            !crate::accounts::spread::cold_destination(&rig.daemon, &uid, &agent, "fresh")
+                .await
+                .unwrap()
+        );
+    }
+    #[tokio::test]
+    async fn spread_chooses_by_the_limiting_window_with_the_exact_model_and_enabled_order() {
+        use crate::accounts::{spread::choose, AccountEnv};
+        use protocol::ws::{AccountFacts, UsageWindow};
+        let _env = crate::ProcessEnvRead::take();
+        let rig = Rig::new("room", "exit 1");
+        let agent = AgentKind::Claude;
+        let store = &rig.daemon.store;
+        let work = store.add_account("claude", "Work").unwrap();
+        let home = AccountEnv::for_account(&rig.root, &work).unwrap().unwrap();
+        let offer = |value: &str| Offer {
+            signed_in: Some(true),
+            default_model: Some(value.into()),
+            models: vec![AgentModel {
+                value: value.into(),
+                label: value.into(),
+                detail: None,
+            }],
+            ..Default::default()
+        };
+        let version = claude_probe_in(&rig.env, None, rig.claude.to_str(), None)
+            .await
+            .unwrap()
+            .version;
+        rig.daemon
+            .agents
+            .keep(&agent, None, &version, offer("sonnet"));
+        rig.daemon
+            .agents
+            .keep(&agent, Some(&home), &version, offer("sonnet"));
+        let report = |key: &str, short, week| {
+            rig.daemon.account_facts.read(
+                key,
+                Some(AccountFacts {
+                    windows: [(300, short), (10080, week)]
+                        .into_iter()
+                        .map(|(window_minutes, used_percent)| UsageWindow {
+                            used_percent,
+                            window_minutes,
+                            resets_at: protocol::time::now_unix_ms() / 1000 + 3600,
+                        })
+                        .collect(),
+                    plan: None,
+                    email: None,
+                    limits_available: Some(true),
+                    read_at: protocol::time::now_rfc3339(),
+                }),
+            )
+        };
+        let pick = |model: &'static str, current| {
+            let rig = &rig;
+            async move {
+                choose(
+                    &rig.daemon,
+                    &rig.root,
+                    &AgentKind::Claude,
+                    Some(model),
+                    &rig.env,
+                    current,
+                )
+                .await
+                .map(|h| h.map(|a| a.id().to_owned()))
+            }
+        };
+        let default = crate::accounts::default_key(&agent);
+        store
+            .update_placement(&agent, None, None, None, Some(true))
+            .unwrap();
+        report(&default, 5, 94);
+        report(&work.id, 30, 70);
+        assert_eq!(
+            pick("sonnet", None).await.unwrap().as_deref(),
+            Some(work.id.as_str())
+        );
+        report(&default, 70, 30);
+        assert_eq!(pick("sonnet", None).await.unwrap(), None);
+        store
+            .update_placement(&agent, Some(&work.id), None, Some(0), None)
+            .unwrap();
+        assert_eq!(
+            pick("sonnet", None).await.unwrap().as_deref(),
+            Some(work.id.as_str())
+        );
+        report(&default, 71, 20);
+        assert_eq!(pick("sonnet", Some(None)).await.unwrap(), None);
+        rig.daemon
+            .agents
+            .keep(&agent, Some(&home), &version, offer("opus"));
+        assert_eq!(pick("sonnet", None).await.unwrap(), None);
+        store
+            .update_placement(&agent, None, Some(false), None, None)
+            .unwrap();
+        assert!(pick("sonnet", None).await.is_err());
+        rig.daemon.account_facts.read(&work.id, None);
+        assert_eq!(
+            pick("opus", None).await.unwrap().as_deref(),
+            Some(work.id.as_str())
+        );
+        store
+            .update_placement(&agent, Some(&work.id), Some(false), None, None)
+            .unwrap();
+        assert!(pick("opus", None).await.is_err());
+        store
+            .update_placement(&agent, None, None, None, Some(false))
+            .unwrap();
+        assert_eq!(pick("opus", None).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn spread_ignores_transient_limits_and_skips_the_confirmed_account_until_reset() {
+        use protocol::event::{LimitKind, RunLimit};
+        let _env = crate::ProcessEnvRead::take();
+        let rig = Rig::new("spreadlimit", "exit 1");
+        let store = &rig.daemon.store;
+        let agent = AgentKind::Claude;
+        let at = protocol::time::now_rfc3339();
+        let uid = protocol::uid::new().unwrap();
+        store
+            .begin_run(
+                &crate::store::SessionRow {
+                    session_uid: uid.clone(),
+                    session_id: uid.clone(),
+                    cwd: rig.project.to_string_lossy().into(),
+                    claude_session_id: None,
+                    transcript_path: None,
+                    lifecycle: protocol::event::Lifecycle::Live,
+                    created_at: at.clone(),
+                    updated_at: at.clone(),
+                    agent: agent.clone(),
+                    codex_thread_id: None,
+                },
+                "limited",
+                None,
+                None,
+            )
+            .unwrap();
+        let now = protocol::time::now_unix_ms() / 1000;
+        for (which, exhausted) in [
+            (LimitKind::Unknown, false),
+            (LimitKind::Workspace, false),
+            (LimitKind::Weekly, true),
+        ] {
+            let limit = RunLimit {
+                which,
+                at: at.clone(),
+                next_account: None,
+            };
+            crate::accounts::spread::limit(&rig.daemon, &uid, &limit, Some(now + 60), None)
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .exhausted(&agent, None, None, now, &rig.daemon.account_facts)
+                    .unwrap(),
+                exhausted
+            );
+        }
+        assert!(!store
+            .exhausted(&agent, None, None, now + 60, &rig.daemon.account_facts)
+            .unwrap());
+        assert!(store.destination(&uid).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn spread_uses_the_enabled_order_for_every_agent_with_no_windows() {
+        use protocol::acp::AcpProvider;
+        let _env = crate::ProcessEnvRead::take();
+        let mut rig = Rig::new("order", "exit 1");
+        let providers = [
+            AcpProvider::Grok,
+            AcpProvider::Hermes,
+            AcpProvider::Omp,
+            AcpProvider::OpenCode,
+            AcpProvider::QwenCode,
+        ];
+        for provider in providers {
+            let spec = provider.spec();
+            let program = rig.root.join(format!("stand-in-{}", spec.wire_name));
+            let version = spec.min_versions.last().unwrap();
+            let answer = format!(
+                "#!/bin/sh\ncase \"$*\" in *--version*) echo '{} {}.{}.{}';; *) exit 1;; esac\n",
+                spec.product_name, version.0, version.1, version.2
+            );
+            std::fs::write(&program, answer).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            Arc::get_mut(&mut rig.daemon)
+                .unwrap()
+                .config
+                .agent_bins
+                .insert(spec.wire_name.into(), program.display().to_string());
+        }
+        for provider in providers {
+            let agent = AgentKind::Acp(provider);
+            let store = &rig.daemon.store;
+            let added = store.add_account(agent.as_str(), "Work").unwrap();
+            store
+                .update_placement(&agent, Some(&added.id), None, Some(0), Some(true))
+                .unwrap();
+            let mut book = crate::accounts::listing(store, None);
+            if let ServerMessage::Accounts { accounts, .. } = &mut book {
+                for a in accounts {
+                    a.signed_in = Some(true);
+                }
+            }
+            rig.daemon.account_facts.keep_signed(&book, 0);
+            let selected = crate::accounts::spread::choose(
+                &rig.daemon,
+                &rig.root,
+                &agent,
+                None,
+                &rig.env,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                selected.as_ref().map(crate::accounts::AccountEnv::id),
+                Some(added.id.as_str()),
+                "{}",
+                agent.as_str()
+            );
+            store
+                .update_placement(&agent, Some(&added.id), Some(false), None, None)
+                .unwrap();
+            assert!(crate::accounts::spread::choose(
+                &rig.daemon,
+                &rig.root,
+                &agent,
+                None,
+                &rig.env,
+                None
+            )
+            .await
+            .unwrap()
+            .is_none());
+        }
     }
 
     impl Rig {
@@ -6158,6 +6793,9 @@ mod tests {
         ));
         let on = |label: &str| {
             let account = crate::store::Account {
+                slot_id: protocol::uid::new().unwrap(),
+                provider_id: None,
+                email: None,
                 id: protocol::uid::new().unwrap(),
                 agent: "codex".into(),
                 label: label.into(),
@@ -6246,6 +6884,9 @@ mod tests {
                 .to_string()
         };
         let account = |agent: &str| crate::store::Account {
+            slot_id: protocol::uid::new().unwrap(),
+            provider_id: None,
+            email: None,
             id: protocol::uid::new().unwrap(),
             agent: agent.into(),
             label: "Work".into(),
@@ -6319,6 +6960,9 @@ mod tests {
             ("PATH", "/usr/bin:/bin"),
         ]);
         let account = crate::store::Account {
+            slot_id: protocol::uid::new().unwrap(),
+            provider_id: None,
+            email: None,
             id: protocol::uid::new().unwrap(),
             agent: "codex".into(),
             label: "Work".into(),
@@ -7595,6 +8239,9 @@ esac"#;
         let rig = recording("auth-accounts");
         let account = |label: &str| {
             let row = crate::store::Account {
+                slot_id: protocol::uid::new().unwrap(),
+                provider_id: None,
+                email: None,
                 id: protocol::uid::new().unwrap(),
                 agent: "claude".into(),
                 label: label.into(),
@@ -8092,8 +8739,9 @@ esac"#;
 
         let accounts: Vec<Option<crate::accounts::AccountEnv>> =
             all_agents().iter().map(|_| None).collect();
-        let config = protocol::config::Config::default();
-        let listed = check_agents(&KnownAgents::default(), &env, &accounts, &config).await;
+        let mut rig = Rig::new("check", "exit 1");
+        Arc::get_mut(&mut rig.daemon).unwrap().config = protocol::config::Config::default();
+        let listed = check_agents(&rig.daemon, &env, &accounts, &[]).await;
         let calls = std::fs::read_to_string(&counter).unwrap();
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(listed.len(), 3, "core three are always listed");

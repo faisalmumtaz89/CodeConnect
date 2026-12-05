@@ -699,6 +699,8 @@ pub struct RepoFact {
 /// The usage limit a run stopped at ([`SessionSummary::limit`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunLimit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_account: Option<RunAccount>,
     /// Which limit.
     pub which: LimitKind,
     /// When the agent said so (RFC 3339).

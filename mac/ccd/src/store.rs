@@ -896,6 +896,7 @@ const SESSION_SCOPED_TABLES: &[&str] = &[
     "mail_wake",
     "mail_runs",
     "run_hosts",
+    "spread_destination",
     "run_titles",
     "run_repos",
     "started_sessions",
@@ -1628,6 +1629,19 @@ impl Store {
         if needs_column_additions(&tx)? {
             add_missing_columns(&tx)?;
         }
+        tx.execute("UPDATE accounts SET slot_id = id WHERE slot_id IS NULL", [])?;
+        // An earlier daemon could leave a failed or abandoned move approved across restart.
+        tx.execute(
+            "DELETE FROM spread_destination WHERE approved=1 AND EXISTS
+            (SELECT 1 FROM run_hosts h WHERE h.session_uid=spread_destination.session_uid
+             AND (h.switching=?1 OR (h.switching=?2 AND spread_destination.delivery IS NULL)))",
+            (Self::SWITCH_FAILED, Self::SWITCH_WAITING),
+        )?;
+        // A rolled-back daemon writes only account_id and launches that id's home.
+        tx.execute_batch("CREATE TRIGGER IF NOT EXISTS run_account_home AFTER UPDATE OF account_id ON run_hosts
+            BEGIN UPDATE run_hosts SET slot_id = NEW.account_id, launch_slot = NULL WHERE session_uid = NEW.session_uid; END;
+            CREATE TRIGGER IF NOT EXISTS launch_account_home AFTER UPDATE OF launch_account ON run_hosts
+            BEGIN UPDATE run_hosts SET launch_slot = json_extract(NEW.launch_account, '$') WHERE session_uid = NEW.session_uid; END;")?;
         if titles_predate_sources {
             tx.execute(
                 "UPDATE run_titles SET source = 'started'
@@ -2154,6 +2168,129 @@ impl Store {
         Ok((ended, matching))
     }
 
+    /// Whether the destination returned the Codex turns and completed items visible on the source.
+    pub(crate) fn codex_history_intact(
+        &self,
+        uid: &str,
+        destination: &[PendingEvent],
+        turns: &[serde_json::Value],
+    ) -> Result<bool> {
+        use std::collections::HashMap;
+        let mut client_items = HashMap::new();
+        let mut raw_items = HashMap::new();
+        for turn in turns {
+            let Some(turn_id) = turn["id"].as_str() else {
+                return Ok(false);
+            };
+            let stopped = matches!(turn["status"].as_str(), Some("failed" | "interrupted"));
+            for item in turn["items"].as_array().into_iter().flatten() {
+                let Some(id) = item["id"].as_str() else {
+                    return Ok(false);
+                };
+                raw_items
+                    .entry((turn_id, id))
+                    .and_modify(|item| *item = None)
+                    .or_insert(Some((item, stopped)));
+                if item["type"] == "userMessage" {
+                    if let Some(client) = item["clientId"].as_str() {
+                        client_items.insert(client, id);
+                    }
+                }
+            }
+        }
+        let returned: HashMap<_, _> = destination
+            .iter()
+            .map(|e| {
+                (
+                    (e.turn_id.as_deref(), e.item_id.as_deref(), e.kind.as_str()),
+                    &e.payload,
+                )
+            })
+            .collect();
+        let conn = self.read();
+        let mut query = conn.prepare_cached(
+            "SELECT turn_id,item_id,kind,payload,CASE WHEN source='daemon' THEN substr(source_event_id,5) END
+             FROM events e WHERE session_uid=?1 AND turn_id IS NOT NULL
+             AND ((source='codex' AND (item_id IS NOT NULL OR kind='turn_complete'))
+                  OR (source='daemon' AND kind='user_message' AND source_event_id LIKE 'say:%'
+                      AND EXISTS (SELECT 1 FROM mutation_ledger m WHERE m.operation_kind='compose'
+                          AND m.session_uid=e.session_uid AND m.client_request_id=json_extract(e.payload,'$.request_id')
+                          AND m.status='done' AND m.outcome IN ('turn_start '||e.turn_id,'turn_steer '||e.turn_id))))
+             AND NOT EXISTS (SELECT 1 FROM session_rewind_cuts c WHERE c.session_uid=e.session_uid
+                             AND e.seq BETWEEN c.from_seq AND c.through_seq)")?;
+        let mut rows = query.query([uid])?;
+        while let Some(row) = rows.next()? {
+            let turn: String = row.get(0)?;
+            let item: Option<String> = row.get(1)?;
+            let kind: String = row.get(2)?;
+            let recorded: serde_json::Value = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
+            // Live Codex stores unmodeled item kinds verbatim. A resume can verify those
+            // against its raw items without seeding new timeline events from them.
+            if let Some(item_type) = kind.strip_prefix("codex_") {
+                let Some((raw, stopped)) = item
+                    .as_deref()
+                    .and_then(|id| raw_items.get(&(turn.as_str(), id)))
+                    .copied()
+                    .flatten()
+                else {
+                    return Ok(false);
+                };
+                if raw["type"] != item_type
+                    || !recorded.as_object().is_some_and(|fields| {
+                        fields.iter().all(|(key, value)| {
+                            raw.get(key) == Some(value)
+                                || stopped
+                                    && key == "interrupted"
+                                    && value == true
+                                    && raw.get(key).is_none()
+                        })
+                    })
+                {
+                    return Ok(false);
+                }
+                continue;
+            }
+            // A resumed tool is represented by its final result, including its originating call.
+            let expected = if kind == "tool_call" {
+                "tool_result"
+            } else {
+                &kind
+            };
+            // An acknowledged phone message is filed once, under the client ID that Codex echoed.
+            let client_id: Option<String> = row.get(4)?;
+            let item = match client_id {
+                Some(ref id) => client_items.get(id.as_str()).copied(),
+                None => item.as_deref(),
+            };
+            let Some(payload) = returned.get(&(Some(turn.as_str()), item, expected)) else {
+                return Ok(false);
+            };
+            let fields: &[&str] = match kind.as_str() {
+                "user_message" | "agent_message" => &["text"],
+                "turn_complete" => &["status"],
+                "reasoning" => &["summary", "content"],
+                "tool_call" => &["tool", "command"],
+                "tool_result" => &[
+                    "tool",
+                    "status",
+                    "changes",
+                    "command",
+                    "exit_code",
+                    "aggregated_output",
+                ],
+                _ => return Ok(false),
+            };
+            if fields.iter().any(|key| {
+                recorded
+                    .get(key)
+                    .is_some_and(|value| payload.get(key) != Some(value))
+            }) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The seq and turn of the event `source` filed under `source_event_id` in
     /// this run, read on the dedup index.
     pub fn filed_event(
@@ -2587,7 +2724,7 @@ impl Store {
         row: &SessionRow,
         request_id: &str,
         start: Option<&str>,
-        account: Option<&str>,
+        account: Option<(&str, &str)>,
     ) -> Result<Option<HostedRun>> {
         let (table, _) = session_tables_for(&row.agent);
         let mut conn = self.write();
@@ -2604,6 +2741,7 @@ impl Store {
         if existing.is_some() {
             return Ok(existing);
         }
+        let (account, slot) = launch_home(&tx, account)?;
         tx.execute(
             // The table name is a compile-time literal from `session_tables_for`.
             &format!(
@@ -2625,8 +2763,9 @@ impl Store {
             ],
         )?;
         tx.execute(
-            "INSERT INTO run_hosts(session_uid, request_id, start, account_id) VALUES (?1, ?2, ?3, ?4)",
-            params![row.session_uid, request_id, start, account],
+            "INSERT INTO run_hosts(session_uid, request_id, start, account_id, slot_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![row.session_uid, request_id, start, account, slot],
         )?;
         tx.execute(
             &format!("{RECORD_PROJECTS} VALUES (?1, ?2, ?3) {RECORD_PROJECTS_NEWEST}"),
@@ -3710,7 +3849,7 @@ impl Store {
         &self,
         session_uid: &str,
         start: &str,
-        account: Option<&str>,
+        account: Option<(&str, &str)>,
     ) -> Result<bool> {
         let (table, _) = session_tables_for(&AgentKind::Claude);
         let mut conn = self.write();
@@ -3733,10 +3872,11 @@ impl Store {
         tx.execute(
             "UPDATE run_hosts SET host_pid = NULL, host_start_sec = NULL, host_start_usec = NULL,
                                   boot_sec = NULL, boot_usec = NULL, cursor = 0, acp_usage = NULL,
-                                  start = ?2, launch_account = ?3
+                                  start = ?2
               WHERE session_uid = ?1",
-            params![session_uid, start, serde_json::json!(account).to_string()],
+            params![session_uid, start],
         )?;
+        reserve_launch_home(&tx, session_uid, account)?;
         tx.commit()?;
         Ok(true)
     }
@@ -3758,7 +3898,11 @@ impl Store {
     /// before its launch, so a second message meets `starting` and the watch never reads the old
     /// app-server as the relaunch's. The run as it was, its old app-server for the warrant; `None`,
     /// with nothing written, when it is not one to relaunch.
-    pub fn begin_relaunch(&self, session_uid: &str) -> Result<Option<LiveCodexRun>> {
+    pub fn begin_relaunch(
+        &self,
+        session_uid: &str,
+        account: Option<(&str, &str)>,
+    ) -> Result<Option<LiveCodexRun>> {
         let (table, _) = session_tables_for(&AgentKind::Codex);
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -3783,6 +3927,7 @@ impl Store {
               WHERE session_uid = ?1",
             params![session_uid],
         )?;
+        reserve_launch_home(&tx, session_uid, account)?;
         tx.commit()?;
         Ok(Some(run))
     }
@@ -3992,8 +4137,9 @@ impl Store {
 
     /// A new account for `agent` (`claude` or `codex`), labelled `label`, with an id of ccd's own making: the only
     /// name its folder is given. Not yet the active one. One label per agent: a label one of its accounts has is
-    /// refused ([`LabelTaken`]), so an add never resolves to an account already there, whose sign-in a sign-in that
+    /// refused, so an add never resolves to an account already there, whose sign-in a sign-in that
     /// follows would replace.
+    #[cfg(test)]
     pub fn add_account(&self, agent: &str, label: &str) -> Result<Account> {
         let conn = self.write();
         if conn
@@ -4005,15 +4151,19 @@ impl Store {
             .optional()?
             .is_some()
         {
-            return Err(LabelTaken.into());
+            anyhow::bail!("the agent already has an account with this label");
         }
+        let id = protocol::uid::new()?;
         let account = Account {
-            id: protocol::uid::new()?,
+            slot_id: id.clone(),
+            id,
+            provider_id: None,
+            email: None,
             agent: agent.to_owned(),
             label: label.to_owned(),
         };
         conn.execute(
-            "INSERT INTO accounts(id, agent, label, created_at) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO accounts(id, agent, label, created_at, slot_id) VALUES (?1, ?2, ?3, ?4, ?1)",
             params![
                 account.id,
                 account.agent,
@@ -4024,11 +4174,149 @@ impl Store {
         Ok(account)
     }
 
+    pub fn bind_account(&self, row: &Account, provider_id: &str, email: &str) -> Result<()> {
+        self.write().execute(
+            "UPDATE accounts SET provider_id = ?3, email = ?4
+            WHERE id = ?1 AND slot_id = ?2 AND (provider_id IS NULL OR provider_id = ?3)",
+            params![row.id, row.slot_id, provider_id, email],
+        )?;
+        Ok(())
+    }
+
+    pub fn stage_slot(&self, agent: &str, slot: &str) -> Result<()> {
+        self.write().execute(
+            "INSERT INTO account_cleanup(agent, slot_id, discard) VALUES (?1, ?2, 1)",
+            (agent, slot),
+        )?;
+        Ok(())
+    }
+
+    /// A login runs in its own group. A later daemon can end the same group before logging its slot out.
+    pub fn record_login_process(&self, slot: &str, pid: Option<u32>) -> Result<()> {
+        use protocol::proc_identity::{boot_identity, read_birth_identity};
+        if let Some(pid) = pid.and_then(|n| i32::try_from(n).ok()) {
+            if let Some((birth, boot)) = read_birth_identity(pid).zip(boot_identity()) {
+                self.write().execute(
+                    "UPDATE account_cleanup SET process = ?2 WHERE slot_id = ?1 AND discard = 1",
+                    (
+                        slot,
+                        serde_json::to_string(&(ProcessIdentity { pid, birth }, boot))?,
+                    ),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn login_process(&self, slot: &str) -> Result<Option<(ProcessIdentity, BootIdentity)>> {
+        let json: Option<String> = self.read().query_row(
+            "SELECT process FROM account_cleanup WHERE slot_id = ?1",
+            [slot],
+            |r| r.get(0),
+        )?;
+        Ok(json.map(|j| serde_json::from_str(&j)).transpose()?)
+    }
+
+    /// Switch the home and schedule its predecessor's logout in the same commit.
+    pub fn accept_slot(&self, row: &Account, old: Option<&Account>) -> Result<()> {
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(old) = old {
+            anyhow::ensure!(
+                tx.execute(
+                    "UPDATE accounts SET slot_id = ?3, email = ?4
+                WHERE id = ?1 AND slot_id = ?2 AND provider_id IS ?5",
+                    params![row.id, old.slot_id, row.slot_id, row.email, row.provider_id]
+                )? == 1,
+                "The account changed during sign-in. Try again."
+            );
+            tx.execute(
+                "INSERT INTO account_cleanup(agent, slot_id, discard) VALUES (?1, ?2, 0)",
+                (&row.agent, &old.slot_id),
+            )?;
+        } else {
+            if let Some(identity) = &row.provider_id {
+                let duplicate: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM accounts WHERE agent = ?1 AND provider_id = ?2)",
+                    (&row.agent, identity),
+                    |r| r.get(0),
+                )?;
+                anyhow::ensure!(
+                    !duplicate,
+                    "{} is already here. Switch accounts in your browser, then Add Account.",
+                    row.email.as_deref().unwrap_or(identity)
+                );
+            }
+            let mut label = row.label.clone();
+            let mut number = 2;
+            while label.is_empty()
+                || tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM accounts WHERE agent = ?1 AND label = ?2)",
+                    (&row.agent, &label),
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                label = format!(
+                    "{} {number}",
+                    protocol::agent::AgentKind::from_str_lossy(&row.agent).product_name()
+                );
+                number += 1;
+            }
+            tx.execute(
+                "INSERT INTO accounts(id, agent, label, created_at, slot_id, provider_id, email)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    row.id,
+                    row.agent,
+                    label,
+                    protocol::time::now_rfc3339(),
+                    row.slot_id,
+                    row.provider_id,
+                    row.email
+                ],
+            )?;
+        }
+        anyhow::ensure!(
+            tx.execute(
+                "DELETE FROM account_cleanup WHERE slot_id = ?1 AND discard = 1",
+                [&row.slot_id]
+            )? == 1,
+            "This sign-in has ended."
+        );
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn has_slot_cleanup(&self) -> Result<bool> {
+        Ok(self
+            .read()
+            .query_row("SELECT EXISTS(SELECT 1 FROM account_cleanup)", [], |r| {
+                r.get(0)
+            })?)
+    }
+
+    pub fn slots_to_clean(&self) -> Result<Vec<(String, String, bool)>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare("SELECT agent, slot_id, discard FROM account_cleanup AS c WHERE NOT EXISTS
+            (SELECT 1 FROM run_hosts h JOIN all_sessions s USING(session_uid)
+             WHERE (coalesce(h.slot_id, h.account_id) = c.slot_id OR h.launch_slot = c.slot_id) AND s.lifecycle IN ('starting','live','stopping'))")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    pub fn cleaned_slot(&self, slot: &str) -> Result<()> {
+        self.write()
+            .execute("DELETE FROM account_cleanup WHERE slot_id = ?1", [slot])?;
+        Ok(())
+    }
+
     /// Every account, both agents, oldest first.
     pub fn accounts(&self) -> Result<Vec<Account>> {
         let conn = self.read();
         let mut stmt =
-            conn.prepare("SELECT id, agent, label FROM accounts ORDER BY created_at, id")?;
+            conn.prepare("SELECT id, agent, label, slot_id, provider_id, email FROM accounts ORDER BY created_at, id")?;
         let rows = stmt
             .query_map([], account_from)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -4040,7 +4328,7 @@ impl Store {
         Ok(self
             .read()
             .query_row(
-                "SELECT a.id, a.agent, a.label
+                "SELECT a.id, a.agent, a.label, a.slot_id, a.provider_id, a.email
                    FROM account_selection AS s JOIN accounts AS a ON a.id = s.account_id
                   WHERE s.agent = ?1 AND a.agent = ?1",
                 params![agent],
@@ -4102,7 +4390,7 @@ impl Store {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let removed = tx
             .query_row(
-                "SELECT id, agent, label FROM accounts WHERE id = ?1",
+                "SELECT id, agent, label, slot_id, provider_id, email FROM accounts WHERE id = ?1",
                 params![id],
                 account_from,
             )
@@ -4138,10 +4426,19 @@ impl Store {
 
     /// The run `session_uid`'s switch now stands at `state` (`None`: it has none).
     pub fn set_switch_state(&self, session_uid: &str, state: Option<i64>) -> Result<()> {
-        self.write().execute(
+        let mut conn = self.write();
+        let tx = conn.transaction()?;
+        if matches!(state, Some(Self::SWITCH_FAILED | Self::SWITCH_WAITING)) {
+            tx.execute(
+                "DELETE FROM spread_destination WHERE session_uid=?1 AND approved=1",
+                [session_uid],
+            )?;
+        }
+        tx.execute(
             "UPDATE run_hosts SET switching = ?2 WHERE session_uid = ?1",
             params![session_uid, state],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -4179,7 +4476,9 @@ impl Store {
     pub fn run_limits(&self) -> Result<Vec<(String, protocol::event::RunLimit)>> {
         let conn = self.read();
         let mut stmt = conn.prepare(
-            "SELECT session_uid, limit_which, limit_at FROM run_hosts WHERE limit_which IS NOT NULL",
+            "SELECT h.session_uid, h.limit_which, h.limit_at, d.label, d.account_id FROM run_hosts h
+             LEFT JOIN spread_destination d ON d.session_uid=h.session_uid AND d.offered_at=h.limit_at AND d.approved=0
+             WHERE h.limit_which IS NOT NULL",
         )?;
         let runs = stmt
             .query_map([], |row| {
@@ -4187,15 +4486,24 @@ impl Store {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(runs
             .into_iter()
-            .map(|(uid, which, at)| {
+            .map(|(uid, which, at, label, id)| {
                 let which = serde_json::from_value(serde_json::Value::String(which))
                     .unwrap_or(protocol::event::LimitKind::Unknown);
-                (uid, protocol::event::RunLimit { which, at })
+                (
+                    uid,
+                    protocol::event::RunLimit {
+                        which,
+                        at,
+                        next_account: label.map(|label| protocol::event::RunAccount { id, label }),
+                    },
+                )
             })
             .collect())
     }
@@ -4235,11 +4543,41 @@ impl Store {
     /// The run `session_uid` is live on `account` (`None`: its agent's Default), recorded once its relaunch went live,
     /// so a relaunch that did not leaves the account its process ran on.
     pub fn set_run_account(&self, session_uid: &str, account: Option<&str>) -> Result<()> {
-        self.write().execute(
+        let mut conn = self.write();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let slot: Option<String> = tx.query_row(
+            "SELECT CASE WHEN ?2 IS NULL THEN NULL
+                WHEN launch_slot IS NOT NULL AND launch_account = ?3 THEN launch_slot
+                WHEN account_id = ?2 THEN coalesce(slot_id, account_id)
+                ELSE (SELECT slot_id FROM accounts WHERE id = ?2) END
+             FROM run_hosts WHERE session_uid = ?1",
+            params![session_uid, account, serde_json::json!(account).to_string()],
+            |r| r.get(0),
+        )?;
+        tx.execute(
             "UPDATE run_hosts SET account_id = ?2 WHERE session_uid = ?1",
             params![session_uid, account],
         )?;
+        tx.execute(
+            "UPDATE run_hosts SET slot_id = ?2
+                    WHERE session_uid = ?1",
+            params![session_uid, slot],
+        )?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// The home a session started in, including sessions from before homes could change.
+    pub fn run_home(&self, uid: &str) -> Result<Option<(String, String)>> {
+        Ok(self.read().query_row(
+            "SELECT account_id, coalesce(slot_id,account_id) FROM run_hosts WHERE session_uid = ?1 AND account_id IS NOT NULL",
+            [uid], |r| Ok((r.get(0)?, r.get(1)?))
+        ).optional()?)
+    }
+
+    #[cfg(test)]
+    pub fn run_slot(&self, uid: &str) -> Result<Option<String>> {
+        Ok(self.run_home(uid)?.map(|(_, slot)| slot))
     }
 
     /// The id of the account the run `session_uid` records, whether that account is still here or removed since; `None`
@@ -4257,13 +4595,12 @@ impl Store {
             .flatten())
     }
 
-    /// The run `session_uid`'s account with its label, while that account is still here: what a test reads.
-    #[cfg(test)]
+    /// The run `session_uid`'s account with its label, while that account is still here.
     pub fn run_account(&self, session_uid: &str) -> Result<Option<Account>> {
         Ok(self
             .read()
             .query_row(
-                "SELECT a.id, a.agent, a.label
+                "SELECT a.id, a.agent, a.label, a.slot_id, a.provider_id, a.email
                    FROM run_hosts AS h JOIN accounts AS a ON a.id = h.account_id
                   WHERE h.session_uid = ?1",
                 params![session_uid],
@@ -7737,8 +8074,10 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
             commands_at     TEXT,
             screen_only     TEXT,
             account_id      TEXT,
+            slot_id         TEXT,
             switching       INTEGER,
             launch_account  TEXT,
+            launch_slot     TEXT,
             acp_usage       TEXT,
             limit_which     TEXT,
             limit_at        TEXT
@@ -7751,10 +8090,22 @@ codex_pending_approvals; refusing to file one in the shared pending_approvals ta
         -- account each agent's starts use now; no row is its Default.
         CREATE TABLE IF NOT EXISTS accounts(
             id         TEXT PRIMARY KEY,
+            slot_id    TEXT,
+            provider_id TEXT,
+            email      TEXT,
             agent      TEXT NOT NULL,
             label      TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS account_cleanup(
+            slot_id TEXT PRIMARY KEY,
+            agent TEXT NOT NULL,
+            process TEXT,
+            discard INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS account_placement(agent TEXT PRIMARY KEY, settings TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS spread_destination(session_uid TEXT PRIMARY KEY, account_id TEXT, slot_id TEXT, label TEXT NOT NULL, approved INTEGER NOT NULL, offered_at TEXT, delivery TEXT, move_id TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS exhausted_accounts(agent TEXT NOT NULL, account_id TEXT NOT NULL, minutes INTEGER NOT NULL, model_group TEXT NOT NULL DEFAULT '', expires INTEGER, hit_at TEXT NOT NULL, PRIMARY KEY(agent,account_id,minutes,model_group));
         CREATE TABLE IF NOT EXISTS account_selection(
             agent      TEXT PRIMARY KEY,
             account_id TEXT NOT NULL
@@ -7906,28 +8257,58 @@ const MAX_PROJECTS: u32 = 200;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub id: String,
+    pub slot_id: String,
+    pub provider_id: Option<String>,
+    pub email: Option<String>,
     /// `claude`, `codex` or `antigravity`.
     pub agent: String,
     pub label: String,
 }
 
-/// [`Store::add_account`]'s refusal of a label one of the agent's accounts already has.
-#[derive(Debug)]
-pub struct LabelTaken;
-
-impl std::fmt::Display for LabelTaken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the agent already has an account with this label")
-    }
+fn launch_home<'a>(
+    conn: &rusqlite::Connection,
+    account: Option<(&'a str, &'a str)>,
+) -> Result<(Option<&'a str>, Option<&'a str>)> {
+    let Some((id, slot)) = account else {
+        return Ok((None, None));
+    };
+    let matches: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1 AND slot_id = ?2)",
+        (id, slot),
+        |r| r.get(0),
+    )?;
+    anyhow::ensure!(
+        matches,
+        "The sign-in changed before the session started. Try again."
+    );
+    Ok((Some(id), Some(slot)))
 }
 
-impl std::error::Error for LabelTaken {}
+pub(super) fn reserve_launch_home(
+    conn: &rusqlite::Connection,
+    uid: &str,
+    account: Option<(&str, &str)>,
+) -> Result<()> {
+    let (id, slot) = launch_home(conn, account)?;
+    conn.execute(
+        "UPDATE run_hosts SET launch_account = ?2 WHERE session_uid = ?1",
+        (uid, serde_json::json!(id).to_string()),
+    )?;
+    conn.execute(
+        "UPDATE run_hosts SET launch_slot = ?2 WHERE session_uid = ?1",
+        (uid, slot),
+    )?;
+    Ok(())
+}
 
 fn account_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     Ok(Account {
         id: row.get(0)?,
         agent: row.get(1)?,
         label: row.get(2)?,
+        slot_id: row.get(3)?,
+        provider_id: row.get(4)?,
+        email: row.get(5)?,
     })
 }
 
@@ -7953,6 +8334,10 @@ const RECORD_PROJECTS_NEWEST: &str = "ON CONFLICT(path) DO UPDATE SET
 /// NULL` column without one, and a migration that fails leaves a daemon that
 /// cannot open its own database.
 const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
+    ("accounts", "slot_id", "TEXT"),
+    ("account_cleanup", "process", "TEXT"),
+    ("accounts", "provider_id", "TEXT"),
+    ("accounts", "email", "TEXT"),
     ("devices", "push_token", "TEXT"),
     ("devices", "push_environment", "TEXT"),
     ("devices", "push_credential", "TEXT"),
@@ -7978,8 +8363,10 @@ const COLUMN_ADDITIONS: &[(&str, &str, &str)] = &[
     ("mutation_ledger", "question_decision", "TEXT"),
     // The account a run started on (minor 48); null is its agent's Default, and every run recorded before accounts.
     ("run_hosts", "account_id", "TEXT"),
+    ("run_hosts", "slot_id", "TEXT"),
     ("run_hosts", "switching", "INTEGER"),
     ("run_hosts", "launch_account", "TEXT"),
+    ("run_hosts", "launch_slot", "TEXT"),
     // An ACP run's context not yet filed, kept with its cursor.
     ("run_hosts", "acp_usage", "TEXT"),
     // The usage limit a run stopped at (minor 65): its wire word, and when.
@@ -9019,6 +9406,43 @@ mod tests {
         event
     }
 
+    #[test]
+    fn spread_checks_the_recorded_reasoning_and_tool_output() {
+        for (kind, field, original, changed) in [
+            (
+                EventKind::Reasoning,
+                "content",
+                json!(["original"]),
+                json!(["changed"]),
+            ),
+            (
+                EventKind::ToolResult,
+                "aggregated_output",
+                json!("original"),
+                json!("changed"),
+            ),
+        ] {
+            let (store, _db) = temp_store();
+            let session = key("01", "history");
+            store
+                .begin_run(&codex_session_row(&session), &session.uid, None, None)
+                .unwrap();
+            let mut event =
+                PendingEvent::new(&session, kind, json!({field: original}), Source::Codex)
+                    .with_turn_id(Some("turn".into()))
+                    .with_item_id(Some("item".into()));
+            assert!(store.append_event(&event).unwrap().is_some());
+            let intact = |event| {
+                store
+                    .codex_history_intact(&session.uid, &[event], &[])
+                    .unwrap()
+            };
+            assert!(intact(event.clone()));
+            event.payload[field] = changed;
+            assert!(!intact(event), "{field}");
+        }
+    }
+
     /// **The generalized ledger's conflict law**: a retry under
     /// the same `(operation_kind, session_uid, client_request_id)` with *changed*
     /// claimed material is a conflict, never a second actuation; an unsettled
@@ -9988,7 +10412,12 @@ mod tests {
         let run = key("CC", "cx-9");
         assert_eq!(
             store
-                .begin_run(&codex_session_row(&run), &run.uid, None, Some(&a.id))
+                .begin_run(
+                    &codex_session_row(&run),
+                    &run.uid,
+                    None,
+                    Some((&a.id, &a.slot_id))
+                )
                 .unwrap(),
             None
         );
@@ -10117,6 +10546,30 @@ mod tests {
             .transcript_path
     }
 
+    #[test]
+    fn existing_accounts_keep_their_home_until_a_verified_sign_in() {
+        let (store, path) = temp_store();
+        drop(store);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "DROP TABLE accounts;
+            CREATE TABLE accounts(id TEXT PRIMARY KEY, agent TEXT, label TEXT, created_at TEXT);
+            INSERT INTO accounts VALUES ('old', 'claude', 'Work', 'yesterday');",
+        )
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path).unwrap();
+        let binding: (String, Option<String>, Option<String>) = store
+            .read()
+            .query_row(
+                "SELECT slot_id, provider_id, email FROM accounts WHERE id = 'old'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(binding, ("old".into(), None, None));
+    }
+
     /// **A database from before accounts takes them on, and keeps them** (N4 G2). Built as the last release left it
     /// (no `accounts`, no `account_selection`, no `run_hosts.account_id`) with a run in it, then opened by this
     /// build: accounts are added and chosen, and survive two more opens; the run from before resolves to its
@@ -10135,7 +10588,7 @@ mod tests {
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
-                "DROP TABLE accounts; DROP TABLE account_selection; ALTER TABLE run_hosts DROP COLUMN account_id;",
+                "DROP TRIGGER run_account_home; DROP TABLE accounts; DROP TABLE account_selection; ALTER TABLE run_hosts DROP COLUMN account_id;",
             )
             .unwrap();
         }
@@ -10160,7 +10613,7 @@ mod tests {
                     &codex_session_row(&on_work),
                     &on_work.uid,
                     None,
-                    Some(&work.id)
+                    Some((&work.id, &work.slot_id))
                 )
                 .unwrap(),
             None

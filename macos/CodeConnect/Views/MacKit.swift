@@ -912,6 +912,7 @@ struct PanelItem: View {
     let title: String
     let symbol: String
     var destructive = false
+    var enabled = true
     let id: String
     let perform: () -> Void
 
@@ -926,7 +927,8 @@ struct PanelItem: View {
             }
         }
         .buttonStyle(.panelRow)
-        .panelRow(index, id: id, gap: gap, choose: perform)
+        .panelRow(index, id: id, choosable: enabled, gap: gap, choose: perform)
+        .disabled(!enabled)
         .accessibilityIdentifier(id)
     }
 }
@@ -1013,6 +1015,7 @@ struct MenuAnchor: NSViewRepresentable {
         let destructive: Bool
         /// Set apart from what comes before it by a divider.
         var apart = false
+        var enabled = true
         let perform: () -> Void
     }
 
@@ -1094,7 +1097,7 @@ private struct RowMenuHost: ViewModifier {
                                         }
                                         PanelItem(
                                             index: index, gap: index == 0 && shown.minimumWidth != nil ? 0 : MenuMetrics.rowGap,
-                                            title: item.title, symbol: item.symbol, destructive: item.destructive, id: item.id
+                                            title: item.title, symbol: item.symbol, destructive: item.destructive, enabled: item.enabled, id: item.id
                                         ) {
                                             menu.close()
                                             item.perform()

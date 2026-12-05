@@ -825,7 +825,7 @@ impl Store {
         &self,
         session_uid: &str,
         start: &str,
-        account: Option<&str>,
+        account: Option<(&str, &str)>,
     ) -> Result<bool> {
         let mut conn = self.write();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -859,10 +859,11 @@ impl Store {
             "UPDATE run_hosts
                 SET host_pid = NULL, host_start_sec = NULL, host_start_usec = NULL,
                     boot_sec = NULL, boot_usec = NULL, cursor = 0, start = ?2,
-                    launch_account = ?3, switching = NULL
+                    switching = NULL
               WHERE session_uid = ?1",
-            params![session_uid, start, serde_json::json!(account).to_string()],
+            params![session_uid, start,],
         )?;
+        crate::store::reserve_launch_home(&tx, session_uid, account)?;
         tx.commit()?;
         Ok(true)
     }

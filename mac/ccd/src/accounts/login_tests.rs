@@ -1,0 +1,625 @@
+use super::*;
+use crate::store::Store;
+use protocol::ws::{ClientMessage, ServerMessage};
+use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
+
+struct Login {
+    dir: PathBuf,
+    store: Store,
+    signs: Arc<SignIns>,
+    env: HashMap<OsString, OsString>,
+    claude: PathBuf,
+}
+
+impl Login {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(protocol::uid::new().unwrap());
+        std::fs::create_dir(&dir).unwrap();
+        let claude = dir.join("stand-in-claude");
+        // Each synthetic keychain item is keyed by the complete storage path.
+        std::fs::write(&claude, r#"#!/bin/sh
+here=$(dirname "$0")
+slot=${CLAUDE_SECURESTORAGE_CONFIG_DIR:-/default}
+item=$here/keychain$slot
+case "$2" in
+  login)
+    echo "$slot" >> "$here/logins"
+    [ -f "$here/cancel" ] && exit 1
+    [ -f "$here/hang" ] && sleep 60
+    read -r id email < "$here/browser"
+    mkdir -p "$(dirname "$item")"
+    echo "$email" > "$item"
+    printf '{"oauthAccount":{"accountUuid":"%s","emailAddress":"%s"}}' "$id" "$email" > "$CLAUDE_CONFIG_DIR/.claude.json"
+    ;;
+  status)
+    if [ -f "$item" ]; then printf '{"loggedIn":true,"email":"%s"}\n' "$(cat "$item")"
+    else echo '{"loggedIn":false}'; exit 1; fi
+    ;;
+  logout) rm -f "$item" ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let env = HashMap::from([
+            ("HOME".into(), dir.as_os_str().into()),
+            ("SHELL".into(), "/bin/sh".into()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+        ]);
+        Self {
+            dir,
+            store: Store::open_temp("ccd-bound"),
+            signs: Arc::default(),
+            env,
+            claude,
+        }
+    }
+    fn browser(&self, id: &str, email: &str) {
+        std::fs::write(self.dir.join("browser"), format!("{id} {email}\n")).unwrap();
+    }
+    fn agents(&self) -> Agents<'_> {
+        Agents {
+            claude: Some(&self.claude),
+            ..Agents::default()
+        }
+    }
+    fn slots(&self) -> Vec<PathBuf> {
+        std::fs::read_to_string(self.dir.join("logins"))
+            .unwrap_or_default()
+            .lines()
+            .map(PathBuf::from)
+            .collect()
+    }
+    async fn login(&self, id: Option<&str>, wait: Duration) -> ServerMessage {
+        let message = match id {
+            Some(id) => ClientMessage::SignInAccount {
+                request_id: "r".into(),
+                account_id: id.into(),
+                wait: false,
+            },
+            None => ClientMessage::AddAccount {
+                request_id: "r".into(),
+                agent: AgentKind::Claude,
+                label: String::new(),
+            },
+        };
+        staged_login(
+            &self.store,
+            &self.signs,
+            &self.env,
+            self.agents(),
+            message,
+            wait,
+        )
+        .await
+    }
+    async fn add(&self) -> Account {
+        self.browser("one", "one@example.test");
+        let reply = self.login(None, SIGN_IN_WAIT).await;
+        assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
+        self.store.accounts().unwrap().pop().unwrap()
+    }
+    async fn status(&self, row: &Account) -> Option<String> {
+        let home = AccountEnv::for_account(&protocol::root_dir(), row)
+            .unwrap()
+            .unwrap();
+        read_claude_facts(&self.env, Some(&home), &self.claude)
+            .await
+            .and_then(|f| f.email)
+    }
+}
+impl Drop for Login {
+    fn drop(&mut self) {
+        for slot in self.slots() {
+            let _ = std::fs::remove_dir_all(slot);
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[tokio::test]
+async fn wrong_person_leaves_the_original_keychain_item_working() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let original = test.add().await;
+    test.browser("two", "two@example.test");
+    let reply = test.login(Some(&original.id), SIGN_IN_WAIT).await;
+    assert_eq!(
+        test.status(&original).await.as_deref(),
+        Some("one@example.test")
+    );
+    assert_eq!(test.store.accounts().unwrap(), [original]);
+    assert!(
+        matches!(reply, ServerMessage::AccountsRefused {message,..} if message == "Your browser signed in as two@example.test, not one@example.test. Switch accounts in your browser and try again.")
+    );
+    assert!(!test.slots()[1].exists());
+}
+
+#[tokio::test]
+async fn matching_person_keeps_the_new_keychain_path_and_changes_email() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let original = test.add().await;
+    test.browser("one", "new@example.test");
+    let reply = test.login(Some(&original.id), SIGN_IN_WAIT).await;
+    assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
+    let slots = test.slots();
+    assert_ne!(slots[0], slots[1]);
+    let current = test.store.accounts().unwrap().pop().unwrap();
+    assert_eq!(current.id, original.id);
+    assert_eq!(test.status(&original).await, None);
+    assert_eq!(
+        test.status(&current).await.as_deref(),
+        Some("new@example.test")
+    );
+    assert_eq!(
+        AccountEnv::for_account(&protocol::root_dir(), &current)
+            .unwrap()
+            .unwrap()
+            .folder(),
+        slots[1]
+    );
+}
+
+#[tokio::test]
+async fn adding_the_same_person_twice_keeps_only_the_first_row() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let first = test.add().await;
+    let reply = test.login(None, SIGN_IN_WAIT).await;
+    assert_eq!(test.store.accounts().unwrap(), [first]);
+    assert!(
+        matches!(reply,ServerMessage::AccountsRefused {message,..} if message == "one@example.test is already here. Switch accounts in your browser, then Add Account.")
+    );
+    assert!(!test.slots()[1].exists());
+}
+
+#[tokio::test]
+async fn cancelled_and_timed_out_adds_leave_no_row_or_home() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    for file in ["cancel", "hang"] {
+        std::fs::write(test.dir.join(file), "").unwrap();
+        let reply = test.login(None, Duration::from_secs(2)).await;
+        assert!(test.store.accounts().unwrap().is_empty(), "{file}");
+        assert!(matches!(reply, ServerMessage::AccountsRefused { .. }));
+        assert!(!test.slots().last().unwrap().exists());
+        std::fs::remove_file(test.dir.join(file)).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn overlapping_adds_cannot_commit_each_others_sign_in() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    std::fs::write(test.dir.join("hang"), "").unwrap();
+    let (first, second) = tokio::join!(test.login(None, Duration::from_secs(1)), async {
+        while test.slots().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let reopened = Store::open(test.store.temp_db().path()).unwrap();
+        assert!(reopened.accounts().unwrap().is_empty());
+        test.login(None, Duration::from_millis(100)).await
+    });
+    assert!(test.store.accounts().unwrap().is_empty());
+    assert!(matches!(first, ServerMessage::AccountsRefused { .. }));
+    assert!(matches!(second, ServerMessage::AccountsRefused { .. }));
+    assert_eq!(test.slots().len(), 1);
+}
+
+#[tokio::test]
+async fn cached_claude_identity_alone_cannot_bind_an_old_row() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let original = test.store.add_account("claude", "Work").unwrap();
+    let home = AccountEnv::for_account(&protocol::root_dir(), &original)
+        .unwrap()
+        .unwrap();
+    std::fs::write(
+        home.folder().join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"one@example.test","accountUuid":"one"}}"#,
+    )
+    .unwrap();
+    test.browser("one", "one@example.test");
+    let reply = test.login(Some(&original.id), SIGN_IN_WAIT).await;
+    assert!(
+        test.slots().is_empty(),
+        "the original identity is unverified"
+    );
+    assert!(matches!(reply, ServerMessage::AccountsRefused { .. }));
+    assert_eq!(test.store.accounts().unwrap(), [original]);
+    std::fs::remove_dir_all(home.folder()).unwrap();
+}
+
+#[tokio::test]
+async fn default_and_named_accounts_cannot_add_the_same_person() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    std::fs::create_dir(test.dir.join("keychain")).unwrap();
+    std::fs::write(test.dir.join("keychain/default"), "default@example.test").unwrap();
+    std::fs::write(
+        test.dir.join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"default@example.test","accountUuid":"one"}}"#,
+    )
+    .unwrap();
+    test.browser("one", "renamed@example.test");
+    let reply = test.login(None, SIGN_IN_WAIT).await;
+    assert!(
+        matches!(reply, ServerMessage::AccountsRefused {message,..} if message.starts_with("renamed@example.test is already here."))
+    );
+    assert!(test.store.accounts().unwrap().is_empty());
+    assert!(!test.slots()[0].exists());
+    assert!(test.dir.join("keychain/default").exists());
+}
+
+#[tokio::test]
+async fn an_interrupted_sign_in_is_discarded_on_reopen() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let original = test.add().await;
+    let candidate = Account {
+        slot_id: protocol::uid::new().unwrap(),
+        ..original.clone()
+    };
+    test.store
+        .stage_slot(&candidate.agent, &candidate.slot_id)
+        .unwrap();
+    let home = AccountEnv::for_account(&protocol::root_dir(), &candidate)
+        .unwrap()
+        .unwrap();
+    test.browser("other", "other@example.test");
+    let (_, login) = login_in_slot(
+        &test.store,
+        &test.signs,
+        |_| {},
+        &test.env,
+        test.agents(),
+        "r".into(),
+        &candidate,
+        SIGN_IN_WAIT,
+    )
+    .await;
+    login.unwrap().await.unwrap();
+    assert_eq!(
+        test.status(&candidate).await.as_deref(),
+        Some("other@example.test")
+    );
+    let reopened = Store::open(test.store.temp_db().path()).unwrap();
+    clean_slots(&reopened, &SignIns::default(), &test.env, test.agents()).await;
+    assert!(!home.folder().exists());
+    assert!(reopened.slots_to_clean().unwrap().is_empty());
+    assert_eq!(
+        test.status(&original).await.as_deref(),
+        Some("one@example.test")
+    );
+    assert_eq!(reopened.accounts().unwrap(), [original]);
+}
+
+#[tokio::test]
+async fn an_existing_account_binds_from_its_verified_home_before_reconnect() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let original = test.store.add_account("claude", "Work").unwrap();
+    test.browser("one", "one@example.test");
+    let (_, login) = login_in_slot(
+        &test.store,
+        &test.signs,
+        |_| {},
+        &test.env,
+        test.agents(),
+        "r".into(),
+        &original,
+        SIGN_IN_WAIT,
+    )
+    .await;
+    login.unwrap().await.unwrap();
+    test.browser("one", "renamed@example.test");
+    let reply = test.login(Some(&original.id), SIGN_IN_WAIT).await;
+    assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
+    let bound = test.store.accounts().unwrap().pop().unwrap();
+    assert_eq!(bound.provider_id.as_deref(), Some("one"));
+    assert_eq!(bound.email.as_deref(), Some("renamed@example.test"));
+    assert_eq!(bound.label, "Work");
+    assert_ne!(bound.slot_id, original.slot_id);
+}
+
+#[tokio::test]
+async fn a_label_bound_account_keeps_its_history_and_signs_in_in_a_new_home() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let agy = super::tests::stand_in_agy(&test.dir);
+    let agents = Agents {
+        agy: Some(&agy),
+        ..Default::default()
+    };
+    let add = ClientMessage::AddAccount {
+        agent: AgentKind::ANTIGRAVITY,
+        request_id: "a".into(),
+        label: String::new(),
+    };
+    let reply = staged_login(
+        &test.store,
+        &test.signs,
+        &test.env,
+        agents,
+        add,
+        SIGN_IN_WAIT,
+    )
+    .await;
+    assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
+    let old = test.store.accounts().unwrap().pop().unwrap();
+    let home = AccountEnv::for_account(&protocol::root_dir(), &old)
+        .unwrap()
+        .unwrap();
+    std::fs::write(home.folder().join("conversation"), "both turns").unwrap();
+    let reconnect = ClientMessage::SignInAccount {
+        account_id: old.id.clone(),
+        request_id: "b".into(),
+        wait: true,
+    };
+    let reply = staged_login(
+        &test.store,
+        &test.signs,
+        &test.env,
+        agents,
+        reconnect,
+        SIGN_IN_WAIT,
+    )
+    .await;
+    assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
+    let new = test.store.accounts().unwrap().pop().unwrap();
+    assert_eq!(old.id, new.id);
+    assert_eq!(old.label, new.label);
+    assert_eq!(new.provider_id, None);
+    assert_ne!(old.slot_id, new.slot_id);
+    assert!(!home.folder().join("signed").exists());
+    assert_eq!(
+        std::fs::read_to_string(home.folder().join("conversation")).unwrap(),
+        "both turns"
+    );
+    let current = AccountEnv::for_account(&protocol::root_dir(), &new)
+        .unwrap()
+        .unwrap();
+    assert!(current.folder().join("signed").is_file());
+    for folder in [home, current] {
+        std::fs::remove_dir_all(folder.folder()).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn restart_ends_a_candidate_still_waiting_for_the_browser() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let original = test.add().await;
+    let candidate = Account {
+        slot_id: protocol::uid::new().unwrap(),
+        ..original.clone()
+    };
+    test.store
+        .stage_slot(&candidate.agent, &candidate.slot_id)
+        .unwrap();
+    std::fs::write(test.dir.join("hang"), "").unwrap();
+    let (_, task) = login_in_slot(
+        &test.store,
+        &test.signs,
+        |_| {},
+        &test.env,
+        test.agents(),
+        "r".into(),
+        &candidate,
+        SIGN_IN_WAIT,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while test.slots().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let reopened = Store::open(test.store.temp_db().path()).unwrap();
+    assert_eq!(
+        reopened.accounts().unwrap().as_slice(),
+        std::slice::from_ref(&original)
+    );
+    clean_slots(&reopened, &SignIns::default(), &test.env, test.agents()).await;
+    tokio::time::timeout(Duration::from_secs(3), task.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!test.slots()[1].exists());
+    assert_eq!(
+        test.status(&original).await.as_deref(),
+        Some("one@example.test")
+    );
+}
+
+#[tokio::test]
+async fn reconnect_keeps_the_running_sessions_credential_until_it_ends() {
+    use protocol::event::Lifecycle;
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let old = test.add().await;
+    let uid = protocol::uid::new().unwrap();
+    let now = protocol::time::now_rfc3339();
+    let row = crate::store::SessionRow {
+        session_uid: uid.clone(),
+        session_id: "cc-1".into(),
+        cwd: test.dir.display().to_string(),
+        claude_session_id: None,
+        transcript_path: None,
+        lifecycle: Lifecycle::Starting,
+        created_at: now.clone(),
+        updated_at: now,
+        agent: AgentKind::Claude,
+        codex_thread_id: None,
+    };
+    test.store
+        .begin_run(&row, &uid, None, Some((&old.id, &old.slot_id)))
+        .unwrap();
+    test.browser("one", "renamed@example.test");
+    let reply = test.login(Some(&old.id), SIGN_IN_WAIT).await;
+    assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
+    test.store.set_lifecycle(&uid, Lifecycle::Live).unwrap();
+    test.store.set_run_account(&uid, Some(&old.id)).unwrap();
+    assert_eq!(
+        test.store.run_slot(&uid).unwrap().as_deref(),
+        Some(old.slot_id.as_str())
+    );
+    clean_slots(&test.store, &test.signs, &test.env, test.agents()).await;
+    assert_eq!(test.status(&old).await.as_deref(), Some("one@example.test"));
+    test.store.set_lifecycle(&uid, Lifecycle::Exited).unwrap();
+    clean_slots(&test.store, &test.signs, &test.env, test.agents()).await;
+    assert_eq!(test.status(&old).await, None);
+    let current = test.store.accounts().unwrap().pop().unwrap();
+    assert_eq!(
+        test.status(&current).await.as_deref(),
+        Some("renamed@example.test")
+    );
+}
+
+#[tokio::test]
+async fn codex_verifies_the_local_sign_in_when_limits_are_unavailable() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let program = test.dir.join("stand-in-codex");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+here=$(dirname "$0")
+case "$1" in
+login|logout)
+    [ "$2" = -c ] && [ "$3" = 'cli_auth_credentials_store="file"' ] || exit 2
+    if [ "$1" = login ]; then cat "$here/browser" > "$CODEX_HOME/auth.json"
+    else rm -f "$CODEX_HOME/auth.json"; fi ;;
+app-server)
+    if [ -n "$CODEX_HOME" ]; then
+        [ "$2" = -c ] && [ "$3" = 'cli_auth_credentials_store="file"' ] || exit 2
+        email=$(cat "$CODEX_HOME/auth.json") || exit 1
+    else email=default@example.test; fi
+    echo '{"id":3,"error":{"message":"usage unavailable"}}'
+    printf '{"id":2,"result":{"account":{"email":"%s"}}}\n' "$email" ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let agents = Agents {
+        codex: Some(&program),
+        ..Agents::default()
+    };
+    let add = ClientMessage::AddAccount {
+        request_id: "c".into(),
+        agent: AgentKind::Codex,
+        label: String::new(),
+    };
+    std::fs::write(test.dir.join("browser"), "work@example.test").unwrap();
+    let reply = staged_login(
+        &test.store,
+        &test.signs,
+        &test.env,
+        agents,
+        add,
+        SIGN_IN_WAIT,
+    )
+    .await;
+    assert!(matches!(reply, ServerMessage::Accounts { .. }), "{reply:?}");
+    let row = test.store.accounts().unwrap().pop().unwrap();
+    assert_eq!(row.provider_id.as_deref(), Some("work@example.test"));
+    std::fs::write(test.dir.join("browser"), "other@example.test").unwrap();
+    let reconnect = ClientMessage::SignInAccount {
+        request_id: "r".into(),
+        account_id: row.id.clone(),
+        wait: true,
+    };
+    let reply = staged_login(
+        &test.store,
+        &test.signs,
+        &test.env,
+        agents,
+        reconnect,
+        SIGN_IN_WAIT,
+    )
+    .await;
+    assert!(
+        matches!(reply, ServerMessage::AccountsRefused { .. }),
+        "{reply:?}"
+    );
+    let home = AccountEnv::for_account(&protocol::root_dir(), &row)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(home.folder().join("auth.json")).unwrap(),
+        "work@example.test"
+    );
+    assert_eq!(test.store.accounts().unwrap(), [row]);
+    std::fs::remove_dir_all(home.folder()).unwrap();
+}
+
+#[tokio::test]
+async fn an_interactive_add_ends_when_the_person_cancels_in_terminal() {
+    let _env = crate::ProcessEnvRead::take();
+    let test = Login::new();
+    let omp = test.dir.join("stand-in-omp");
+    std::fs::write(
+        &omp,
+        "#!/bin/sh\n[ \"$1\" = login ] && exit 1\necho '{\"accounts\":[]}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&omp, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let programs = [(protocol::acp::AcpProvider::Omp, omp)];
+    let agents = Agents {
+        acp: &programs,
+        ..Agents::default()
+    };
+    let add = ClientMessage::AddAccount {
+        request_id: "t".into(),
+        agent: AgentKind::from_str_lossy("omp"),
+        label: String::new(),
+    };
+    let (reply, folder) = tokio::join!(
+        staged_login(
+            &test.store,
+            &test.signs,
+            &test.env,
+            agents,
+            add,
+            Duration::from_secs(12)
+        ),
+        async {
+            let folder = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some((agent, slot, _)) = test.store.slots_to_clean().unwrap().first() {
+                        let folder = protocol::root_dir().join("accounts").join(agent).join(slot);
+                        if folder.join(".sign-in-allowed").exists()
+                            && folder
+                                .join("sign-in.command")
+                                .metadata()
+                                .is_ok_and(|s| s.len() > 0)
+                        {
+                            break folder;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let mut script = tokio::process::Command::new("/bin/sh");
+            script
+                .arg(folder.join("sign-in.command"))
+                .env_clear()
+                .envs(&test.env);
+            assert!(!crate::spawn::output(&mut script)
+                .await
+                .unwrap()
+                .status
+                .success());
+            folder
+        }
+    );
+    assert!(
+        matches!(reply,ServerMessage::AccountsRefused{message,..} if message.contains("ended before"))
+    );
+    assert!(test.store.accounts().unwrap().is_empty());
+    assert!(!folder.exists());
+}

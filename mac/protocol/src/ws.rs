@@ -612,12 +612,31 @@ pub enum ClientMessage {
     ListAccounts {
         request_id: String,
     },
-    /// **Adds an account for `agent`**, labelled `label`, with an id the computer makes; it is not made the active
-    /// one. Answered with one [`ServerMessage::Accounts`]; a label one of `agent`'s accounts already has is refused, and
-    /// nothing changes.
+    /// Accept the verified destination for a session stopped by its subscription limit.
+    ContinueAccount {
+        request_id: String,
+        session_uid: String,
+        account_id: Option<String>,
+    },
+    /// Change one placement preference for this agent on the computer.
+    UpdateAccountSettings {
+        request_id: String,
+        agent: crate::agent::AgentKind,
+        #[serde(default)]
+        account_id: Option<String>,
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        position: Option<usize>,
+        #[serde(default)]
+        spread: Option<bool>,
+    },
+    /// Sign in through a new home and add the verified account. Before minor 82 an app sends a
+    /// label and expects a provisional id for its following SignInAccount.
     AddAccount {
         request_id: String,
         agent: crate::agent::AgentKind,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         label: String,
     },
     /// **Makes `account_id` the account `agent`'s starts use**, or its Default (the agent as it is on the computer)
@@ -633,15 +652,13 @@ pub enum ClientMessage {
         #[serde(default)]
         account_id: Option<String>,
     },
-    /// **Signs `account_id` in with its agent's own login, on this computer**: the agent opens the sign-in in a
-    /// browser here. Answered at once with one [`ServerMessage::Accounts`] in which that account is `signing_in`; when
-    /// the login ends (finished in the browser, replaced by a newer sign-in, or after ten minutes) the list is pushed
-    /// with its `signed_in` as it then is and `signing_in` gone. One sign-in at a time per computer: a new one
-    /// replaces the one going. Codex runs `codex login` in the account's home; Claude Code runs `claude auth login` with
-    /// its storage and config directories the account's folder.
+    /// Reconnect the row through a new home. With `wait`, the reply carries the verified outcome.
+    /// Older clients receive the immediate acknowledgement followed by a listing when sign-in ends.
     SignInAccount {
         request_id: String,
         account_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
     },
     /// **Removes `account_id`**: its agent's own logout in its home, then the account is gone from the list; an agent
     /// whose active account it was goes back to its Default. A thread started on it still resumes on another account.
@@ -1019,6 +1036,8 @@ pub enum ServerMessage {
         /// last read; omitted when none is.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         agent_sign_ins: Vec<AgentSignIn>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        settings: Vec<AccountSettings>,
     },
     /// A refused account request (any of [`ClientMessage::ListAccounts`], [`ClientMessage::AddAccount`],
     /// [`ClientMessage::ActivateAccount`], [`ClientMessage::SignInAccount`], [`ClientMessage::RemoveAccount`]), naming
@@ -1288,6 +1307,19 @@ pub enum StartSessionResult {
     NeedsTrust { path: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSettings {
+    pub agent: crate::agent::AgentKind,
+    pub spread: bool,
+    pub rows: Vec<AccountPlacement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountPlacement {
+    pub account_id: Option<String>,
+    pub enabled: bool,
+}
+
 /// One of an agent's accounts on a computer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentAccount {
@@ -1309,10 +1341,9 @@ pub struct AgentAccount {
     /// What its agent says of the account, read on demand ([`AccountFacts`]); absent until read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<AccountFacts>,
-    /// Another of its agent's accounts on this computer, its Default included, is signed in as the same email: the
-    /// two are one account. Omitted when false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub same_as_another: bool,
+    /// The verified address kept with the account, including while signed out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 
 /// What an agent says of one of its accounts, read from it on demand (Codex: `account/read` and
@@ -3377,10 +3408,14 @@ mod tests {
             crate::PROTOCOL_MINOR >= 80,
             "merged PR details and conflict context are minor 80"
         );
+        const _: () = assert!(
+            crate::PROTOCOL_MINOR >= 81,
+            "file content confirmation is minor 81"
+        );
         assert_eq!(
             crate::PROTOCOL_MINOR,
-            81,
-            "file content confirmation is minor 81"
+            82,
+            "account identity and placement are minor 82"
         );
     }
 
@@ -4565,13 +4600,14 @@ mod tests {
                 signing_in: false,
                 not_separate: false,
                 facts: None,
-                same_as_another: false,
+                email: None,
             }],
             active: vec![ActiveAccount {
                 agent: crate::agent::AgentKind::Codex,
                 account_id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
             }],
             defaults: Vec::new(),
+            settings: Vec::new(),
             agent_sign_ins: Vec::new(),
         };
         let expected = serde_json::json!({"type": "accounts", "request_id": "a2",
@@ -4586,6 +4622,7 @@ mod tests {
             ClientMessage::SignInAccount {
                 request_id: "a7".into(),
                 account_id: "01M80QGTWR9RCHBSJWR169GXCN".into(),
+                wait: false,
             },
             serde_json::json!({"type": "sign_in_account", "request_id": "a7",
                 "account_id": "01M80QGTWR9RCHBSJWR169GXCN"}),
@@ -4598,7 +4635,7 @@ mod tests {
             signing_in: true,
             not_separate: false,
             facts: None,
-            same_as_another: false,
+            email: None,
         };
         assert_eq!(
             serde_json::to_value(&known).unwrap(),
@@ -4638,7 +4675,7 @@ mod tests {
                 signing_in: false,
                 not_separate: false,
                 facts: Some(facts.clone()),
-                same_as_another: true,
+                email: Some("work@example.test".into()),
             }],
             active: Vec::new(),
             defaults: vec![DefaultAccount {
@@ -4648,13 +4685,14 @@ mod tests {
                     ..facts
                 },
             }],
+            settings: Vec::new(),
             agent_sign_ins: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&told).unwrap(),
             serde_json::json!({"type": "accounts", "active": [],
                 "accounts": [{"id": "01M80QGTWR9RCHBSJWR169GXCN", "agent": "codex", "label": "Work",
-                    "signed_in": true, "same_as_another": true,
+                    "signed_in": true, "email": "work@example.test",
                     "facts": {"email": "work@example.test", "plan": "plus", "read_at": "2026-11-22T21:00:00.000Z",
                         "windows": [{"used_percent": 42, "window_minutes": 300, "resets_at": 1800000000}]}}],
                 "defaults": [{"agent": "codex",
@@ -4668,7 +4706,7 @@ mod tests {
             signing_in: false,
             not_separate: true,
             facts: None,
-            same_as_another: false,
+            email: None,
         };
         assert_eq!(
             serde_json::to_value(&shared).unwrap(),
@@ -4681,6 +4719,7 @@ mod tests {
             accounts: Vec::new(),
             active: Vec::new(),
             defaults: Vec::new(),
+            settings: Vec::new(),
             agent_sign_ins: Vec::new(),
         };
         assert_eq!(
@@ -4707,6 +4746,7 @@ mod tests {
             accounts: Vec::new(),
             active: Vec::new(),
             defaults: Vec::new(),
+            settings: Vec::new(),
             agent_sign_ins: vec![AgentSignIn {
                 agent: crate::agent::AgentKind::ANTIGRAVITY,
                 signed_in: Some(false),

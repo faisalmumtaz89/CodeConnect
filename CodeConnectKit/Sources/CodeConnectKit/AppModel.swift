@@ -1346,6 +1346,28 @@ public final class AppModel {
         return connection.capabilities?.keepsAccounts == true
     }
 
+    public var supportsAccountSettings: Bool {
+        #if DEBUG
+            if let fixture = fixtureAccountBook { return !fixture.settings.isEmpty }
+        #endif
+        return keepsAccounts && connection.profile.protocolMinor >= Wire.accountSettingsMinor
+    }
+
+    public func updateAccountSettings(agent: StartAgent, id: String? = nil, enabled: Bool? = nil, position: Int? = nil, spread: Bool? = nil) async {
+        _ = await accountsRequest { try await $0.updateAccountSettings(agent: agent, id: id, enabled: enabled, position: position, spread: spread) }
+    }
+
+    public func nextAccount(for key: String) -> RunAccount? { summary(for: key)?.limit?.nextAccount }
+
+    public func continueOnAccount(_ account: RunAccount, for key: String) async -> String? {
+        guard let uid = summary(for: key)?.sessionUID, nextAccount(for: key) == account else {
+            return "This session’s account has changed."
+        }
+        let accepted = await accountsRequest { try await $0.continueAccount(sessionUID: uid, accountID: account.id) }
+        refreshFleet()
+        return accepted ? nil : accountsProblem ?? "The account is busy. Try again."
+    }
+
     /// Asks this computer for its accounts.
     public func loadAccounts() async {
         #if DEBUG
@@ -1361,8 +1383,8 @@ public final class AppModel {
 
     /// Adds an account for `agent` named `label`; true once the computer has it.
     @discardableResult
-    public func addAccount(agent: StartAgent, label: String) async -> Bool {
-        await accountsRequest { try await $0.addAccount(agent: agent, label: label) }
+    public func addAccount(agent: StartAgent) async -> Bool {
+        await accountsRequest { try await $0.addAccount(agent: agent) }
     }
 
     /// Makes `accountID` (nil: Default) the account `agent`'s next starts use; true once the computer has made it. Then
@@ -1381,11 +1403,10 @@ public final class AppModel {
         !accountsBusy && !(accountBook?.accounts(for: agent).contains(where: \.signingIn) ?? false)
     }
 
-    /// A click on `account`'s row: a signed-out one is signed in again, as its menu's Sign In Again does, and never
-    /// becomes the account in use, so no session moves onto an account that can't start; any other is chosen.
+    /// Choose a signed-in row. Reconnecting requires its explicit Sign In Again action.
     @discardableResult
     public func choose(_ account: AgentAccount) async -> Bool {
-        if account.signedOut { return await signInAccount(accountID: account.id) }
+        guard !account.signedOut, !account.signingIn else { return false }
         guard let agent = StartAgent(rawValue: account.agent) else { return false }
         return await activateAccount(agent: agent, accountID: account.id)
     }
@@ -1422,27 +1443,13 @@ public final class AppModel {
                 .map(\.projectLabel))
     }
 
-    /// Adds an account for `agent` and starts its sign-in in the browser at once; no name is asked of the person (an
-    /// account reads as its email once signed in). The name the computer keeps is composed: the agent's own name and the
-    /// next number no account of it bears, "Codex 2", within the computer's rule (1 to 64 characters, one per name).
-    @discardableResult
-    public func addAndSignIn(agent: StartAgent) async -> Bool {
-        let taken = Set(accountBook?.accounts(for: agent).map(\.label) ?? [])
-        let label = (2...).lazy.map { "\(agent.displayName) \($0)" }.first { !taken.contains($0) }!
-        guard await addAccount(agent: agent, label: label),
-            let added = accountBook?.accounts(for: agent).first(where: { $0.label == label })
-        else { return false }
-        return await signInAccount(accountID: added.id)
-    }
-
     /// Removes `accountID` (its agent signs it out first); true once the computer has removed it.
     @discardableResult
     public func removeAccount(accountID: String) async -> Bool {
         await accountsRequest { try await $0.removeAccount(accountID: accountID) }
     }
 
-    /// Starts `accountID`'s sign-in in a browser on the computer; true once the computer has it going (that account
-    /// `signingIn` in the book). Its end arrives as a pushed listing.
+    /// Reconnect through a fresh home and wait for the verified result.
     @discardableResult
     public func signInAccount(accountID: String) async -> Bool {
         await accountsRequest { try await $0.signInAccount(accountID: accountID) }
