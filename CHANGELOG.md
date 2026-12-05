@@ -3,6 +3,35 @@
 User-facing changes, newest first. Mac releases are cut per
 [`RELEASING.md`](RELEASING.md); the iPhone app ships on its own App Store track.
 
+## CodeConnect 0.19.54, with the iPhone app 1.1.54
+
+- On the Mac, each tool call has its own row in the conversation. The grouped tool disclosure and the
+  conversation’s custom keyboard focus ring are gone. The sidebar lines up with the conversation. Settings
+  marks this Mac as “Active” and shows the current appearance choices. In Start, recent folders with the same
+  name show their parent paths. Changes shows old and new line numbers, plus the lines around a conflict and
+  the resulting commit for a merged pull request when those details are available.
+- In a live Claude session started by CodeConnect, Rewind lets you edit an eligible earlier message and
+  continue the conversation from there. If file checkpointing was on and Claude saved a checkpoint for that
+  message, you can also preview and restore the listed files. In a live, connected Codex session, Rewind
+  changes only the conversation.
+- In Settings › Accounts, usage meters appear when the agent supplies usage figures. Other accounts can show
+  sign-in instructions or account order. For each agent that supports multiple accounts, turn on “Spread usage
+  across my subscriptions” and choose which accounts to use for new sessions. Turn it off to use that agent’s
+  active account, even if its “Use for new sessions” switch is off.
+- With spreading on, new sessions use an enabled account that can run your selected model. For Claude, Codex
+  and Gemini models in Antigravity, CodeConnect compares fresh usage figures and picks the account with the
+  most room left in its tightest limit. A fresh reading takes priority over unknown usage. Your account order
+  breaks ties and decides when there are no comparable figures. Other agents use your order. When an account reaches
+  a usage limit for your model, CodeConnect skips it until the limit resets. If no account qualifies, the session
+  cannot start. CodeConnect never changes your selected model.
+- Sign In Again asks for the same person on a verified Claude or Codex account. If the browser signs in as
+  someone else, the original account and its sessions stay in place. If CodeConnect cannot verify an older
+  account’s previous sign-in, it asks you to use Add Account.
+- AI session titles now name the subject of your first message and usually keep issue numbers and technical names.
+- On iPhone Duo, Home fills the outer screen and the session header shows the title, project and computer.
+  Swipe actions stay tucked away until you swipe. If a Home row shows a sub-session’s approval request, swiping
+  acts on that request.
+
 ## CodeConnect 0.19.53, with the iPhone app 1.1.53
 
 - A session starts with the first line of your first message as its title. If you're signed in to Claude or Codex,
