@@ -1079,8 +1079,8 @@ public enum StartedSessionWords {
 
     /// Ending `name`, whose started sessions `open` (their titles) have not ended: the shipped card, with a line that
     /// they end too (the one End ends them).
-    public static func endMainAsk(_ name: String, agent: String, open: [String]) -> AskWords {
-        let shipped = FleetWords.endAsk(name, agent: agent, then: FleetWords.joinsEarlier)
+    public static func endMainAsk(_ name: String, agent: String, open: [String], then: String = FleetWords.joinsEarlier) -> AskWords {
+        let shipped = FleetWords.endAsk(name, agent: agent, then: then)
         guard !open.isEmpty else { return shipped }
         let titles = open.map { "“\($0)”" }.joined(separator: ", ")
         let line = open.count == 1 ? "Its started session ends too: \(titles)" : "Its started sessions end too: \(titles)"
@@ -1093,8 +1093,9 @@ public enum StartedSessionWords {
     /// merged into `branch`), and under its note one line for each that stays (`plan.staying`).
     public static func archiveMainAsk(_ name: String, agent: String, plan: StartedArchive, branch: String) -> AskWords {
         let shipped = FleetWords.archiveAsk(name, agent: agent)
-        let going: [AskWords.Item] =
-            plan.goes ? [.init(mark: "archivebox", words: "Archives its started sessions already merged into \(branch)")] : []
+        let names = plan.going.map { "“\($0)”" }.joined(separator: ", ")
+        let going: [AskWords.Item] = plan.goes
+            ? [.init(mark: "archivebox", words: "Archives its started sessions already merged into \(branch): \(names)")] : []
         return AskWords(
             title: shipped.title, items: shipped.items + going, note: ([shipped.note] + plan.staying).joined(separator: "\n"),
             cancel: shipped.cancel, confirm: shipped.confirm)

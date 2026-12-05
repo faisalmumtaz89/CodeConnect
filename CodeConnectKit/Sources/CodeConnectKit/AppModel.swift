@@ -2282,6 +2282,29 @@ public final class AppModel {
             })
     }
 
+    public func endAsk(key: String, title: String) -> AskWords {
+        let rows = fleet
+        guard let row = rows.first(where: { $0.id == key }) else { return FleetWords.endAsk(title, agent: "The agent") }
+        let agent = row.summary.agent.displayName
+        if let by = row.summary.startedBy, let main = rows.first(where: { $0.summary.sessionUID == by.sessionUID }) {
+            return StartedSessionWords.endAsk(
+                title, agent: agent, main: StartAskWords.shortTitle(main.title), reports: by.reportPending)
+        }
+        let open = rows.filter {
+            $0.summary.startedBy?.sessionUID == key && $0.summary.lifecycle != .exited && !$0.summary.archived
+        }
+        return StartedSessionWords.endMainAsk(
+            title, agent: agent, open: open.map(\.title), then: "The session moves to \(FleetStatus.ended.label)")
+    }
+
+    public func archiveAsk(for row: FleetRow, branch: String) async -> AskWords {
+        let children = fleet.filter { $0.summary.startedBy?.sessionUID == row.id && !$0.summary.archived }
+        var gits: [String: RunGit] = [:]
+        for child in children { gits[child.id] = await readRunGit(key: child.id) }
+        return StartedSessionWords.archiveMainAsk(
+            row.title, agent: row.summary.agent.displayName, plan: StartedArchive(children, gits: gits), branch: branch)
+    }
+
     public var blockedCount: Int { fleet.filter { $0.status == .blocked }.count }
 
     /// Creates on demand. Only ever called from event handling — a view that

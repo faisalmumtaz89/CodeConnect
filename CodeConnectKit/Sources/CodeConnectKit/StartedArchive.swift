@@ -5,14 +5,15 @@ import Foundation
 /// each one's repository as its computer read it just now.
 public struct StartedArchive: Sendable, Equatable {
     /// Some started session goes with the main.
-    public let goes: Bool
+    public let going: [String]
+    public var goes: Bool { !going.isEmpty }
     /// Each that stays, in the card's words: its title and why.
     public let staying: [String]
 
     /// `children`, the main's started sessions not archived; `gits`, each one's repository as read, absent where it
     /// could not be read. One working (a turn running or a card open) stays whatever its repository says.
     public init(_ children: [FleetRow], gits: [String: RunGit]) {
-        var goes = false
+        var going: [String] = []
         var staying: [String] = []
         for row in children {
             if [.running, .stopping, .blocked].contains(row.status) {
@@ -23,13 +24,13 @@ public struct StartedArchive: Sendable, Equatable {
                 } else if ahead > 0 {
                     staying.append(StartedSessionWords.staysNotMerged(row.title, commits: Int(ahead)))
                 } else {
-                    goes = true
+                    going.append(row.title)
                 }
             } else {
                 staying.append(StartedSessionWords.staysUnread(row.title))
             }
         }
-        self.goes = goes
+        self.going = going
         self.staying = staying
     }
 }

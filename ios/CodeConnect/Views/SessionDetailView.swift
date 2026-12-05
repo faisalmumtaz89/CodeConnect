@@ -1128,7 +1128,7 @@ struct SessionDetailView: View {
                 ])
         }
         .ccConfirmation(isPresented: $confirmingEndRun) {
-            let ask = FleetWords.endAsk(label.inline, agent: summary?.agent.displayName ?? "The agent")
+            let ask = model.endAsk(key: key, title: label.inline)
             return CCConfirmation(
                 title: ask.title, message: ask.message,
                 answers: [

@@ -87,7 +87,7 @@ final class StartedEndArchiveTests: XCTestCase {
         let ask = StartedSessionWords.archiveMainAsk("Rebuild Settings", agent: "Claude", plan: plan, branch: "cc/settings")
         let shipped = FleetWords.archiveAsk("Rebuild Settings", agent: "Claude")
         XCTAssertEqual(ask.items.map(\.words), shipped.items.map(\.words) + [
-            "Archives its started sessions already merged into cc/settings",
+            "Archives its started sessions already merged into cc/settings: “Merged pane”",
         ])
         XCTAssertEqual(ask.note, ([shipped.note] + plan.staying).joined(separator: "\n"))
         XCTAssertEqual(StartedArchive([try row("b", title: "One", startedBy: "m")], gits: ["b": try git(ahead: 1)]).staying,

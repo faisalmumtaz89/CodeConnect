@@ -346,7 +346,7 @@ struct FleetView: View {
                     .environment(owner(route.key))
             }
             .ccConfirmation($ending) { row in
-                let ask = FleetWords.endAsk(row.title, agent: row.summary.agent.displayName)
+                let ask = owner(of: row).endAsk(key: row.id, title: row.title)
                 return CCConfirmation(
                     title: ask.title, message: ask.message,
                     answers: [
@@ -796,11 +796,11 @@ struct FleetView: View {
         let owner = owner(of: row)
         Task {
             let plan = ArchiveEnded([row], gits: await owner.readRunGit(key: row.id).map { [row.id: $0] } ?? [:])
-            pendingRemoval =
-                plan.going.isEmpty
-                ? PendingRemoval(stays: plan.staying.joined(separator: " "))
-                : PendingRemoval(
-                    archive: FleetWords.archiveAsk(row.title, agent: row.summary.agent.displayName), run: archive)
+            if let going = plan.going.first {
+                pendingRemoval = PendingRemoval(archive: await owner.archiveAsk(for: row, branch: going.branch), run: archive)
+            } else {
+                pendingRemoval = PendingRemoval(stays: plan.staying.joined(separator: " "))
+            }
         }
     }
 

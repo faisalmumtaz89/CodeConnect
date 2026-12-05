@@ -7,6 +7,21 @@ final class HomeRowMenuUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testEndingAParentNamesItsOpenSubSessions() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_FIXTURE", "started"]
+        app.launch()
+        let main = app.buttons["session-01M8MJ3MDP3NKB2YANVZCE93SF"]
+        XCTAssertTrue(main.waitForExistence(timeout: 20))
+        main.press(forDuration: 1)
+        app.buttons["End Session"].tap()
+        let detail = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Its started sessions end too")).firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        XCTAssertTrue(detail.label.contains("alpha") && detail.label.contains("beta"), detail.label)
+        app.buttons["endRun.cancel"].tap()
+        XCTAssertTrue(main.exists)
+    }
+
     func testALongPressOffersTheSessionsActionsAndEndAsksFirst() {
         let app = XCUIApplication()
         // A computer that ends sessions (`stop_run`), as one whose sessions the app started does.
