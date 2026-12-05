@@ -1844,10 +1844,11 @@ shared `/tmp` is not yours to change.
   person's End (an accepted miss).
 * **Ending or archiving a session takes the sessions it started with it** (`>= 73`): its
   `stop_run` also stops the sessions it started that are still running (only the person's End
-  does; Archive's own stop of a session stops that session alone). Its `archive`, once its own
-  checks hold, archives each session it started whose branch its branch has merged, by that
-  session's own Archive, so one that is working or has changes stays; one with commits its
-  branch lacks stays too. A refusal of its own archives none.
+  does; Archive's own stop of a session stops that session alone). A refusal of its own archives
+  none of its children. Once its own archive is recorded, the daemon tries each child's Archive
+  separately, against the parent's archived commit. A child that is working, has changes, or
+  has commits the parent lacks stays. A child refusal does not undo the parent's archive or
+  prevent the daemon from trying the remaining children.
 * **Each session's log says what it sent and read** (`>= 74`): `mail_sent` when a message is
   kept (or refused before, or its send card not allowed: `card:<request_id>`), then `mail_state`
   at each change, in five states (not yet sent, sent, delivered, not sent, not delivered); and

@@ -2021,14 +2021,14 @@ impl Store {
         Ok(())
     }
 
-    /// The runs the session `main_uid` started ([`Store::keep_started_session`]), oldest first.
-    pub fn started_from(&self, main_uid: &str) -> Result<Vec<String>> {
+    /// The UIDs and branches of the runs the session `main_uid` started, oldest first.
+    pub fn started_from(&self, main_uid: &str) -> Result<Vec<(String, String)>> {
         let conn = self.read();
         let mut stmt = conn.prepare_cached(
-            "SELECT session_uid FROM started_sessions WHERE main_uid = ?1 ORDER BY rowid",
+            "SELECT session_uid, branch FROM started_sessions WHERE main_uid = ?1 ORDER BY rowid",
         )?;
         let started = stmt
-            .query_map(params![main_uid], |row| row.get::<_, String>(0))?
+            .query_map(params![main_uid], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(started)
     }
