@@ -187,6 +187,7 @@ private struct HomeRowFace: View, Equatable {
     @ViewBuilder private var second: some View {
         if typeSize.isAccessibilitySize {
             wrapped.ccType(CC.type.reading).fixedSize(horizontal: false, vertical: true)
+                .preference(key: CCLineCut.self, value: false)
         } else {
             faded
         }

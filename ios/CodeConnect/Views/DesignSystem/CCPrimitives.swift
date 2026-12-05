@@ -391,8 +391,10 @@ extension View {
 /// measured only decides whether it fades and how VoiceOver frames it.
 /// Whether a line that reports it (`ccFade(reportsCut:)`) was cut: true when any was.
 struct CCLineCut: PreferenceKey {
-    static let defaultValue = false
-    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+    static let defaultValue: Bool? = nil
+    static func reduce(value: inout Bool?, nextValue: () -> Bool?) {
+        if let next = nextValue() { value = next || value == true }
+    }
 }
 
 private struct CCFade: ViewModifier {
@@ -422,7 +424,7 @@ private struct CCFade: ViewModifier {
                 line
             }
         }
-        .preference(key: CCLineCut.self, value: reportsCut && cut)
+        .preference(key: CCLineCut.self, value: reportsCut && whole > 0 && room > 0 ? cut : nil)
     }
 }
 

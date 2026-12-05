@@ -38,6 +38,15 @@ final class HomeSwipeUITests: SwipeToRemoveUITestsBase {
         XCTAssertTrue(receipt.firstMatch.waitForExistence(timeout: 5), "the tapped answer reached the fixture computer")
     }
 
+    func testAMessageSummaryOpensTheWholeRequest() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_FIXTURE", "msgRead", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"]
+        app.launch()
+        let shown = open("session-01K1B3XQ8ZC0DE5FGH7JKMR3B0", in: app, width: 120)
+        tap(40, past: shown, in: app)
+        XCTAssertTrue(app.staticTexts["Claude asks to read a message"].waitForExistence(timeout: 8))
+    }
+
     func testAFadedCommandOpensItsDecision() {
         let app = XCUIApplication()
         app.launchArguments = ["-CC_CODEX", "card-command-worst"]

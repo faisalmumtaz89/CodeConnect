@@ -41,6 +41,19 @@ final class HomeLineTests: XCTestCase {
         XCTAssertEqual(line(row(.blocked), ask: ask), "Asks to use Write · /Users/dev/app/Feature.swift")
     }
 
+    func testOnlyAWholeCommandOrSinglePathCanBeAnsweredOnTheRow() {
+        for (tool, input, whole) in [
+            ("Bash", ["command": "pwd"], true), ("Read", ["file_path": "README.md"], true),
+            ("Bash", ["command": "pwd\nls"], false), ("Write", ["file_path": "a", "content": "b"], false),
+            ("Read", ["file_path": "a", "offset": "2"], false), ("WebFetch", ["url": "https://example.org"], false),
+            ("file change", ["path": "a"], false),
+        ] {
+            let ask = card(tool, .object(input.mapValues(JSONValue.string)))
+            XCTAssertEqual(HomeLine.showsWholeAsk(ask, line: line(row(.blocked), ask: ask)), whole, tool)
+            XCTAssertFalse(HomeLine.showsWholeAsk(ask, line: HomeLine.limitReached))
+        }
+    }
+
     func testAQuestionSaysItsOwnWords() {
         let ask = card(
             "AskUserQuestion",

@@ -709,7 +709,7 @@ struct FleetView: View {
         return HomeSwipeRow(
             rowID: cell.row.id, coordinator: swipeCloses,
             actions: { swipeActions(cell, removable: removable, lineCut: $0) }
-        ) {
+        ) { swipe in
             let offline = HomeOfflineCard.shows(owner)
             HomeRow(content: cell, fold: cell.subSessions.map { _ in { fold(row.id) } }) {
                 path.append(SessionRoute(key: cell.row.id))
@@ -721,9 +721,7 @@ struct FleetView: View {
                     if !offline, let subSessions = cell.subSessions {
                         Button(RunListWords.subSessions(shown: subSessions.open)) { fold(row.id) }
                     }
-                    // VoiceOver reads the row's whole label, the ask with it, so an approval's Allow and Deny are
-                    // offered as for a line shown whole.
-                    let answers = row.status == .blocked ? swipeActions(cell, removable: removable, lineCut: false) : []
+                    let answers = row.status == .blocked ? swipe : []
                     ForEach(answers.indices, id: \.self) { index in
                         let action = answers[index]
                         Button(action.spoken) {
@@ -825,7 +823,8 @@ struct FleetView: View {
         guard !HomeOfflineCard.shows(owner) else { return [] }
         if row.status == .blocked {
             guard !cell.asksQuestion, let item = frontCard(row), StartAsk.verified(item.card) == nil else { return [] }
-            guard !lineCut else {
+            guard !lineCut, cell.mark.id == row.id, HomeLine.showsWholeAsk(item.card, line: cell.line),
+                item.card.verification.renderMatchesDisplayText else {
                 return [
                     CCSwipeAction(
                         title: "Open", working: "Open", spoken: "Open", fill: CC.color.borderStrong,

@@ -8,13 +8,14 @@ struct HomeSwipeRow<Content: View>: View {
     let coordinator: CCSwipeCloseCoordinator?
     /// What the swipe offers, given whether the second line was cut.
     let actions: (_ lineCut: Bool) -> [CCSwipeAction]
-    @ViewBuilder let content: () -> Content
+    @ViewBuilder let content: ([CCSwipeAction]) -> Content
 
-    @State private var lineCut = false
+    @State private var lineCut = true
 
     var body: some View {
-        CCSwipeActions(actions: actions(lineCut), rowID: rowID, coordinator: coordinator) {
-            content().onPreferenceChange(CCLineCut.self) { lineCut = $0 }
+        let available = actions(lineCut)
+        CCSwipeActions(actions: available, rowID: rowID, coordinator: coordinator) {
+            content(available).onPreferenceChange(CCLineCut.self) { lineCut = $0 ?? true }
         }
     }
 }
