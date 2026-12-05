@@ -44,9 +44,15 @@ final class WideToolLabelUITests: XCTestCase {
     /// The lines of text drawn inside `element`, as recognised in its screenshot.
     /// Runs recognised on one line are joined left to right: monospace spacing
     /// splits `--pass 8` into two.
-    private func drawnLines(_ element: XCUIElement) -> [String] {
+    private func drawnLines(_ element: XCUIElement, textMaxX: CGFloat?) -> [String] {
         guard let image = element.screenshot().image.cgImage else { return [] }
         let request = VNRecognizeTextRequest()
+        if let textMaxX {
+            let frame = element.frame
+            let width = min(frame.maxX, textMaxX) - frame.minX
+            guard width > 0 else { return [] }
+            request.regionOfInterest = CGRect(x: 0, y: 0, width: width / frame.width, height: 1)
+        }
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
         try? VNImageRequestHandler(cgImage: image).perform([request])
@@ -112,10 +118,10 @@ final class WideToolLabelUITests: XCTestCase {
     }
 
     private func assertDraws(
-        _ element: XCUIElement, _ command: String, _ cut: Cut, _ what: String,
+        _ element: XCUIElement, _ command: String, _ cut: Cut, _ what: String, textMaxX: CGFloat? = nil,
         file: StaticString = #filePath, line: UInt = #line
     ) {
-        let lines = drawnLines(element)
+        let lines = drawnLines(element, textMaxX: textMaxX)
         XCTAssertTrue(
             lines.contains { draws($0, command, cut) },
             "\(what): \"\(command)\" is not drawn, whole or cut at the \(cut); recognised \(lines)",
@@ -224,7 +230,10 @@ final class WideToolLabelUITests: XCTestCase {
             XCTAssertTrue(row.exists, "the \(tool) row")
             assertInside(row, screen, "the \(tool) row")
             // A command fades at its end and a path at its start, so the file shows.
-            assertDraws(row, argument, tool == "Bash" ? .fadedEnd : .fadedStart, "the \(tool) row")
+            // The 12 pt running glyph sits inside the list’s 16 pt page margin. Vision can read its dashed
+            // circle as an O. End the text region halfway through the 8 pt gap before the glyph.
+            let textMaxX = screen.maxX - 16 - 12 - 4
+            assertDraws(row, argument, tool == "Bash" ? .fadedEnd : .fadedStart, "the \(tool) row", textMaxX: textMaxX)
         }
     }
 }
