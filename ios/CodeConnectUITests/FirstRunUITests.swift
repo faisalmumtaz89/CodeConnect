@@ -1,6 +1,19 @@
 import XCTest
 
 final class FirstRunUITests: XCTestCase {
+    func testSettingsExplainsAnUnreadableScanAndKeepsAddAComputerAvailable() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_SCANNED_CODE", "https://example.invalid"]
+        app.launch()
+        app.buttons["tab-settings"].tap()
+        let add = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Add a computer")).firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        XCTAssertTrue(app.staticTexts["COULD NOT READ THAT CODE"].waitForExistence(timeout: 8))
+        XCTAssertTrue(add.exists)
+    }
+
     func testTheFirstHomeOffersScanningAndManualEntryAboveTheTabs() {
         continueAfterFailure = false
         let app = XCUIApplication()

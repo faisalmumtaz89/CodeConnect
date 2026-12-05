@@ -72,9 +72,7 @@ struct PairingView: View {
                             glyph: "desktop", title: "Connect your computer",
                             message: "On your Mac, open CodeConnect, then Settings › Computers › Add, and choose iPhone.")
                         Spacer(minLength: CC.space.md)
-                        if let scanError {
-                            CCBanner("Could not read that code", message: scanError, tone: .warning)
-                        }
+                        scanFailure
                         if let error = machines.pairingError {
                             CCBanner("Pairing failed", message: error, tone: .danger)
                         }
@@ -99,6 +97,13 @@ struct PairingView: View {
         }
         .background(CC.color.bg)
         .sheet(isPresented: $showSettings) { PairingView() }
+    }
+
+    @ViewBuilder
+    private var scanFailure: some View {
+        if let scanError {
+            CCBanner("Could not read that code", message: scanError, tone: .warning)
+        }
     }
 
     /// The card is replaced in place rather than growing a spinner underneath
@@ -320,6 +325,7 @@ struct PairingView: View {
                     }
                 }
             }
+            scanFailure
         }
     }
 
@@ -563,6 +569,11 @@ struct PairingScanSheet: View {
         .overlay(alignment: .topLeading) { cancelButton }
         .background(CC.color.bg)
         .presentationBackground(CC.color.bg)
+        #if DEBUG
+            .onAppear {
+                if let payload = UserDefaults.standard.string(forKey: "CC_SCANNED_CODE") { onScan(payload) }
+            }
+        #endif
     }
 
     private var camera: some View {
