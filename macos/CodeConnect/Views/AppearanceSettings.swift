@@ -25,8 +25,7 @@ enum AppearancePreviewMode: String, CaseIterable, Equatable, Identifiable {
 }
 
 /// Settings › Appearance: Mode (System, Light, Dark), the theme (six built-ins, then custom themes, each a tiny window
-/// in its own colours), the start screen's background (its own choice, in the theme's greys), and typography with
-/// Increase contrast.
+/// in its own colours), the start screen's background, interface size, reading text, and code font.
 struct AppearanceSettings: View {
     @Binding var editorActive: Bool
     @Binding var pendingNavigation: SettingsNavigationTarget?
@@ -34,7 +33,6 @@ struct AppearanceSettings: View {
 
     @Environment(AppearanceStore.self) private var store
     @State private var fonts = MonospaceFonts.shared
-    @State private var showsMoreOptions = false
     /// Which polarity slot is being browsed when `mode == .system && separateLightDark`.
     @State private var inspectedSlot: ThemePolarity?
     /// Active in-place Theme Editor session (replaces overview cleanly while keeping SettingsList live).
@@ -107,7 +105,6 @@ struct AppearanceSettings: View {
                             themeGroup
                             startScreenGroup
                             typographyGroup
-                            moreOptions
                         }
                     }
                     #if DEBUG
@@ -432,91 +429,6 @@ struct AppearanceSettings: View {
         }
     }
 
-    private var moreOptions: some View {
-        VStack(alignment: .leading, spacing: Theme.size(12)) {
-            Button {
-                showsMoreOptions.toggle()
-            } label: {
-                HStack(spacing: Theme.size(6)) {
-                    Image(systemName: showsMoreOptions ? "chevron.down" : "chevron.right")
-                        .font(.system(size: Theme.size(9), weight: .medium))
-                    Text("More appearance settings").font(Theme.ui(13))
-                }
-                .foregroundStyle(Theme.text2)
-            }
-            .buttonStyle(.hover(bare: true, flush: .leading, id: "settings.appearance.more"))
-            .accessibilityIdentifier("settings.appearance.more")
-            .accessibilityValue(showsMoreOptions ? "Expanded" : "Collapsed")
-            if showsMoreOptions {
-                SettingsCard { additionalRows }
-            }
-        }
-    }
-
-    @ViewBuilder private var additionalRows: some View {
-        let typo = store.activeTypography
-        let systemContrast = store.systemIncreasedContrast
-        if store.preferences.mode == .system {
-            SettingsRow(
-                title: "Separate light and dark themes",
-                line: "Choose a different theme for macOS's light and dark appearance."
-            ) {
-                SettingsSwitch(
-                    label: "Separate light and dark themes",
-                    id: "settings.appearance.separateLightDark",
-                    isOn: Binding(
-                        get: { store.preferences.separateLightDark },
-                        set: { enabled in
-                            applyInstant { store.setSeparateLightDark(enabled) }
-                            if enabled { inspectedSlot = store.desiredPolarity }
-                        }
-                    )
-                )
-            }
-        }
-
-        SettingsRow(title: "Code size", line: "Code blocks, inline code, diffs and commands.") {
-            sizeStepper(
-                value: typo.codeSize,
-                range: TypographyPreferences.codeSizeRange,
-                step: 1.0,
-                idPrefix: "settings.appearance.codeSize",
-                label: "Code size"
-            ) { next in
-                store.updateTypography { $0.codeSize = next }
-            }
-        }
-
-        SettingsRow(title: "Terminal size", line: "The shell panel at the foot of a session.") {
-            sizeStepper(
-                value: typo.terminalSize,
-                range: TypographyPreferences.terminalSizeRange,
-                step: 0.5,
-                idPrefix: "settings.appearance.terminalSize",
-                label: "Terminal size"
-            ) { next in
-                store.updateTypography { $0.terminalSize = next }
-            }
-        }
-
-        SettingsRow(
-            title: "Increase contrast",
-            line: systemContrast
-                ? "On in macOS Accessibility: borders, secondary text and selection are stronger."
-                : "Stronger borders, secondary text and selection."
-        ) {
-            SettingsSwitch(
-                label: "Increase contrast",
-                id: "settings.appearance.increaseContrast",
-                isOn: Binding(
-                    get: { store.effectiveIncreasedContrast },
-                    set: { enabled in applyInstant { store.setIncreaseContrast(enabled) } }
-                )
-            )
-            .disabled(systemContrast)
-        }
-    }
-
     private func codeFontSubtitle(_ font: CodeFont) -> String {
         if case .custom(let family) = font, !Theme.isCustomMonoInstalled(family) {
             return "“\(family)” is not installed, so Menlo is used."
@@ -589,61 +501,6 @@ struct AppearanceSettings: View {
         .frame(width: Theme.size(224))
         .frame(maxHeight: Theme.size(260))
         .background(Theme.sheet)
-    }
-
-    private func sizeStepper(
-        value: Double,
-        range: ClosedRange<Double>,
-        step: Double,
-        idPrefix: String,
-        label: String,
-        update: @escaping (Double) -> Void
-    ) -> some View {
-        let canDec = value > range.lowerBound + 0.01
-        let canInc = value < range.upperBound - 0.01
-        let formatted = value.truncatingRemainder(dividingBy: 1) == 0
-            ? "\(Int(value)) pt"
-            : String(format: "%.1f pt", value)
-        return HStack(spacing: Theme.size(4)) {
-            Button {
-                update(max(range.lowerBound, value - step))
-            } label: {
-                Image(systemName: "minus")
-                    .font(.system(size: Theme.size(10), weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                    .frame(width: Theme.size(24), height: Theme.size(24))
-                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.buttonBorder))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.hover(radius: Theme.size(6), id: "\(idPrefix).decrease"))
-            .disabled(!canDec)
-            .accessibilityLabel("Decrease \(label)")
-            .accessibilityIdentifier("\(idPrefix).decrease")
-
-            Text(formatted)
-                .font(Theme.mono(12).monospacedDigit())
-                .foregroundStyle(Theme.text)
-                .fadingLine()
-                .frame(width: Theme.size(62), alignment: .center)
-                .accessibilityIdentifier("\(idPrefix).value")
-
-            Button {
-                update(min(range.upperBound, value + step))
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: Theme.size(10), weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                    .frame(width: Theme.size(24), height: Theme.size(24))
-                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: Theme.size(6)))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.size(6)).strokeBorder(Theme.buttonBorder))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.hover(radius: Theme.size(6), id: "\(idPrefix).increase"))
-            .disabled(!canInc)
-            .accessibilityLabel("Increase \(label)")
-            .accessibilityIdentifier("\(idPrefix).increase")
-        }
     }
 
     // MARK: - Actions
