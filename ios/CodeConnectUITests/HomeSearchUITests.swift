@@ -23,6 +23,8 @@ final class HomeSearchUITests: XCTestCase {
         XCTAssertFalse(app.buttons["fleet-filter-menu"].exists, "the computer menu gives way")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "with the keyboard up")
 
+        XCTAssertFalse(app.buttons["tab-settings"].isHittable, "the tabs give their space to the results while typing")
+
         field.typeText("app-2")
         let found = app.staticTexts["home-search-found"]
         XCTAssertTrue(found.waitForExistence(timeout: 5))

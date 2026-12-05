@@ -255,7 +255,7 @@ struct FleetView: View {
                 CCIcon("magnifying-glass", size: 16, weight: .regular)
                     .foregroundStyle(CC.text.tertiary)
                 TextField(RunListWords.search, text: $query)
-                    .ccType(CC.type.body)
+                    .ccType(CC.type.headline.weight(.regular))
                     .foregroundStyle(CC.text.primary)
                     .focused($searchFocused)
                     .submitLabel(.search)
@@ -270,6 +270,7 @@ struct FleetView: View {
                             .ccHitTarget(minWidth: CC.size.hitTarget)
                     }
                     .buttonStyle(.plain)
+                    .frame(height: 40)
                     .accessibilityLabel("Clear")
                 }
             }
@@ -280,7 +281,7 @@ struct FleetView: View {
                 query = ""
                 searching = false
             } label: {
-                Text("Cancel").ccType(CC.type.body).foregroundStyle(CC.text.primary).ccHitTarget(minWidth: 0)
+                Text("Cancel").ccType(CC.type.headline.weight(.regular)).foregroundStyle(CC.text.primary).ccHitTarget(minWidth: 0)
             }
             .buttonStyle(.plain)
             .fixedSize()
@@ -304,15 +305,17 @@ struct FleetView: View {
             // deliberately: it reads the link's age, and read from here
             // that read belonged to the whole home.
             if !typeSize.isAccessibilitySize { FleetBanner { showSettings = true } }
-            HomeTabs(current: searching ? .search : .sessions, nothingToSearch: screen.isEmpty) { tab in
-                switch tab {
-                case .sessions:
-                    query = ""
-                    searching = false
-                case .search:
-                    searching = true
-                case .newSession: openStart()
-                case .settings: showSettings = true
+            if !searchFocused {
+                HomeTabs(current: searching ? .search : .sessions, nothingToSearch: screen.isEmpty) { tab in
+                    switch tab {
+                    case .sessions:
+                        query = ""
+                        searching = false
+                    case .search:
+                        searching = true
+                    case .newSession: openStart()
+                    case .settings: showSettings = true
+                    }
                 }
             }
         }
@@ -579,11 +582,11 @@ struct FleetView: View {
 
         if let results = screen.results {
             Text(RunListWords.found(results.count))
-                .ccType(CC.type.callout)
+                .ccType(CC.type.reading.weight(.medium))
                 .foregroundStyle(CC.text.tertiary)
                 .padding(.horizontal, CC.space.md)
                 .frame(minHeight: 30, alignment: .leading)
-                .padding(.top, CC.space.xxs)
+                .padding(.top, 6)
                 .accessibilityIdentifier("home-search-found")
             ForEach(results, id: \.self) { id in
                 if let cell = screen.cells[id] { rowView(cell, removable: screen.removable.contains(id)) }
