@@ -11,9 +11,12 @@ struct AgentNotice: View {
     let elsewhere: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.size(8)) {
-            ForEach(context.agentNotices, id: \.agent) { notice in
-                self.notice(notice.sentence, signIn: elsewhere && notice.agent == .claude && claudeSignedOut)
+        let notices = context.agentNotices
+        if !notices.isEmpty {
+            VStack(alignment: .leading, spacing: Theme.size(8)) {
+                ForEach(notices, id: \.agent) { notice in
+                    self.notice(notice.sentence, signIn: elsewhere && notice.agent == .claude && claudeSignedOut)
+                }
             }
         }
     }

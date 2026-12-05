@@ -286,7 +286,8 @@ struct StartForm: View {
                     start: { answer(sentStart.start, $0, in: StartContext(model: sentStart.owner)) },
                     cancel: { backToForm(from: sentStart.start) }
                 )
-                .padding(.bottom, Theme.size(20))
+                .padding(.bottom, Theme.size(24))
+                .zIndex(1)
             }
             if let context {
                 AgentNotice(context: context, elsewhere: !isThisMac(context))
@@ -385,15 +386,16 @@ struct StartForm: View {
             folderOpen.toggle()
         } label: {
             HStack(spacing: Theme.size(5)) {
-                Image(systemName: "folder").font(.system(size: Theme.size(11))).accessibilityHidden(true)
+                StartGlyph.folder
                 Text(folder?.name ?? Self.chooseFolder).font(InputBoxChip.font).fadingLine()
-                Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
+                    .frame(maxWidth: Theme.size(110), alignment: .leading)
+                StartGlyph.chevron
             }
             // While none is chosen, the folder is the piece still missing: the bar's one lit, bordered chip.
             .foregroundStyle(Theme.text)
             .inputBoxChip(open: folderOpen, bordered: folder == nil)
         }
-        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, id: "start.folder"))
+        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: false, id: "start.folder"))
         .help(folder?.path ?? Self.chooseFolder)
         .accessibilityIdentifier("start.folder")
         .accessibilityValue(folderOpen ? "open" : "closed")
@@ -401,7 +403,7 @@ struct StartForm: View {
         // Above the chip, as every menu of the box's bar opens (screen 32).
         .overlay(alignment: .bottomLeading) {
             if folderOpen {
-                let placed = PanelPlace.place(widest: browsing ? 440 : 360, leading: folderChip.minX, box: box)
+                let placed = PanelPlace.place(widest: Theme.size(browsing ? 440 : 360), leading: folderChip.minX, box: box)
                 folderPanel(context, width: placed.width).openPanel()
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { folderPanelHeight = $0 }
                     .offset(x: placed.x - folderChip.minX, y: -(InputBoxMetrics.start.chipHeight + Theme.panelGap))
@@ -417,7 +419,7 @@ struct StartForm: View {
         guard folderPanelHeight > 0 else { return Theme.size(260) }
         let others = folderPanelHeight - listShown
         let room = folderChip.minY - Theme.panelGap - PanelPlace.margin - others
-        return min(260, max(room, 44))
+        return min(Theme.size(260), max(room, Theme.size(44)))
     }
 
     /// Up to 360 pt wide, 440 while browsing, inside the box (`PanelPlace.place`).
@@ -428,7 +430,7 @@ struct StartForm: View {
     }
 
     @ViewBuilder private func folderRows(_ context: StartContext) -> some View {
-        VStack(alignment: .leading, spacing: Theme.size(6)) {
+        VStack(alignment: .leading, spacing: 0) {
             if browsing {
                 FolderBrowser(
                     context: context,
@@ -450,12 +452,13 @@ struct StartForm: View {
                 if let picked = picked(context) { folderRow(picked, index: 0) }
             } else {
                 MenuHeader(text: "Recent on \(context.machineName)")
+                    .padding(.bottom, -MenuMetrics.rowGap)
                 let picked = picked(context)
                 ScrollViewReader { list in
                     // The row the keys light comes into sight (`PanelScroll`).
                     PanelScroll {
                         // Not lazy: every folder is in the accessibility tree, scrolled to or not.
-                        VStack(spacing: MenuMetrics.rowGap) {
+                        VStack(spacing: 0) {
                             if let picked { folderRow(picked, index: 0) }
                             ForEach(Array(context.projects.enumerated()), id: \.element.path) { offset, project in
                                 folderRow(project, index: offset + (picked == nil ? 0 : 1))
@@ -488,13 +491,13 @@ struct StartForm: View {
     }
 
     /// A folder on one line, as screen 32 draws it: its mark, in line with Choose Folder, its name, and its path after
-    /// it in grey, faded at its start; no check slot, the chip naming the folder chosen. Row `index` of the menu's
+    /// it in grey, faded at the start to keep the parent folder visible. Row `index` of the menu's
     /// light: ↓ ↑ move it, Return chooses.
     private func folderRow(_ project: StartProject, index: Int) -> some View {
         let choose = { self.choose(project.path) }
         return Button(action: choose) {
             MenuRow {
-                Image(systemName: "folder").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2).accessibilityHidden(true)
+                StartGlyph.folder.foregroundStyle(Theme.text3).frame(width: Theme.size(14))
                 Text(project.name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).lineLimit(1).fixedSize()
                 Text(project.shownPath).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine(start: true)
             }
@@ -580,6 +583,8 @@ struct StartForm: View {
                     .accessibilityIdentifier("start.message")
                     .textFieldStyle(.plain)
                     .font(Theme.ui(InputBoxMetrics.start.textSize))
+                    .foregroundStyle(Theme.text)
+                    .padding(.top, Theme.size(1))
                     .lineSpacing(InputBoxMetrics.start.lineSpacing)
                     .lineLimit(short ? 1...6 : 1...8)
                     .focused($messageFocused)
@@ -595,8 +600,8 @@ struct StartForm: View {
             if context.takesUploads { AttachButton(id: "start.attach", take: draft.attach) }
             // Short of room, the words cut first where they say least for their length: the computer's name, then
             // the branch, then the folder; the model's last.
-            computerChip(context).yields(0)
-            folderButton(context).yields(2)
+            computerChip(context).yields(0).zIndex(computerMenuOpen ? 1 : 0)
+            folderButton(context).yields(2).zIndex(folderOpen ? 1 : 0)
             if let folder, context.branchAhead(folder) {
                 BranchRow(
                     context: context, folder: folder, agent: pick?.agent, place: choice(\.place),
@@ -607,11 +612,11 @@ struct StartForm: View {
                         giveKeyboard($messageFocused)
                     }
                 }
-                .yields(1)
+                .yields(1).zIndex(branchMenuOpen ? 1 : 0)
             }
         } trailing: {
             ModelButton(context: context, pick: pick, open: $menuOpen) { choice(\.model).wrappedValue = $0 }
-                .yields(3)
+                .yields(3).zIndex(menuOpen ? 1 : 0)
             startButton
         }
         .pastesFiles(context.takesUploads && messageFocused, draft.attach)
@@ -628,7 +633,8 @@ struct StartForm: View {
     /// while an ask or a panel of the form is up, its keys are that ask's or panel's.
     private var startButton: some View {
         InputBoxSubmit(
-            enabled: startable, id: "start.start", label: "Start", help: blocked ?? "Start (↩)", action: start)
+            enabled: blocked == nil, id: "start.start", label: "Start", help: blocked ?? "Start (↩)", action: start)
+            .disabled(!startable)
             .keyboardShortcut(startable ? KeyboardShortcut(.return, modifiers: .command) : nil)
     }
 }
@@ -814,16 +820,16 @@ private struct TrustCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(FolderWords.question(folder)).font(Theme.ui(14, .semibold)).foregroundStyle(Theme.text)
+            Text(FolderWords.question(folder)).font(Theme.ui(15, .semibold)).foregroundStyle(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(FolderWords.body(computer)).font(Theme.ui(12.5)).foregroundStyle(Theme.text2).lineSpacing(Theme.size(3))
+            Text(FolderWords.body(computer)).font(Theme.ui(13)).foregroundStyle(Theme.text2).lineSpacing(Theme.size(5))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, Theme.size(8))
             VStack(alignment: .leading, spacing: Theme.size(2)) {
                 choice(.trusted)
                 choice(.notTrusted)
             }
-            .padding(.top, Theme.size(10))
+            .padding(.top, Theme.size(14))
             HStack(spacing: Theme.size(8)) {
                 Text(FolderWords.footnote).font(Theme.ui(12)).foregroundStyle(Theme.text3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -833,13 +839,17 @@ private struct TrustCard: View {
                 ActionButton(title: "Start", key: "\u{21A9}", prominent: true, id: "folder.start") { start(trust) }
                     .keyboardShortcut(keys ? .defaultAction : nil)
             }
-            .padding(.top, Theme.size(12))
+            .padding(.top, Theme.size(14))
         }
-        .padding(.horizontal, Theme.size(18))
-        .padding(.vertical, Theme.size(16))
+        .padding(.horizontal, Theme.size(19))
+        .padding(.top, Theme.size(19))
+        .padding(.bottom, Theme.size(15))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.sheet, in: RoundedRectangle(cornerRadius: Theme.size(14)))
-        .overlay(RoundedRectangle(cornerRadius: Theme.size(14)).strokeBorder(Theme.hairline))
+        .background {
+            RoundedRectangle(cornerRadius: Theme.size(12)).fill(Theme.sheet)
+                .shadow(color: Theme.palette.confirmShadowDeep, radius: Theme.size(32), y: Theme.size(24))
+        }
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(12)).strokeBorder(Theme.menuBorder))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("folder.question")
     }
@@ -853,18 +863,18 @@ private struct TrustCard: View {
         } label: {
             HStack(spacing: Theme.size(10)) {
                 ZStack {
-                    Circle().strokeBorder(chosen ? Theme.text : Theme.text3, lineWidth: 1.2)
+                    Circle().strokeBorder(chosen ? Theme.text : Theme.text3, lineWidth: Theme.size(1.5))
                     if chosen { Circle().fill(Theme.text).padding(Theme.size(3.5)) }
                 }
                 .frame(width: Theme.size(13), height: Theme.size(13))
                 .accessibilityHidden(true)
-                Text(trusts ? FolderWords.trust : FolderWords.distrust).font(Theme.ui(12.5, .medium))
+                Text(trusts ? FolderWords.trust : FolderWords.distrust).font(Theme.ui(12.5))
                     .foregroundStyle(Theme.text)
                 Text(trusts ? FolderWords.trustDetail : FolderWords.distrustDetail).font(Theme.ui(12))
                     .foregroundStyle(Theme.text3).fadingLine()
             }
             .padding(.horizontal, Theme.size(8))
-            .padding(.vertical, Theme.size(6))
+            .padding(.vertical, Theme.size(7))
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: Theme.size(7), choosable: !chosen, id: "folder.\(trusts ? "trust" : "distrust")"))
@@ -893,14 +903,14 @@ private struct ComputerButton: View {
             open.toggle()
         } label: {
             HStack(spacing: Theme.size(5)) {
-                ComputerMark(os: chosen.machineOS)
+                chosen.machineOS == "linux" ? StartGlyph.server : StartGlyph.monitor
                 Text(chosen.machineName).font(InputBoxChip.font).fadingLine()
-                Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
+                StartGlyph.chevron
             }
             .foregroundStyle(Theme.text2)
             .inputBoxChip(open: open)
         }
-        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, id: "start.computer"))
+        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: false, id: "start.computer"))
         .help(chosen.machineName)
         .accessibilityIdentifier("start.computer")
         .accessibilityValue(open ? "open" : "closed")

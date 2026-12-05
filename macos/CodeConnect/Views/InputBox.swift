@@ -41,7 +41,7 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
         let shape = RoundedRectangle(cornerRadius: metrics.radius)
         let p = Theme.palette
         return ZStack(alignment: .top) {
-            BoxShadow(radius: metrics.radius)
+            BoxShadow(radius: metrics.radius, compact: metrics == .start)
             shape.fill(LinearGradient(
                 colors: [p.inputTop, p.inputBottom], startPoint: .top, endPoint: .bottom))
             shape.strokeBorder(p.inputBorder)
@@ -86,13 +86,18 @@ struct InputBoxSubmit: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "arrow.up")
-                .font(.system(size: Theme.size(metrics.submitGlyph), weight: .bold))
-                .foregroundStyle(enabled ? Theme.onSubmit : Theme.text3)
-                .frame(width: metrics.submitSize, height: metrics.submitSize)
-                .background(
-                    enabled ? Self.lit : Theme.palette.inputDisabledSubmit,
-                    in: RoundedRectangle(cornerRadius: metrics.submitRadius))
+            Group {
+                if metrics == .start {
+                    StartGlyph.submit
+                } else {
+                    Image(systemName: "arrow.up").font(.system(size: Theme.size(metrics.submitGlyph), weight: .bold))
+                }
+            }
+            .foregroundStyle(enabled ? Theme.onSubmit : Theme.text3)
+            .frame(width: metrics.submitSize, height: metrics.submitSize)
+            .background(
+                enabled ? (metrics == .start ? Theme.accent : Self.lit) : Theme.palette.inputDisabledSubmit,
+                in: RoundedRectangle(cornerRadius: metrics.submitRadius))
         }
         // The hover style takes a click on its whole frame, so the square's corners press; its faint face is its off look,
         // with no fade on top.
@@ -203,7 +208,7 @@ private struct InputBoxChipShape: ViewModifier {
         content
             .padding(.horizontal, metrics.chipSide)
             .frame(height: metrics.chipHeight)
-            .background(open ? Theme.selected : .clear, in: shape)
+            .background(open && metrics != .start ? Theme.selected : .clear, in: shape)
             .overlay {
                 if bordered { shape.strokeBorder(Theme.palette.controlBorder) }
             }
@@ -271,19 +276,54 @@ enum InputBoxChip {
     static var floor: CGFloat { Theme.size(40) }
 }
 
+/// Template artwork for the start box and its menus, at the interface scale.
+enum StartGlyph: String, View {
+    case attach, monitor, server, folder, branch, chevron, submit
+
+    var body: some View {
+        let side: CGFloat = switch self {
+        case .attach: Theme.size(13)
+        case .chevron: Theme.size(8)
+        default: Theme.size(12)
+        }
+        Image("start-\(rawValue)").resizable()
+            .frame(width: side, height: side)
+            .accessibilityHidden(true)
+    }
+}
+
 /// The input box's shadows, which the usage tip casts too: a deep soft one and a close one. A shadow's spread is the
 /// inset of the shape that casts it.
 struct BoxShadow: View {
     let radius: CGFloat
+    var compact = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius)
         let p = Theme.palette
-        ZStack {
-            shape.inset(by: Theme.size(p.isDark ? 16 : 12)).fill(p.boxShadowBacking)
-                .shadow(color: p.boxShadowDeepColor, radius: p.boxShadowDeepRadius, y: p.boxShadowDeepY)
-            shape.inset(by: Theme.size(p.isDark ? 4 : 2)).fill(p.boxShadowBacking)
-                .shadow(color: p.boxShadowCloseColor, radius: p.boxShadowCloseRadius, y: p.boxShadowCloseY)
+        if compact {
+            let margin = Theme.size(40)
+            Canvas { context, size in
+                let box = CGRect(origin: .zero, size: size).insetBy(dx: margin, dy: margin)
+                let spread = Theme.size(10)
+                let deep = box.insetBy(dx: spread, dy: spread).offsetBy(dx: 0, dy: Theme.size(16))
+                context.drawLayer { layer in
+                    layer.addFilter(.blur(radius: Theme.size(11)))
+                    layer.fill(Path(roundedRect: deep, cornerRadius: max(0, radius - spread)), with: .color(p.boxShadowDeepColor))
+                }
+                context.addFilter(.blur(radius: Theme.size(3)))
+                context.fill(Path(roundedRect: box.offsetBy(dx: 0, dy: Theme.size(3)), cornerRadius: radius),
+                             with: .color(p.boxShadowCloseColor))
+            }
+            .padding(-margin)
+            .allowsHitTesting(false)
+        } else {
+            ZStack {
+                shape.inset(by: Theme.size(p.isDark ? 16 : 12)).fill(p.boxShadowBacking)
+                    .shadow(color: p.boxShadowDeepColor, radius: p.boxShadowDeepRadius, y: p.boxShadowDeepY)
+                shape.inset(by: Theme.size(p.isDark ? 4 : 2)).fill(p.boxShadowBacking)
+                    .shadow(color: p.boxShadowCloseColor, radius: p.boxShadowCloseRadius, y: p.boxShadowCloseY)
+            }
         }
     }
 }

@@ -17,6 +17,7 @@ struct FolderBrowser: View {
 
     /// The folder shown; nil is the computer's home, until it names it.
     @State private var path: String?
+    @State private var rowsHeight: CGFloat?
     @State private var showsHidden = false
     /// The row the keys act on, by the folder it opens.
     @State private var selected: String?
@@ -64,36 +65,49 @@ struct FolderBrowser: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.size(6)) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Theme.size(8)) {
                 // As a shell prints it, "~/models" (screen 33), under the home the computer listed; else whole.
                 Text(verbatim: shownPath ?? " ")
-                    .font(Theme.mono(11))
+                    .font(Theme.mono(11.5))
                     .foregroundStyle(Theme.text2)
                     .fadingLine(start: true)
                     .accessibilityIdentifier("start.browse.path")
                 Spacer(minLength: Theme.size(8))
-                Toggle(StartWords.showHiddenFolders, isOn: $showsHidden)
-                    .toggleStyle(.checkbox)
-                    .font(Theme.ui(11.5))
-                    .foregroundStyle(Theme.text2)
-                    .fixedSize()
-                    .accessibilityIdentifier("start.browse.hidden")
+                Toggle(isOn: $showsHidden) {
+                    HStack(spacing: Theme.size(6)) {
+                        RoundedRectangle(cornerRadius: Theme.size(3))
+                            .strokeBorder(Theme.text3.opacity(0.65))
+                            .frame(width: Theme.size(12), height: Theme.size(12))
+                            .overlay {
+                                if showsHidden {
+                                    Image(systemName: "checkmark").font(.system(size: Theme.size(8), weight: .bold))
+                                }
+                            }
+                            .accessibilityHidden(true)
+                        Text(StartWords.showHiddenFolders)
+                    }
+                }
+                .toggleStyle(.button)
+                .buttonStyle(.hover(radius: Theme.size(3), id: "start.browse.hidden"))
+                .font(Theme.ui(11.5))
+                .foregroundStyle(Theme.text2)
+                .fixedSize()
+                .accessibilityIdentifier("start.browse.hidden")
             }
             // In from the card's side as a menu's header is (`MenuHeader`), with the card's divider under it.
             .padding(.horizontal, Theme.size(10))
-            .padding(.top, Theme.size(6))
-            MenuDivider()
+            .padding(.vertical, Theme.size(7))
+            MenuDivider().padding(.vertical, Theme.size(5))
             ScrollViewReader { list in
                 ScrollView {
                     VStack(spacing: 0) { rows }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
                 }
                 .task(id: selected) { list.scrollTo(selected) }
             }
-            // One height whatever the folder holds, so the panel stays still while you browse: 170 pt, giving way first
-            // in a short window. A short folder's rows sit at its top. An exact height: the panel is offered only its
-            // chip's height, and a range would collapse the list to its least.
-            .frame(height: listHeight)
+            // A short listing ends at its last row. A long listing scrolls within the panel's available room.
+            .frame(height: min(listHeight, rowsHeight ?? listHeight))
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listShown = $0 }
             .focusable()
             .focusEffectDisabled()
@@ -105,8 +119,11 @@ struct FolderBrowser: View {
             .onKeyPress(.leftArrow) { up() }
             // ⌫ sends DEL (U+007F) on a Mac, not SwiftUI's `.delete` (U+0008).
             .onKeyPress(KeyEquivalent("\u{7F}")) { up() }
-            MenuDivider()
+            MenuDivider().padding(.vertical, Theme.size(5))
             bar
+                .padding(.horizontal, Theme.size(4))
+                .padding(.top, Theme.size(4))
+                .padding(.bottom, Theme.size(2))
         }
         .task(id: request) { context.listFolder(request) }
         #if DEBUG
@@ -180,8 +197,7 @@ struct FolderBrowser: View {
         } label: {
             MenuRow {
                 if name != ".." {
-                    Image(systemName: "folder").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text2)
-                        .accessibilityHidden(true)
+                    StartGlyph.folder.foregroundStyle(Theme.text3).frame(width: Theme.size(14))
                 }
                 Text(verbatim: name).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fadingLine(start: true)
             }

@@ -48,7 +48,7 @@ struct BranchRow: View {
             }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(StartForm.space)) } action: { frame = $0 }
-        .overlay(alignment: .topLeading) {
+        .overlay(alignment: .bottomLeading) {
             if open, let answer = context.git(folder.path), let git = answer { menu(git) }
         }
         // Around the menu as well as the button: the menu says where it is through what this sets, so a click on one
@@ -74,7 +74,7 @@ struct BranchRow: View {
         let highest = max(top, Self.margin)
         // The naming shows under the menu's own rows, not under the branches' list.
         let naming = newName == nil || listing ? 0 : namingHeight
-        let above = frame.minY - gap - highest - naming
+        let above = frame.minY - gap - highest - naming - (listing ? 0 : Theme.size(11))
         let shown = BranchMenu.rows(fitting: above, of: rows)
         let placed = PanelPlace.place(widest: BranchMenu.width, leading: frame.minX, box: startBox)
         return BranchMenu(
@@ -102,7 +102,7 @@ struct BranchRow: View {
         .openPanel()
         .offset(
             x: placed.x - frame.minX,
-            y: -(BranchMenu.height(rows: shown) + naming + gap))
+            y: -(frame.height + gap))
     }
 
     /// The chosen place, a button that opens the menu.
@@ -113,15 +113,15 @@ struct BranchRow: View {
             open.toggle()
         } label: {
             HStack(spacing: Theme.size(5)) {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: Theme.size(11))).accessibilityHidden(true)
+                StartGlyph.branch
                 // A branch's end says which it is ("feature/oauth-device-flow"): faded at its start.
                 Text(verbatim: title).font(branch ? Theme.mono(12) : InputBoxChip.font).fadingLine(start: branch)
-                Image(systemName: "chevron.down").font(.system(size: Theme.size(8.5), weight: .semibold))
+                StartGlyph.chevron
             }
-            .foregroundStyle(Theme.text)
+            .foregroundStyle(Theme.text2)
             .inputBoxChip(open: open)
         }
-        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, id: "start.branch"))
+        .buttonStyle(.hover(radius: InputBoxMetrics.start.chipRadius, fades: false, id: "start.branch"))
         .help(title)
         .accessibilityIdentifier("start.branch")
         .accessibilityValue(open ? "open" : "closed")
@@ -204,9 +204,8 @@ private func fact(_ label: String, start: Bool = true, @ViewBuilder value: () ->
 /// never chosen); then a new one by name. "From a branch" lists the branches in the menu's place, as the folder
 /// browser lists folders: a line naming the list, ".." back, and ← or ⌫ back too.
 ///
-/// Every line, a section's heading included, is one `rowHeight` tall, so a menu cut to `shownRows` ends on a whole
-/// line and scrolls to the rest. Its foot ("New Branch", or the note on older branches under the branches) stays in
-/// sight under the lines that scroll: naming a new worktree is never scrolled away.
+/// The list grows with its sections up to the room for `shownRows` rows. Its foot ("New Branch", or the note on
+/// older branches) stays below the scrolling list, so naming a new worktree is always in sight.
 struct BranchMenu: View {
     enum Choice {
         /// A new worktree named "session": nothing chosen.
@@ -246,9 +245,6 @@ struct BranchMenu: View {
             + (others == 0 ? 0 : 1 + others) + 1
     }
 
-    /// The menu's height showing `rows` lines.
-    static func height(rows: Int) -> CGFloat { CGFloat(rows) * rowHeight + 2 * inset }
-
     /// The most whole lines of `rows`, up to `mostRows`, that fit in `room`; at least the foot and one line over it.
     static func rows(fitting room: CGFloat, of rows: Int) -> Int {
         max(3, min(rows, mostRows, Int(((room - 2 * inset) / rowHeight).rounded(.down))))
@@ -264,7 +260,8 @@ struct BranchMenu: View {
                     if listing { branches } else { places }
                 }
             }
-            .frame(height: CGFloat(shownRows - foot) * Self.rowHeight)
+            .frame(maxHeight: CGFloat(shownRows - foot) * Self.rowHeight)
+            .fixedSize(horizontal: false, vertical: true)
             if listing {
                 if git.branchesTruncated {
                     Text(StartWords.olderBranches).font(Theme.ui(12)).foregroundStyle(Theme.text3)
@@ -274,6 +271,7 @@ struct BranchMenu: View {
             } else {
                 // The sections' hairline over the foot: the lines above it are a list that goes on, the foot stays.
                 VStack(alignment: .leading, spacing: 0) {
+                    MenuDivider().padding(.vertical, Theme.size(5))
                     let index = Self.rows(git: git, folder: folder, listing: false) - 1
                     item(
                         index: index, id: "start.branch.new", name: StartWords.newBranch.titleStyle,
@@ -288,7 +286,6 @@ struct BranchMenu: View {
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { namingHeight = $0 }
                     }
                 }
-                .overlay(alignment: .top) { MenuDivider() }
             }
         }
         .frame(width: width - 2 * MenuMetrics.inset, alignment: .leading)
@@ -302,16 +299,16 @@ struct BranchMenu: View {
         let first = here == nil ? 0 : 1
         let fromBranch = git.branches.isEmpty ? 0 : 1
         if let here {
-            header(StartWords.thisFolder, divided: false)
+            header(StartWords.thisFolder)
             row(.folder, index: 0, title: here.title, detail: StartWords.ownCheckout)
         }
-        header(StartWords.newWorktree, divided: here != nil)
+        header(StartWords.newWorktree)
         item(
             index: first, id: "start.branch.task", name: StartWords.newWorktree,
             checked: place == nil && naming == nil, choose: { choose(.task) }
         ) {
             Text(StartWords.newWorktree).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fixedSize()
-            ModelDetail(text: StartWords.namedSession)
+            ModelDetail(text: StartWords.namedSession, size: 12)
         }
         if fromBranch == 1 {
             item(
@@ -319,11 +316,11 @@ struct BranchMenu: View {
                 choose: { listing = true }
             ) {
                 Text(StartWords.fromABranch).font(Theme.ui(12.5)).foregroundStyle(Theme.text).fixedSize()
-                ModelDetail(text: StartWords.branchList(git.branches))
+                ModelDetail(text: StartWords.branchList(git.branches), size: 12)
             }
         }
         if !others.isEmpty {
-            header(StartWords.worktrees, divided: true)
+            header(StartWords.worktrees)
             ForEach(Array(others.enumerated()), id: \.element.path) { offset, checkout in
                 row(
                     .existing(checkout), index: first + 1 + fromBranch + offset, title: checkout.title,
@@ -369,16 +366,14 @@ struct BranchMenu: View {
         path.split(separator: "/").suffix(2).joined(separator: "/")
     }
 
-    /// A section's heading, a hairline over it after the first.
-    private func header(_ text: String, divided: Bool) -> some View {
+    /// Section headings share the model menu’s insets.
+    private func header(_ text: String) -> some View {
         MenuHeader(text: text)
-            .frame(maxWidth: .infinity, minHeight: Self.rowHeight, maxHeight: Self.rowHeight, alignment: .bottomLeading)
-            .overlay(alignment: .top) {
-                if divided { MenuDivider().padding(.top, Theme.size(3)) }
-            }
+            .padding(.bottom, -MenuMetrics.rowGap)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// A checkout or branch by its name, in a terminal's type, with what it is beside it.
+    /// A checkout or branch by its name, with what it is beside it.
     private func row(_ choice: StartPlace, index: Int, title: String, detail: String?, disabled: Bool = false)
         -> some View
     {
@@ -387,9 +382,9 @@ struct BranchMenu: View {
             choose: { choose(.place(choice)) }
         ) {
             // Faded at its start when the menu is narrower than the name, where a branch's end shows.
-            Text(verbatim: title).font(Theme.mono(12)).foregroundStyle(Theme.text)
+            Text(verbatim: title).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
                 .fadingLine(start: true).layoutPriority(1)
-            if let detail { ModelDetail(text: detail) }
+            if let detail { ModelDetail(text: detail, size: 12) }
         }
         .disabled(disabled)
     }

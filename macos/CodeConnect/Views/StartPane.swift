@@ -42,7 +42,7 @@ struct StartPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // The start screen's ground, under the form; the main card (`mainCard`) clips it to its corners.
-        .background(NumericGround(clear: standing))
+        .background(NumericGround(clear: standing.insetBy(dx: 0, dy: -Theme.size(15))))
         // Files dropped anywhere on the panel go with the first message, staged until Start sends them; the plate
         // stands above the box they land in, whose rim lights.
         .takesDroppedFiles(takesFiles, held: draft.files.count, plateBottom: max(0, height - box.minY), draft.attach)
