@@ -2161,6 +2161,54 @@ impl Store {
         Ok((ended, matching))
     }
 
+    /// Whether the destination returned the Codex turns and completed items visible on the source.
+    pub(crate) fn codex_history_intact(
+        &self,
+        uid: &str,
+        destination: &[PendingEvent],
+    ) -> Result<bool> {
+        let returned: std::collections::HashMap<_, _> = destination
+            .iter()
+            .map(|e| {
+                (
+                    (e.turn_id.as_deref(), e.item_id.as_deref(), e.kind.as_str()),
+                    &e.payload,
+                )
+            })
+            .collect();
+        let conn = self.read();
+        let mut query = conn.prepare_cached(
+            "SELECT turn_id,item_id,kind,json_extract(payload,'$.text'),json_extract(payload,'$.status')
+             FROM events e WHERE session_uid=?1 AND source='codex' AND turn_id IS NOT NULL
+             AND (item_id IS NOT NULL OR kind='turn_complete')
+             AND NOT EXISTS (SELECT 1 FROM session_rewind_cuts c WHERE c.session_uid=e.session_uid
+                             AND e.seq BETWEEN c.from_seq AND c.through_seq)")?;
+        let mut rows = query.query([uid])?;
+        while let Some(row) = rows.next()? {
+            let turn: String = row.get(0)?;
+            let item: Option<String> = row.get(1)?;
+            let kind: String = row.get(2)?;
+            // A resumed tool is represented by its final result, including its originating call.
+            let expected = if kind == "tool_call" {
+                "tool_result"
+            } else {
+                &kind
+            };
+            let Some(payload) = returned.get(&(Some(turn.as_str()), item.as_deref(), expected))
+            else {
+                return Ok(false);
+            };
+            if matches!(kind.as_str(), "user_message" | "agent_message")
+                && row.get::<_, Option<String>>(3)?.as_deref() != payload["text"].as_str()
+                || kind == "turn_complete"
+                    && row.get::<_, Option<String>>(4)?.as_deref() != payload["status"].as_str()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The seq and turn of the event `source` filed under `source_event_id` in
     /// this run, read on the dedup index.
     pub fn filed_event(

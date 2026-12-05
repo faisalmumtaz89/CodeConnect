@@ -2422,16 +2422,28 @@ async fn resumed(
     thread: &str,
     kept: Option<&Value>,
 ) -> Result<Vec<String>, String> {
+    let spreading = daemon
+        .store
+        .destination(uid)
+        .map_err(|e| e.to_string())?
+        .is_some();
     let (running, settings) = match adapter.plan_resume_seed(answer, thread) {
         Some(mut seed) => {
-            if !seed.running_turn_ids().is_empty()
-                && daemon
+            let events = seed.take_events();
+            if spreading {
+                if !seed.running_turn_ids().is_empty() {
+                    return Err("The session is still working.".into());
+                }
+                if !daemon
                     .store
-                    .destination(uid)
+                    .codex_history_intact(uid, &events)
                     .map_err(|e| e.to_string())?
-                    .is_some()
-            {
-                return Err("The session is still working.".into());
+                {
+                    return Err(
+                        "The account is missing part of this conversation. Nothing was sent."
+                            .into(),
+                    );
+                }
             }
             let items: Vec<&Value> = answer["thread"]["turns"]
                 .as_array()
@@ -2440,22 +2452,12 @@ async fn resumed(
                 .filter_map(|turn| turn["items"].as_array())
                 .flatten()
                 .collect();
-            file(
-                daemon,
-                uid,
-                unfiled(daemon, uid, &items, seed.take_events()).await,
-            )
-            .await;
+            file(daemon, uid, unfiled(daemon, uid, &items, events).await).await;
             adapter.apply_resume_seed(&seed);
             let settings = adapter.settings_answered(thread, answer);
             (seed.running_turn_ids().to_vec(), settings)
         }
-        None if daemon
-            .store
-            .destination(uid)
-            .map_err(|e| e.to_string())?
-            .is_some() =>
-        {
+        None if spreading => {
             return Err("Codex could not verify the thread history. Nothing was sent.".into());
         }
         None => {
@@ -2679,6 +2681,12 @@ async fn resume_thread(
             );
         }
         if let Some(settings) = &kept {
+            let mode = answer["collaborationMode"]["mode"]
+                .as_str()
+                .unwrap_or("default");
+            if settings["collaboration_mode"] != "plan" && settings["collaboration_mode"] != mode {
+                return Err("Codex resumed in a different mode. Nothing was sent.".into());
+            }
             if settings["approval_policy"] != answer["approvalPolicy"]
                 || settings["sandbox"] != answer["sandbox"]["type"]
             {
@@ -10198,8 +10206,20 @@ mod tests {
         spread_resume(SpreadReply::Unreadable).await;
     }
 
+    #[tokio::test]
+    async fn spread_refuses_a_history_missing_the_completed_answer() {
+        spread_resume(SpreadReply::Partial).await;
+    }
+
+    #[tokio::test]
+    async fn spread_refuses_an_unrequested_plan_mode() {
+        spread_resume(SpreadReply::Plan).await;
+    }
+
     enum SpreadReply {
         Same,
+        Partial,
+        Plan,
         Missing,
         OtherProvider,
         Unreadable,
@@ -10220,7 +10240,25 @@ mod tests {
         );
         report["params"]["threadSettings"]["modelProvider"] = "openai".into();
         tell(&mut ws, &report).await;
-        turn_over(&rig.daemon, &uid, &mut ws, "thr-keep", "turn-1", &[]).await;
+        let answer_item = json!({"type":"agentMessage","id":"msg-final","text":"The agreed value is seven.","phase":"final_answer"});
+        let completed = json!({"method":"item/completed","params":{"threadId":"thr-keep","turnId":"turn-1","item":answer_item}});
+        turn_over(
+            &rig.daemon,
+            &uid,
+            &mut ws,
+            "thr-keep",
+            "turn-1",
+            &[completed],
+        )
+        .await;
+        assert!(rig
+            .daemon
+            .store
+            .events_after(&uid, 0, 10000)
+            .unwrap()
+            .iter()
+            .any(|e| e.item_id.as_deref() == Some("msg-final")));
+
         let leader = leader_of(&rig.daemon, &uid).await;
         let store = &rig.daemon.store;
         let account = store.add_account("codex", "Work").unwrap();
@@ -10299,6 +10337,17 @@ mod tests {
             resumed["thread"]["id"] = "thr-keep".into();
             resumed["thread"]["sessionId"] = "thr-keep".into();
             resumed["model"] = "gpt-test".into();
+            let mut finished = resumed["thread"]["turns"][0].clone();
+            finished["id"] = "turn-1".into();
+            finished["rootTurnId"] = "turn-1".into();
+            finished["items"] = json!([{"id":"um-turn-1","type":"userMessage","content":[{"type":"text","text":"hello","text_elements":[]}]}]);
+            if !matches!(reply, SpreadReply::Partial) {
+                finished["items"].as_array_mut().unwrap().push(answer_item);
+            }
+            resumed["thread"]["turns"] = json!([finished]);
+            if matches!(reply, SpreadReply::Plan) {
+                resumed["collaborationMode"]["mode"] = "plan".into();
+            }
             if matches!(reply, SpreadReply::OtherProvider) {
                 resumed["modelProvider"] = "other".into();
             }
@@ -10346,11 +10395,15 @@ mod tests {
             .is_err());
             return;
         }
-        assert!(tokio::time::timeout(Duration::from_secs(12), next)
-            .await
-            .unwrap()
-            .unwrap()
-            .is_err());
+        tokio::select! {
+            result = &mut next => assert!(result.unwrap().is_err()),
+            frame = ws.next() => {
+                if let Some(Ok(Message::Text(text))) = frame {
+                    panic!("unexpected destination call: {text}");
+                }
+                assert!(next.await.unwrap().is_err());
+            }
+        }
         assert_eq!(
             store
                 .get_session(&uid)
