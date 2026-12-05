@@ -22,7 +22,7 @@ struct Conversation: View {
     @Environment(\.openSession) private var openSession
     @Environment(RowMenu.self) private var rowMenu
     @State private var tail = Tail()
-    @State private var latest = Latest()
+    let latest: Latest
     @Environment(\.agentsShown) private var agentsShown
 
     var body: some View {
@@ -48,7 +48,6 @@ struct Conversation: View {
             .overlay {
                 if rows.isEmpty { NothingRecorded(model: model, key: key) }
             }
-            .overlay(alignment: .bottom) { LatestPill(latest: latest) }
             .onChange(of: model.isReadyToPage(key)) { _, ready in
                 if ready { tail.wake() }
             }
@@ -104,18 +103,18 @@ struct Conversation: View {
 /// The way back to the conversation's end, as the iPhone's: at the column's foot while the reader is away from the
 /// end, "3 new ↓" or "Latest ↓" (Kit's words), raised off the rows by its shadow. Never drawn at the end, so it covers no
 /// last line; only its capsule takes a click. Shown and gone by a cut.
-private struct LatestPill: View {
+struct LatestPill: View {
     let latest: Latest
 
     var body: some View {
         if latest.away {
             Button { latest.jump() } label: {
-                HStack(spacing: Theme.size(6)) {
-                    Text(SessionWords.latest(new: latest.count)).font(Theme.ui(12.5, .medium))
-                    Image(systemName: "arrow.down").font(.system(size: Theme.size(10), weight: .semibold)).accessibilityHidden(true)
+                HStack(spacing: Theme.size(5)) {
+                    Text(SessionWords.latest(new: latest.count)).font(Theme.ui(12))
+                    Image(systemName: "arrow.down.circle").font(.system(size: Theme.size(10))).accessibilityHidden(true)
                 }
                 .foregroundStyle(Theme.text)
-                .padding(.horizontal, Theme.size(12))
+                .padding(.horizontal, Theme.size(10))
                 .frame(height: Theme.size(24))
                 .background(Theme.palette.latestPillFill, in: Capsule())
                 .overlay(Capsule().strokeBorder(Theme.cardBorder))
@@ -123,7 +122,6 @@ private struct LatestPill: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(.hover(radius: Theme.size(12), over: true, id: "session.latest"))
-            .padding(.bottom, Theme.size(12))
             .accessibilityLabel(SessionWords.jumpToLatest)
             .accessibilityValue(SessionWords.latest(new: latest.count))
             .accessibilityIdentifier("session.latest")

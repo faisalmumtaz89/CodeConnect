@@ -29,5 +29,16 @@ struct ConversationActions {
         let actions = table.numberOfRows - 2 // The paging row and the tail surround the calls.
         print("\(actions) action rows for \(calls.count) calls")
         if actions != calls.count { exit(EXIT_FAILURE) }
+
+        let earlier = MacColumnLayout.Row(place: "earlier", height: 1, isTimeline: false)
+        let row = MacColumnLayout.Row(place: "read", height: 40)
+        var layout = MacColumnLayout(rows: [earlier, row], origin: 0, pane: 200)
+        layout.left()
+        let more = MacColumnLayout.Row(place: "reply", height: 190)
+        layout.apply(.init(rows: [earlier, row, more]))
+        let screenY = (layout.minY(of: row.place) ?? 0) - layout.origin
+        print("Original row at \(screenY) after activity, expected 160")
+        guard screenY == 160, !layout.following else { exit(EXIT_FAILURE) }
+
     }
 }

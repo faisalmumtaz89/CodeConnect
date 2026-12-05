@@ -19,6 +19,7 @@ struct SessionPane: View {
     @State private var stoppedHeight: CGFloat = 0
     /// A sent message opened to edit, in the reply box's place.
     @State private var edit = MessageEdit()
+    @State private var latest = Latest()
     /// The reply field (or its command list) holds the keyboard.
     @FocusedValue(\.composerHoldsEscape) private var composerHolds
     @FocusedValue(\.changesFieldFocused) private var changesFieldFocused
@@ -40,12 +41,17 @@ struct SessionPane: View {
             VStack(spacing: 0) {
                 // Hidden only while covered, and on the conversation alone: an explicit `accessibilityHidden(false)` on
                 // the stack would stand over the reply box's own hiding while a request has its place.
-                Conversation(model: model, key: row.id, edit: edit)
+                Conversation(model: model, key: row.id, edit: edit, latest: latest)
                     .opacity(inPlace ? 0 : 1)
                     .allowsHitTesting(!inPlace)
                     .disabled(inPlace)
                     .accessibilityHidden(inPlace)
-                if !inPlace { foot }
+                if !inPlace {
+                    VStack(spacing: 0) { foot }
+                        .overlay(alignment: .top) {
+                            LatestPill(latest: latest).alignmentGuide(.top) { $0[VerticalAlignment.center] }
+                        }
+                }
             }
             .onPreferenceChange(HoldsReplyBox.self) { boxTaken = $0 }
             // Files dropped anywhere on the conversation go with the next message, so a drop can't miss; the plate

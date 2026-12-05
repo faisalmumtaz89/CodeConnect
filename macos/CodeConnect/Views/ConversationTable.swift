@@ -369,7 +369,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     /// The rows within a pane above or below the screen, in one pass down the column.
     private func nearScreen() -> [Int] {
         let low = layout.origin - layout.pane, high = layout.origin + 2 * layout.pane
-        var near: [Int] = [], top: CGFloat = 0
+        var near: [Int] = [], top = layout.heldSpace
         for (index, row) in layout.rows.enumerated() {
             if top >= high { break }
             if top + row.height > low { near.append(index) }
@@ -443,12 +443,13 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         if layout.following != was {
             noteFollow(String(format: "FOLLOW %d scroll y %.3f", layout.following ? 1 : 0, layout.origin))
         }
+        if layout.following && layout.heldSpace > 0 { apply("follow", .init()) }
         noteLatest()
         measureNearScreen()
     }
 
     /// The reader opened a row to read it: the column stops following before the row grows.
-    private func left() {
+    func left() {
         if layout.following { noteFollow("FOLLOW 0 opened a row") }
         layout.left()
         noteLatest()
@@ -501,7 +502,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         guard row < layout.rows.count else { return 1 }
         // A conversation shorter than the pane sits at its foot, just above the reply box: the first row (the place
         // earlier events load into) takes the room above it, so the column fits the pane exactly and nothing scrolls.
-        return layout.rows[row].height + (row == 0 ? max(0, layout.pane - layout.height) : 0)
+        return layout.rows[row].height + (row == 0 ? layout.heldSpace + max(0, layout.pane - layout.height) : 0)
     }
 
     /// A row the table draws or prepares to, or one within a pane of the screen, gets its view; a row asked for anywhere
