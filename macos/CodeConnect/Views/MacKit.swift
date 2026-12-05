@@ -614,6 +614,7 @@ struct ComputerMark: View {
 enum MenuMetrics {
     /// The card's padding round its rows.
     static var inset: CGFloat { Theme.size(5) }
+    static var borderedInset: CGFloat { inset + 1 }
     static var cardRadius: CGFloat { Theme.size(9) }
     /// A row of one line; one with a second line under it.
     static var rowHeight: CGFloat { Theme.size(28) }
@@ -627,9 +628,9 @@ extension View {
     /// Every menu's card, whatever it holds: the sheet's fill, a fine border, corners of 9, its rows 5 pt in, and one
     /// polarity-calibrated shadow.
     @MainActor
-    func menuCard() -> some View {
+    func menuCard(inset: CGFloat = MenuMetrics.inset) -> some View {
         let p = Theme.palette
-        return padding(MenuMetrics.inset)
+        return padding(inset)
             .background {
                 RoundedRectangle(cornerRadius: MenuMetrics.cardRadius).fill(Theme.sheet)
                     .shadow(color: p.menuShadowColor, radius: p.menuShadowRadius, y: p.menuShadowY)
@@ -902,6 +903,7 @@ enum PanelSymbol {
 /// `MenuRow`, lit as every panel's row is (`panelRow`, row `index`). A destructive act's mark and label are red.
 struct PanelItem: View {
     let index: Int
+    var gap = MenuMetrics.rowGap
     let title: String
     let symbol: String
     var destructive = false
@@ -919,7 +921,7 @@ struct PanelItem: View {
             }
         }
         .buttonStyle(.panelRow)
-        .panelRow(index, id: id, choose: perform)
+        .panelRow(index, id: id, gap: gap, choose: perform)
         .accessibilityIdentifier(id)
     }
 }
@@ -1021,15 +1023,21 @@ struct MenuAnchor: NSViewRepresentable {
         /// A panel that opens below its rect, as a menu does, rather than above it where it fits.
         var below = false
         var minimumWidth: CGFloat?
+        /// A corner to attach the item card to while the button’s rect still owns dismissal and flipping.
+        var attachment: CGPoint?
+        var inset: CGFloat { minimumWidth == nil ? MenuMetrics.inset : MenuMetrics.borderedInset }
     }
 
     private(set) var shown: Shown?
 
     /// Opens `items` by `rect`, in the window's coordinates, ending at the rect's trailing edge when `trailing`; the same
     /// control asking again closes it.
-    func toggle(_ rect: CGRect, owner: String, items: [Item], trailing: Bool = false, minimumWidth: CGFloat? = nil) {
+    func toggle(
+        _ rect: CGRect, owner: String, items: [Item], trailing: Bool = false, minimumWidth: CGFloat? = nil,
+        attachment: CGPoint? = nil
+    ) {
         shown = shown?.owner == owner && shown?.rect == rect
-            ? nil : Shown(owner: owner, rect: rect, items: items, trailing: trailing, minimumWidth: minimumWidth)
+            ? nil : Shown(owner: owner, rect: rect, items: items, trailing: trailing, minimumWidth: minimumWidth, attachment: attachment)
     }
 
     /// Opens `panel`, made for the room it is given, by `rect`, in the window's coordinates, `below` it as a menu
@@ -1080,19 +1088,19 @@ private struct RowMenuHost: ViewModifier {
                                             MenuDivider().padding(.vertical, Theme.size(4))
                                         }
                                         PanelItem(
-                                            index: index, title: item.title, symbol: item.symbol,
-                                            destructive: item.destructive, id: item.id
+                                            index: index, gap: index == 0 && shown.minimumWidth != nil ? 0 : MenuMetrics.rowGap,
+                                            title: item.title, symbol: item.symbol, destructive: item.destructive, id: item.id
                                         ) {
                                             menu.close()
                                             item.perform()
                                         }
                                     }
                                 }
-                                .frame(minWidth: (shown.minimumWidth ?? Self.minWidth) - 2 * MenuMetrics.inset)
+                                .frame(minWidth: (shown.minimumWidth ?? Self.minWidth) - 2 * shown.inset)
                             }
                         }
                         .fixedSize()
-                        .menuCard()
+                        .menuCard(inset: shown.inset)
                         // The card takes every click inside it: one on a header or a gap does nothing, rather than
                         // reaching what is under it.
                         .contentShape(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius))
@@ -1117,14 +1125,14 @@ private struct RowMenuHost: ViewModifier {
         let rect = shown.rect
         let point = rect.size == .zero
         let gap = point ? 0 : Theme.panelGap
-        let below = rect.maxY + gap
+        let below = shown.attachment?.y ?? (rect.maxY + gap)
         let above = rect.minY - gap - size.height
         let fitsBelow =
             shown.panel == nil
             ? below + size.height <= bounds.maxY || above < bounds.minY
             : shown.below || !panelAbove(rect, in: bounds)
         let y = fitsBelow ? below : above
-        let leading = shown.trailing && !point ? rect.maxX - size.width : rect.minX
+        let leading = shown.trailing && !point ? (shown.attachment?.x ?? rect.maxX) - size.width : rect.minX
         return CGPoint(x: PanelPlace.place(widest: size.width, leading: leading, box: bounds).x, y: y)
     }
 }

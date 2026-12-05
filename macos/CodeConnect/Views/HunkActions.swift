@@ -119,11 +119,15 @@ struct HunkHeader: View {
     }
 
     private func openMenu() {
-        if let rect = anchor.rect { show(at: rect) }
+        guard let rect = anchor.rect else { return }
+        // The card meets the file list’s right inset and opens across the hunk header.
+        show(at: rect, attachment: CGPoint(x: rect.maxX + Theme.size(12) + 1, y: rect.midY - Theme.size(2)))
     }
 
-    private func show(at rect: CGRect) {
-        menu.toggle(rect, owner: id, items: actions.items(file: file, hunk: hunk, id: id), trailing: true, minimumWidth: Theme.size(210))
+    private func show(at rect: CGRect, attachment: CGPoint? = nil) {
+        menu.toggle(
+            rect, owner: id, items: actions.items(file: file, hunk: hunk, id: id), trailing: true,
+            minimumWidth: Theme.size(210), attachment: attachment)
     }
 }
 

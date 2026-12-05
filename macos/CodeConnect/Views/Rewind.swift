@@ -98,7 +98,7 @@ struct MessageMore: ViewModifier {
                     .buttonStyle(.hover(radius: Theme.size(5), id: id))
                     .help("More")
                     .background(MenuAnchor(position: anchor).allowsHitTesting(false).accessibilityHidden(true))
-                    .padding(.trailing, Theme.size(6))
+                    .padding(.trailing, Theme.size(6) + 1)
                     .accessibilityLabel("Message actions")
                     .accessibilityIdentifier(id)
                     .accessibilityValue(open ? "open" : "closed")
@@ -110,7 +110,9 @@ struct MessageMore: ViewModifier {
     }
 
     private func showMenu() {
-        if let rect = anchor.rect { menu.toggle(rect, owner: id, items: items, trailing: true) }
+        if let rect = anchor.rect {
+            menu.toggle(rect, owner: id, items: items, trailing: true, minimumWidth: Theme.size(180))
+        }
     }
 
     private var items: [RowMenu.Item] {

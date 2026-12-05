@@ -353,6 +353,7 @@ private struct StateLine: View {
                 .accessibilityIdentifier("changes.age")
             }
         }
+        .alignmentGuide(VerticalAlignment.center) { $0[VerticalAlignment.center] }
         .padding(.leading, Theme.size(14))
         .padding(.trailing, besideAction ? 0 : Theme.size(14))
         .padding(.top, Theme.size(10))
@@ -866,7 +867,7 @@ private struct MergeRow: View {
                     }
                 }
                 .buttonStyle(.panelRow)
-                .panelRow(index, id: "changes.merge.method.\(option.rawValue)", choose: choose)
+                .panelRow(index, id: "changes.merge.method.\(option.rawValue)", gap: index == 0 ? 0 : MenuMetrics.rowGap, choose: choose)
                 .accessibilityIdentifier("changes.merge.method.\(option.rawValue)")
                 .accessibilityAddTraits(option == method ? .isSelected : [])
             }
@@ -876,14 +877,15 @@ private struct MergeRow: View {
                     Text(ChangesWords.mergeMethodOff(option)).font(Theme.ui(12.5)).foregroundStyle(Theme.text)
                         .fadingLine()
                 }
+                .environment(\.menuRowExternalGap, option == off.first)
                 .opacity(Theme.disabledOpacity)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("changes.merge.method.\(option.rawValue)")
             }
         }
-        .frame(width: Theme.size(270) - 2 * MenuMetrics.inset)
+        .frame(width: Theme.size(270) - 2 * MenuMetrics.borderedInset)
         .fixedSize(horizontal: false, vertical: true)
-        .menuCard()
+        .menuCard(inset: MenuMetrics.borderedInset)
         // Every click inside the card is its own: one on a dimmed row or a gap does nothing below it.
         .contentShape(RoundedRectangle(cornerRadius: MenuMetrics.cardRadius))
         .onTapGesture {}
