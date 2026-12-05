@@ -46,10 +46,11 @@ extension HomeRow {
         /// Its computer's everyday name, or nil where the line drops it (the list narrowed to it).
         let computer: String?
         let os: String?
-        /// The waiting session the mark shows asks a question rather than for an approval: a ring, not a dot.
-        let asksQuestion: Bool
-        /// When it last did anything, or for a waiting one when it began to wait.
-        let since: Date
+        let approval: ApprovalItem?
+        var asksQuestion: Bool {
+            approval.map { DecisionCard.questionCard(card: $0.card, agent: mark.summary.agent) != nil } ?? false
+        }
+        var since: Date { approval?.requestedAt ?? mark.lastActive }
         /// A parent's sub-sessions: how many, and whether they are open under it.
         var subSessions: SubSessions? = nil
         /// A sub-session open under its parent: whether it is the last, where the guide line ends.
@@ -90,7 +91,8 @@ private struct HomeRowFace: View, Equatable {
     private var row: FleetRow { content.row }
     private var needsYou: Bool { SessionList.needsYou(content.mark) }
     private var running: Bool { row.status == .running && !offline }
-    private var clock: AgeClock? { offline ? nil : AgeClock(since: content.since, scale: .age) }
+    private var stamp: Date { row.id == content.mark.id ? content.since : row.lastActive }
+    private var clock: AgeClock? { offline ? nil : AgeClock(since: stamp, scale: .age) }
     private var ageAt: Date { offline ? observedAt ?? lastTick : AgeTick.renderTime(lastTick: lastTick) }
 
     var body: some View {
@@ -101,7 +103,7 @@ private struct HomeRowFace: View, Equatable {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 10) {
                     title.ccFade().frame(maxWidth: .infinity, alignment: .leading)
-                    Text(ageAt.timeIntervalSince(content.since) < 60 ? "now" : Format.age(since: content.since, now: ageAt))
+                    Text(ageAt.timeIntervalSince(stamp) < 60 ? "now" : Format.age(since: stamp, now: ageAt))
                         .ccType(CC.type.reading)
                         .monospacedDigit()
                         .foregroundStyle(CC.text.tertiary)

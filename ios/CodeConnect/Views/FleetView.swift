@@ -523,8 +523,7 @@ struct FleetView: View {
             project: SessionList.projectName(row),
             computer: narrowed ? nil : SessionList.everydayName(row.machineName ?? ""),
             os: owner.machineOS,
-            asksQuestion: ask.map { DecisionCard.questionCard(card: $0.card, agent: mark.summary.agent) != nil } ?? false,
-            since: mark.id == row.id && mark.status == .blocked ? ask?.requestedAt ?? mark.lastActive : row.lastActive,
+            approval: ask,
             subSessions: entry.children.isEmpty ? nil : HomeRow.SubSessions(count: entry.children.count, open: entry.open))
     }
 
@@ -537,8 +536,7 @@ struct FleetView: View {
             project: SessionList.projectName(row),
             computer: narrowed ? nil : SessionList.everydayName(row.machineName ?? ""),
             os: owner(of: row).machineOS,
-            asksQuestion: ask.map { DecisionCard.questionCard(card: $0.card, agent: row.summary.agent) != nil } ?? false,
-            since: row.status == .blocked ? ask?.requestedAt ?? row.lastActive : row.lastActive,
+            approval: ask,
             highlight: words)
     }
 
@@ -549,8 +547,7 @@ struct FleetView: View {
         return HomeRow.Content(
             row: row, mark: row, line: line?.text, tone: line?.tone ?? .quiet,
             project: SessionList.projectName(row), computer: nil, os: nil,
-            asksQuestion: ask.map { DecisionCard.questionCard(card: $0.card, agent: row.summary.agent) != nil } ?? false,
-            since: row.status == .blocked ? ask?.requestedAt ?? row.lastActive : row.lastActive,
+            approval: ask,
             lastChild: last)
     }
 
@@ -719,11 +716,10 @@ struct FleetView: View {
                 }
             }
         }
-        let item = cell.mark.status == .blocked ? frontCard(cell.mark) : nil
-        let swipeID = item.map { "\(cell.placementID)#\($0.sessionKey)#\($0.card.requestID)" } ?? cell.placementID
+        let swipeID = cell.approval.map { "\(cell.placementID)#\($0.id)" } ?? cell.placementID
         return HomeSwipeRow(
             rowID: swipeID, coordinator: swipeCloses,
-            actions: { swipeActions(cell, item: item, removable: removable, lineCut: $0) }
+            actions: { swipeActions(cell, removable: removable, lineCut: $0) }
         ) { swipe in
             let offline = HomeOfflineCard.shows(owner)
             HomeRow(content: cell, fold: cell.subSessions.map { _ in { fold(row.id) } }) {
@@ -843,14 +839,14 @@ struct FleetView: View {
     /// on a tap (B6); one whose line is cut opens its card instead, and a question, a failure or a start has no swipe.
     /// A finished one: Archive or Remove, as `rowView` says.
     private func swipeActions(
-        _ cell: HomeRow.Content, item: ApprovalItem?, removable: Bool, lineCut: Bool
+        _ cell: HomeRow.Content, removable: Bool, lineCut: Bool
     ) -> [CCSwipeAction] {
         let row = cell.mark
         let summary = row.summary
         let owner = owner(of: row)
         guard !HomeOfflineCard.shows(owner), row.status != .failed else { return [] }
         if row.status == .blocked {
-            guard !cell.asksQuestion, let item, StartAsk.verified(item.card) == nil else { return [] }
+            guard !cell.asksQuestion, let item = cell.approval, StartAsk.verified(item.card) == nil else { return [] }
             guard !lineCut, HomeLine.showsWholeAsk(item.card, line: cell.line),
                 item.card.verification.renderMatchesDisplayText, case .allowDeny = owner.answerSurface(for: item),
                 owner.answerBlockedReason(for: item, inFlight: false) == nil else {

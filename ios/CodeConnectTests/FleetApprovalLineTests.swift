@@ -206,6 +206,11 @@ final class FleetApprovalLineTests: XCTestCase {
         XCTAssertTrue(parent.actions.contains("Open"), parent.actions.description)
     }
 
+    func testALiftedApprovalSpeaksTheChildsWaitingTime() async throws {
+        let parent = try await liftedParent()
+        XCTAssertTrue(parent.label.hasSuffix("waiting 5 minutes"), parent.label)
+    }
+
     /// The blocked row speaks the command's first line and nothing after it.
     func testTheDrawnBlockedRowSpeaksTheFirstLineOfItsCommand() async throws {
         let row = try await spokenRow(command: "git status\r\ngit push --force origin main")
