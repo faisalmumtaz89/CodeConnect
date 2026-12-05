@@ -100,6 +100,9 @@ pub enum ClientMessage {
     /// credential for the same phone and leave the first one dangling.
     Hello {
         protocol_version: u32,
+        /// The client can read title updates after it asks for the session list.
+        #[serde(default, skip_serializing_if = "is_false")]
+        session_title: bool,
         /// Optional: a pairing hello has no token yet.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
@@ -2868,6 +2871,7 @@ mod tests {
     #[test]
     fn hello_round_trip() {
         let msg = ClientMessage::Hello {
+            session_title: false,
             protocol_version: crate::PROTOCOL_VERSION,
             token: Some("t".into()),
             pairing_code: None,

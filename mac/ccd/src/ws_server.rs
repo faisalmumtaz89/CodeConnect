@@ -396,6 +396,7 @@ where
     // request: an app too old to read the frame never asks, and an iPhone's warns of every frame it can't read.
     // Subscribed at that first request, so nothing older than its answer follows it.
     let mut accounts_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
+    let mut reads_titles = false;
     let mut titles_pushed: Option<broadcast::Receiver<ServerMessage>> = None;
     let mut watermarks: HashMap<String, u64> = HashMap::new();
     let mut authed = false;
@@ -491,6 +492,7 @@ where
                     match &parsed {
                         ClientMessage::Hello {
                             protocol_version,
+                            session_title,
                             token: given,
                             pairing_code,
                             client_name,
@@ -592,6 +594,7 @@ where
                                 }
                             }
                             authed = true;
+                            reads_titles = *session_title;
                             if let (Some(release), Some(update)) =
                                 (release.as_deref(), daemon.self_update.get())
                             {
@@ -875,8 +878,8 @@ where
                     continue;
                 }
 
-                // A connection that has read the session list is told each title an AI writes from then on.
-                if titles_pushed.is_none() && matches!(parsed, ClientMessage::Sessions) {
+                // Older apps read titles from the list and cannot decode a title push.
+                if reads_titles && titles_pushed.is_none() && matches!(parsed, ClientMessage::Sessions) {
                     titles_pushed = Some(daemon.titles_tx.subscribe());
                 }
 
@@ -3306,30 +3309,18 @@ mod tests {
             tokio_tungstenite::WebSocketStream<TcpStream>,
             serde_json::Value,
         ) {
-            let stream = TcpStream::connect(self.addr).await.unwrap();
-            let url = format!("ws://{}/", self.addr);
-            let (mut socket, _) = tokio_tungstenite::client_async(&url, stream).await.unwrap();
-            let hello = serde_json::json!({
+            self.hello_with_frame(serde_json::json!({
                 "type": "hello",
                 "protocol_version": protocol_version,
                 "token": device_token.unwrap_or(self.token.as_str()),
                 "client_name": "test",
-            });
-            socket.send(Message::Text(hello.to_string())).await.unwrap();
-            let reply = next_json(&mut socket).await.expect("a reply to hello");
-            (socket, reply)
+            }))
+            .await
         }
 
-        /// The same handshake, carrying the `features` key no build reads any more.
-        ///
-        /// A separate method rather than a parameter on [`LiveServer::hello`]: every
-        /// other test here sends what every phone in the field sends, and threading
-        /// a `None` through all of them would make the ordinary case read like the
-        /// exception.
-        async fn hello_advertising(
+        async fn hello_with_frame(
             &self,
-            device_token: &str,
-            features: serde_json::Value,
+            hello: serde_json::Value,
         ) -> (
             tokio_tungstenite::WebSocketStream<TcpStream>,
             serde_json::Value,
@@ -3337,12 +3328,7 @@ mod tests {
             let stream = TcpStream::connect(self.addr).await.unwrap();
             let url = format!("ws://{}/", self.addr);
             let (mut socket, _) = tokio_tungstenite::client_async(&url, stream).await.unwrap();
-            socket
-                .send(Message::Text(
-                    hello_frame(device_token, features).to_string(),
-                ))
-                .await
-                .unwrap();
+            socket.send(Message::Text(hello.to_string())).await.unwrap();
             let reply = next_json(&mut socket).await.expect("a reply to hello");
             (socket, reply)
         }
@@ -4283,7 +4269,7 @@ mod tests {
         let (server, device) = server_in(crate::apns::PushMode::Direct).await;
 
         let (mut socket, ack) = server
-            .hello_advertising("device-token-for-tests", advertising.clone())
+            .hello_with_frame(hello_frame("device-token-for-tests", advertising.clone()))
             .await;
         assert_eq!(ack["type"], "hello_ack", "the handshake is accepted: {ack}");
 
@@ -6220,12 +6206,21 @@ mod tests {
             .daemon
             .relaunch_from
             .set((dir.join("root"), Err("this test relaunches nothing".into())));
-        let (mut phone, _ack) = server
+        let (mut phone, ack) = server
+            .hello_with_frame(serde_json::json!({
+                "type": "hello", "protocol_version": protocol::PROTOCOL_VERSION,
+                "token": "device-token-for-tests", "session_title": true
+            }))
+            .await;
+        assert_eq!(ack["type"], "hello_ack");
+        let (mut older, _) = server
             .hello(protocol::PROTOCOL_VERSION, Some("device-token-for-tests"))
             .await;
         let list = serde_json::to_string(&ClientMessage::Sessions).unwrap();
-        phone.send(Message::Text(list.clone())).await.unwrap();
-        assert_eq!(next_json(&mut phone).await.unwrap()["type"], "sessions");
+        for socket in [&mut older, &mut phone] {
+            socket.send(Message::Text(list.clone())).await.unwrap();
+            assert_eq!(next_json(socket).await.unwrap()["type"], "sessions");
+        }
 
         let uid = protocol::uid::new().unwrap();
         let session = protocol::event::SessionKey::new(&uid, "cc-1");
@@ -6262,9 +6257,13 @@ mod tests {
         };
         assert_eq!(titled["session_uid"], uid.as_str());
         assert_eq!(titled["title"], "Settings dark mode toggle");
-        phone.send(Message::Text(list)).await.unwrap();
+        older.send(Message::Text(list)).await.unwrap();
         let listed = loop {
-            let frame = next_json(&mut phone).await.unwrap();
+            let frame = next_json(&mut older).await.unwrap();
+            assert_ne!(
+                frame["type"], "session_title",
+                "older app received a title push"
+            );
             if frame["type"] == "sessions" {
                 break frame;
             }

@@ -3015,6 +3015,7 @@ public enum ClientMessage: Sendable {
 extension ClientMessage: Encodable {
     private enum CodingKeys: String, CodingKey {
         case type
+        case sessionTitle = "session_title"
         case protocolVersion = "protocol_version"
         case token
         case pairingCode = "pairing_code"
@@ -3078,6 +3079,7 @@ extension ClientMessage: Encodable {
         case .hello(let credential, let clientID, let clientName, let deviceName):
             try c.encode("hello", forKey: .type)
             try c.encode(Wire.protocolVersion, forKey: .protocolVersion)
+            try c.encode(true, forKey: .sessionTitle)
             switch credential {
             case .token(let token):
                 try c.encode(token, forKey: .token)

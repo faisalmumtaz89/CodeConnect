@@ -35,6 +35,7 @@ final class ProtocolTests: XCTestCase {
             .hello(
                 credential: .pairingCode("ABCD2345"), clientID: "id", clientName: "iPhone"))
         XCTAssertEqual(fields["type"]?.stringValue, "hello")
+        XCTAssertEqual(fields["session_title"]?.boolValue, true)
         XCTAssertEqual(fields["pairing_code"]?.stringValue, "ABCD2345")
         XCTAssertNil(fields["token"], "a pairing hello that carries a token is authenticated as one")
         XCTAssertEqual(fields["protocol_version"]?.intValue, Int(Wire.protocolVersion))
