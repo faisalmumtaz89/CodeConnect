@@ -834,7 +834,6 @@ private struct AgentSignInGroup: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 AccountRow.headings(columns)
-                Color.clear.frame(width: AccountRow.trailing, height: 1)
             }
             .padding(.leading, Theme.size(2))
             .padding(.trailing, Theme.size(16))
@@ -897,7 +896,6 @@ private struct AgentAccounts: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 AccountRow.headings(columns)
-                Color.clear.frame(width: AccountRow.trailing, height: 1)
             }
             .padding(.leading, Theme.size(2))
             .padding(.trailing, Theme.size(16))
@@ -1021,7 +1019,7 @@ private struct AccountRow: View {
     var signOut: () -> Void = {}
     /// The columns' headings on the group's title line: "<length> used" over each.
     static func headings(_ columns: [String]) -> some View {
-        HStack(spacing: 0) {
+        HStack(spacing: Theme.size(10)) {
             ForEach(columns, id: \.self) { caption in
                 Text("\(caption) used").fadingLine().frame(width: column, alignment: .trailing)
             }
@@ -1044,17 +1042,13 @@ private struct AccountRow: View {
     static var lead: CGFloat { Theme.size(14) }
     /// A figure's column, as the board draws it: its longest countdown line ("resets in 47h 59m" at 12.5 pt) fits.
     static var column: CGFloat { Theme.size(104) }
-    /// The "…"'s slot and its gap, kept on every row so nothing moves.
-    static var trailing: CGFloat { Theme.size(8) + slot }
-    /// The "…"'s slot in the row, which its button stands centred over: as wide as the one it replaced, so the figures
-    /// keep their places under the captions.
-    private static var slot: CGFloat { Theme.size(22) }
-
     private var rowID: String { "settings.accounts.\(agent.rawValue).\(id ?? "default")" }
     private var moreID: String { "\(rowID).more" }
     private var menuOpen: Bool { menu.shown?.owner == moreID }
     /// Under the pointer, or drawn as if (a test launch's `-CC_HOVER <row id>`).
     private var lit: Bool { hovered || HoverButtonStyle.forced(rowID) }
+
+    private var showsMore: Bool { !acts.isEmpty && (lit || menuOpen || HoverButtonStyle.forced(moreID)) }
 
     var body: some View {
         let canChoose = !inUse && choosable
@@ -1062,42 +1056,40 @@ private struct AccountRow: View {
             guard !inUse else { return }
             Task { await choose() }
         } label: {
-            HStack(spacing: Theme.size(8)) {
-                HStack(spacing: Theme.size(14)) {
-                    ZStack {
-                        Color.clear
-                        if signingIn {
-                            ProgressView().controlSize(.mini)
-                        } else if inUse {
-                            Image(systemName: "checkmark").font(.system(size: Theme.size(12), weight: .semibold)).foregroundStyle(Theme.text)
-                                .accessibilityLabel("In use")
-                                .accessibilityIdentifier("\(rowID).inUse")
-                        }
+            HStack(spacing: Theme.size(14)) {
+                ZStack {
+                    Color.clear
+                    if signingIn {
+                        ProgressView().controlSize(.mini)
+                    } else if inUse {
+                        Image(systemName: "checkmark").font(.system(size: Theme.size(12), weight: .semibold)).foregroundStyle(Theme.text)
+                            .accessibilityLabel("In use")
+                            .accessibilityIdentifier("\(rowID).inUse")
                     }
-                    .frame(width: Self.lead, height: Theme.size(16))
-                    // Every row stands two lines tall; one with no second line centres its name on the row, as
-                    // its figures are.
-                    ZStack(alignment: .leading) {
-                        VStack(alignment: .leading, spacing: Theme.size(3)) {
-                            Text(" ").font(Theme.ui(13))
-                            Text(" ").font(Theme.ui(13))
-                        }
-                        .hidden()
-                        VStack(alignment: .leading, spacing: Theme.size(3)) {
-                            Text(id == nil ? label : facts?.email ?? label).font(Theme.ui(13)).foregroundStyle(Theme.text)
-                                .fadingLine(start: true)
-                                .accessibilityIdentifier("\(rowID).email")
-                            if !secondLine.isEmpty {
-                                Text(secondLine).font(Theme.ui(13)).foregroundStyle(signedOut ? Theme.amber : Theme.text3)
-                                    .fadingLine()
-                                    .accessibilityIdentifier("\(rowID).line")
-                            }
-                        }
-                    }
-                    Spacer(minLength: Theme.size(12))
-                    figures
                 }
-                Color.clear.frame(width: Self.slot, height: 1)
+                .frame(width: Self.lead, height: Theme.size(16))
+                .opacity(showsMore ? 0 : 1)
+                // Every row stands two lines tall; one with no second line centres its name on the row, as
+                // its figures are.
+                ZStack(alignment: .leading) {
+                    VStack(alignment: .leading, spacing: Theme.size(3)) {
+                        Text(" ").font(Theme.ui(13))
+                        Text(" ").font(Theme.ui(13))
+                    }
+                    .hidden()
+                    VStack(alignment: .leading, spacing: Theme.size(3)) {
+                        Text(id == nil ? label : facts?.email ?? label).font(Theme.ui(13)).foregroundStyle(Theme.text)
+                            .fadingLine(start: true)
+                            .accessibilityIdentifier("\(rowID).email")
+                        if !secondLine.isEmpty {
+                            Text(secondLine).font(Theme.ui(13)).foregroundStyle(signedOut ? Theme.amber : Theme.text3)
+                                .fadingLine()
+                                .accessibilityIdentifier("\(rowID).line")
+                        }
+                    }
+                }
+                Spacer(minLength: Theme.size(12))
+                figures
             }
             .padding(.horizontal, Theme.size(16)).padding(.vertical, Theme.size(11))
             .frame(minHeight: Theme.size(60))
@@ -1112,9 +1104,9 @@ private struct AccountRow: View {
                 Button(act.title) { perform(act) }.accessibilityIdentifier("\(rowID).\(Self.name(act))Action")
             }
         }
-        .overlay(alignment: .trailing) {
-            if !acts.isEmpty, lit || menuOpen || HoverButtonStyle.forced(moreID) {
-                more.padding(.trailing, Theme.size(16) + (Self.slot - RunMore.width) / 2)
+        .overlay(alignment: .leading) {
+            if showsMore {
+                more.padding(.leading, Theme.size(16) + (Self.lead - RunMore.width) / 2)
             }
         }
         .onRightClick { point in
@@ -1137,7 +1129,7 @@ private struct AccountRow: View {
             // date is the minute's start, up to 59 s earlier. The figures are the reply bar's (`ReplyBar.limits`).
             TimelineView(.everyMinute) { _ in
                 let limits = ReplyBar.limits(facts, now: .now)
-                HStack(spacing: 0) {
+                HStack(spacing: Theme.size(14)) {
                     ForEach(columns, id: \.self) { caption in
                         let window = limits.first { $0.caption == caption }
                         let used = window?.usedPercent ?? 0
