@@ -63,7 +63,7 @@
           "build",
           "plan"
         ],
-        "supports_accounts": false,
+        "supports_accounts": true,
         "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
@@ -78,7 +78,7 @@
           "ask",
           "workspace_session"
         ],
-        "supports_accounts": false,
+        "supports_accounts": true,
         "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
@@ -97,7 +97,7 @@
           "accept-edits",
           "normal"
         ],
-        "supports_accounts": false,
+        "supports_accounts": true,
         "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
@@ -116,7 +116,7 @@
           "accept-edits",
           "normal"
         ],
-        "supports_accounts": false,
+        "supports_accounts": true,
         "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       },
@@ -148,7 +148,7 @@
         "safe_modes": [
           "default"
         ],
-        "supports_accounts": false,
+        "supports_accounts": true,
         "supports_agent_sign_in": false,
         "supports_mcp_bridge": true
       }

@@ -1439,6 +1439,24 @@ public final class AppModel {
         return keepsAccounts && connection.profile.protocolMinor >= 51
     }
 
+    /// This computer keeps accounts for `agent`, as its descriptor says (minor 75): from the registry, so an agent ccd
+    /// gives accounts needs no list here. Before minor 75: Claude Code and Codex, and Antigravity from minor 57. A
+    /// fixture's computer keeps them for those three and for any agent its recorded accounts name.
+    public func keepsAccounts(for agent: StartAgent) -> Bool {
+        #if DEBUG
+            if let book = fixtureAccountBook {
+                return [.claude, .codex, .antigravity].contains(agent) || !book.accounts(for: agent).isEmpty
+            }
+        #endif
+        guard keepsAccounts else { return false }
+        if let descriptor = connection.profile.descriptor(for: AgentKind(agent)) { return descriptor.supportsAccounts }
+        switch agent {
+        case .claude, .codex: return true
+        case .antigravity: return keepsAntigravityAccounts
+        default: return false
+        }
+    }
+
     /// This computer keeps accounts for Antigravity as it does for Claude Code and Codex (minor 57), each its own home of
     /// agy's; one before it refuses them, and offers Antigravity's one sign-in alone ([`signsAgentsIn`]).
     public var keepsAntigravityAccounts: Bool {

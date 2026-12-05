@@ -9,8 +9,8 @@ use serde_json::{json, Map, Value};
 use crate::acp::common::retain_content_excluding_text;
 use crate::acp::elicit::{fold_spaces, validate_unique_labels, ReplyCodec};
 use crate::acp::spec::{
-    AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec, NotTrustedPolicy, ProjectedInteraction,
-    RpcError, SettledRequest,
+    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ModelDiscoverySpec, NotTrustedPolicy,
+    ProjectedInteraction, RpcError, SettledRequest,
 };
 use crate::acp::AcpProvider;
 use crate::host::{PermissionRequest, ASK_USER_QUESTION};
@@ -29,8 +29,18 @@ pub const SPEC: AcpSpec = AcpSpec {
     home_install_dirs: &[".local/bin"],
     static_env: &[],
     scrub_env: &[],
+    // An account's own QWEN_HOME: its sign-in (settings.json, oauth_creds.json, .env); everything else is the
+    // person's, linked. Qwen has no login command: it signs in by its own /auth, so it is started in the person's
+    // Terminal, and its settings, once written, say it is signed in.
+    account_env_var: Some("QWEN_HOME"),
+    account_outranking: &["OPENAI_API_KEY", "DASHSCOPE_API_KEY", "ANTHROPIC_API_KEY"],
+    account_home_default: ".qwen",
+    account_own: &["settings.json", "oauth_creds.json", ".env"],
+    account_login_in_terminal: true,
+    account_status: AccountStatus::File("settings.json"),
     capabilities: AcpCapabilities {
         keeps_every_session: true,
+        supports_accounts: true,
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,

@@ -68,7 +68,6 @@ final class AntigravityKitTests: XCTestCase {
         let older = try context(try projects(listingAntigravity: false))
         XCTAssertEqual(older.startAgents, [.claude, .codex])
         XCTAssertFalse(older.modelChoices.contains { $0.agent == .antigravity })
-        XCTAssertEqual(StartAgent.withAccounts, [.claude, .codex])
     }
 
     /// A card on a held request is answered Allow or Deny, never "for this session", even on a card that offers it; one

@@ -56,6 +56,21 @@ pub(super) fn build_spawn_plan(
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
         .collect();
 
+    // An account's home ccd set for this start, a folder of CodeConnect's own accounts, is kept where the provider's
+    // scrub removes the variable it is in (OpenCode's XDG_DATA_HOME): set again after the scrub. Any other value of that
+    // variable, the person's own, is scrubbed as before.
+    if let Some(var) = spec
+        .account_env_var
+        .filter(|var| spec.scrub_env.contains(var))
+    {
+        let accounts = protocol::root_dir().join("accounts");
+        if let Some(home) =
+            env_lookup(var).filter(|home| std::path::Path::new(home).starts_with(&accounts))
+        {
+            env_set.push((var.to_string(), home));
+        }
+    }
+
     if options.trust == Trust::NotTrusted {
         match spec.not_trusted_policy {
             NotTrustedPolicy::Isolate {

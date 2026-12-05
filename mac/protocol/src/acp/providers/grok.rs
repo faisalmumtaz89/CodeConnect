@@ -28,9 +28,9 @@ use serde_json::{json, Map, Value};
 use crate::acp::common::default_extract_menus;
 use crate::acp::elicit::{project_acp_form, validate_unique_labels, ReplyCodec};
 use crate::acp::spec::{
-    AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, EnvLookupFn, ModelDiscoverySpec,
-    NotTrustedPolicy, NotificationAction, ProjectedInteraction, RpcError, SettledRequest,
-    UsageSample,
+    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, EnvLookupFn,
+    ModelDiscoverySpec, NotTrustedPolicy, NotificationAction, ProjectedInteraction, RpcError,
+    SettledRequest, UsageSample,
 };
 use crate::acp::AcpProvider;
 use crate::host::{InitializeAnswer, PermissionRequest, ASK_USER_QUESTION};
@@ -66,10 +66,26 @@ pub const SPEC: AcpSpec = AcpSpec {
     min_versions: &[(1, 0, 42)],
     home_install_dirs: &[".grok/bin", ".local/bin"],
     account_env_var: Some("GROK_HOME"),
+    // Its docs' order: a session token in auth.json, then XAI_API_KEY as the fallback; a named account drops the key.
+    account_outranking: &["XAI_API_KEY"],
+    // A home's own sign-in (auth.json, its locks, MCP OAuth tokens) and its background service's socket; everything
+    // else (config, plugins, `sessions/`) is the person's, measured on grok 1.0.98 (12-04).
+    account_home_default: ".grok",
+    account_own: &[
+        "auth.json",
+        "auth.json.lock",
+        "auth.json.commit.lock",
+        "mcp_credentials.json",
+        "leader.sock",
+    ],
+    account_login: &["login", "--oauth"],
+    account_logout: &["logout"],
+    account_status: AccountStatus::File("auth.json"),
     capabilities: AcpCapabilities {
         advertise_elicitation_form: false,
         supports_mcp_bridge: true,
         asks_folder_trust: true,
+        supports_accounts: true,
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,

@@ -8,7 +8,8 @@ use serde_json::Value;
 
 use crate::acp::common::content_text;
 use crate::acp::spec::{
-    AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, ModelDiscoverySpec, NotTrustedPolicy,
+    AccountStatus, AcpCapabilities, AcpHooks, AcpSpec, ConfigIdSpec, ModelDiscoverySpec,
+    NotTrustedPolicy,
 };
 use crate::acp::AcpProvider;
 use crate::host::StartOptions;
@@ -31,11 +32,27 @@ pub const SPEC: AcpSpec = AcpSpec {
     // TUI overlay ACP cannot render and fail; headless OMP sets `PI_NO_PTY=1` too.
     static_env: &[("PI_NO_PTY", "1")],
     scrub_env: &[],
+    // An account's own agent dir (measured on omp 19.4.1, 12-04): its sign-ins in agent.db; models, skills and
+    // `sessions/` are the person's, linked. Its login asks which AI company, so it runs in the person's Terminal.
+    account_env_var: Some("PI_CODING_AGENT_DIR"),
+    account_outranking: &[
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "XAI_API_KEY",
+    ],
+    account_home_default: ".omp/agent",
+    account_own: &["agent.db", "agent.db-shm", "agent.db-wal"],
+    account_login: &["login"],
+    account_login_in_terminal: true,
+    account_status: AccountStatus::Command(&["usage", "accounts", "--json"], signed_in),
     capabilities: AcpCapabilities {
         advertise_elicitation_form: true,
         keeps_every_session: true,
         retry_busy_prompts: true,
         launches_with_model: true,
+        supports_accounts: true,
         ..AcpCapabilities::DEFAULT
     },
     not_trusted_policy: NotTrustedPolicy::RefuseUntrusted,
@@ -54,6 +71,18 @@ pub const SPEC: AcpSpec = AcpSpec {
     },
     ..AcpSpec::base(AcpProvider::Omp)
 };
+
+/// `omp usage accounts --json` names at least one signed-in account (`{"accounts":[…]}`).
+fn signed_in(output: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(output.trim())
+        .ok()
+        .and_then(|reply| {
+            reply["accounts"]
+                .as_array()
+                .map(|accounts| !accounts.is_empty())
+        })
+        .unwrap_or(false)
+}
 
 /// Only pass `--model` on fresh starts (`resume.is_none()`) and strictly reject leading `-`,
 /// NUL, whitespace, or control characters to prevent CLI flag injection. Unsafe model values
