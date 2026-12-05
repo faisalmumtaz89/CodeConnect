@@ -500,7 +500,7 @@ extension CC {
 
         /// The home header, whether it names all computers or a single one.
         public static let homeTitle = CCTextStyle(
-            size: 20, lineHeight: 25, weight: .bold, tracking: -0.3,
+            size: 20, lineHeight: 25, weight: .semibold, tracking: -0.3,
             design: .default, relativeTo: .title3, documentedColor: CC.text.primary, maxSize: 28)
 
         /// 17/22 semibold. Row titles, card titles, button labels at `lg`.

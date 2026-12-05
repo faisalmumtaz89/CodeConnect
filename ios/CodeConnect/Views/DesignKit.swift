@@ -48,8 +48,7 @@ extension CCTextStyle {
         }
         switch weight {
         case .medium: return "InterVariable-Medium"
-        case .semibold: return "InterVariable-SemiBold"
-        case .bold: return "InterVariable-Bold"
+        case .semibold, .bold: return "InterVariable-SemiBold"
         default: return CCFace.words
         }
     }
