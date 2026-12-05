@@ -376,7 +376,7 @@ private struct Composer: View {
                     .accessibilityIdentifier("session.composer.count")
             }
         } trailing: {
-            ReplyUsage(model: model, key: key, hovered: $usageHovered)
+            ReplyUsage(model: model, key: key, boxSpace: Self.space, hovered: $usageHovered)
             sendButton
         }
         .coordinateSpace(.named(Self.space))

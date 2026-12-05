@@ -8,6 +8,8 @@ import SwiftUI
 struct ReplyUsage: View {
     let model: AppModel
     let key: String
+    let boxSpace: String
+    @State private var cardWidth: CGFloat = 0
     /// The pointer is on the figures, and the card shows.
     @Binding var hovered: Bool
 
@@ -27,6 +29,9 @@ struct ReplyUsage: View {
                                 .offset(x: -Theme.size(2), y: -Theme.size(28))
                         }
                     }
+                    .onGeometryChange(for: CGFloat.self) {
+                        max(0, $0.frame(in: .named(boxSpace)).maxX - InputBoxLayout.barInset - Theme.size(2))
+                    } action: { cardWidth = $0 }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(bar.spoken)
                     .accessibilityIdentifier("session.composer.usage")
@@ -67,7 +72,7 @@ struct ReplyUsage: View {
         }
         .padding(.vertical, Theme.size(10))
         .padding(.horizontal, Theme.size(14))
-        .frame(width: Theme.size(250))
+        .frame(minWidth: min(Theme.size(250), cardWidth), maxWidth: cardWidth)
         .background {
             RoundedRectangle(cornerRadius: Theme.size(12)).fill(Theme.palette.cardFill)
                 .shadow(color: Theme.palette.menuShadowColor, radius: Theme.palette.menuShadowRadius, y: Theme.palette.menuShadowY)
@@ -82,7 +87,9 @@ struct ReplyUsage: View {
             Text(label).font(Theme.ui(12)).foregroundStyle(Theme.palette.cardMuted).frame(width: Theme.size(62), alignment: .leading)
             if let value { Text(value).font(Theme.mono(11.5)).foregroundStyle(Theme.text) }
             if let rest {
-                Text(rest).font(Theme.ui(11.5)).foregroundStyle(Theme.palette.cardMuted).fadingLine()
+                Text(rest).font(Theme.ui(11.5)).foregroundStyle(Theme.palette.cardMuted)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 Spacer(minLength: 0)
