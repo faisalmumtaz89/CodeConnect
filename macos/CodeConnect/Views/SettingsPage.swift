@@ -557,12 +557,12 @@ private struct ComputerSettings: View {
                         line: line.isEmpty ? nil : line.joined(separator: " · "),
                         lastSeen: connected ? nil : computer.connection.lastContactAt, connected: connected,
                         why: connected || why == state ? nil : why,
-                        action: retryInMenu ? nil : action.map { ($0.title, "settings.computer.\(id).\($0.name)", $0.run) }
+                        action: retryInMenu ? nil : action.map { ($0.title, "settings.computer.\(id).\($0.name)", $0.perform) }
                     ) {
                         HStack(spacing: Theme.size(14)) {
                             SettingsState(words: state, dim: !connected)
                             if id != thisMac {
-                                ComputerMore(computer: computer, id: id, retry: retryInMenu ? action?.run : nil, removing: $removing)
+                                ComputerMore(computer: computer, id: id, retry: retryInMenu ? action?.perform : nil, removing: $removing)
                             } else {
                                 Color.clear.frame(width: ComputerMore.side, height: ComputerMore.side)
                             }
@@ -1289,7 +1289,7 @@ extension AppModel {
     /// The one thing to do about a link that is not working (`LinkNotice.macAction`): Try Again where the link can be
     /// asked again, Open Tailscale where Tailscale is off and its app is here, Pair Again where the pairing or its
     /// address has to change. `name` ends the control's id.
-    fileprivate func linkAction(pairAgain: @escaping (String) -> Void) -> (title: String, name: String, run: () -> Void)? {
+    fileprivate func linkAction(pairAgain: @escaping (String) -> Void) -> (title: String, name: String, perform: () -> Void)? {
         let app = TailscaleApp.url
         switch LinkNotice.macAction(linkHealth.notice?.action, tailscaleFound: app != nil) {
         case .tryAgain: return (PeerWords.tryAgain, "tryAgain", { self.connection.retryNow() })
