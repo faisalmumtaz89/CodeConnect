@@ -589,6 +589,7 @@ struct DecisionBlock: View {
             .lineSpacing(InputBoxLayout.lineSpacing)
             .foregroundStyle(Theme.text)
             .lineLimit(1...4)
+            .frame(minHeight: Theme.size(22), alignment: .leading)
             .focused($reasonFocused)
             // Return sends a Deny only with a reason in it; on an empty field it does nothing.
             .sendsOnReturn { if reasonTyped { send(.text(trimmedReason), from: "reason") } }
@@ -615,7 +616,7 @@ struct DecisionBlock: View {
             .answerKey(reasonTyped ? .return : "d", reasonTyped ? [] : .command, when: keyed)
             if allowForSession {
                 // A grant that outlives this card says yes as Allow does, so it waits as Allow waits; no key.
-                ActionButton(title: CardWords.allowForSession, key: nil, prominent: false, id: "\(id).allowSession") {
+                ActionButton(title: CardWords.allowForSession, key: nil, prominent: false, usesTitleStyle: false, id: "\(id).allowSession") {
                     send(.optionId("acceptForSession"), from: "allowSession")
                 }
                 .disabled(assentBlocked != nil)

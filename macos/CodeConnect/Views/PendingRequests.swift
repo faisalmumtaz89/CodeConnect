@@ -74,7 +74,7 @@ struct ReplyBoxFrame<Field: View, Note: View, Answers: View>: View {
         } trailing: {
             answers
             // Stop, last: it ends the turn without answering.
-            StopTurnButton(model: model, key: key)
+            StopTurnButton(model: model, key: key, besideAnswers: true)
         }
         // Where the reply box it stands in for stands: on the pane's content column, 20 pt above the pane's foot, and
         // 30 pt from the card's last line to its rim (what the card asks ends 14 pt above this).
@@ -139,6 +139,7 @@ struct StopTurnButton: View {
     let key: String
     /// Beside a Send that holds the box's one prominent face: a plain circle, its square in the text's colour.
     var quiet = false
+    var besideAnswers = false
     static var size: CGFloat { Theme.size(24) }
 
     var body: some View {
@@ -155,7 +156,7 @@ struct StopTurnButton: View {
                     .fill(quiet ? Theme.text : Theme.onProminent)
                     .frame(width: Theme.size(8), height: Theme.size(8))
                     .frame(width: Self.size, height: Self.size)
-                    .background(Circle().fill(quiet ? Theme.buttonFill : Theme.prominentFill))
+                    .background(Circle().fill(quiet ? Theme.buttonFill : besideAnswers ? Theme.text : Theme.prominentFill))
                     .overlay(Circle().strokeBorder(quiet ? Theme.buttonBorder : .clear, lineWidth: 1))
             }
             .buttonStyle(.hover(radius: Theme.size(12), over: !quiet, id: "session.stop"))
@@ -163,6 +164,8 @@ struct StopTurnButton: View {
             .help(stopping ? SessionWords.stopping : greyed ? SessionWords.tryAgainInAMoment : SessionWords.stopHelp)
             .accessibilityLabel("Stop")
             .accessibilityIdentifier("session.stop")
+            .padding(.leading, besideAnswers ? Theme.size(9) : 0)
+            .padding(.trailing, besideAnswers ? Theme.size(3) : 0)
         }
     }
 }

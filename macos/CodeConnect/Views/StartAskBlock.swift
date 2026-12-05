@@ -235,7 +235,10 @@ struct StartAskBlock: View {
                 Text(text == nil ? after : "· \(after)").font(Theme.ui(12))
                     .foregroundStyle(afterChanged ? Theme.text : Theme.text3)
             }
-            if opens != nil { Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold)) }
+            if opens != nil {
+                Image(systemName: "chevron.down").resizable().scaledToFit()
+                    .frame(width: Theme.size(8), height: Theme.size(8)).accessibilityHidden(true)
+            }
         }
         .foregroundStyle(danger ? Theme.red : changed ? Theme.text : Theme.text2)
         .lineLimit(1)
@@ -387,6 +390,7 @@ struct StartAskBlock: View {
                 .lineSpacing(InputBoxLayout.lineSpacing)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1...4)
+                .frame(minHeight: Theme.size(22), alignment: .leading)
                 .focused($wordsFocused)
                 .sendsOnReturn { if !typed.isEmpty { send(.text(typed)) } }
                 .onExitCommand { wordsFocused = false }
@@ -403,7 +407,7 @@ struct StartAskBlock: View {
         } trailing: {
             if answerable { answers }
             // Stop, last: it ends the turn without answering.
-            StopTurnButton(model: model, key: key)
+            StopTurnButton(model: model, key: key, besideAnswers: true)
         }
         .padding(.horizontal, Theme.size(28))
         // Where the reply box it stands in for stands.
