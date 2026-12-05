@@ -13,31 +13,35 @@ struct LimitBand: View {
         TimelineView(.everyMinute) { context in
             if let foot = model.limitFoot(for: key, now: context.date) {
                 VStack(alignment: .leading, spacing: Theme.size(10)) {
-                    HStack(spacing: Theme.size(8)) {
-                        UsageRing(percent: 100, red: true)
-                        Text(foot.title).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
-                        Spacer(minLength: Theme.size(12))
-                        if let resets = foot.resets {
-                            Text(resets).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine()
+                    VStack(alignment: .leading, spacing: Theme.size(10)) {
+                        HStack(spacing: Theme.size(8)) {
+                            UsageRing(percent: 100, red: true)
+                            Text(foot.title).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
+                            Spacer(minLength: Theme.size(12))
+                            if let resets = foot.resets {
+                                Text(resets).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine()
+                            }
                         }
-                    }
-                    if !foot.limits.isEmpty || foot.account != nil {
-                        HStack(spacing: Theme.size(16)) {
-                            ForEach(foot.limits, id: \.caption) { limit in
-                                let full = limit.caption == foot.full
-                                HStack(spacing: Theme.size(5)) {
-                                    UsageRing(percent: limit.usedPercent, red: full)
-                                    Text(limit.caption).font(Theme.ui(12)).foregroundStyle(Theme.text2)
-                                    Text("\(limit.usedPercent)%").font(Theme.mono(11))
-                                        .foregroundStyle(full ? Theme.red : Theme.text3)
+                        if !foot.limits.isEmpty || foot.account != nil {
+                            HStack(spacing: Theme.size(16)) {
+                                ForEach(foot.limits, id: \.caption) { limit in
+                                    let full = limit.caption == foot.full
+                                    HStack(spacing: Theme.size(5)) {
+                                        UsageRing(percent: limit.usedPercent, red: full)
+                                        Text(limit.caption).font(Theme.ui(12)).foregroundStyle(Theme.text2)
+                                        Text("\(limit.usedPercent)%").font(Theme.mono(11))
+                                            .foregroundStyle(full ? Theme.red : Theme.text3)
+                                    }
+                                }
+                                if let account = foot.account {
+                                    Text("· \(account)").font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                                        .fadingLine(start: true)
                                 }
                             }
-                            if let account = foot.account {
-                                Text("· \(account)").font(Theme.ui(12)).foregroundStyle(Theme.text3)
-                                    .fadingLine(start: true)
-                            }
                         }
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("session.limit")
                     if let account = model.nextAccount(for: key) {
                         Button { Task { problem = await model.continueOnAccount(account, for: key) } } label: {
                             Text("Continue on \(account.label)")
@@ -54,8 +58,6 @@ struct LimitBand: View {
                 .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
                 .padding(.horizontal, Theme.size(4))
                 .onConversationColumn()
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("session.limit")
             }
         }
     }

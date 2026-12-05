@@ -15,27 +15,31 @@ struct LimitBand: View {
         TimelineView(.everyMinute) { context in
             if let foot = model.limitFoot(for: key, now: context.date) {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        UsageRing(percent: 100, red: true)
-                        Text(foot.title).ccType(CC.type.footnote).fontWeight(.semibold)
-                            .foregroundStyle(CC.text.primary)
-                            .lineLimit(1).fixedSize()
-                        if let resets = foot.resets, !typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            UsageRing(percent: 100, red: true)
+                            Text(foot.title).ccType(CC.type.footnote).fontWeight(.semibold)
+                                .foregroundStyle(CC.text.primary)
+                                .lineLimit(1).fixedSize()
+                            if let resets = foot.resets, !typeSize.isAccessibilitySize {
+                                Text(resets).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
+                                    .ccFade()
+                            }
+                        }
+                        // At accessibility sizes the title takes the line, so when it resets gets its own.
+                        if let resets = foot.resets, typeSize.isAccessibilitySize {
                             Text(resets).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
+                                .padding(.leading, 22)
+                        }
+                        if !foot.limits.isEmpty {
+                            windows(foot)
+                                .ccType(CC.type.footnote)
                                 .ccFade()
+                                .padding(.leading, 22)
                         }
                     }
-                    // At accessibility sizes the title takes the line, so when it resets gets its own.
-                    if let resets = foot.resets, typeSize.isAccessibilitySize {
-                        Text(resets).ccType(CC.type.footnote).foregroundStyle(CC.text.secondary)
-                            .padding(.leading, 22)
-                    }
-                    if !foot.limits.isEmpty {
-                        windows(foot)
-                            .ccType(CC.type.footnote)
-                            .ccFade()
-                            .padding(.leading, 22)
-                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("session.limit")
                     if let account = model.nextAccount(for: key) {
                         Button { Task { problem = await model.continueOnAccount(account, for: key) } } label: {
                             Text("Continue on \(account.label)")
@@ -48,8 +52,6 @@ struct LimitBand: View {
                 .padding(.horizontal, 4)
                 .padding(.bottom, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("session.limit")
             }
         }
     }
