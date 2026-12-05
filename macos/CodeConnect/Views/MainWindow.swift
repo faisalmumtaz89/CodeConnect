@@ -78,7 +78,9 @@ struct MainWindow: View {
                 let showsStart = open == nil
                 if showsList {
                     // Its computer menu opens over the pane beside it.
-                    runList(besideAPane: showsRun || showsStart).zIndex(1)
+                    let besideAPane = showsRun || showsStart
+                    runList(besideAPane: besideAPane).zIndex(1)
+                    if besideAPane { sidebarRule.background(Theme.sidebar) }
                 }
                 if let open, let model, showsRun {
                     SessionPane(row: open, model: model, changesOpen: changesOpen(of: open.id))
@@ -343,7 +345,6 @@ struct MainWindow: View {
             addComputer: { adding = .computer }, openSettings: { settings = .general }
         )
         .frame(width: besideAPane ? FleetList.width : nil)
-        .overlay(alignment: .trailing) { if besideAPane { sidebarRule } }
         .environment(\.headerClearance, clearance(first: true))
         .onKeyPress(keys: [.return]) { press in
             // Not while a field in the list has the keyboard (search's): its Return is its own.

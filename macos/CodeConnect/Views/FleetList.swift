@@ -35,7 +35,7 @@ struct ListLayout: Equatable {
 /// the list is grouped by (`SessionList`), with no headings but Group by Status's labels, each group's finished sessions
 /// revealed in place ("N more in <group> ›"); in its foot this Mac's Tailscale and Settings.
 struct FleetList: View {
-    /// The 256 pt sidebar includes the 1 pt divider beside it.
+    /// Content width beside another pane. The trailing divider completes the 256 pt column.
     static var width: CGFloat { Theme.size(256) - 1 }
 
     @Environment(Machines.self) private var machines
