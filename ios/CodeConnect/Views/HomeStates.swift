@@ -15,7 +15,7 @@ struct HomeOfflineCard: View {
                 if let recovery {
                     CCBannerSlot([recovery])
                 } else {
-                    VStack(alignment: .leading, spacing: CC.space.xxs) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(FleetWords.cantReachComputers)
                             .ccType(CC.type.body)
                             .foregroundStyle(CC.text.primary)
@@ -24,14 +24,15 @@ struct HomeOfflineCard: View {
                             .foregroundStyle(CC.text.tertiary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, CC.space.lg)
-                    .padding(.vertical, CC.space.sm)
-                    .background(CC.color.surfaceOverlay, in: RoundedRectangle(cornerRadius: CC.radius.lg))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .frame(minHeight: 59)
+                    .background(CC.color.surfaceOverlay, in: RoundedRectangle(cornerRadius: 14))
                     .accessibilityElement(children: .combine)
                 }
             }
             .padding(.horizontal, CC.space.md)
-            .padding(.vertical, CC.space.xs)
+            .padding(.top, 2)
             .accessibilityIdentifier("home-offline")
         }
     }
@@ -61,23 +62,52 @@ struct HomeEmptyState: View {
     var body: some View {
         let ready = machines.models.filter { $0.showsFleet && $0.linkHealth.level == .live }.compactMap(\.machineName)
             .map(SessionList.everydayName)
-        ZStack {
-            // At least the viewport's height, so the instruction sits on its centre.
-            Color.clear.containerRelativeFrame(.vertical)
-            VStack(spacing: CC.space.lg) {
-                CCEmptyState(glyph: "terminal-window", title: FleetWords.noRunsYet, message: FleetWords.startOneAnywhere)
-                if !ready.isEmpty {
-                    HStack(spacing: CC.space.xs) {
-                        Circle().fill(CC.color.success).frame(width: 7, height: 7).accessibilityHidden(true)
-                        Text(FleetWords.readyOn(ready))
-                            .ccType(CC.type.reading)
-                            .foregroundStyle(CC.text.tertiary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(.horizontal, CC.space.xl)
+        VStack(spacing: 0) {
+            Color.clear.containerRelativeFrame(.vertical) { height, _ in height * 0.27 }
+                .accessibilityHidden(true)
+            HomeIntroduction(glyph: "home-terminal", title: FleetWords.noRunsYet, message: FleetWords.startOneAnywhere)
+            if !ready.isEmpty {
+                HStack(spacing: 7) {
+                    Circle().fill(CC.color.success).frame(width: 7, height: 7).accessibilityHidden(true)
+                    Text(FleetWords.readyOn(ready))
+                        .ccType(CC.type.reading)
+                        .foregroundStyle(CC.text.tertiary)
+                        .multilineTextAlignment(.center)
                 }
+                .padding(.horizontal, CC.space.lg)
+                .padding(.top, 22)
             }
         }
+    }
+}
+
+/// The illustration and instructions shared by the two empty home screens.
+struct HomeIntroduction: View {
+    let glyph: String
+    let title: String
+    let message: String
+
+    @ScaledMetric(relativeTo: .largeTitle) private var glyphSize: CGFloat = 40
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(glyph).renderingMode(.template).resizable()
+                .frame(width: glyphSize, height: glyphSize)
+                .foregroundStyle(CC.text.tertiary)
+                .accessibilityHidden(true)
+            Text(title).ccType(CC.type.title)
+                .foregroundStyle(CC.text.primary)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 18)
+            Text(message).ccType(CC.type.body)
+                .foregroundStyle(CC.text.secondary)
+                .padding(.vertical, 2)
+                .padding(.top, CC.space.xs)
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 40)
+        .frame(maxWidth: .infinity)
     }
 }
 

@@ -62,31 +62,46 @@ struct PairingView: View {
     private var onboarding: some View {
         GeometryReader { viewport in
             ScrollView {
-                VStack(spacing: CC.space.sm) {
-                    Spacer(minLength: CC.space.md)
+                VStack(spacing: 0) {
                     if machines.isPairing {
-                        pairingProgress
+                        Spacer(minLength: CC.space.md)
+                        pairingProgress.padding(.horizontal, CC.space.lg)
                         Spacer(minLength: CC.space.md)
                     } else {
-                        CCEmptyState(
-                            glyph: "desktop", title: "Connect your computer",
-                            message: "On your Mac, open CodeConnect, then Settings › Computers › Add, and choose iPhone.")
+                        HomeIntroduction(
+                            glyph: "home-laptop", title: "Connect your computer",
+                            message: "On your Mac, open CodeConnect, then Settings › Computers › Add, and choose iPhone."
+                        )
+                        .padding(.top, viewport.size.height * 0.315)
                         Spacer(minLength: CC.space.md)
-                        scanFailure
-                        if let error = machines.pairingError {
-                            CCBanner("Pairing failed", message: error, tone: .danger)
+                        VStack(spacing: 6) {
+                            scanFailure
+                            if let error = machines.pairingError {
+                                CCBanner("Pairing failed", message: error, tone: .danger)
+                            }
+                            CCButton("Scan Code", icon: "scan", variant: .primary, size: .lg, fullWidth: true) {
+                                scanError = nil
+                                entry = .scan
+                            }
+                            .clipShape(Capsule())
+                            Button {
+                                CCHaptic.light.fire()
+                                entry = .manual
+                            } label: {
+                                HStack(spacing: CC.space.xs) {
+                                    CCIcon("keyboard", size: 16, weight: .regular)
+                                    Text("Enter Code").ccType(CC.type.headline.weight(.medium))
+                                }
+                                .foregroundStyle(CC.text.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        CCButton("Scan Code", icon: "qr-code", variant: .primary, size: .lg, fullWidth: true) {
-                            scanError = nil
-                            entry = .scan
-                        }
-                        CCButton("Enter Code", icon: "keyboard", variant: .ghost, size: .md, fullWidth: true) {
-                            entry = .manual
-                        }
+                        .padding(.horizontal, CC.space.lg)
                     }
                 }
-                .padding(.horizontal, CC.space.lg)
-                .padding(.bottom, CC.space.md)
+                .padding(.bottom, 17)
                 .frame(minHeight: viewport.size.height)
             }
         }
