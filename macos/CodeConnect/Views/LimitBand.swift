@@ -11,17 +11,17 @@ struct LimitBand: View {
     var body: some View {
         TimelineView(.everyMinute) { context in
             if let foot = model.limitFoot(for: key, now: context.date) {
-                VStack(alignment: .leading, spacing: Theme.size(9)) {
+                VStack(alignment: .leading, spacing: Theme.size(10)) {
                     HStack(spacing: Theme.size(8)) {
                         UsageRing(percent: 100, red: true)
-                        Text(foot.title).font(Theme.ui(13, .medium)).foregroundStyle(Theme.text)
+                        Text(foot.title).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
                         Spacer(minLength: Theme.size(12))
                         if let resets = foot.resets {
                             Text(resets).font(Theme.ui(12)).foregroundStyle(Theme.text3).fadingLine()
                         }
                     }
                     if !foot.limits.isEmpty || foot.account != nil {
-                        HStack(spacing: Theme.size(12)) {
+                        HStack(spacing: Theme.size(16)) {
                             ForEach(foot.limits, id: \.caption) { limit in
                                 let full = limit.caption == foot.full
                                 HStack(spacing: Theme.size(5)) {
@@ -39,7 +39,8 @@ struct LimitBand: View {
                     }
                 }
                 .padding(.horizontal, Theme.size(24))
-                .padding(.vertical, Theme.size(14))
+                .padding(.top, Theme.size(14))
+                .padding(.bottom, Theme.size(8))
                 .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
                 .padding(.horizontal, Theme.size(4))
                 .onConversationColumn()

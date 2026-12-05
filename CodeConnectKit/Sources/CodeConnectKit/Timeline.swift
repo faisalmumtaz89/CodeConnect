@@ -162,6 +162,8 @@ public struct NoticeItem: Sendable, Hashable {
     public var title: String
     public var detail: String?
     public var severity: NoticeSeverity
+    /// The provider’s own words when the turn failed.
+    public var failureMessage: String?
     /// A turn end that closes a command's own turn (`local_command`). The item stays, for the fleet's status; the
     /// session screen draws no row for it (`TimelineBuilder.drawn`), as a terminal run files no turn end there.
     public var endsCommand = false
@@ -754,6 +756,7 @@ public enum TimelineBuilder {
                     break
                 }
                 var end = endNotice(for: event)
+                end.failureMessage = event.turnFailure?.message?.displaySafe
                 end.endsCommand = event.endedCommand != nil
                 items.append(event.item(.notice(end)))
 

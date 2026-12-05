@@ -69,6 +69,14 @@ struct Conversation: View {
         {
             items.insert(opening, at: items.firstIndex { $0.seq > opening.seq } ?? items.endIndex)
         }
+        if let summary = model.shownSummary(for: key), summary.atLimit,
+            let last = items.last, case .notice(var notice) = last.content,
+            let message = notice.failureMessage, !message.isEmpty
+        {
+            notice.title = message
+            notice.detail = "\(summary.agent.productName) · \(Format.clock(last.date, now: last.date))"
+            items[items.count - 1] = TimelineItem(id: last.id, seq: last.seq, date: last.date, content: .notice(notice))
+        }
         return items
     }
 
