@@ -207,6 +207,16 @@ impl Db {
         .await
     }
 
+    pub async fn report_reply(
+        &self,
+        uid: String,
+        end: Option<u64>,
+        scope: crate::store::ReportScope,
+    ) -> Result<Option<(u64, String)>> {
+        self.run(move |store| store.report_reply(&uid, end, scope))
+            .await
+    }
+
     pub async fn events_before(
         &self,
         session_uid: String,

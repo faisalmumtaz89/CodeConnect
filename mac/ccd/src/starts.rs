@@ -18,6 +18,7 @@ use serde_json::json;
 use tokio::sync::oneshot;
 
 use crate::state::Daemon;
+use crate::store::ReportScope;
 
 /// The card's tool name, which the apps draw the ask by.
 pub(crate) const TOOL: &str = "sessions_start";
@@ -615,15 +616,19 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     {
         return;
     }
-    let reply = if ending == Ending::Ended {
-        last_message(daemon, uid, end).await
+    let scope = if ending == Ending::Ended {
+        ReportScope::UnreportedAfter(started.reported)
     } else {
-        last_reply(daemon, uid, end).await
+        ReportScope::CompletedTurn
     };
-    let quiet = ending == Ending::Ended
-        && reply
-            .as_ref()
-            .is_none_or(|(seq, _)| *seq <= started.reported);
+    let reply = match daemon.db.report_reply(uid.to_string(), end, scope).await {
+        Ok(reply) => reply,
+        Err(err) => {
+            crate::log_error!("{uid}: could not read its report reply: {err:#}");
+            return;
+        }
+    };
+    let quiet = ending == Ending::Ended && reply.is_none();
     let limit = daemon
         .db
         .run_limits()
@@ -661,10 +666,7 @@ pub(crate) async fn report(daemon: &Arc<Daemon>, uid: &str, ending: Ending, end:
     if uncommitted {
         header.push_str("; uncommitted changes stay in its worktree");
     }
-    let (reported, reply) = match reply {
-        Some(reply) if !quiet => reply,
-        _ => (started.reported, String::new()),
-    };
+    let (reported, reply) = reply.unwrap_or((started.reported, String::new()));
     let (text, words) = report_text(&header, &reply);
     let to = format!("{}@this.computer", started.main_uid);
     // The mail's id, once a mailbox took it: the apps join it to the message the main session reads.
@@ -873,89 +875,21 @@ fn report_text(header: &str, reply: &str) -> (String, usize) {
     (format!("{}{CUT}", &whole[..end]), words)
 }
 
-/// The run `uid`'s events through `end` (its newest when none), newest first, at most 500; none when they cannot be
-/// read.
-async fn newest_events(
-    daemon: &Daemon,
-    uid: &str,
-    end: Option<u64>,
-) -> Vec<protocol::event::Event> {
-    newest_events_read(daemon, uid, end)
-        .await
-        .unwrap_or_default()
-}
-
-/// [`newest_events`], or why they could not be read.
-async fn newest_events_read(
-    daemon: &Daemon,
-    uid: &str,
-    end: Option<u64>,
-) -> anyhow::Result<Vec<protocol::event::Event>> {
-    let through = match end {
-        Some(end) => end,
-        None => daemon.db.max_seq(uid.to_string()).await?,
-    };
-    let mut events = daemon.store.events_before(uid, through + 1, 500)?;
-    events.reverse();
-    Ok(events)
-}
-
-/// The first of `events` that is an agent message with words (a Codex plan included): its seq and its words.
-fn first_reply<'a>(
-    events: impl Iterator<Item = &'a protocol::event::Event>,
-) -> Option<(u64, String)> {
-    events
-        .filter_map(|event| match &event.kind {
-            EventKind::AgentMessage => Some((event.seq, reply_text(&event.payload))),
-            EventKind::Other(kind) if kind == "codex_plan" => {
-                Some((event.seq, reply_text(&event.payload)))
-            }
-            _ => None,
-        })
-        .find(|(_, text)| !text.trim().is_empty())
-}
-
-/// The last reply of the run `uid`'s latest turn through `end`: its newest agent message with words since the turn
-/// before it ended; none when it gave none. A user message inside the turn (claude's own interrupt line) does not end
-/// it.
-async fn last_reply(daemon: &Daemon, uid: &str, end: Option<u64>) -> Option<(u64, String)> {
-    let events = newest_events(daemon, uid, end).await;
-    let mut newest_first = events
-        .iter()
-        .skip_while(|event| event.kind != EventKind::TurnComplete);
-    // The turn's own end, then back to the end of the turn before it.
-    newest_first.next();
-    first_reply(newest_first.take_while(|event| event.kind != EventKind::TurnComplete))
-}
-
-/// The run `uid`'s last message through `end`, mid-turn included: its newest agent message with words.
-async fn last_message(daemon: &Daemon, uid: &str, end: Option<u64>) -> Option<(u64, String)> {
-    first_reply(newest_events(daemon, uid, end).await.iter())
-}
-
 /// Whether the started run `uid` has a last message the session that started it does not have yet, which its End
 /// reports ([`report`]).
 pub(crate) async fn report_pending(daemon: &Daemon, uid: &str) -> anyhow::Result<bool> {
     let Some(started) = daemon.db.started_session(uid.to_string()).await? else {
         return Ok(false);
     };
-    let events = newest_events_read(daemon, uid, None).await?;
-    Ok(first_reply(events.iter()).is_some_and(|(seq, _)| seq > started.reported))
-}
-
-/// The text of an agent message: Codex's `text`, or Claude's message's text parts.
-fn reply_text(payload: &serde_json::Value) -> String {
-    if let Some(text) = payload["text"].as_str() {
-        return text.to_string();
-    }
-    payload["message"]["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|part| part["type"] == "text")
-        .filter_map(|part| part["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    Ok(daemon
+        .db
+        .report_reply(
+            uid.to_string(),
+            None,
+            ReportScope::UnreportedAfter(started.reported),
+        )
+        .await?
+        .is_some())
 }
 
 /// A report notice's `payload`, naming the mail it rode when one was taken (`message_id`).
