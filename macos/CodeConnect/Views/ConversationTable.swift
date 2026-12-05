@@ -65,11 +65,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         var notice: GapNotice? = nil
         /// The tail's "Working" line. Its clock ticks in its own view, so a tick changes no entry.
         var working: WorkingLine? = nil
-        /// A folded run's own row (`ConversationRows`).
-        var run: ConversationRows.ToolRun? = nil
-        /// A call drawn under its open run's row, set in under it.
-        var inRun = false
-        var isTimeline: Bool { item != nil || run != nil }
+
     }
 
     private static let earlier = "column.earlier", gap = "column.gap", end = "column.tail"
@@ -97,14 +93,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     private var shownArrived = 0
     /// Where the timeline ended at the last `show`.
     private var end: TimelineEnd?
-    /// The runs folded at the last `show`, and which the reader has open (`ConversationRows.Folding`); every item's
-    /// place then, folded or not.
-    private var folding = ConversationRows.Folding()
     private var itemPlaces: [String] = []
-    /// Every item's seq by its place, so a folded run's row knows where it stands.
-    private var seqs: [String: UInt64] = [:]
-    /// The last `show`, made again when the reader opens or closes a run.
-    private var refold: () -> Void = {}
     private var entries: [Entry] = []
     private var layout = MacColumnLayout(rows: [], origin: 0, pane: 0)
     /// Rows whose height was measured at the present width; the rest hold an estimate until they come near the screen.
@@ -243,39 +232,21 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         self.folder = folder
         self.openSession = openSession
         self.rowMenu = rowMenu
-        refold = { [weak self] in
-            self?.show(
-                items, drawnThrough: drawnThrough, gap: gap, working: working, model: model, machines: machines,
-                folder: folder, openSession: openSession, rowMenu: rowMenu, edit: edit)
-        }
-        // Folded over every item, the requests `oneWaiting` leaves undrawn among them, so one of those ends a run too.
-        let drawn = items
-        let items = Self.oneWaiting(drawn)
-        // Rows that arrived while the reader was away from the end, as the iPhone counts them: items, never runs.
+        let items = Self.oneWaiting(items)
         if let end, !layout.following { arrived += TimelineEnd.rowsAfter(end, in: items) }
         end = TimelineEnd(items, drawnThrough: drawnThrough)
-        let places = TimelineItem.places(drawn)
-        seqs = Dictionary(zip(places, drawn.map(\.seq)), uniquingKeysWith: { first, _ in first })
-        let folded = folding.fold(
-            drawn, places: places, gapAfter: gap.flatMap { drawn.isEmpty ? nil : $0.index(in: drawn) },
-            hidden: Set(drawn.map(\.id)).subtracting(items.map(\.id)),
-            // The turn runs while its Working line shows, as the iPhone reads it: the run that ends it is live.
-            turnRunning: working != nil, callOpen: { [openings] in openings[$0]?.tool == true })
-        var timeline: [Entry] = folded.rows.map {
-            switch $0 {
-            case .run(let run): return Entry(place: run.place, item: nil, run: run)
-            case .item(let item, let place): return Entry(place: place, item: item, inRun: folding.runOf[place] != nil)
-            }
+        let places = TimelineItem.places(items)
+        var timeline = zip(places, items).map { Entry(place: $0, item: $1) }
+        if let gap, !items.isEmpty {
+            timeline.insert(Entry(place: Self.gap, item: nil, notice: gap), at: gap.index(in: items) + 1)
         }
-        if let gap, let after = folded.gapAfter {
-            timeline.insert(Entry(place: Self.gap, item: nil, notice: gap), at: after + 1)
-        }
-        let renamed = folded.renamed
-        // A page of earlier items, read on the items, whatever folded: the column then asks for the next one. Never the
-        // column's first rows, which it opens on.
         let paged = !entries.isEmpty && ConversationRows.Folding.paged(from: itemPlaces, to: places)
+        var endRow = Entry(place: Self.end, item: nil, working: working)
+        if case .tool(let tool) = items.last?.content, tool.status == .running {
+            endRow.working = nil
+        }
         let next =
-            [Entry(place: Self.earlier, item: nil)] + timeline + [Entry(place: Self.end, item: nil, working: working)]
+            [Entry(place: Self.earlier, item: nil)] + timeline + [endRow]
         var was: [String: Entry] = [:], heights: [String: CGFloat] = [:]
         for (entry, row) in zip(entries, layout.rows) {
             was[entry.place] = entry
@@ -284,16 +255,15 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         var changed: [String] = []
         let rows = next.map { entry -> MacColumnLayout.Row in
             if let kept = was[entry.place], let height = heights[entry.place], kept.item == entry.item,
-                kept.notice == entry.notice, kept.working == entry.working, kept.run == entry.run,
-                kept.inRun == entry.inRun
+                kept.notice == entry.notice, kept.working == entry.working
             {
-                return .init(place: entry.place, height: height, isTimeline: entry.isTimeline)
+                return .init(place: entry.place, height: height, isTimeline: entry.item != nil)
             }
             if was[entry.place] != nil { changed.append(entry.place) }
-            return .init(place: entry.place, height: height(of: entry, fresh: !entries.isEmpty), isTimeline: entry.isTimeline)
+            return .init(place: entry.place, height: height(of: entry, fresh: !entries.isEmpty), isTimeline: entry.item != nil)
         }
         itemPlaces = places
-        // What the reader opened in a call's own row is kept by its place, folded or not.
+        // What the reader opened in a call's own row is kept by its place.
         let held = Set(places)
         openings = openings.filter { held.contains($0.key) }
         guard rows != layout.rows || changed.count > 0 || entries.isEmpty else { return }
@@ -322,28 +292,20 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
             #endif
         } else if new.count > old.count, Array(new.suffix(old.count - 1)) == Array(old.dropFirst()) {
             let count = new.count - old.count
-            apply("page \(count)", .init(rows: rows, renamed: renamed), entries: next) {
+            apply("page \(count)", .init(rows: rows), entries: next) {
                 $0.insertRows(at: IndexSet(1...count), withAnimation: [])
             }
         } else if new.count > old.count, Array(new.prefix(old.count - 1)) == Array(old.dropLast()) {
             let first = old.count - 1
-            apply("append \(new.count - old.count)", .init(rows: rows, renamed: renamed), entries: next) {
+            apply("append \(new.count - old.count)", .init(rows: rows), entries: next) {
                 $0.insertRows(at: IndexSet(first..<first + new.count - old.count), withAnimation: [])
             }
         } else if new == old {
             apply("content \(changed.count)", .init(rows: rows), entries: next) { _ in }
         } else {
-            apply("reload", .init(rows: rows, renamed: renamed), entries: next) { $0.reloadData() }
+            apply("reload", .init(rows: rows), entries: next) { $0.reloadData() }
         }
         measureNearScreen()
-    }
-
-    /// The reader opened or closed a run: opening is choosing to read, so the follow hears first, as it does for a
-    /// call's own row; then the rows are folded again.
-    private func toggle(run place: String) {
-        if !folding.open.contains(place) { tail.leave() }
-        folding.toggle(place)
-        refold()
     }
 
     // MARK: Heights, the app's own
@@ -355,11 +317,6 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     private func content(_ entry: Entry) -> AnyView {
-        if let run = entry.run {
-            return AnyView(
-                ToolRunLine(toolRun: run) { [weak self] in self?.toggle(run: run.place) }.padding(Self.insets)
-                    .modifier(EditDim(seq: run.memberPlaces.first.flatMap { seqs[$0] })).environment(\.messageEdit, edit))
-        }
         guard let item = entry.item else {
             if entry.place == Self.earlier { return AnyView(Earlier(model: model, key: key).padding(Self.insets)) }
             if let notice = entry.notice {
@@ -376,7 +333,7 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
         openings[entry.place] = opened
         return AnyView(
             ConversationRow(item: item, model: model, key: key).padding(Self.insets)
-                .padding(.leading, entry.inRun ? ToolRunLine.inset : 0).environment(\.conversationTail, tail)
+                .environment(\.conversationTail, tail)
                 .environment(opened).environment(machines).environment(\.openSession, openSession)
                 .environment(\.replyFolder, folder).environment(\.messageEdit, edit)
                 .environment(rowMenu))
@@ -386,7 +343,6 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
     /// timeline brought or changed), else an estimate by kind until it comes near the screen.
     private func height(of entry: Entry, fresh: Bool) -> CGFloat {
         if fresh, width > 10 { return measure(entry) }
-        if entry.run != nil { return 43 }
         guard let item = entry.item else { return entry.place == Self.end ? 1 : 30 }
         switch item.content {
         case .tool, .notice: return 43

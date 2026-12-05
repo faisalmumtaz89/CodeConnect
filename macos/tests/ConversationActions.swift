@@ -1,0 +1,33 @@
+import AppKit
+@testable import CodeConnect
+@testable import CodeConnectKit
+
+@main
+struct ConversationActions {
+    @MainActor static func main() {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        AppearanceStore.shared.configure(defaults: nil, systemIsDark: true)
+        let model = AppModel(
+            pairing: PairingStore(ephemeral: true),
+            cache: EventCache(root: URL(fileURLWithPath: CommandLine.arguments[1])),
+            relayEnrollment: RelayEnrollment(installID: "test"))
+        let column = ConversationColumn(
+            model: model, key: "session", tail: Tail(), latest: Latest(), metricsVersion: 0,
+            agentsShown: true, isDark: true, increasedContrast: false)
+        defer { column.detach() }
+        let calls = (1...6).map { index in
+            let path = "file-\(index)"
+            let tool = ToolItem(
+                toolUseID: "use-\(index)", name: "Read", argument: path, status: .succeeded, durationMS: 100,
+                input: .object(["file_path": .string(path)]), output: "contents", isTruncated: false, category: .read)
+            return TimelineItem(id: "call-\(index)", seq: UInt64(index), date: .now, content: .tool(tool))
+        }
+        column.show(
+            calls, drawnThrough: 6, gap: nil, working: nil, model: model, machines: Machines(holding: model),
+            folder: nil, openSession: OpenSession { _ in }, rowMenu: RowMenu(), edit: nil)
+        let table = column.scroll.documentView as! NSTableView
+        let actions = table.numberOfRows - 2 // The paging row and the tail surround the calls.
+        print("\(actions) action rows for \(calls.count) calls")
+        if actions != calls.count { exit(EXIT_FAILURE) }
+    }
+}
