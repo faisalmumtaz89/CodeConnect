@@ -33,8 +33,10 @@ private struct EndedLine: View {
     var body: some View {
         VStack(spacing: 0) {
             Rectangle().fill(Theme.hairline).frame(height: 1)
-            HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
-                Image(systemName: "checkmark.circle").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+            HStack(spacing: Theme.size(7)) {
+                Image(systemName: "checkmark.circle.fill").resizable().scaledToFit()
+                    .foregroundStyle(Theme.text3)
+                    .frame(width: Theme.size(13), height: Theme.size(13))
                     .frame(width: Theme.size(14))
                     .accessibilityHidden(true)
                 Text(SessionWords.runEnded).font(Theme.ui(12)).foregroundStyle(Theme.text3)
@@ -63,11 +65,11 @@ private struct ResumeCommand: View {
                 .textSelection(.enabled)
                 .padding(.leading, Theme.size(10))
                 .padding(.trailing, CopyButton.slot)
-                .padding(.vertical, Theme.size(6))
+                .padding(.vertical, Theme.size(8))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Theme.code, in: RoundedRectangle(cornerRadius: Theme.size(6)))
                 .accessibilityIdentifier("session.resume.command")
-                .overlay(alignment: .trailing) { CopyButton(text: command, id: "session.resume.copy") }
+                .overlay(alignment: .topTrailing) { CopyButton(text: command, id: "session.resume.copy") }
         }
         .padding(.horizontal, Theme.size(28))
         .padding(.bottom, Theme.size(12))
