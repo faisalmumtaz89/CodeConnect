@@ -43,7 +43,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         "XAI_API_KEY",
     ],
     account_home_default: ".omp/agent",
-    account_own: &["agent.db", "agent.db-shm", "agent.db-wal"],
+    account_credentials: &["agent.db", "agent.db-shm", "agent.db-wal"],
     account_login: &["login"],
     account_login_in_terminal: true,
     account_status: AccountStatus::Command(&["usage", "accounts", "--json"], signed_in),

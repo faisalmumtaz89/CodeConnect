@@ -35,7 +35,7 @@ pub const SPEC: AcpSpec = AcpSpec {
     account_env_var: Some("QWEN_HOME"),
     account_outranking: &["OPENAI_API_KEY", "DASHSCOPE_API_KEY", "ANTHROPIC_API_KEY"],
     account_home_default: ".qwen",
-    account_own: &["settings.json", "oauth_creds.json", ".env"],
+    account_credentials: &["settings.json", "oauth_creds.json", ".env"],
     account_login_in_terminal: true,
     account_status: AccountStatus::File("settings.json"),
     capabilities: AcpCapabilities {

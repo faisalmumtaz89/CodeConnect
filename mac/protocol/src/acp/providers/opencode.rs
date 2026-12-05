@@ -51,7 +51,7 @@ pub const SPEC: AcpSpec = AcpSpec {
         "XAI_API_KEY",
     ],
     account_home_default: ".local/share",
-    account_own: &["opencode/auth.json"],
+    account_credentials: &["opencode/auth.json"],
     account_login: &["auth", "login"],
     account_login_in_terminal: true,
     account_status: AccountStatus::Command(&["auth", "list"], signed_in),

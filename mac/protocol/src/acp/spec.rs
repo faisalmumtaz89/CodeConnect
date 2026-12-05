@@ -51,8 +51,9 @@ pub struct AcpSpec {
     pub account_outranking: &'static [&'static str],
     /// The person's own home of the provider, under `$HOME`, when `account_env_var` is not set (Grok's `.grok`).
     pub account_home_default: &'static str,
-    /// The entries of an account's home that are the account's own (its sign-in and anything bound to it); every
-    /// other entry of the person's own home is linked into the account's, so conversations resume on any account.
+    /// Credential files kept in the account's home and cleared for providers without a logout command.
+    pub account_credentials: &'static [&'static str],
+    /// Other entries that stay in the account's home when linking the person's shared files.
     pub account_own: &'static [&'static str],
     /// The provider's own sign-in, run in an account's home with no terminal (empty: none from Settings).
     pub account_login: &'static [&'static str],
@@ -112,6 +113,7 @@ impl AcpSpec {
             account_home_flag: None,
             account_outranking: &[],
             account_home_default: "",
+            account_credentials: &[],
             account_own: &[],
             account_login: &[],
             account_logout: &[],

@@ -175,17 +175,22 @@ impl AccountEnv {
     /// the environment's, else `~/.codex`); and any other entry codex makes in the account's home before the person's
     /// home has it stays the account's own.
     /// An ACP provider's home is linked the same way, its spec naming the person's home (`account_home_default`) and
-    /// the entries that stay the account's own (`account_own`): Grok's sign-in and service socket (measured on grok
+    /// the entries that stay the account's own: Grok's sign-in and service socket (measured on grok
     /// 1.0.98, 2026-12-04: a session records itself under `sessions/`).
     pub(crate) fn link_shared(&self, environment: &HashMap<OsString, OsString>) {
-        let (default, kept): (&str, &[&str]) = match self.variable {
-            "CODEX_HOME" => (".codex", &["auth.json"]),
+        let (default, credentials, other): (&str, &[&str], &[&str]) = match self.variable {
+            "CODEX_HOME" => (".codex", &["auth.json"], &[]),
             variable => match protocol::acp::AcpProvider::ALL
                 .iter()
                 .map(|provider| provider.spec())
-                .find(|spec| spec.account_env_var == Some(variable) && !spec.account_own.is_empty())
-            {
-                Some(spec) => (spec.account_home_default, spec.account_own),
+                .find(|spec| {
+                    spec.account_env_var == Some(variable) && !spec.account_credentials.is_empty()
+                }) {
+                Some(spec) => (
+                    spec.account_home_default,
+                    spec.account_credentials,
+                    spec.account_own,
+                ),
                 None => return,
             },
         };
@@ -205,7 +210,7 @@ impl AccountEnv {
                 crate::log_error!("could not make the Codex home's sessions folder: {err}");
             }
         }
-        link_entries(&own, &self.folder, kept);
+        link_entries(&own, &self.folder, &[credentials, other].concat());
     }
 
     /// The account's home, as its agent is given it.
@@ -1525,28 +1530,34 @@ impl SignIns {
 /// How long an agent's logout may take before the removal is refused.
 const LOGOUT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Remove only a real account folder under the daemon's accounts directory. Links inside it are unlinked.
-fn remove_account_folder(root: &Path, agent: &str, id: &str) -> std::io::Result<()> {
+/// Unlink a credential relative to real directories under the daemon root, including any provider subdirectory.
+fn remove_credential(root: &Path, agent: &str, id: &str, name: &str) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
     if !protocol::uid::is_well_formed(id) {
         return Err(std::io::Error::other("an account id ccd did not make"));
     }
-    let mut folder = root.to_path_buf();
-    for part in ["accounts", agent, id] {
-        folder.push(part);
-        match folder.symlink_metadata() {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Err(std::io::Error::other("expected an account directory")),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(err) => return Err(err),
+    let mut dir = std::fs::File::open(root)?;
+    let mut parents = name.split('/');
+    let file = CString::new(parents.next_back().unwrap())?;
+    for part in ["accounts", agent, id].into_iter().chain(parents) {
+        let part = CString::new(part)?;
+        // Hold each directory open so replacing its path with a link cannot redirect the unlink.
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), part.as_ptr(), flags) };
+        if fd == -1 {
+            return Err(std::io::Error::last_os_error());
         }
+        dir = unsafe { std::fs::File::from_raw_fd(fd) };
     }
-    std::fs::remove_dir_all(folder)
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), file.as_ptr(), 0) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
-/// Removes `account_id`: its agent's own logout in its home, `codex` being Codex's path here; once the credential is
-/// gone, the row (and any choice of it). The home stays, its links and nothing of the account's: a thread started
-/// on the account is recorded through it and still resumes from another account (measured on codex 0.170.0,
-/// 2026-11-22). Refused, with nothing removed, when the credential is still there after the logout.
+/// Signs the account out and drops its row and active choice. Its home can hold local conversations.
 pub(crate) async fn remove_with(
     store: &crate::store::Store,
     sign_ins: &SignIns,
@@ -1595,12 +1606,16 @@ pub(crate) async fn remove_with(
     }
     let root = protocol::root_dir();
     if let Some(spec) = account_spec(&account.agent).filter(|spec| spec.account_logout.is_empty()) {
-        if let Err(err) = remove_account_folder(&root, &account.agent, &account.id) {
-            return unavailable(request_id, "clear the account's folder", err.into());
+        for name in spec.account_credentials {
+            if let Err(err) = remove_credential(&root, &account.agent, &account.id, name) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    return unavailable(request_id, "clear the account's files", err.into());
+                }
+            }
         }
         let folder = root.join("accounts").join(&account.agent).join(&account.id);
         if !spec
-            .account_own
+            .account_credentials
             .iter()
             .all(|name| missing_file(&folder.join(name)))
         {
@@ -1658,11 +1673,6 @@ pub(crate) async fn remove_with(
             ),
         );
     }
-    if account.agent == "claude" {
-        if let Err(err) = remove_account_folder(&root, "claude", &account.id) {
-            return unavailable(request_id, "clear the account's folder", err.into());
-        }
-    }
     remove_row(store, &account, request_id)
 }
 
@@ -1682,10 +1692,7 @@ fn missing_file(path: &Path) -> bool {
     matches!(path.symlink_metadata(), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// Removes the Antigravity account `account`, agy at `agy`: agy's own `logout` in the account's folder, by its ACP call
-/// as the Default's sign-out is ([`sign_out_agent`]); once agy has signed it out, its row, and its folder unless a run
-/// records the account. That folder holds the run's conversation, which the run's next message takes to the account
-/// then in use ([`carry_agy_session`]), so it is kept, signed out.
+/// Antigravity owns its logout. Confirm it signed out before dropping the row and keeping its conversations.
 async fn remove_antigravity(
     store: &crate::store::Store,
     environment: &HashMap<OsString, OsString>,
@@ -1732,32 +1739,19 @@ async fn remove_antigravity(
             "Antigravity couldn't sign the account out, so nothing was removed. Try removing it again.".into(),
         );
     }
-    let recorded = match store.run_accounts() {
-        Ok(runs) => runs
-            .iter()
-            .any(|(_, recorded)| recorded.as_ref().is_some_and(|(id, _)| *id == account.id)),
-        Err(err) => return unavailable(request_id, "read the account's sessions", err),
-    };
-    if recorded {
-        let offer = crate::start_session::agy_offer(
-            &crate::start_session::KnownAgents::default(),
-            environment,
-            agy,
-            Some(&home),
-        )
-        .await;
-        if offer.and_then(|offer| offer.signed_in) != Some(false) {
-            return refused_as(
-                request_id,
-                "accounts_unavailable",
-                "Antigravity couldn't confirm the account is signed out. Try removing it again."
-                    .into(),
-            );
-        }
-    } else if let Err(err) =
-        remove_account_folder(&protocol::root_dir(), &account.agent, &account.id)
-    {
-        return unavailable(request_id, "clear the account's folder", err.into());
+    let offer = crate::start_session::agy_offer(
+        &crate::start_session::KnownAgents::default(),
+        environment,
+        agy,
+        Some(&home),
+    )
+    .await;
+    if offer.and_then(|offer| offer.signed_in) != Some(false) {
+        return refused_as(
+            request_id,
+            "accounts_unavailable",
+            "Antigravity couldn't confirm the account is signed out. Try removing it again.".into(),
+        );
     }
     remove_row(store, account, request_id)
 }
@@ -2289,8 +2283,10 @@ pub(crate) mod tests {
             root.join("item-default").exists(),
             "the person's own is untouched"
         );
-        // Nothing of a removed account is left: its folder is gone, and nothing a link in it named.
-        assert!(folder.symlink_metadata().is_err(), "its folder is gone");
+        assert_eq!(
+            std::fs::read_link(folder.join("link-out")).unwrap(),
+            outside
+        );
         assert_eq!(
             std::fs::read_to_string(outside.join("kept")).unwrap(),
             "the person's"
@@ -2398,26 +2394,29 @@ pub(crate) mod tests {
         assert!(facts.signed_stale().is_some(), "read again");
     }
 
-    /// **A removed Claude Code account's folder that is a link is left**, and what it names untouched: only a real
-    /// folder directly under the accounts root is deleted.
     #[test]
-    fn a_removed_accounts_folder_that_is_a_link_is_left() {
-        let root =
-            std::env::temp_dir().join(format!("ccs-link.{}", &protocol::uid::new().unwrap()[20..]));
-        let target = root.join("target");
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(target.join("kept"), "x").unwrap();
+    fn removing_a_credential_refuses_a_link_in_its_parent_path() {
         let id = protocol::uid::new().unwrap();
-        std::fs::create_dir_all(root.join("accounts").join("claude")).unwrap();
-        let folder = root.join("accounts").join("claude").join(&id);
+        let root = std::env::temp_dir().join(&id);
+        let provider = root.join("accounts/opencode");
+        let folder = provider.join(&id);
+        let target = root.join("target");
+        std::fs::create_dir_all(target.join("opencode")).unwrap();
+        std::fs::write(target.join("opencode/auth.json"), "shared").unwrap();
+        std::fs::create_dir_all(&provider).unwrap();
+
         std::os::unix::fs::symlink(&target, &folder).unwrap();
-        assert!(super::remove_account_folder(&root, "claude", &id).is_err());
-        assert!(
-            folder.symlink_metadata().unwrap().file_type().is_symlink(),
-            "the link is left"
+        let remove = || super::remove_credential(&root, "opencode", &id, "opencode/auth.json");
+        assert!(remove().is_err());
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(target.join("opencode"), folder.join("opencode")).unwrap();
+        assert!(remove().is_err());
+        assert_eq!(
+            std::fs::read_to_string(target.join("opencode/auth.json")).unwrap(),
+            "shared"
         );
-        assert!(target.join("kept").exists(), "what it names is untouched");
-        let _ = std::fs::remove_dir_all(&root);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// **A sign-in Codex keeps in the computer's credential store is not separate** (306): with Codex storing its
@@ -2676,11 +2675,6 @@ done
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **Removing an Antigravity account signs it out in its own folder, and keeps the folder while a run records it**
-    /// (306 #1): each account is its own home of agy's, so its removal is agy's `logout` there, the person's own agy
-    /// (the Default) left signed in. An account no run records goes with its folder; one an ended run records goes
-    /// from the list, but its folder, which holds that run's conversation, stays, so the run's next message still takes
-    /// it to the account then in use.
     #[tokio::test]
     async fn removing_an_antigravity_account_signs_out_its_folder_and_keeps_what_a_run_records() {
         let _env = crate::ProcessEnvRead::take();
@@ -2767,7 +2761,8 @@ done
         std::fs::remove_file(on_a.join("keep")).unwrap();
         let left = remove(&b.id).await;
         assert_eq!(left["accounts"].as_array().map(Vec::len), Some(1), "{left}");
-        assert!(!on_b.exists(), "B's folder is gone with it");
+        assert!(on_b.is_dir());
+        assert!(super::missing_file(&on_b.join("signed")));
         let gone = remove(&a.id).await;
         assert_eq!(gone["accounts"], serde_json::json!([]), "{gone}");
         assert!(
@@ -2784,6 +2779,7 @@ done
             "the person's own agy is still signed in"
         );
         let _ = std::fs::remove_dir_all(&on_a);
+        let _ = std::fs::remove_dir_all(&on_b);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3623,24 +3619,91 @@ done
     }
 
     #[tokio::test]
+    async fn removing_an_opencode_account_keeps_its_local_conversations() {
+        let _env = crate::ProcessEnvRead::take();
+        let store = crate::store::Store::open_temp("ccd-remove-opencode");
+        let account = store.add_account("opencode", "Work").unwrap();
+        let home = super::AccountEnv::for_account(&protocol::root_dir(), &account)
+            .unwrap()
+            .unwrap();
+        let share = std::env::temp_dir().join(&account.id);
+        std::fs::create_dir_all(share.join("opencode")).unwrap();
+        let environment = HashMap::from([(
+            OsString::from("XDG_DATA_HOME"),
+            share.clone().into_os_string(),
+        )]);
+        home.link_shared(&environment);
+        let credential = home.folder().join("opencode/auth.json");
+        std::fs::write(&credential, "test credential").unwrap();
+        let history = home.folder().join("opencode/opencode.db");
+        rusqlite::Connection::open(&history)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE messages(body TEXT); INSERT INTO messages VALUES ('hello')",
+            )
+            .unwrap();
+        assert!(history.symlink_metadata().unwrap().is_file());
+
+        let reply = super::remove_with(
+            &store,
+            &super::SignIns::default(),
+            &environment,
+            super::Agents::default(),
+            "r".into(),
+            account.id,
+        )
+        .await;
+        assert!(
+            matches!(reply, protocol::ws::ServerMessage::Accounts { .. }),
+            "{reply:?}"
+        );
+        assert!(store.accounts().unwrap().is_empty());
+        assert!(super::missing_file(&credential));
+        let db = rusqlite::Connection::open_with_flags(
+            &history,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("the account's conversation database must survive removal");
+        let message: String = db
+            .query_row("SELECT body FROM messages", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(message, "hello");
+        drop(db);
+        std::fs::remove_dir_all(home.folder()).unwrap();
+        std::fs::remove_dir_all(share).unwrap();
+    }
+
+    #[tokio::test]
     async fn removing_an_account_without_a_logout_clears_its_own_files() {
         use protocol::acp::AcpProvider;
         let _env = crate::ProcessEnvRead::take();
         let store = crate::store::Store::open_temp("ccd-remove-home");
         let environment = crate::start_session::phone_environment();
-        for (provider, credential) in [
-            (AcpProvider::OpenCode, "opencode/auth.json"),
-            (AcpProvider::Hermes, "auth.json"),
-            (AcpProvider::Omp, "agent.db"),
-            (AcpProvider::QwenCode, "oauth_creds.json"),
+        for (provider, credentials) in [
+            (AcpProvider::OpenCode, &["opencode/auth.json"][..]),
+            (AcpProvider::Hermes, &["auth.json", ".env"]),
+            (
+                AcpProvider::Omp,
+                &["agent.db", "agent.db-shm", "agent.db-wal"],
+            ),
+            (
+                AcpProvider::QwenCode,
+                &["settings.json", "oauth_creds.json", ".env"],
+            ),
         ] {
             let account = store.add_account(provider.wire_name(), "Work").unwrap();
             let home = super::AccountEnv::for_account(&protocol::root_dir(), &account)
                 .unwrap()
                 .unwrap();
-            let file = home.folder().join(credential);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(&file, "test credential").unwrap();
+            for name in credentials {
+                let file = home.folder().join(name);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "test credential").unwrap();
+            }
+            if provider == AcpProvider::Hermes {
+                std::fs::create_dir(home.folder().join("gateway")).unwrap();
+                std::fs::write(home.folder().join("gateway_state.json"), "{}").unwrap();
+            }
             let shared = store.temp_db();
             std::os::unix::fs::symlink(shared.path(), home.folder().join("shared")).unwrap();
             let agents = [(provider, "/usr/bin/false".into())];
@@ -3660,10 +3723,26 @@ done
                 matches!(reply, protocol::ws::ServerMessage::Accounts { .. }),
                 "{reply:?}"
             );
-            assert!(!file.exists(), "{provider:?} left {credential}");
-            assert!(!home.folder().exists());
+            for name in credentials {
+                assert!(
+                    super::missing_file(&home.folder().join(name)),
+                    "{provider:?} left {name}"
+                );
+            }
+            if provider == AcpProvider::Hermes {
+                assert!(home.folder().join("gateway").is_dir());
+                assert_eq!(
+                    std::fs::read_to_string(home.folder().join("gateway_state.json")).unwrap(),
+                    "{}"
+                );
+            }
+            assert_eq!(
+                std::fs::read_link(home.folder().join("shared")).unwrap(),
+                shared.path()
+            );
             assert!(shared.path().is_file());
             assert!(store.accounts().unwrap().is_empty());
+            std::fs::remove_dir_all(home.folder()).unwrap();
         }
     }
 
