@@ -880,7 +880,7 @@ enum PanelSymbol {
     /// iPhone: `trash`.
     static let remove = "trash"
     /// iPhone: `arrows-in`.
-    static let compact = "arrow.down.right.and.arrow.up.left"
+    static let compact = "list.bullet"
     /// iPhone: `eraser`.
     static let clear = "eraser"
     /// iPhone: `chat-text`.

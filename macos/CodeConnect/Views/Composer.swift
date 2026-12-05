@@ -168,7 +168,7 @@ private struct Composer: View {
             if compacting {
                 // A card in the reply box's place, as a request is: the conversation column's hairline over it, its
                 // words 16 pt under that.
-                Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(-28))
+                Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, Theme.size(-24))
                 CompactCard(instructions: $instructions, agent: summary?.agent ?? .claude) {
                     compacting = false
                     run(.compact(instructions: instructions))
@@ -693,7 +693,6 @@ private struct CompactCard: View {
                     .foregroundStyle(Theme.text2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, Theme.size(4))
             InputBox(barHeight: 46) {
                 TextField(
                     "", text: $instructions,
