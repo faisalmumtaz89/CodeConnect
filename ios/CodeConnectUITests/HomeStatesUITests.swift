@@ -23,8 +23,10 @@ final class HomeStatesUITests: XCTestCase {
 
         let row = app.descendants(matching: .any).matching(identifier: "session-fx-1").firstMatch
         XCTAssertTrue(row.exists, "the last known sessions stay listed")
+        let closedX = row.frame.minX
         row.swipeLeft()
-        XCTAssertFalse(app.buttons["Allow"].exists)
+        XCTAssertTrue(row.exists, "a swipe keeps the session list open")
+        XCTAssertEqual(row.frame.minX, closedX, accuracy: 2, "an offline swipe reveals no actions")
         row.press(forDuration: 1.0)
         XCTAssertFalse(app.buttons["Copy Working Directory"].waitForExistence(timeout: 2), "no actions while away")
     }

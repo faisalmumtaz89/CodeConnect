@@ -23,6 +23,29 @@ final class HomeSubSessionsUITests: XCTestCase {
             .withOffset(CGVector(dx: frame.maxX - 58, dy: frame.minY + frame.height * 0.68)).tap()
     }
 
+    private func offlineFleet() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CC_FIXTURE", "msgLog", "-CC_FIXTURE_CACHED", "120", "-CC_LINK_STATE", "unreachable"]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["home-offline"].waitForExistence(timeout: 25))
+        return app
+    }
+
+    func testOfflineHomeOpensTheLastKnownConversation() {
+        let app = offlineFleet()
+        row(app, parent).tap()
+        XCTAssertTrue(app.buttons["session.received.01K1B3XQ8ZC0DE5FGH7JKMS001.opens"].waitForExistence(timeout: 5))
+    }
+
+    func testOfflineHomeUnfoldsAndFoldsSubSessions() {
+        let app = offlineFleet()
+        let main = row(app, parent)
+        tapSubSessions(main, in: app)
+        XCTAssertTrue(row(app, child).waitForExistence(timeout: 5))
+        tapSubSessions(main, in: app)
+        XCTAssertTrue(row(app, child).waitForNonExistence(timeout: 5))
+    }
+
     func testSubSessionsOpenUnderTheirParentAndFoldAgain() {
         let app = XCUIApplication()
         app.launchArguments = ["-CC_FIXTURE", "msgLog", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]

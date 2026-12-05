@@ -116,7 +116,7 @@ private struct HomeRowFace: View, Equatable {
             .overlay(alignment: .topLeading) { guide }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SessionTap())
         // One element, framed by the row, saying what the row draws: the fades keep each line inside it.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
@@ -126,6 +126,13 @@ private struct HomeRowFace: View, Equatable {
         #if DEBUG
             .onAppear { FleetRowRenders.mounted(row.id) }
         #endif
+    }
+
+    /// A horizontal drag across the row can finish inside it. Only a tap opens the conversation.
+    private struct SessionTap: PrimitiveButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.onTapGesture(perform: configuration.trigger)
+        }
     }
 
     /// Its title, search's words in the brightest ink and semibold where they first come in it.

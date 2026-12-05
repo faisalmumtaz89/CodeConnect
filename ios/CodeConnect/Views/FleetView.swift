@@ -720,7 +720,7 @@ struct FleetView: View {
                     if !offline { actions(row, removable: removable, remove: removeAsking) }
                 }
                 .accessibilityActions {
-                    if !offline, let subSessions = cell.subSessions {
+                    if let subSessions = cell.subSessions {
                         Button(RunListWords.subSessions(shown: subSessions.open)) { fold(row.id) }
                     }
                     let answers = row.status == .blocked ? swipe : []
@@ -737,7 +737,6 @@ struct FleetView: View {
                     }
                     if !offline { actions(row, removable: removable, remove: removeAsking) }
                 }
-                .disabled(offline)
         }
         .task(id: owner.canReadArchive(for: row) ? row.summary.lastSeq : nil) {
             if owner.canReadArchive(for: row) { _ = await owner.readRunGit(key: row.id) }
