@@ -1332,7 +1332,7 @@ private struct AccountActiveMark: View {
     }
 }
 
-private struct AccountInspectorPage: View {
+struct AccountInspectorPage: View {
     let model: AppModel
     let book: AccountBook
     @State private var selection: AccountChoice?
@@ -1480,6 +1480,7 @@ private struct AccountInspectorPage: View {
                 }
                 .padding(.horizontal, Theme.size(7)).frame(minHeight: Theme.size(52))
                 .background(selected == choice ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(6)))
+                .modifier(AccountMenu(model: model, book: book, choice: choice, inRow: true))
                 .dropDestination(for: String.self) { keys, _ in
                     let rows = book.placement(for: agent).rows
                     guard let source = rows.first(where: { AccountChoice(agent: agent, id: $0.accountID).key == keys.first }),
@@ -1512,8 +1513,6 @@ struct AccountInspector: View {
     let agent: StartAgent
     let id: String?
     let problem: String?
-    @State private var removing = false
-    @State private var signingOut = false
 
     private var row: AgentAccount? { book.accounts.first { $0.id == id } }
     private var prefs: AgentAccountSettings { book.placement(for: agent) }
@@ -1630,51 +1629,14 @@ struct AccountInspector: View {
             }
         }
         .font(Theme.ui(12.5)).foregroundStyle(Theme.text)
-        .confirmation(Binding(get: { removing ? row : nil }, set: { removing = $0 != nil })) { account in
-            Confirmation(title: "Remove \(title)?", message: "\(agent.displayName) signs it out of this Mac. New sessions use another account.",
-                answers: [.init(title: "Cancel", kind: .cancel, id: "settings.accounts.remove.cancel"),
-                    .init(title: "Remove", kind: .destructive, id: "settings.accounts.remove.confirm") { Task { await model.removeAccount(accountID: account.id) } }])
-        }
-        .confirmation(Binding(get: { signingOut ? agent : nil }, set: { signingOut = $0 != nil })) { agent in
-            Confirmation(title: "Sign Out of \(agent.displayName)?", message: "\(agent.displayName) sessions on this Mac stop working until it’s signed in again.",
-                answers: [.init(title: "Cancel", kind: .cancel, id: "settings.accounts.signOut.cancel"),
-                    .init(title: "Sign Out", kind: .destructive, id: "settings.accounts.signOut.confirm") { Task { await model.signOutAgent(agent) } }])
-        }
+
     }
 
     private func heading(_ text: String) -> some View { Text(text).font(Theme.ui(13, .medium)).frame(minHeight: Theme.size(20)).accessibilityAddTraits(.isHeader) }
 
     private var menu: some View {
-        Menu {
-            if managed {
-                if !prefs.spread, index.map({ prefs.rows[$0].enabled }) == true, book.activeID(for: agent) != id {
-                    Button("Use this account") { Task { await model.activateAccount(agent: agent, accountID: id) } }
-                        .accessibilityIdentifier(key + ".activate")
-                        .disabled(signedOut || row?.signingIn == true || row?.notSeparate == true)
-                }
-                if let index {
-                    Button("Move up") { Task { await model.updateAccountSettings(agent: agent, id: id, position: index - 1) } }
-                        .accessibilityIdentifier(key + ".moveUp").disabled(index == 0)
-                    Button("Move down") { Task { await model.updateAccountSettings(agent: agent, id: id, position: index + 1) } }
-                        .accessibilityIdentifier(key + ".moveDown").disabled(index + 1 == prefs.rows.count)
-                }
-            }
-            if signedOut {
-                Button(id == nil ? "Sign in" : "Sign in again") { reconnect() }
-                    .accessibilityIdentifier(key + ".signIn")
-            }
-            if id != nil {
-                Button("Remove account") { removing = true }
-                    .accessibilityIdentifier(key + ".remove")
-            }
-            if signIn?.acts.contains(.signOut) == true {
-                Button("Sign Out") { signingOut = true }
-                    .accessibilityIdentifier(key + ".signOut")
-            }
-        } label: { Image(systemName: "ellipsis").frame(width: Theme.size(26), height: Theme.size(26)) }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .accessibilityLabel("Account menu for \(title)").accessibilityIdentifier(key + ".more")
-        .disabled(model.accountsBusy)
+        Image(systemName: "ellipsis").frame(width: Theme.size(26), height: Theme.size(26))
+            .modifier(AccountMenu(model: model, book: book, choice: AccountChoice(agent: agent, id: id), inRow: false))
     }
 
     private func reconnect() {
@@ -1707,5 +1669,81 @@ struct AccountInspector: View {
                 Text(reset.prefix(1).uppercased() + reset.dropFirst()).font(Theme.ui(11.5)).frame(height: Theme.size(16))
             }
         }.foregroundStyle(Theme.text3)
+    }
+}
+
+private struct AccountMenu: ViewModifier {
+    let model: AppModel
+    let book: AccountBook
+    let choice: AccountChoice
+    let inRow: Bool
+    @Environment(RowMenu.self) private var menu
+    @State private var rect = CGRect.zero
+    @State private var removing = false
+    @State private var signingOut = false
+
+    private var agent: StartAgent { choice.agent }
+    private var id: String? { choice.id }
+    private var row: AgentAccount? { book.accounts.first { $0.id == id } }
+    private var title: String { row?.email ?? row?.facts?.email ?? row?.label ?? "Default" }
+    private var signIn: AgentSignIn? { id == nil ? book.agentSignIn(for: agent) : nil }
+
+    func body(content: Content) -> some View {
+        Group {
+            if inRow {
+                content.onRightClick { show(at: CGRect(origin: $0, size: .zero)) }
+            } else {
+                Button { show(at: rect) } label: { content }
+                    .buttonStyle(.hover(radius: Theme.size(6), id: choice.key + ".more"))
+                    .disabled(model.accountsBusy)
+                    .accessibilityLabel("Account menu for \(title)").accessibilityIdentifier(choice.key + ".more")
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect = $0 }
+            }
+        }
+        .confirmation(Binding(get: { removing ? row : nil }, set: { removing = $0 != nil })) { account in
+            Confirmation(title: "Remove \(title)?", message: "\(agent.displayName) signs it out of this Mac. New sessions use another account.",
+                answers: [.init(title: "Cancel", kind: .cancel, id: "settings.accounts.remove.cancel"),
+                    .init(title: "Remove", kind: .destructive, id: "settings.accounts.remove.confirm") { Task { await model.removeAccount(accountID: account.id) } }])
+        }
+        .confirmation(Binding(get: { signingOut ? agent : nil }, set: { signingOut = $0 != nil })) { agent in
+            Confirmation(title: "Sign Out of \(agent.displayName)?", message: "\(agent.displayName) sessions on this Mac stop working until it’s signed in again.",
+                answers: [.init(title: "Cancel", kind: .cancel, id: "settings.accounts.signOut.cancel"),
+                    .init(title: "Sign Out", kind: .destructive, id: "settings.accounts.signOut.confirm") { Task { await model.signOutAgent(agent) } }])
+        }
+    }
+
+    private func show(at rect: CGRect) {
+        guard !model.accountsBusy else { return }
+        let prefs = book.placement(for: agent)
+        let signedOut = row?.signedOut ?? signIn?.signedOut ?? false
+        var actions: [RowMenu.Item] = []
+        func add(_ key: String, _ title: String, _ symbol: String, enabled: Bool = true,
+                 destructive: Bool = false, _ perform: @escaping () -> Void) {
+            actions.append(.init(id: choice.key + "." + key, title: title, symbol: symbol,
+                                 destructive: destructive, enabled: enabled, perform: perform))
+        }
+        if model.keepsAccounts(for: agent), let index = prefs.rows.firstIndex(where: { $0.accountID == id }) {
+            if !prefs.spread, prefs.rows[index].enabled, book.activeID(for: agent) != id {
+                add("activate", "Use this account", "checkmark", enabled: !signedOut && row?.signingIn != true && row?.notSeparate != true) {
+                    Task { await model.activateAccount(agent: agent, accountID: id) }
+                }
+            }
+            add("moveUp", "Move up", "arrow.up", enabled: index > 0) {
+                Task { await model.updateAccountSettings(agent: agent, id: id, position: index - 1) }
+            }
+            add("moveDown", "Move down", "arrow.down", enabled: index + 1 < prefs.rows.count) {
+                Task { await model.updateAccountSettings(agent: agent, id: id, position: index + 1) }
+            }
+        }
+        if signedOut {
+            add("signIn", id == nil ? "Sign in" : "Sign in again", PanelSymbol.signIn) {
+                Task { if let id { await model.signInAccount(accountID: id) } else { await model.signInAgent(agent) } }
+            }
+        }
+        if id != nil { add("remove", "Remove account", PanelSymbol.remove, destructive: true) { removing = true } }
+        if signIn?.acts.contains(.signOut) == true {
+            add("signOut", "Sign Out", PanelSymbol.signOut, destructive: true) { signingOut = true }
+        }
+        if !actions.isEmpty { menu.toggle(rect, owner: choice.key + ".more", items: actions, trailing: !inRow) }
     }
 }
