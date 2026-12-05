@@ -413,11 +413,14 @@ struct FleetList: View {
     @ViewBuilder private func entryRows(
         _ entry: SessionList.Entry, context: MenuContext, selectable: [String], highlight: String? = nil
     ) -> some View {
-        runRow(entry.row, entry: entry, context: context, choosable: selectable.contains(entry.row.id), highlight: highlight)
+        let reserveMark = entry.open && (RowMark.shows(entry.row) || entry.children.contains(where: RowMark.shows))
+        runRow(entry.row, entry: entry, reserveMark: reserveMark, context: context,
+               choosable: selectable.contains(entry.row.id), highlight: highlight)
         if entry.open {
             ForEach(Array(entry.children.enumerated()), id: \.element.id) { index, child in
                 runRow(
-                    child, guide: .init(first: index == 0, more: index + 1 < entry.children.count), context: context,
+                    child, guide: .init(first: index == 0, more: index + 1 < entry.children.count),
+                    reserveMark: reserveMark, context: context,
                     choosable: selectable.contains(child.id), highlight: highlight)
             }
         }
@@ -572,7 +575,8 @@ struct FleetList: View {
     /// what can be done to it and to its project. A parent (`entry` with sub-sessions) carries a chevron in the row's
     /// left gutter that unfolds them; a sub-session sits on its parent's `guide` line.
     private func runRow(
-        _ row: FleetRow, entry: SessionList.Entry? = nil, guide: FleetLine.Guide? = nil, context: MenuContext,
+        _ row: FleetRow, entry: SessionList.Entry? = nil, guide: FleetLine.Guide? = nil,
+        reserveMark: Bool = false, context: MenuContext,
         choosable: Bool, highlight: String? = nil
     ) -> some View {
         let selected = opened == row.id
@@ -603,7 +607,7 @@ struct FleetList: View {
             FleetLine(
                 row: row, project: SessionList.projectName(row),
                 computerFirst: layout.grouping == .computer && highlight == nil, selected: selected,
-                bright: entry?.needsYou ?? SessionList.needsYou(row), mark: entry?.markOf ?? row,
+                bright: entry?.needsYou ?? SessionList.needsYou(row), mark: entry?.markOf ?? row, reserveMark: reserveMark,
                 subSessions: parent.flatMap { $0.open ? nil : $0.children.count }, roomForMore: more && !selecting,
                 os: model?.machineOS, offline: offline,
                 chosen: selecting && choosable ? chosen.contains(row.id) : nil,
@@ -631,6 +635,16 @@ struct FleetList: View {
                     .padding(.top, FleetLine.firstLineMiddle - Theme.size(11))
             }
         }
+        // The same menu, at the pointer; none while choosing.
+        .onRightClick { point in
+            guard !selecting else { return }
+            menu.toggle(
+                CGRect(origin: point, size: .zero), owner: "fleet.row.\(row.id).more",
+                items: rowMenu(row, context: context, endable: endable, removable: removable, perform: act))
+        }
+        .onHover { hovered = $0 ? row.id : (hovered == row.id ? nil : hovered) }
+        .modifier(FleetLine.Branch(guide: guide))
+        .padding(.horizontal, Theme.size(8))
         // A parent's chevron, in the row's left gutter, so the text edge never moves.
         .overlay(alignment: .topLeading) {
             // Search shows every match unfolded: no chevron there.
@@ -638,10 +652,18 @@ struct FleetList: View {
                 Button {
                     if parent.open { layout.opened.remove(parent.id) } else { layout.opened.insert(parent.id) }
                 } label: {
-                    Image(systemName: "chevron.right").font(.system(size: Theme.size(7), weight: .semibold))
+                    Path { path in
+                        path.move(to: CGPoint(x: Theme.size(3), y: Theme.size(1.75)))
+                        path.addLine(to: CGPoint(x: Theme.size(5.25), y: Theme.size(4)))
+                        path.addLine(to: CGPoint(x: Theme.size(3), y: Theme.size(6.25)))
+                    }
+                        .stroke(style: StrokeStyle(lineWidth: Theme.size(1.3), lineCap: .round, lineJoin: .round))
+                        .frame(width: Theme.size(8), height: Theme.size(8))
                         .foregroundStyle(Theme.text3)
                         .rotationEffect(.degrees(parent.open ? 90 : 0))
-                        .frame(width: Theme.size(12), height: Theme.size(26))
+                        .padding(.top, Theme.size(9))
+                        .padding(.leading, Theme.size(10))
+                        .frame(width: Theme.size(20), height: FleetLine.height, alignment: .topLeading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.hover(radius: Theme.size(4), id: "fleet.row.\(row.id).subSessions"))
@@ -651,15 +673,6 @@ struct FleetList: View {
                 .accessibilityIdentifier("fleet.row.\(row.id).subSessions")
             }
         }
-        // The same menu, at the pointer; none while choosing.
-        .onRightClick { point in
-            guard !selecting else { return }
-            menu.toggle(
-                CGRect(origin: point, size: .zero), owner: "fleet.row.\(row.id).more",
-                items: rowMenu(row, context: context, endable: endable, removable: removable, perform: act))
-        }
-        .onHover { hovered = $0 ? row.id : (hovered == row.id ? nil : hovered) }
-        .padding(.horizontal, Theme.size(8))
         // 2 pt from the row below, so a lit row never touches the open one.
         .padding(.bottom, Theme.size(2))
     }
@@ -1385,6 +1398,8 @@ struct FleetLine: View {
     var bright = false
     /// The session whose state mark it shows: itself, or folded, its most urgent sub-session.
     let mark: FleetRow
+    /// Keep the agent icons aligned when another row in the expanded family has a mark.
+    var reserveMark = false
     /// Folded, how many sub-sessions it has: its second line says so after its agent.
     var subSessions: Int? = nil
     /// The session's "…" stands in its age's place on hover.
@@ -1418,6 +1433,30 @@ struct FleetLine: View {
     struct Guide {
         let first: Bool
         let more: Bool
+    }
+
+    struct Branch: ViewModifier {
+        let guide: Guide?
+
+        func body(content: Content) -> some View {
+            content
+                .padding(.leading, guide == nil ? 0 : FleetLine.nestIndent)
+                .background(alignment: .topLeading) {
+                    if let guide {
+                        Path { path in
+                            let x = Theme.size(6.5)
+                            let y = FleetLine.firstLineMiddle + Theme.size(0.5)
+                            path.move(to: CGPoint(x: x, y: guide.first ? -Theme.size(2) : 0))
+                            path.addLine(to: CGPoint(x: x, y: guide.more ? FleetLine.height + Theme.size(2) : y))
+                            path.move(to: CGPoint(x: x, y: y))
+                            path.addLine(to: CGPoint(x: FleetLine.nestIndent, y: y))
+                        }
+                        .stroke(Theme.palette.guideLine, lineWidth: Theme.size(1))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                }
+        }
     }
 
     private var since: Date { row.lastActive }
@@ -1480,7 +1519,7 @@ struct FleetLine: View {
                 }
                 Spacer(minLength: 0)
                 // A row with no mark keeps it, with no width, for VoiceOver, which reads it as the session's state.
-                let marked = RowMark.shows(status: mark.status, limited: mark.summary.atLimit)
+                let marked = reserveMark || RowMark.shows(mark)
                 HStack(spacing: 0) {
                     Group {
                         if let chosen {
@@ -1514,21 +1553,6 @@ struct FleetLine: View {
         .frame(height: Self.height)
         .background(selected ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(8)))
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(selected ? Theme.selectedBorder : .clear))
-        // A sub-session: 22 pt in, on its parent's guide line, which comes down from the parent's chevron, ticks into
-        // each sub-session at its title, and ends at the last.
-        .padding(.leading, guide == nil ? 0 : Self.nestIndent)
-        .overlay(alignment: .topLeading) {
-            if let guide {
-                Path { path in
-                    let x = Theme.size(6)
-                    path.move(to: CGPoint(x: x, y: guide.first ? Theme.size(17) - Self.height - Theme.size(2) : 0))
-                    path.addLine(to: CGPoint(x: x, y: guide.more ? Self.height + Theme.size(2) : Self.firstLineMiddle))
-                    path.move(to: CGPoint(x: x, y: Self.firstLineMiddle))
-                    path.addLine(to: CGPoint(x: Self.nestIndent + x, y: Self.firstLineMiddle))
-                }
-                .stroke(Theme.palette.guideLine, lineWidth: 1)
-            }
-        }
         .task(id: AgeClock(since: since, scale: .age)) {
             await AgeTick.follow(AgeClock(since: since, scale: .age)) { lastTick = $0 }
         }
@@ -1596,6 +1620,10 @@ private struct ProjectThenComputer: Layout {
 struct RowMark: View {
     let status: FleetStatus
     var limited = false
+
+    static func shows(_ row: FleetRow) -> Bool {
+        shows(status: row.status, limited: row.summary.atLimit)
+    }
 
     static func shows(status: FleetStatus, limited: Bool) -> Bool {
         limited || [.blocked, .idle, .failed].contains(status)
