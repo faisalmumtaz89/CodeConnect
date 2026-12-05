@@ -222,6 +222,8 @@ private struct RevealingRow<Content: View>: View {
                     }
                 }
             }
+            // A scroll view can paint into a side safe area beyond the closed row.
+            .clipped()
             .onChange(of: coordinator?.signal ?? 0) {
                 // A pulse names at most one exempt row: the one that just
                 // opened. Everyone else that is actually open shuts; rows
