@@ -239,6 +239,44 @@ private struct UserMessageRewindAccessibilityAction: ViewModifier {
     }
 }
 
+struct Prose: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CC.space.xxs) {
+            ForEach(Array(AgentProse.segments(text).enumerated()), id: \.offset) {
+                _, segment in
+                switch segment {
+                case .prose(let prose):
+                    Text(AgentProse.inline(prose))
+                        .ccType(CC.type.reading)
+                        .foregroundStyle(CC.text.primary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                case .code(let code):
+                    CCMonoBlock(code, lineLimit: 12)
+                case .table(let table):
+                    AgentTableView(table: table)
+                case .list(let list):
+                    AgentListView(list: list)
+                case .heading(let heading):
+                    // One style for all six levels; the marker's job was
+                    // hierarchy in a document, and here it is a title over
+                    // a paragraph.
+                    Text(AgentProse.inline(heading))
+                        .ccType(CC.type.readingHeading)
+                        .foregroundStyle(CC.text.primary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, CC.space.xs)
+                }
+            }
+        }
+    }
+}
+
 /// The ground of the timeline, and therefore **no container at all**.
 ///
 /// Prose truncates at four lines with an explicit expander — long agent essays
@@ -275,8 +313,7 @@ struct AgentMessageRow: View {
         // padding happened to be — two different numbers, and different again
         // depending on whether prose, a code block or a table came last.
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: CC.space.xxs) {
-                if isLong && !expanded {
+            if isLong && !expanded {
                 // The collapsed preview is ONE `Text`, whole-message. A
                 // `lineLimit` on the segmented form below would clamp each
                 // segment separately — four lines *per paragraph and per code
@@ -299,40 +336,7 @@ struct AgentMessageRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                // The full form: prose with inline markdown rendered —
-                // `**bold**` as bold, never as asterisks — and fenced code in
-                // the kit's own mono block, copyable and clamped behind its
-                // own disclosure rather than reflowed as prose.
-                ForEach(Array(AgentProse.segments(text).enumerated()), id: \.offset) {
-                    _, segment in
-                    switch segment {
-                    case .prose(let prose):
-                        Text(AgentProse.inline(prose))
-                            .ccType(CC.type.reading)
-                            .foregroundStyle(CC.text.primary)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    case .code(let code):
-                        CCMonoBlock(code, lineLimit: 12)
-                    case .table(let table):
-                        AgentTableView(table: table)
-                    case .list(let list):
-                        AgentListView(list: list)
-                    case .heading(let heading):
-                        // One style for all six levels; the marker's job was
-                        // hierarchy in a document, and here it is a title over
-                        // a paragraph.
-                        Text(AgentProse.inline(heading))
-                            .ccType(CC.type.readingHeading)
-                            .foregroundStyle(CC.text.primary)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.top, CC.space.xs)
-                    }
-                }
-            }
+                Prose(text: text)
             }
             // **The abort, said once, under the words it applies to.** Not a
             // banner and not a colour: an interrupted reply is still the

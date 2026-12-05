@@ -48,6 +48,7 @@ struct MessageBox: View {
     var outcome: String? = nil
     /// In the conversation, a long text folds at `FoldWords.lineLimit` with Show all; a card shows it whole.
     var folds = true
+    var rendersProse = false
     @Environment(\.openSession) private var openSession
     @State private var open = false
 
@@ -62,12 +63,19 @@ struct MessageBox: View {
             VStack(alignment: .leading, spacing: CC.space.xs) {
                 if let place { placeLine(place) }
                 if !text.isEmpty {
-                    Text(verbatim: folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe)
-                        .ccType(CC.type.reading)
-                        .foregroundStyle(CC.text.primary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("\(id).text")
+                    let visible = folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe
+                    Group {
+                        if rendersProse {
+                            Prose(text: visible)
+                        } else {
+                            Text(verbatim: visible)
+                                .ccType(CC.type.reading)
+                                .foregroundStyle(CC.text.primary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .accessibilityIdentifier("\(id).text")
                     if folds, lines.count > FoldWords.lineLimit {
                         Button(open ? FoldWords.showFewer : FoldWords.showAll(lines.count)) { open.toggle() }
                             .ccType(CC.type.footnote)
@@ -234,7 +242,7 @@ struct ReceivedBox: View {
                     project: mail.fromProject.displaySafe, branch: nil,
                     computer: addressComputer(mail.fromComputer, here: model.machineName)),
             text: report?.text ?? mail.text, id: "session.received.\(mail.messageID)", time: mail.at,
-            outcome: report?.outcome)
+            outcome: report?.outcome, rendersProse: true)
         .timelineInset()
     }
 }
@@ -249,7 +257,7 @@ struct ReportBox: View {
         MessageBox(
             header: MessageWords.from(from.map { StartAskWords.shortTitle($0.title) }), opens: from?.summary.sessionKey, place: from.map(messagePlace),
             text: report.text, id: "session.report.\(report.fromUID).\(Int(report.at.timeIntervalSince1970))",
-            time: report.at, outcome: report.outcome)
+            time: report.at, outcome: report.outcome, rendersProse: true)
         .timelineInset()
     }
 }
@@ -273,7 +281,7 @@ struct BriefBox: View {
 }
 
 /// A message this session sent, in the tool-row column: ↗, who it went to and how it stands now, a chevron when that
-/// session is listed, and its text under it in grey. A tap opens the session it went to.
+/// session is listed, and its words below. The header opens the recipient.
 struct SentRow: View {
     let mail: NoticeItem.SentMail
     @Environment(Machines.self) private var machines
@@ -286,51 +294,47 @@ struct SentRow: View {
         let recipient = MessageWords.messageTo(
             title, project: mail.toProject?.displaySafe, computer: addressComputer(mail.toComputer, here: model.machineName))
         let state = " · " + MessageWords.state(mail.state, at: mail.at)
-        let label = VStack(alignment: .leading, spacing: CC.space.xxs) {
-            // The arrow and the chevron sit on the first line, as a box's caret does.
-            HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 12))
+        // The arrow and the chevron sit on the first line, as a box's caret does.
+        let label = HStack(alignment: .firstTextBaseline, spacing: CC.space.sm) {
+            Image(systemName: "arrow.up.right")
+                .font(.system(size: 12))
+                .foregroundStyle(CC.text.tertiary)
+                .frame(width: TimelineSpine.mark)
+                .accessibilityHidden(true)
+            // The recipient by its short title, as the boxes name a sender, and kept whole: the state goes under
+            // it when one line can't hold both.
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: recipient + state).lineLimit(1).fixedSize()
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: recipient).ccFade()
+                    Text(verbatim: MessageWords.state(mail.state, at: mail.at))
+                }
+            }
+            .ccType(CC.type.reading)
+            .foregroundStyle(CC.text.secondary)
+            if to != nil {
+                CCIcon("caret-right", size: 12, weight: .semibold)
                     .foregroundStyle(CC.text.tertiary)
-                    .frame(width: TimelineSpine.mark)
                     .accessibilityHidden(true)
-                // The recipient by its short title, as the boxes name a sender, and kept whole: the state goes under
-                // it when one line can't hold both.
-                ViewThatFits(in: .horizontal) {
-                    Text(verbatim: recipient + state).lineLimit(1).fixedSize()
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(verbatim: recipient).ccFade()
-                        Text(verbatim: MessageWords.state(mail.state, at: mail.at))
-                    }
-                }
-                .ccType(CC.type.reading)
-                .foregroundStyle(CC.text.secondary)
-                if to != nil {
-                    CCIcon("caret-right", size: 12, weight: .semibold)
-                        .foregroundStyle(CC.text.tertiary)
-                        .accessibilityHidden(true)
-                }
-                Spacer(minLength: 0)
+            }
+            Spacer(minLength: 0)
+        }
+        let id = "session.sent.\(mail.messageID)"
+        VStack(alignment: .leading, spacing: CC.space.xxs) {
+            if let to {
+                Button { openSession(to.summary.sessionKey) } label: { label.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(recipient + state)
+                    .accessibilityIdentifier(id)
+            } else {
+                label.accessibilityElement(children: .combine).accessibilityIdentifier(id)
             }
             if !mail.text.isEmpty {
-                Text(verbatim: mail.text.displaySafe)
-                    .ccType(CC.type.footnote)
-                    .foregroundStyle(CC.text.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Prose(text: mail.text.displaySafe)
                     .padding(.leading, TimelineSpine.mark + CC.space.sm)
             }
         }
         .padding(.vertical, CC.space.sm)
-        let id = "session.sent.\(mail.messageID)"
-        if let to {
-            Button { openSession(to.summary.sessionKey) } label: { label.contentShape(Rectangle()) }
-                .buttonStyle(.plain)
-                .accessibilityLabel(recipient + state)
-                .accessibilityValue(mail.text.displaySafe)
-                .accessibilityIdentifier(id)
-        } else {
-            label.accessibilityElement(children: .combine).accessibilityIdentifier(id)
-        }
     }
 }
 

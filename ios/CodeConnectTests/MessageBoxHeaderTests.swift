@@ -2,6 +2,7 @@ import SwiftUI
 import XCTest
 
 @testable import CodeConnect
+@testable import CodeConnectKit
 
 /// A report box's header keeps its short title whole: when "From “T”" and how the turn ended and when don't fit one
 /// line, the ending goes under the title, so the box grows a line instead of cutting the title a second time.
@@ -28,5 +29,19 @@ final class MessageBoxHeaderTests: XCTestCase {
 
     func testAHeaderThatFitsKeepsOneLine() {
         XCTAssertEqual(height("From “Devices pane”"), height("From “alpha”"), accuracy: 0.5)
+    }
+
+    func testReportDrawsEquivalentMarkdownAlike() throws {
+        let machines = Machines(holding: AppModel(pairing: PairingStore(ephemeral: true)))
+        func image(_ text: String) throws -> Data {
+            let report = NoticeItem.Report(fromUID: "child", outcome: "finished", at: time, text: text)
+            let view = ReportBox(report: report).environment(machines).frame(width: 230)
+            return try XCTUnwrap(ImageRenderer(content: view).uiImage?.pngData())
+        }
+
+        let first = try image("### Evidence boundary\n- **Ran locally:** `linux/configuration.nix:183–194`")
+        let equivalent = try image("## Evidence boundary\n* __Ran locally:__ ``linux/configuration.nix:183–194``")
+        XCTAssertEqual(first, equivalent)
+        XCTAssertNotEqual(first, try image("### Evidence boundary\n- **Ran locally:** linux/configuration.nix:183–194"))
     }
 }
