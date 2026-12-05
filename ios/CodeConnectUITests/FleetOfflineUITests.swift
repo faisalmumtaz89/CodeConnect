@@ -71,7 +71,13 @@ final class FleetOfflineUITests: XCTestCase {
         let app = launchUnresolvable()
         let card = app.descendants(matching: .any)["home-offline"]
         XCTAssertTrue(card.waitForExistence(timeout: 15))
-        XCTAssertTrue(card.label.localizedCaseInsensitiveContains("pull to retry"), card.label)
+        XCTAssertTrue(app.staticTexts["CONNECT TAILSCALE"].waitForExistence(timeout: 15))
+        let instruction = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS 'reconnects on its own'")
+        ).firstMatch
+        XCTAssertTrue(instruction.exists, "the banner must tell the user the app recovers by itself")
+        let recovery = app.buttons.matching(NSPredicate(format: "label IN %@", ["Open Tailscale", "Set up Tailscale"])).firstMatch
+        XCTAssertTrue(recovery.isHittable)
         app.scrollViews.firstMatch.swipeDown()
         XCTAssertTrue(card.exists, "a retry keeps the last known state visible")
         XCTAssertFalse(app.buttons["start-entry"].isEnabled)

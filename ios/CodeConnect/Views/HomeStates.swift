@@ -6,27 +6,47 @@ import SwiftUI
 struct HomeOfflineCard: View {
     @Environment(AppModel.self) private var model
 
+    @Environment(Machines.self) private var machines
+    let onSettings: () -> Void
+
     var body: some View {
-        // `model` is the machine the app-wide surfaces speak for, which is offline only when none can be reached.
         if Self.shows(model) {
-            let since = model.fleetCachedAt ?? model.connection.lastContactAt
-            VStack(alignment: .leading, spacing: CC.space.xxs) {
-                Text(FleetWords.cantReachComputers)
-                    .ccType(CC.type.body)
-                    .foregroundStyle(CC.text.primary)
-                Text(FleetWords.lastKnownState(since.map { Format.age(since: $0, now: model.now) }))
-                    .ccType(CC.type.reading)
-                    .foregroundStyle(CC.text.tertiary)
+            Group {
+                if let recovery {
+                    CCBannerSlot([recovery])
+                } else {
+                    VStack(alignment: .leading, spacing: CC.space.xxs) {
+                        Text(FleetWords.cantReachComputers)
+                            .ccType(CC.type.body)
+                            .foregroundStyle(CC.text.primary)
+                        Text(FleetWords.lastKnownState(lastSeen.map { Format.age(since: $0, now: model.now) }))
+                            .ccType(CC.type.reading)
+                            .foregroundStyle(CC.text.tertiary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, CC.space.lg)
+                    .padding(.vertical, CC.space.sm)
+                    .background(CC.color.surfaceOverlay, in: RoundedRectangle(cornerRadius: CC.radius.lg))
+                    .accessibilityElement(children: .combine)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, CC.space.lg)
-            .padding(.vertical, CC.space.sm)
-            .background(CC.color.surfaceOverlay, in: RoundedRectangle(cornerRadius: CC.radius.lg))
             .padding(.horizontal, CC.space.md)
             .padding(.vertical, CC.space.xs)
-            .accessibilityElement(children: .combine)
             .accessibilityIdentifier("home-offline")
         }
+    }
+
+    private var lastSeen: Date? { model.fleetCachedAt ?? model.connection.lastContactAt }
+
+    private var recovery: CCBannerItem? {
+        let health = model.linkHealth
+        guard let action = health.notice?.action, action != .retry,
+            var item = health.ccBannerItem(
+                onRetry: { machines.retryNow() }, onSettings: onSettings, onTailscale: { TailscaleAssist.open() })
+        else { return nil }
+        let stamp = FleetFreshness.stamp(cachedAt: lastSeen, hasLiveFleet: false, now: model.now)
+        item.message = FleetFreshness.message(stamp: stamp, linkDetail: item.message)
+        return item
     }
 
     /// Whether the card stands: no computer can be reached.

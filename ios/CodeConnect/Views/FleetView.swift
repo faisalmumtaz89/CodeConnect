@@ -570,7 +570,7 @@ struct FleetView: View {
         // foot of the screen (the bottom inset).
         if typeSize.isAccessibilitySize { FleetBanner { showSettings = true } }
         // No computer can be reached: one card on top says so, and the times below are the last known ones.
-        HomeOfflineCard()
+        HomeOfflineCard { showSettings = true }
 
         if let results = screen.results {
             Text(RunListWords.found(results.count))
