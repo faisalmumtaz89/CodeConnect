@@ -16,6 +16,8 @@ import Foundation
 ///     so every key is spelled out instead.
 public enum Wire {
     public static let protocolVersion: UInt32 = 2
+    /// First daemon minor that verifies each file still matches its preview.
+    static let confirmedRewindFilesMinor: UInt32 = 81
     /// Matches `MAX_CLIENT_MESSAGE_BYTES`; the daemon closes anything larger.
     public static let maxClientMessageBytes = 1024 * 1024
     /// `MAX_COMPOSE_BYTES` (`ws.rs`), enforced at the Mac on `text.len()` —

@@ -1479,7 +1479,7 @@ public final class DaemonConnection {
     // MARK: - Rewind (minor 77)
 
     private var canConfirmRewindFiles: Bool {
-        capabilities?.supportsRewindFiles == true && (helloAck?.protocolMinor ?? 0) >= 81
+        capabilities?.supportsRewindFiles == true && (helloAck?.protocolMinor ?? 0) >= Wire.confirmedRewindFilesMinor
     }
 
     public func previewRewind(session: String, promptSeq: UInt64, epoch: UInt64) async throws -> RewindFiles? {

@@ -24,6 +24,32 @@ final class RewindTimelineTests: XCTestCase {
                 + #""cut":{"from_seq":\#(from),"through_seq":\#(through)}}"#)
     }
 
+    func testFilePreviewRequiresContentConfirmationAndTheCapability() async throws {
+        let connection = DaemonConnection()
+        connection.simulateConnectedForTesting()
+        var previews = 0
+        connection.sendStub = { frame in
+            guard case .previewRewind(let session, let id, _, _) = frame else { return }
+            previews += 1
+            connection.injectForTesting(.rewindResult(sessionID: session, requestID: id, result: .failed(reason: "preview sent")))
+        }
+        defer { connection.sendStub = nil }
+        for (minor, advertised, expected) in [(78, true, 0), (79, true, 0), (80, true, 0),
+                                               (81, false, 0), (81, true, 1), (82, true, 1)] {
+            connection.simulateCapabilitiesForTesting(
+                Capabilities(canApproveReliably: true, sendText: true, extra: ["rewind_files": .bool(advertised)]),
+                minor: UInt32(minor))
+            let before = previews
+            do {
+                let files = try await connection.previewRewind(session: uid, promptSeq: 1, epoch: 0)
+                XCTAssertNil(files)
+            } catch {
+                XCTAssertEqual(error.localizedDescription, "preview sent")
+            }
+            XCTAssertEqual(previews - before, expected, "minor \(minor), advertised \(advertised)")
+        }
+    }
+
     func testFileConfirmationSurvivesTheRoundTripToTheDaemon() throws {
         let preview = Data(#"{"paths":["notes.txt"],"insertions":1,"deletions":1,"fingerprints":["confirmed-content"]}"#.utf8)
         let files = try JSONDecoder().decode(RewindFiles.self, from: preview)
