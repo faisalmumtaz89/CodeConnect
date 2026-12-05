@@ -31,10 +31,10 @@ struct MessageBox: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            headerRow
+            headerRow.frame(minHeight: Theme.size(15))
             // Read as one line, as the session header's is.
             if let place {
-                place.accessibilityElement(children: .combine)
+                place.frame(minHeight: Theme.size(14)).accessibilityElement(children: .combine)
                     .padding(.leading, Theme.size(22))
                     .padding(.top, Theme.size(3))
             }
@@ -42,7 +42,7 @@ struct MessageBox: View {
                 Text(verbatim: folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe)
                     .font(Theme.ui(13))
                     .foregroundStyle(Theme.text)
-                    .lineSpacing(Theme.size(3))
+                    .lineHeight(.exact(points: Theme.size(13 * 1.45)))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, Theme.size(22))
@@ -60,7 +60,7 @@ struct MessageBox: View {
         }
         .padding(.horizontal, Theme.size(12))
         .padding(.top, Theme.size(10))
-        .padding(.bottom, Theme.size(14))
+        .padding(.bottom, Theme.size(11))
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.menuBorder))
         .contextMenu {
@@ -89,10 +89,9 @@ struct MessageBox: View {
 
     @ViewBuilder private var headerRow: some View {
         let label = HStack(spacing: Theme.size(8)) {
-            Image(systemName: outgoing ? "arrow.up.right" : "envelope")
-                .font(.system(size: Theme.size(11)))
+            Image(outgoing ? "session-outgoing" : "session-envelope").resizable()
                 .foregroundStyle(outgoing ? Theme.text3 : Theme.text)
-                .frame(width: Theme.size(14)).accessibilityHidden(true)
+                .frame(width: Theme.size(14), height: Theme.size(14)).accessibilityHidden(true)
             Text(verbatim: header).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text).fadingLine()
             Spacer(minLength: 0)
             if let after { Text(verbatim: after).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fixedSize() }
@@ -138,9 +137,9 @@ struct SentRow: View {
         let state = "· " + MessageWords.state(mail.state, at: mail.at)
         let line = recipient + " " + state
         let label = VStack(alignment: .leading, spacing: Theme.size(4)) {
-            HStack(spacing: Theme.size(7)) {
-                Image(systemName: "arrow.up.right").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
-                    .frame(width: Theme.size(14)).accessibilityHidden(true)
+            HStack(alignment: .firstTextBaseline, spacing: Theme.size(7)) {
+                Image("session-outgoing").resizable().foregroundStyle(Theme.text3)
+                    .frame(width: Theme.size(14), height: Theme.size(14)).accessibilityHidden(true)
                 // A long title shortens; the state stays whole.
                 HStack(spacing: Theme.size(7)) {
                     Text(verbatim: recipient).fadingLine()
@@ -153,9 +152,10 @@ struct SentRow: View {
                 }
                 Spacer(minLength: 0)
             }
+            .frame(minHeight: Theme.size(17))
             if !mail.text.isEmpty {
                 Text(verbatim: mail.text.displaySafe).font(Theme.ui(13)).foregroundStyle(Theme.text2)
-                    .lineSpacing(Theme.size(3))
+                    .lineHeight(.exact(points: Theme.size(13 * 1.45)))
                     .fixedSize(horizontal: false, vertical: true).padding(.leading, Theme.size(21))
             }
         }
