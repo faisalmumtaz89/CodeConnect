@@ -55,7 +55,7 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
     /// dragged over where they would land. It takes no clicks.
     private var rim: some View {
         let p = Theme.palette
-        let stops = filesOver ? p.inputRimDropStops : p.inputRimStops
+        let stops = p.inputRimStops
         return RoundedRectangle(cornerRadius: metrics.radius + metrics.rimGap)
             .strokeBorder(
                 LinearGradient(
@@ -65,7 +65,15 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
                         .init(color: stops[2], location: 1),
                     ],
                     startPoint: .top, endPoint: .bottom),
-                lineWidth: !p.isDark && filesOver ? 1.5 : 1)
+                lineWidth: 1)
+            .overlay {
+                if filesOver {
+                    let color = p.isDark ? Theme.text.opacity(0.55) : p.inputRimDropStops[0]
+                    RoundedRectangle(cornerRadius: metrics.radius + metrics.rimGap + 1.5)
+                        .strokeBorder(color, lineWidth: 1.5)
+                        .padding(-1.5)
+                }
+            }
             .padding(-metrics.rimGap)
             .allowsHitTesting(false)
     }

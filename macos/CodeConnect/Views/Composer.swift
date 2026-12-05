@@ -291,7 +291,7 @@ private struct Composer: View {
         let agent = summary?.agent.displayName ?? "the agent"
         return InputBox(barHeight: 46) {
             // The files going with the message stand above its words.
-            VStack(alignment: .leading, spacing: Theme.size(12)) {
+            VStack(alignment: .leading, spacing: Theme.size(14)) {
                 if !model.files(for: key).isEmpty {
                     FileTray(
                         files: model.files(for: key), reason: model.filesBlockedReason(for: key),
