@@ -87,6 +87,7 @@ struct FleetView: View {
     @FocusState private var searchFocused: Bool
     /// The parents whose sub-sessions are open under them (`SessionList`'s `opened`). Not kept across a launch.
     @State private var opened: Set<String> = []
+    @State private var listWidth: CGFloat = 0
     /// A removal waiting on its confirmation. One question for the screen,
     /// asked the same way whichever route raised it.
     @State private var pendingRemoval: PendingRemoval?
@@ -158,6 +159,7 @@ struct FleetView: View {
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, CC.space.xl)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { listWidth = $0 }
         // Scrolling stands an open swipe row down, the way a `List` would.
         // A simultaneous gesture, not a scroll-offset preference: measured on
         // this OS, such a preference delivers its value once at setup and never
@@ -722,6 +724,14 @@ struct FleetView: View {
             }
                 .contextMenu {
                     if !offline { actions(row, removable: removable, remove: removeAsking) }
+                } preview: {
+                    HomeRow(content: cell, action: {})
+                        .environment(machines)
+                        .environment(model)
+                        .frame(width: max(0, listWidth - 24))
+                        .frame(minHeight: 66)
+                        .background(CC.color.surfaceOverlay)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
                 .accessibilityActions {
                     if let subSessions = cell.subSessions {
@@ -760,13 +770,16 @@ struct FleetView: View {
         Button(RunListWords.copyWorkingDirectory) {
             CCPasteboard.copy(row.summary.cwd)
         }
+        Divider()
         Button(RunListWords.newSession(in: SessionList.projectName(row))) { newSession(like: row) }
-        if let target = archiveTarget(row) {
-            Button("Archive", role: .destructive) { archive(row, target: target) }
-        } else if owner(of: row).canEndRun(row.summary) {
-            Button(RunListWords.endSession, role: .destructive) { ending = row }
-        } else if removable {
-            Button("Remove from CodeConnect", role: .destructive, action: remove)
+        Section {
+            if let target = archiveTarget(row) {
+                Button("Archive", role: .destructive) { archive(row, target: target) }
+            } else if owner(of: row).canEndRun(row.summary) {
+                Button(RunListWords.endSession, role: .destructive) { ending = row }
+            } else if removable {
+                Button("Remove from CodeConnect", role: .destructive, action: remove)
+            }
         }
     }
 

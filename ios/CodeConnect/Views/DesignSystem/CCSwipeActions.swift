@@ -302,7 +302,7 @@ private struct RevealingRow<Content: View>: View {
                 busy == index
                     ? action.working : ((openLocal && refused == index ? refusal : nil) ?? action.title)
             )
-            .ccType(CC.type.footnote.weight(.semibold))
+            .ccType(CC.type.callout.weight(.semibold))
             .foregroundStyle(action.label)
             .multilineTextAlignment(.center)
             // The reason is longer than the word it replaces and the reveal
