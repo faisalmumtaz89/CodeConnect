@@ -2683,7 +2683,7 @@ private struct MessageEditor: View {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: CC.space.xs) {
                                 ForEach(scope.expanded ? files.paths[...] : files.paths.prefix(4), id: \.self) { path in
-                                    Text(verbatim: files.displayPath(path, in: model.shownSummary(for: key)?.cwd ?? ""))
+                                    Text(verbatim: files.displayPath(path.displaySafe, in: model.shownSummary(for: key)?.shownCwd ?? ""))
                                 }
                                 if files.paths.count > 4 {
                                     Button(scope.expanded ? "Show fewer files" : files.showMore) { scope.expanded.toggle() }
@@ -2704,7 +2704,7 @@ private struct MessageEditor: View {
                 ScrollView(.horizontal) {
                     HStack {
                         ForEach(attachments, id: \.self) { path in
-                            let name = (path as NSString).lastPathComponent
+                            let name = (path as NSString).lastPathComponent.displaySafe
                             Button { attachments.removeAll { $0 == path } } label: { Label(name, systemImage: "xmark.circle") }
                                 .accessibilityLabel("Remove " + name)
                         }
