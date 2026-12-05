@@ -864,7 +864,7 @@ public enum TimelineBuilder {
         case "compact": return "Conversation compacted"
         case "clear": return nil
         case nil where origin == .sdk: return nil
-        default: return "Session started"
+        default: return SessionWords.sessionStarted
         }
     }
 

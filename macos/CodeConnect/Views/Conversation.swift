@@ -461,12 +461,12 @@ struct NoticeLine: View {
     /// A session's start on one line, as the composer names its agent and model (`SessionWords.started`).
     init(start notice: NoticeItem, summary: SessionSummary, firstMessage: Bool) {
         severity = notice.severity
-        self.firstMessage = firstMessage
+        self.firstMessage = firstMessage && notice.title == SessionWords.sessionStarted
         var start = notice
-        if firstMessage, !summary.sessionUID.isEmpty, summary.sessionID != summary.sessionUID {
+        if self.firstMessage, !summary.sessionUID.isEmpty, summary.sessionID != summary.sessionUID {
             start.title = "Session started at the computer"
         }
-        let mainFolder = firstMessage && summary.repo?.mainPath == summary.cwd
+        let mainFolder = self.firstMessage && summary.repo?.mainPath == summary.cwd
         title = SessionWords.started(start, summary: summary) + (mainFolder ? " · in the main folder" : "")
         detail = nil
     }

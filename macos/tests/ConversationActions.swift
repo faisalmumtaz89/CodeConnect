@@ -5,7 +5,7 @@ import CoreText
 
 @main
 struct ConversationActions {
-    @MainActor static func main() {
+    @MainActor static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         CTFontManagerRegisterFontsForURL(URL(fileURLWithPath: CommandLine.arguments[2]) as CFURL, .process, nil)
         AppearanceStore.shared.configure(defaults: nil, systemIsDark: true)
@@ -42,6 +42,7 @@ struct ConversationActions {
         print("Original row at \(screenY) after activity, expected 160")
         guard screenY == 160, !layout.following else { exit(EXIT_FAILURE) }
 
+        try checkOpeningNotices()
         checkReplyWrapping()
         checkReplySpacing()
         column.scroll.frame = CGRect(x: 0, y: 0, width: 804, height: 600)
@@ -57,6 +58,29 @@ struct ConversationActions {
         let reply = table.rect(ofRow: 2).height - 14
         print("User bubble and one-line reply heights: \(prompt), \(reply)")
         guard abs(prompt - 38.85) < 0.01, abs(reply - 20.15) < 0.01 else { exit(EXIT_FAILURE) }
+    }
+
+    @MainActor private static func checkOpeningNotices() throws {
+        for id in ["terminal-session", "session"] {
+            let wire = """
+                {"session_uid":"session","session_id":"\(id)","cwd":"/work","lifecycle":"live","link":"attached",
+                 "last_seq":1,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","agent":"claude"}
+                """
+            let summary = try JSONDecoder().decode(SessionSummary.self, from: Data(wire.utf8))
+            let started = id == summary.sessionUID ? "Session started" : "Session started at the computer"
+            for (source, expected) in [("startup", started), ("resume", "Session resumed"), ("compact", "Conversation compacted")] {
+                let hook = """
+                    {"kind":"session_start","source":"hook","seq":1,"session_uid":"session","session_id":"\(id)",
+                     "ts":"2026-01-01T00:00:00Z","payload":{"source":"\(source)"}}
+                    """
+                let event = try JSONDecoder().decode(Event.self, from: Data(hook.utf8))
+                guard case .notice(let notice) = TimelineBuilder.opening(in: [event])?.content else { exit(EXIT_FAILURE) }
+                let row = NoticeLine(start: notice, summary: summary, firstMessage: true)
+                print("\(id) \(source): \(row.title), first-message hint \(row.firstMessage)")
+                guard row.title == expected + " · Claude Code", row.firstMessage == (source == "startup")
+                else { exit(EXIT_FAILURE) }
+            }
+        }
     }
 
     @MainActor private static func checkReplyWrapping() {

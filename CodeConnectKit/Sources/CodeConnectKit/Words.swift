@@ -252,6 +252,7 @@ public enum SessionWords {
     }
 
     public static func replyPrompt(_ agent: String) -> String { "Reply to \(agent)" }
+    public static let sessionStarted = "Session started"
     /// A session's start (`NoticeItem` of kind `.sessionStart`) on one line, as the composer names its agent and model
     /// (51): "Session started · Claude Code · Opus 5.5". The model is the one the agent started on, named by the entry
     /// that runs it (`RunSettings.modelName`), else by the label ccd names it by while it is still the session's, else as
