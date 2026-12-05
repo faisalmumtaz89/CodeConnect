@@ -182,7 +182,7 @@ struct ConversationRow: View {
         switch item.content {
         case .userMessage(let text, let isCommand):
             if let main = item.briefFrom {
-                BriefBox(text: text, mainUID: main, id: "session.brief.\(item.id)")
+                BriefBox(text: text, mainUID: main, time: item.date, id: "session.brief.\(item.id)")
             } else {
                 if isCommand || item.notSent {
                     Prompt(text: text, isCommand: isCommand, notSent: item.notSent)

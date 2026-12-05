@@ -17,7 +17,8 @@ struct MessageBox: View {
     var time: Date? = nil
     var outcome: String? = nil
     /// In the conversation, a long text folds at `FoldWords.lineLimit` with Show all; a card shows it whole.
-    var folds = false
+    var inConversation = false
+    var outgoing = false
     @Environment(\.openSession) private var openSession
     /// In the column, whether it was opened is the row's, kept as the row is made again.
     @Environment(RowOpenings.self) private var openings: RowOpenings?
@@ -26,13 +27,17 @@ struct MessageBox: View {
 
     private var open: Bool { openings?.message ?? ownOpen }
     private var lines: [Substring] { text.displaySafe.split(separator: "\n", omittingEmptySubsequences: false) }
-    private var folded: Bool { folds && !open && lines.count > FoldWords.lineLimit }
+    private var folded: Bool { inConversation && !open && lines.count > FoldWords.lineLimit }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.size(6)) {
+        VStack(alignment: .leading, spacing: 0) {
             headerRow
             // Read as one line, as the session header's is.
-            if let place { place.accessibilityElement(children: .combine) }
+            if let place {
+                place.accessibilityElement(children: .combine)
+                    .padding(.leading, Theme.size(22))
+                    .padding(.top, Theme.size(3))
+            }
             if !text.isEmpty {
                 Text(verbatim: folded ? lines.prefix(FoldWords.lineLimit).joined(separator: "\n") : text.displaySafe)
                     .font(Theme.ui(13))
@@ -40,23 +45,29 @@ struct MessageBox: View {
                     .lineSpacing(Theme.size(3))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.trailing, CopyButton.slot)
+                    .padding(.leading, Theme.size(22))
+                    .padding(.top, Theme.size(6))
                     .accessibilityIdentifier("\(id).text")
-                if folds, lines.count > FoldWords.lineLimit {
+                if inConversation, lines.count > FoldWords.lineLimit {
                     Button(open ? FoldWords.showFewer : FoldWords.showAll(lines.count)) { toggle() }
                         .buttonStyle(.hover(bare: true, id: "\(id).fold"))
                         .font(Theme.ui(12)).foregroundStyle(Theme.text2)
+                        .padding(.leading, Theme.size(22))
+                        .padding(.top, Theme.size(6))
                         .accessibilityIdentifier("\(id).fold")
                 }
             }
         }
         .padding(.horizontal, Theme.size(12))
-        .padding(.vertical, Theme.size(9))
+        .padding(.top, Theme.size(10))
+        .padding(.bottom, Theme.size(14))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
-        // Outside the text, so Copy is a control of its own.
-        .overlay(alignment: .bottomTrailing) {
-            if !text.isEmpty { CopyButton(text: text, id: "\(id).copy").padding(Theme.size(4)) }
+        .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.menuBorder))
+        .contextMenu {
+            if !text.isEmpty {
+                Button("Copy") { copyToPasteboard(text) }
+                    .accessibilityIdentifier("\(id).copy")
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
@@ -72,21 +83,21 @@ struct MessageBox: View {
     private var after: String? {
         let ended = outcome.map { $0.prefix(1).uppercased() + $0.dropFirst() }
         let parts = [ended, time.map { $0.formatted(.dateTime.hour().minute()) }].compactMap { $0 }
-        return parts.isEmpty ? nil : " · " + parts.joined(separator: " · ")
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
-    private var said: String { header + (after ?? "") }
+    private var said: String { header + (after.map { " · " + $0 } ?? "") }
 
     @ViewBuilder private var headerRow: some View {
-        let label = HStack(spacing: Theme.size(6)) {
-            // A long title shortens; how it ended and when stay whole.
-            HStack(spacing: 0) {
-                Text(verbatim: header).fadingLine()
-                if let after { Text(verbatim: after).fixedSize() }
-            }
-            .font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
-            Spacer(minLength: Theme.size(8))
-            if opens != nil {
-                Image(systemName: "chevron.right").font(.system(size: Theme.size(9), weight: .semibold))
+        let label = HStack(spacing: Theme.size(8)) {
+            Image(systemName: outgoing ? "arrow.up.right" : "envelope")
+                .font(.system(size: Theme.size(11)))
+                .foregroundStyle(outgoing ? Theme.text3 : Theme.text)
+                .frame(width: Theme.size(14)).accessibilityHidden(true)
+            Text(verbatim: header).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text).fadingLine()
+            Spacer(minLength: 0)
+            if let after { Text(verbatim: after).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fixedSize() }
+            if opens != nil && inConversation {
+                Image(systemName: "chevron.right").font(.system(size: Theme.size(8), weight: .medium))
                     .foregroundStyle(Theme.text3).accessibilityHidden(true)
             }
         }
@@ -124,16 +135,16 @@ struct SentRow: View {
         let to = machines.fleet.first { $0.summary.sessionUID == mail.toUID }
         let recipient = MessageWords.messageTo(
             to?.title, project: mail.toProject?.displaySafe, computer: addressComputer(mail.toComputer, here: here))
-        let state = " · " + MessageWords.state(mail.state, at: mail.at)
-        let line = recipient + state
-        let label = VStack(alignment: .leading, spacing: Theme.size(3)) {
+        let state = "· " + MessageWords.state(mail.state, at: mail.at)
+        let line = recipient + " " + state
+        let label = VStack(alignment: .leading, spacing: Theme.size(4)) {
             HStack(spacing: Theme.size(7)) {
                 Image(systemName: "arrow.up.right").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
                     .frame(width: Theme.size(14)).accessibilityHidden(true)
                 // A long title shortens; the state stays whole.
-                HStack(spacing: 0) {
+                HStack(spacing: Theme.size(7)) {
                     Text(verbatim: recipient).fadingLine()
-                    Text(verbatim: state).fixedSize()
+                    Text(verbatim: state).font(Theme.ui(11.5)).foregroundStyle(Theme.text3).fixedSize()
                 }
                 .font(Theme.ui(12.5)).foregroundStyle(Theme.text2)
                 if to != nil {
@@ -143,7 +154,8 @@ struct SentRow: View {
                 Spacer(minLength: 0)
             }
             if !mail.text.isEmpty {
-                Text(verbatim: mail.text.displaySafe).font(Theme.ui(12)).foregroundStyle(Theme.text3)
+                Text(verbatim: mail.text.displaySafe).font(Theme.ui(13)).foregroundStyle(Theme.text2)
+                    .lineSpacing(Theme.size(3))
                     .fixedSize(horizontal: false, vertical: true).padding(.leading, Theme.size(21))
             }
         }
@@ -180,7 +192,7 @@ struct ReceivedBox: View {
                     project: mail.fromProject.displaySafe, branch: nil,
                     computer: addressComputer(mail.fromComputer, here: here),
                     os: nil),
-            text: words ?? mail.text, id: id, time: mail.at, outcome: outcome, folds: true)
+            text: words ?? mail.text, id: id, time: mail.at, outcome: outcome, inConversation: true)
     }
 }
 
@@ -196,7 +208,7 @@ struct ReportBox: View {
             header: MessageWords.from(from?.title), opens: from?.id,
             place: from.map { PlaceLine($0, machines: machines) },
             text: report.text, id: "session.report.\(report.fromUID).\(Int(report.at.timeIntervalSince1970))",
-            time: report.at, outcome: report.outcome, folds: true)
+            time: report.at, outcome: report.outcome, inConversation: true)
     }
 }
 
@@ -205,15 +217,16 @@ struct ReportBox: View {
 struct BriefBox: View {
     let text: String
     let mainUID: String
+    let time: Date
     let id: String
     @Environment(Machines.self) private var machines
 
     var body: some View {
         let main = machines.fleet.first { $0.summary.sessionUID == mainUID }
         MessageBox(
-            header: MessageWords.from(main.map { StartAskWords.shortTitle($0.title) }), opens: main?.id,
+            header: StartAskWords.briefFrom(main?.title), opens: main?.id,
             place: main.map { PlaceLine($0, machines: machines) },
-            text: text, id: id, folds: true)
+            text: text, id: id, time: time, inConversation: true)
     }
 }
 

@@ -174,7 +174,7 @@ struct DecisionBlock: View {
         let to = machines.fleet.first { $0.summary.sessionUID == outgoing.toUID }
         return MessageBox(
             header: MessageWords.to(to?.title) + (to == nil ? " · \(computer(outgoing.computer))" : ""), opens: to?.id,
-            place: to.map { PlaceLine($0, machines: machines) }, text: outgoing.text, id: "\(id).message")
+            place: to.map { PlaceLine($0, machines: machines) }, text: outgoing.text, id: "\(id).message", outgoing: true)
     }
 
     /// The messages a read would hand over, each in its box, oldest first; "No new messages" when none waits.
@@ -214,7 +214,7 @@ struct DecisionBlock: View {
                         .foregroundStyle(actionable ? Theme.text : Theme.text2)
                         .fadingLine()
                     Spacer(minLength: Theme.size(8))
-                    if let cwd = CodexCard.cwd(in: approval.card.toolInput) {
+                    if let cwd = CodexCard.cwd(in: approval.card.toolInput) ?? (step == nil ? nil : summary?.cwd) {
                         Text(FleetGroup.shellPath(cwd)).font(Theme.mono(11)).foregroundStyle(Theme.text3)
                             .fadingLine(start: true)
                     }
