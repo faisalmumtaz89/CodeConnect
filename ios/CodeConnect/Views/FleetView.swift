@@ -613,8 +613,7 @@ struct FleetView: View {
     private func section(_ group: SessionList.Group, _ screen: FleetScreen) -> some View {
         HStack {
             Text(group.name)
-                .ccType(Self.sectionStyle)
-                .foregroundStyle(CC.color.accent)
+                .ccType(CC.type.rowTitle, color: nil)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: CC.space.xs)
             Text("\(group.count)")
@@ -669,11 +668,6 @@ struct FleetView: View {
             .accessibilityIdentifier("fleet-elsewhere")
         }
     }
-
-    /// 15pt semibold: a status group's heading.
-    private static let sectionStyle = CCTextStyle(
-        size: 15, lineHeight: 20, weight: .semibold, tracking: 0, design: .default, relativeTo: .callout,
-        documentedColor: CC.color.accent)
 
     /// "8 more in Done", or Show fewer: a quiet line in the rows' own column.
     private func reveal(_ title: String, perform: @escaping () -> Void) -> some View {

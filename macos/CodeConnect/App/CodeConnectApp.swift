@@ -3,6 +3,13 @@ import CodeConnectKit
 import SwiftUI
 
 @main
+enum CodeConnectMain {
+    @MainActor static func main() {
+        Theme.configureTextRendering()
+        CodeConnectApp.main()
+    }
+}
+
 struct CodeConnectApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     /// No push registrar: notifications on the Mac need a wire and relay change no step has built.

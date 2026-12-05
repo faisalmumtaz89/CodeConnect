@@ -89,8 +89,7 @@ struct MessageMore: ViewModifier {
             .overlay(alignment: .trailing) {
                 if hovering || open {
                     Button { menu.toggle(frame, owner: id, items: items, trailing: true) } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: Theme.size(11), weight: .semibold))
+                        PanelGlyph("ellipsis", size: 11)
                             .foregroundStyle(Theme.text2)
                             .frame(width: Theme.size(26), height: Theme.size(18))
                             .background(Theme.selected, in: RoundedRectangle(cornerRadius: Theme.size(5)))
@@ -168,7 +167,7 @@ struct MessageEditPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: Theme.size(6)) {
                 HStack(spacing: Theme.size(8)) {
-                    Image(systemName: "pencil").font(.system(size: Theme.size(12))).foregroundStyle(Theme.text2)
+                    PanelGlyph("pencil", size: 13).foregroundStyle(Theme.text2)
                         .accessibilityHidden(true)
                     Text(RewindWords.editTitle).font(Theme.ui(12.5, .medium)).foregroundStyle(Theme.text)
                 }

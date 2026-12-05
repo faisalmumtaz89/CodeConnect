@@ -200,7 +200,7 @@ import SwiftUI
                     contrastRow("keyword", CC.color.syntaxKeyword, "8.73 · 6.49 on word tint")
                     contrastRow("string", CC.color.syntaxString, "15.25 · 11.34")
                     contrastRow("comment", CC.color.syntaxComment, "6.58 · 4.89")
-                    contrastRow("everything else = text", CC.text.primary, "14.78 · 10.98")
+                    contrastRow("everything else = text", CC.text.primary, "17.97 · 13.36")
                 }
 
                 ForEach(
@@ -245,9 +245,9 @@ import SwiftUI
                     .foregroundStyle(CC.text.tertiary)
                 HStack(spacing: CC.space.xs) {
                     swatch("bg", CC.color.bg, "L 0")
-                    swatch("surface", CC.color.surface, "L .0030")
-                    swatch("raised", CC.color.surfaceRaised, "L .0065")
-                    swatch("overlay", CC.color.surfaceOverlay, "L .0103")
+                    swatch("surface", CC.color.surface, "L .0034")
+                    swatch("raised", CC.color.surfaceRaised, "L .0117")
+                    swatch("overlay", CC.color.surfaceOverlay, "L .0117")
                 }
 
                 Text("TEXT ON BG - MEASURED")
@@ -255,10 +255,10 @@ import SwiftUI
                     .foregroundStyle(CC.text.tertiary)
                     .padding(.top, CC.space.xs)
                 VStack(alignment: .leading, spacing: CC.space.xxs) {
-                    contrastRow("text", CC.text.primary, "14.78:1")
-                    contrastRow("textSecondary", CC.text.secondary, "7.70:1")
-                    contrastRow("textTertiary", CC.text.tertiary, "5.58:1")
-                    contrastRow("textDisabled", CC.text.disabled, "2.69:1 · exempt")
+                    contrastRow("text", CC.text.primary, "17.97:1")
+                    contrastRow("textSecondary", CC.text.secondary, "8.16:1")
+                    contrastRow("textTertiary", CC.text.tertiary, "5.06:1")
+                    contrastRow("textDisabled", CC.text.disabled, "2.79:1 · exempt")
                     contrastRow("textPlaceholder", CC.text.placeholder, "3.24:1 · composer only")
                 }
 
@@ -267,10 +267,10 @@ import SwiftUI
                     .foregroundStyle(CC.text.tertiary)
                     .padding(.top, CC.space.xs)
                 VStack(alignment: .leading, spacing: CC.space.xxs) {
-                    contrastRow("success", CC.color.success, "10.52:1")
+                    contrastRow("success", CC.color.success, "8.40:1")
                     contrastRow("info", CC.color.info, "5.71:1")
-                    contrastRow("warning", CC.color.warning, "10.36:1")
-                    contrastRow("danger", CC.color.danger, "6.43:1")
+                    contrastRow("warning", CC.color.warning, "9.70:1")
+                    contrastRow("danger", CC.color.danger, "6.32:1")
                 }
             }
         }

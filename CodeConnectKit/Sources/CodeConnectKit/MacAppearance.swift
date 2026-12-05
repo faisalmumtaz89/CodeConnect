@@ -321,12 +321,12 @@ public enum CodeFont: Hashable, Sendable, Codable {
 /// Content-lane typography settings. Scoped to fluid-height reading surfaces (conversation prose,
 /// code blocks, diffs, terminal) so fixed-height macOS chrome never clips.
 public struct TypographyPreferences: Codable, Hashable, Sendable {
-    public static let readingSizeSteps: [Double] = [12.5, 13.5, 15.0, 16.5]
+    public static let readingSizeSteps: [Double] = [12.5, defaultReadingSize, 15.0, 16.5]
     public static let readingSizeRange: ClosedRange<Double> = 12.0...17.0
     public static let codeSizeRange: ClosedRange<Double> = 10.0...16.0
     public static let terminalSizeRange: ClosedRange<Double> = 10.0...16.0
 
-    public static let defaultReadingSize: Double = 13.5
+    public static let defaultReadingSize: Double = 13
     public static let defaultCodeSize: Double = 12.0
     public static let defaultTerminalSize: Double = 11.5
 
@@ -378,8 +378,10 @@ public struct TypographyPreferences: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let savedSize = (try? c.decodeIfPresent(Double.self, forKey: .readingSize)) ?? Self.defaultReadingSize
+        // Earlier versions stored the Default reading step as 13.5, even for a change to code or terminal size alone.
         self.init(
-            readingSize: (try? c.decodeIfPresent(Double.self, forKey: .readingSize)) ?? Self.defaultReadingSize,
+            readingSize: savedSize == 13.5 ? Self.defaultReadingSize : savedSize,
             codeFont: (try? c.decodeIfPresent(CodeFont.self, forKey: .codeFont)) ?? .menlo,
             codeSize: (try? c.decodeIfPresent(Double.self, forKey: .codeSize)) ?? Self.defaultCodeSize,
             terminalSize: (try? c.decodeIfPresent(Double.self, forKey: .terminalSize)) ?? Self.defaultTerminalSize
@@ -714,10 +716,10 @@ public struct ThemePalette: Codable, Hashable, Sendable {
                 ratio: resolved.onAccentColor.contrastRatio(against: resolved.accentColor), required: 4.5),
             ContrastCheck(
                 foregroundRole: "Added", backgroundRole: "Diff addition",
-                ratio: resolved.greenColor.contrastRatio(against: resolved.diffAddBgColor), required: 4.5),
+                ratio: resolved.diffAddTextColor.contrastRatio(against: resolved.diffAddBgColor), required: 4.5),
             ContrastCheck(
                 foregroundRole: "Removed", backgroundRole: "Diff deletion",
-                ratio: resolved.redColor.contrastRatio(against: resolved.diffRemoveBgColor), required: 4.5),
+                ratio: resolved.diffRemoveTextColor.contrastRatio(against: resolved.diffRemoveBgColor), required: 4.5),
             ContrastCheck(
                 foregroundRole: "Attention", backgroundRole: "Background",
                 ratio: resolved.amberColor.contrastRatio(against: resolved.windowColor), required: 4.5),
@@ -731,17 +733,16 @@ extension ThemePalette {
     /// The app's original dark look.
     public static let defaultDark = ThemePalette(
         window: ThemeColor(0x111113), sidebar: ThemeColor(0x09090A),
-        text: ThemeColor(0xD8D8DC), accent: ThemeColor(0xF4F4F5),
-        code: ThemeColor(0x0E0E10), amber: ThemeColor(0xE9A23B),
-        green: ThemeColor(0x4CB782), red: ThemeColor(0xE5636A),
+        text: ThemeColor(0xD8D8DC), accent: ThemeColor(0xEDEDED),
+        code: ThemeColor(0x0E0E10), amber: ThemeColor(Hex.warning),
+        green: ThemeColor(Hex.success), red: ThemeColor(Hex.danger),
         raised: ThemeColor(0x1C1C1F), sheet: ThemeColor(0x19191C),
         text2: ThemeColor(0x9C9CA3), text3: ThemeColor(0x83838A),
         terminal: ThemeColor(0x0B0B0D), terminalText: ThemeColor(0xB4B4BA),
-        onAccent: ThemeColor(0x111113), pane: ThemeColor(0x151517),
-        link: ThemeColor(0xEDEDED), diffAddBg: ThemeColor(0x141D1A),
-        diffRemoveBg: ThemeColor(0x211618), inputTop: ThemeColor(0x131316),
-        inputBottom: ThemeColor(0x101013), usageTrack: ThemeColor(0x2C2C33),
-        usageFill: ThemeColor(0xD4D4D8),
+        onAccent: ThemeColor(0x000000), pane: ThemeColor(0x151517),
+        link: ThemeColor(0xEDEDED), diffAddBg: ThemeColor(Hex.successMuted),
+        diffRemoveBg: ThemeColor(Hex.dangerMuted), inputTop: ThemeColor(0x131316),
+        inputBottom: ThemeColor(0x101013),
         chromeInk: ThemeColor(0xFFFFFF)
     )
 
@@ -1065,6 +1066,8 @@ public struct ResolvedPalette: Equatable, Sendable {
     public let greenColor: ThemeColor
     public let redColor: ThemeColor
     public let amberColor: ThemeColor
+    public var diffAddTextColor: ThemeColor { isLegacyDefaultDark ? ThemeColor(Hex.diffAddText) : greenColor }
+    public var diffRemoveTextColor: ThemeColor { isLegacyDefaultDark ? ThemeColor(Hex.diffRemoveText) : redColor }
     public let diffAddBgColor: ThemeColor
     public let diffRemoveBgColor: ThemeColor
 
@@ -1125,7 +1128,7 @@ public struct ResolvedPalette: Equatable, Sendable {
     public let inputRimStops: [Color]
     public let inputRimDropStops: [Color]
     public let inputDisabledSubmit: Color
-    public let cardFill: Color
+    public var cardFill: Color { sheet }
     public let cardMuted: Color
     public let usageTrack: Color
     public let usageFill: Color
@@ -1134,6 +1137,8 @@ public struct ResolvedPalette: Equatable, Sendable {
     public let menuFieldFill: Color
     public let effortTrackFill: Color
     public let dropDashBorder: Color
+    public let fileBadgeFill: Color
+    public let controlBorder: Color
     public let badgeBorder: Color
     public let guideLine: Color
     public let startedFill: Color
@@ -1258,22 +1263,18 @@ public struct ResolvedPalette: Equatable, Sendable {
         self.diffRemoveBg = baseDiffRemoveBg.color
 
         let legacy = isLegacyDefaultDark && !increasedContrast
+        self.prominentFill = baseAccent.color
+        self.onProminent = baseOnAccent.color
         if legacy {
-            self.prominentFill = baseText.color // #D8D8DC
-            self.onProminent = .black
             self.submitFill = ThemeColor(0xF4F4F5).color
-            self.onSubmit = baseWindow.color // #111113
-            self.cardFill = ThemeColor(0x141418).color
+            self.onSubmit = baseWindow.color
             self.cardMuted = ThemeColor(0x8A8A93).color
             self.keyCapOnProminentText = Color.black.opacity(0.6)
             self.keyCapOnProminentFill = Color.black.opacity(0.08)
             self.keyCapOnProminentBorder = Color.black.opacity(0.08)
         } else {
-            self.prominentFill = baseAccent.color
-            self.onProminent = baseOnAccent.color
             self.submitFill = baseAccent.color
             self.onSubmit = baseOnAccent.color
-            self.cardFill = baseSheet.color
             self.cardMuted = baseText3.color
             self.keyCapOnProminentText = baseOnAccent.color(opacity: 0.92)
             self.keyCapOnProminentFill = baseOnAccent.color(opacity: dark ? 0.12 : 0.16)
@@ -1291,7 +1292,11 @@ public struct ResolvedPalette: Equatable, Sendable {
         self.selectedBorder = increasedContrast ? baseChromeInk.color(opacity: dark ? 0.34 : 0.46) : .clear
         self.hover = baseChromeInk.color(opacity: increasedContrast ? 0.08 : (dark ? 0.04 : 0.045))
         self.cardGround = baseChromeInk.color(opacity: increasedContrast ? 0.05 : 0.025)
-        self.faint = increasedContrast ? baseText3.color : baseText3.mixed(with: baseSidebar, amount: 0.31).color
+        if increasedContrast {
+            self.faint = baseText3.color
+        } else {
+            self.faint = legacy ? CC.text.placeholder : baseText3.mixed(with: baseSidebar, amount: 0.31).color
+        }
         self.overHoverVeil = dark ? Color.white.opacity(0.06) : ThemeColor(0x808080).color(opacity: 0.16)
         self.disabledOpacity = increasedContrast ? 0.58 : 0.45
 
@@ -1318,9 +1323,11 @@ public struct ResolvedPalette: Equatable, Sendable {
         }
         self.inputDisabledSubmit = baseChromeInk.color(opacity: dark ? 0.06 : 0.07)
 
-        let resolvedTrack = raw.usageTrack ?? baseWindow.mixed(with: baseChromeInk, amount: dark ? 0.13 : 0.12)
-        let resolvedFill = raw.usageFill ?? baseText
-        self.usageTrack = increasedContrast ? baseChromeInk.color(opacity: dark ? 0.32 : 0.38) : resolvedTrack.color
+        let resolvedTrack = raw.usageTrack?.color ?? (legacy
+            ? baseChromeInk.color(opacity: 0.10)
+            : baseWindow.mixed(with: baseChromeInk, amount: dark ? 0.13 : 0.12).color)
+        let resolvedFill = raw.usageFill ?? (legacy ? baseText2 : baseText)
+        self.usageTrack = increasedContrast ? baseChromeInk.color(opacity: dark ? 0.32 : 0.38) : resolvedTrack
         self.usageFill = resolvedFill.color
 
         self.searchHighlight = dark ? baseAmber.color(opacity: 0.22) : ThemeColor(0xF59E0B).color(opacity: 0.24)
@@ -1328,6 +1335,8 @@ public struct ResolvedPalette: Equatable, Sendable {
         self.menuFieldFill = dark ? Color.white.opacity(0.04) : baseCode.color
         self.effortTrackFill = dark ? baseWindow.color(opacity: 0.6) : baseCode.color
         self.dropDashBorder = baseChromeInk.color(opacity: dark ? 0.22 : 0.24)
+        self.fileBadgeFill = legacy ? ThemeColor(0x2E2E33).color : baseRaised.color
+        self.controlBorder = legacy ? baseChromeInk.color(opacity: 0.08) : self.cardBorder
         self.badgeBorder = baseChromeInk.color(opacity: dark ? 0.18 : 0.16)
         self.guideLine = baseChromeInk.color(opacity: increasedContrast ? (dark ? 0.24 : 0.32) : (dark ? 0.14 : 0.16))
         self.startedFill = baseChromeInk.color(opacity: dark ? 0.03 : 0.035)

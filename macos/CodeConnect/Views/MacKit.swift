@@ -702,7 +702,7 @@ struct MenuRow<Content: View, Second: View, Trailing: View>: View {
     var body: some View {
         HStack(spacing: Theme.size(8)) {
             if let chosen {
-                Image(systemName: "checkmark").font(.system(size: Theme.size(9.5), weight: .bold)).foregroundStyle(Theme.text)
+                PanelGlyph("checkmark", size: 11).foregroundStyle(Theme.text)
                     .frame(width: Theme.size(12))
                     .opacity(chosen ? 1 : 0)
                     .accessibilityHidden(true)
@@ -845,6 +845,33 @@ struct PanelContentHeight: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+/// Vector marks used by the Changes panel and its action menus.
+struct PanelGlyph: View {
+    let symbol: String
+    let size: CGFloat
+
+    init(_ symbol: String, size: CGFloat) {
+        self.symbol = symbol
+        self.size = size
+    }
+
+    private static let artwork: [String: ImageResource] = [
+        "arrow.triangle.branch": .panelBranch, "chevron.down": .panelDown, "chevron.right": .panelRight,
+        "checkmark.circle": .panelPassed, "xmark.circle": .panelFailed, "checkmark": .panelCheck,
+        "doc": .panelFile, "ellipsis": .panelMore, "desktopcomputer": .panelDesktop, "server.rack": .panelServer,
+        PanelSymbol.comment: .panelComment, PanelSymbol.copy: .panelCopy, "pencil": .panelEdit,
+    ]
+
+    var body: some View {
+        if let image = Self.artwork[symbol] {
+            Image(image).renderingMode(.template).resizable().scaledToFit()
+                .frame(width: Theme.size(size), height: Theme.size(size))
+        } else {
+            Image(systemName: symbol).font(.system(size: Theme.size(size)))
+        }
+    }
+}
+
 /// Each "…" panel act's one symbol, chosen once for both apps: the iPhone's menus draw the same act with the Phosphor
 /// icon named beside it.
 enum PanelSymbol {
@@ -878,7 +905,7 @@ struct PanelItem: View {
     var body: some View {
         Button(action: perform) {
             MenuRow {
-                Image(systemName: symbol).font(.system(size: Theme.size(11)))
+                PanelGlyph(symbol, size: symbol == "pencil" ? 13 : 11)
                     .foregroundStyle(destructive ? Theme.red : Theme.text3)
                     .frame(width: Theme.size(14))
                     .accessibilityHidden(true)
@@ -1143,8 +1170,7 @@ struct CopyButton: View {
 
     var body: some View {
         Button(action: copy) {
-            Image(systemName: copied ? "checkmark" : PanelSymbol.copy)
-                .font(.system(size: Theme.size(11), weight: .semibold))
+            PanelGlyph(copied ? "checkmark" : PanelSymbol.copy, size: 11)
                 .foregroundStyle(copied ? Theme.green : Theme.text3)
                 .frame(width: Self.size, height: Self.size)
                 .contentShape(Rectangle())

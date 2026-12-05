@@ -205,7 +205,7 @@ private struct InputBoxChipShape: ViewModifier {
             .frame(height: metrics.chipHeight)
             .background(open ? Theme.selected : .clear, in: shape)
             .overlay {
-                if bordered { shape.strokeBorder(Theme.hairline) }
+                if bordered { shape.strokeBorder(Theme.palette.controlBorder) }
             }
             .contentShape(Rectangle())
     }
@@ -269,14 +269,6 @@ enum InputBoxChip {
     @MainActor static var font: Font { Theme.ui(12.5, .medium) }
     /// About four letters: a chip cut to it still says which it is.
     static var floor: CGFloat { Theme.size(40) }
-}
-
-/// The usage tip's card: its fill, its fine border (a file tile's too), and its muted words.
-@MainActor
-enum Card {
-    static var fill: Color { Theme.palette.cardFill }
-    static var border: Color { Theme.cardBorder }
-    static var muted: Color { Theme.palette.cardMuted }
 }
 
 /// The input box's shadows, which the usage tip casts too: a deep soft one and a close one. A shadow's spread is the

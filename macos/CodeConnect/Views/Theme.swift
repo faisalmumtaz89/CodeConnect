@@ -66,6 +66,10 @@ enum Theme {
     static var diffRemoveBg: Color { palette.diffRemoveBg }
 
     // MARK: Geometry Constants (nonisolated)
+    nonisolated static var promptRadius: CGFloat { size(8) }
+    nonisolated static var promptStroke: CGFloat { size(1) }
+    nonisolated static var promptHorizontalInset: CGFloat { size(12) + promptStroke }
+    nonisolated static var promptVerticalInset: CGFloat { size(9) + promptStroke }
     nonisolated static var boxRadius: CGFloat { Theme.size(7) }
     nonisolated static var rowInset: CGFloat { Theme.size(10) }
     nonisolated static let hoverLift = 0.04
@@ -79,9 +83,9 @@ enum Theme {
     nonisolated static var conversationColumn: CGFloat { Theme.size(640 + 2 * 28) }
 
     /// The words' face: Inter Variable, bundled in Resources/Fonts.
-    nonisolated static let wordsFace = "InterVariable"
+    nonisolated static let wordsFace = CCFace.words
     /// Default code face: Menlo.
-    nonisolated static let codeFace = "Menlo-Regular"
+    nonisolated static let codeFace = CCFace.code
 
     // MARK: Fonts (with bounded NSFont cache)
 
@@ -99,10 +103,18 @@ enum Theme {
     private static var monoFontCache: [MonoFontKey: NSFont] = [:]
     private static var verifiedMonoNameCache: [String: String?] = [:]
 
+    // AppKit reads its smoothing level when NSApplication starts. Register an app-local default.
+    static func configureTextRendering() {
+        UserDefaults.standard.register(defaults: ["AppleFontSmoothing": 0])
+    }
+
+    // The board’s Inter faces use the text optical master (OpenType “opsz” 14) at every size.
+    private static let textOpticalSize = [NSNumber(value: 0x6F70737A): 14]
+
     /// Regular stays unweighted so `.bold().italic()` resolves Inter Variable 700 italic cleanly.
     static func ui(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        let size = Self.size(size)
-        return weight == .regular ? .custom(wordsFace, fixedSize: size) : .custom(wordsFace, fixedSize: size).weight(weight)
+        let face = Font(uiFont(size) as CTFont)
+        return weight == .regular ? face : face.weight(weight)
     }
 
     /// Conversation reading prose face, offset by the user's Reading text size preference.
@@ -146,7 +158,9 @@ enum Theme {
         let key = UIFontKey(size: size, weight: weight.rawValue)
         if let cached = uiFontCache[key] { return cached }
         let descriptor = NSFont(name: wordsFace, size: size)?.familyName.map {
-            NSFontDescriptor(fontAttributes: [.family: $0, .traits: [NSFontDescriptor.TraitKey.weight: weight]])
+            NSFontDescriptor(fontAttributes: [
+                .family: $0, .traits: [NSFontDescriptor.TraitKey.weight: weight], .variation: textOpticalSize,
+            ])
         }
         let font = descriptor.flatMap { NSFont(descriptor: $0, size: size) } ?? .systemFont(ofSize: size, weight: weight)
         if uiFontCache.count >= 32 { uiFontCache.removeAll(keepingCapacity: true) }
@@ -401,13 +415,15 @@ struct KeyCap: View {
 
     var body: some View {
         let p = Theme.palette
+        let shape = RoundedRectangle(cornerRadius: Theme.size(3.5), style: .circular)
         Text(key)
             .font(Theme.ui(10.5, .medium))
             .foregroundStyle(onLight ? p.keyCapOnProminentText : Theme.text2)
-            .padding(.horizontal, Theme.size(4))
-            .frame(minWidth: Theme.size(16), minHeight: Theme.size(16))
-            .background(onLight ? p.keyCapOnProminentFill : p.keyCapRestFill, in: RoundedRectangle(cornerRadius: Theme.size(3.5)))
-            .overlay(RoundedRectangle(cornerRadius: Theme.size(3.5)).strokeBorder(onLight ? p.keyCapOnProminentBorder : p.keyCapRestBorder))
+            .padding(.horizontal, Theme.size(5)) // Four points of inset inside the one-point border.
+            .frame(minWidth: Theme.size(16))
+            .frame(height: Theme.size(16))
+            .background(onLight ? p.keyCapOnProminentFill : p.keyCapRestFill, in: shape)
+            .overlay(shape.strokeBorder(onLight ? p.keyCapOnProminentBorder : p.keyCapRestBorder, lineWidth: Theme.size(1)))
     }
 }
 

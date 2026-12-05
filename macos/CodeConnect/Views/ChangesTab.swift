@@ -272,14 +272,14 @@ private struct BranchLine: View {
 
     var body: some View {
         HStack(spacing: Theme.size(8)) {
-            Image(systemName: "arrow.triangle.branch").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+            PanelGlyph("arrow.triangle.branch", size: 13).foregroundStyle(Theme.text2)
                 .accessibilityHidden(true)
             // The branch and its base read as one; the pull request's link stands on its own.
             HStack(spacing: Theme.size(8)) {
                 Text(verbatim: branch ?? "Detached HEAD").font(Theme.mono(12)).foregroundStyle(Theme.text)
                     .fadingLine(start: true)
                 if let base, base != branch {
-                    Image(systemName: "arrow.right").font(.system(size: Theme.size(9))).foregroundStyle(Theme.text3)
+                    Text(verbatim: "→").font(Theme.ui(12)).foregroundStyle(Theme.text3)
                         .accessibilityLabel("onto")
                     Text(verbatim: base).font(Theme.mono(12)).foregroundStyle(Theme.text3).fadingLine()
                 }
@@ -730,6 +730,7 @@ private struct MergeRow: View {
         let ready =
             quiet && ChangesWords.mergeable(pr, conflicts: conflicts) && method != nil && state != .working
             && covered != true
+        let ink = ready ? Theme.onProminent : Theme.text
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: Theme.size(12)) {
                 line
@@ -742,12 +743,12 @@ private struct MergeRow: View {
                         HStack(spacing: Theme.size(7)) {
                             Text(method.map(ChangesWords.mergeMethod) ?? ChangesWords.mergeMethod(.squash))
                                 .font(Theme.ui(12.5, .medium))
-                            KeyCap("⇧⌘M", onLight: true)
+                            KeyCap("⇧⌘M", onLight: ready)
                         }
-                        .foregroundStyle(Theme.onProminent)
-                        .padding(.horizontal, Theme.size(10))
+                        .foregroundStyle(ink)
+                        .padding(.horizontal, Theme.size(11))
                         .frame(height: Theme.size(26))
-                        .background(Theme.prominentFill, in: UnevenRoundedRectangle(topLeadingRadius: Theme.size(6), bottomLeadingRadius: Theme.size(6)))
+                        .background(face(ready: ready, corners: .init(topLeading: Theme.size(6), bottomLeading: Theme.size(6))))
                     }
                     // Only the pair's own 0.5 dims it, so both halves read as one button.
                     .buttonStyle(.hover(corners: .init(topLeading: 6, bottomLeading: 6), over: true, fades: false, id: "changes.merge"))
@@ -755,19 +756,19 @@ private struct MergeRow: View {
                     .disabled(!ready)
                     .accessibilityIdentifier("changes.merge")
                     Button { menuOpen.toggle() } label: {
-                        Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold))
-                            .foregroundStyle(Theme.onProminent)
-                            .padding(.horizontal, Theme.size(7))
+                        PanelGlyph("chevron.down", size: 8)
+                            .foregroundStyle(ink)
+                            .padding(.horizontal, Theme.size(8))
                             .frame(height: Theme.size(26))
-                            .background(
-                                Theme.prominentFill, in: UnevenRoundedRectangle(bottomTrailingRadius: Theme.size(6), topTrailingRadius: Theme.size(6)))
+                            .background(face(ready: ready, corners: .init(bottomTrailing: Theme.size(6), topTrailing: Theme.size(6))))
                     }
                     .buttonStyle(.hover(corners: .init(bottomTrailing: 6, topTrailing: 6), over: true, fades: false, id: "changes.merge.methods"))
                     .disabled(allowed.isEmpty || state == .working)
                     .accessibilityLabel(ChangesWords.mergeMethods)
                     .accessibilityIdentifier("changes.merge.methods")
                 }
-                .opacity(ready ? 1 : Theme.disabledOpacity)
+                .compositingGroup()
+                .opacity(ready ? 1 : (Theme.palette.isLegacyDefaultDark ? 0.5 : Theme.disabledOpacity))
                 .overlay(alignment: .topTrailing) {
                     if menuOpen {
                         menu(chosen: method)
@@ -790,6 +791,12 @@ private struct MergeRow: View {
                     .accessibilityIdentifier("changes.merge.refused")
             }
         }
+    }
+
+    private func face(ready: Bool, corners: RectangleCornerRadii) -> some View {
+        let shape = UnevenRoundedRectangle(cornerRadii: corners, style: .circular)
+        return shape.fill(ready ? Theme.prominentFill : Theme.buttonFill)
+            .overlay { if !ready { shape.strokeBorder(Theme.buttonBorder, lineWidth: Theme.size(1)) } }
     }
 
     /// The methods the repository allows, the one the button uses checked, then a rule and the ones it turns off,
@@ -919,7 +926,7 @@ private struct CheckRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Theme.size(9)) {
-                Image(systemName: mark.symbol).font(.system(size: Theme.size(12))).foregroundStyle(mark.tint)
+                PanelGlyph(mark.symbol, size: 12).foregroundStyle(mark.tint)
                     .accessibilityLabel(mark.spoken)
                 Text(verbatim: check.name.displaySafe).font(Theme.ui(12)).foregroundStyle(Theme.text)
                     .fadingLine()
@@ -1157,7 +1164,7 @@ private struct FileRow: View {
 
     private var row: some View {
             HStack(spacing: Theme.size(8)) {
-                Image(systemName: "doc").font(.system(size: Theme.size(10))).foregroundStyle(Theme.text3).accessibilityHidden(true)
+                PanelGlyph("doc", size: 11).foregroundStyle(Theme.text3).accessibilityHidden(true)
                 Text(
                     "\(Text(verbatim: file.folder.displaySafe).foregroundStyle(Theme.text3))\(Text(verbatim: file.name.displaySafe).foregroundStyle(Theme.text))"
                 )
@@ -1165,7 +1172,7 @@ private struct FileRow: View {
                 .fadingLine(start: true)
                 Spacer(minLength: Theme.size(8))
                 if let added = file.added, let removed = file.removed {
-                    LineDelta(added: added, removed: removed)
+                    LineDelta(added: added, removed: removed, size: 10.5)
                 }
             }
             .padding(.horizontal, Theme.size(12))

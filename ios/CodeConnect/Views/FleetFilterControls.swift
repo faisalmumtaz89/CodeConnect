@@ -52,11 +52,6 @@ struct FleetFilterMenu: View {
     @Binding var chosen: FleetFilter?
     let openComputers: () -> Void
 
-    /// 20pt semibold, the header's one title: the heaviest of the faces the app sets words in (`CCTextStyle.faceName`).
-    static let titleStyle = CCTextStyle(
-        size: 20, lineHeight: 25, weight: .semibold, tracking: -0.3, design: .default, relativeTo: .title3,
-        documentedColor: CC.text.primary, maxSize: 28)
-
     var body: some View {
         let shown = choices.choice(chosen)
         Menu {
@@ -71,8 +66,7 @@ struct FleetFilterMenu: View {
             HStack(spacing: CC.space.xs) {
                 if let shown { ComputerKindMark(os: shown.os, size: 16) }
                 Text(shown?.name ?? RunListWords.allTitle)
-                    .ccType(Self.titleStyle)
-                    .foregroundStyle(CC.text.primary)
+                    .ccType(CC.type.homeTitle, color: nil)
                     .lineLimit(1)
                 CCIcon("caret-down", size: 13, weight: .bold, relativeTo: .title3)
                     .foregroundStyle(CC.text.tertiary)

@@ -305,13 +305,14 @@ private struct PanelToggle: View {
 struct LineDelta: View {
     let added: UInt64
     let removed: UInt64
+    var size: CGFloat = 11
 
     var body: some View {
-        HStack(spacing: Theme.size(5)) {
-            Text(verbatim: "+\(added)").foregroundStyle(Theme.green)
+        HStack(spacing: 0) {
+            Text(verbatim: "+\(added)\u{00a0}").foregroundStyle(Theme.green)
             Text(verbatim: "−\(removed)").foregroundStyle(Theme.red)
         }
-        .font(Theme.mono(11))
+        .font(Theme.mono(size))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("+\(added) −\(removed)")
     }

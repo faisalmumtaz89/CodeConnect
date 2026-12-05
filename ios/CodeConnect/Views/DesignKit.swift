@@ -40,24 +40,16 @@ private struct CCTypeModifier: ViewModifier {
     }
 }
 
-/// The app's two faces: Inter for words (the variable file in the app's
-/// resources, by its named instances) and Menlo for code (a system face).
-enum CCFace {
-    static let code = "Menlo-Regular"
-    static let codeBold = "Menlo-Bold"
-}
-
 extension CCTextStyle {
-    /// The face this style is set in. The type uses regular, medium and
-    /// semibold; Menlo has no semibold, so a heavier run of code is its bold.
+    /// A named Inter instance for words, or one of Menlo’s two weights for code.
     var faceName: String {
         if design == .monospaced {
             return weight == .semibold || weight == .bold ? CCFace.codeBold : CCFace.code
         }
         switch weight {
         case .medium: return "InterVariable-Medium"
-        case .semibold: return "InterVariable-SemiBold"
-        default: return "InterVariable"
+        case .semibold, .bold: return "InterVariable-SemiBold"
+        default: return CCFace.words
         }
     }
 

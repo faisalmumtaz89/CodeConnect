@@ -43,7 +43,7 @@ import SwiftUI
             copyToPasteboard(hunk.text)
         })
         items.append(RowMenu.Item(
-            id: "\(id).copyPath", title: "Copy File Path", symbol: PanelSymbol.copy, destructive: false
+            id: "\(id).copyPath", title: "Copy File Path", symbol: "doc", destructive: false
         ) {
             copyToPasteboard(file.displayPath)
         })
@@ -103,9 +103,8 @@ struct HunkHeader: View {
 
     private var more: some View {
         Button { show(at: frame) } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: Theme.size(12), weight: .semibold))
-                .foregroundStyle(Theme.text2)
+            PanelGlyph("ellipsis", size: 12)
+                .foregroundStyle(Theme.text)
                 .frame(width: RunMore.width, height: Theme.size(18))
                 .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(5)))
                 .contentShape(Rectangle())

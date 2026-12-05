@@ -38,12 +38,12 @@ struct HomeTabBar: View {
     }
 
     /// The bar's own ground, a step off the list's black.
-    static let ground = Color(red: 11 / 255, green: 11 / 255, blue: 12 / 255)
+    static let ground = CC.color.surface
 
     private func item(_ tab: Tab) -> some View {
         let isCurrent = tab == current
         let isDimmed = dimmed.contains(tab)
-        let colour = isDimmed ? CC.text.disabled : isCurrent ? CC.text.primary : CC.text.tertiary
+        let colour = isDimmed ? CC.text.disabled : isCurrent ? CC.text.primary : CC.text.tabInactive
         return Button {
             CCHaptic.light.fire()
             choose(tab)

@@ -81,7 +81,6 @@ struct MainWindow: View {
                     runList(besideAPane: showsRun || showsStart).zIndex(1)
                 }
                 if let open, let model, showsRun {
-                    if showsList { Rectangle().fill(Theme.hairline).frame(width: 1) }
                     SessionPane(row: open, model: model, changesOpen: changesOpen(of: open.id))
                         .id(open.id)
                         .environment(\.replyFocusRequest, replyFocus)
@@ -89,7 +88,6 @@ struct MainWindow: View {
                         .environment(\.headerClearance, clearance(first: !showsList, inset: Theme.mainCardInset))
                         .mainCard()
                 } else if showsStart {
-                    if showsList { Rectangle().fill(Theme.hairline).frame(width: 1) }
                     StartPane(draft: startDraft, addComputer: { adding = .computer }, started: started)
                 }
             } else {
@@ -125,7 +123,7 @@ struct MainWindow: View {
                         }
                     }
                     .frame(width: Theme.size(256))
-                    Rectangle().fill(Theme.hairline).frame(width: 1)
+                    .overlay(alignment: .trailing) { sidebarRule }
                     SettingsPage(
                         section: section,
                         add: { adding = .computer },
@@ -325,6 +323,10 @@ struct MainWindow: View {
             set: { if $0 { changesOpen.insert(run) } else { changesOpen.remove(run) } })
     }
 
+    private var sidebarRule: some View {
+        Theme.hairline.frame(width: 1).allowsHitTesting(false)
+    }
+
     /// The run list: beside an open run, or the start form, the grid's 256; alone, it fills the window. The arrows open
     /// a run; Return then puts the cursor in its reply box, which is there only while the run's changes don't stand in
     /// its place. Only a plain Return: ⌘↩ is the open run's own (a card's Allow).
@@ -341,6 +343,7 @@ struct MainWindow: View {
             addComputer: { adding = .computer }, openSettings: { settings = .general }
         )
         .frame(width: besideAPane ? Theme.size(256) : nil)
+        .overlay(alignment: .trailing) { if besideAPane { sidebarRule } }
         .environment(\.headerClearance, clearance(first: true))
         .onKeyPress(keys: [.return]) { press in
             // Not while a field in the list has the keyboard (search's): its Return is its own.

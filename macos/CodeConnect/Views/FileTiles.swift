@@ -291,13 +291,14 @@ struct FileTypeMark: View {
             .overlay(alignment: .bottom) {
                 if let label = Attachment.typeLabel(name) {
                     Text(label)
-                        .font(.system(size: 7 * height / 24, weight: .semibold))
+                        .font(Theme.ui(7 * height / Theme.size(24), .semibold))
+                        .tracking(0.3 * height / 24)
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                         .fixedSize()
-                        .padding(.horizontal, Theme.size(2))
-                        .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.size(2)))
-                        .overlay(RoundedRectangle(cornerRadius: Theme.size(2)).strokeBorder(Theme.palette.badgeBorder, lineWidth: 0.5))
+                        .padding(.horizontal, 3 * height / 24)
+                        .frame(height: 10 * height / 24)
+                        .background(Theme.palette.fileBadgeFill, in: RoundedRectangle(cornerRadius: 2.5 * height / 24))
                         .padding(.bottom, height / 8)
                 }
             }
@@ -379,7 +380,7 @@ private struct FileTile: View {
                 if case .uploading(let sent) = file.state { Progress(fraction: Double(sent) / Double(max(file.size, 1))) }
             }
             .clipShape(RoundedRectangle(cornerRadius: Theme.size(10)))
-            .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(trouble ? Theme.red.opacity(0.5) : Card.border))
+            .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(trouble ? Theme.red.opacity(0.5) : Theme.palette.controlBorder))
             .overlay(alignment: .topTrailing) {
                 CornerButton(symbol: "xmark", id: "session.composer.file.\(file.id).remove", label: "Remove \(file.name)",
                     action: remove)
@@ -541,7 +542,7 @@ struct SentFiles: View {
                 .padding(.horizontal, Theme.size(12))
                 .frame(height: Theme.size(40))
                 .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.size(10)))
-                .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(Card.border))
+                .overlay(RoundedRectangle(cornerRadius: Theme.size(10)).strokeBorder(Theme.palette.controlBorder))
                 .help(path)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(name)

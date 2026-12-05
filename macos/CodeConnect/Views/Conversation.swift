@@ -262,16 +262,20 @@ private struct Prompt: View {
     }
 
     private func block(_ text: String) -> some View {
-        Text(text)
-            .font(isCommand ? Theme.code(12.5) : Theme.reading(13))
+        let size = CGFloat(TypographyPreferences.defaultReadingSize)
+        let font = isCommand ? Theme.monoFont(max(9, 12.5 + Theme.typography.codeDelta)) : Prose.font(size)
+        let leading = max(0, font.pointSize * 1.45 - NSLayoutManager().defaultLineHeight(for: font))
+        let shape = RoundedRectangle(cornerRadius: Theme.promptRadius)
+        return Text(text)
+            .font(isCommand ? Theme.code(12.5) : Theme.reading(size))
             .foregroundStyle(Theme.text)
-            .lineSpacing(Theme.size(3))
+            .lineSpacing(leading)
             .textSelection(.enabled)
-            .padding(.horizontal, Theme.size(12))
-            .padding(.vertical, Theme.size(9))
+            .padding(.horizontal, Theme.promptHorizontalInset)
+            .padding(.vertical, Theme.promptVerticalInset + leading / 2)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.raised, in: RoundedRectangle(cornerRadius: Theme.size(8)))
-            .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.hairline))
+            .background(Theme.raised, in: shape)
+            .overlay(shape.strokeBorder(Theme.hairline, lineWidth: Theme.promptStroke))
     }
 }
 

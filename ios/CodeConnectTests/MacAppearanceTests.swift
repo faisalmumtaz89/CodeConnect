@@ -13,7 +13,7 @@ final class MacAppearanceTests: XCTestCase {
 
     // MARK: - Default Dark Exact Legacy Parity
 
-    func testDefaultDarkMatchesLegacyHexValuesBitForBit() {
+    func testDefaultDarkPaletteAndReadingSize() {
         let store = AppearanceStore(defaults: nil, systemIsDark: false) // Even on macOS Light Mode!
         XCTAssertEqual(store.preferences.mode, .dark)
         XCTAssertEqual(store.activeTheme.id, AppTheme.defaultID)
@@ -32,13 +32,31 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertEqual(p.text2Color.hex, 0x9C9CA3)
         XCTAssertEqual(p.text3Color.hex, 0x83838A)
         XCTAssertEqual(p.terminalTextColor.hex, 0xB4B4BA)
+        XCTAssertEqual(p.accentColor.hex, 0xEDEDED)
+        XCTAssertEqual(p.onAccentColor.hex, 0x000000)
+        XCTAssertEqual(p.hairline, ThemeColor(0xFFFFFF).color(opacity: 0.07))
+        XCTAssertEqual(p.controlBorder, ThemeColor(0xFFFFFF).color(opacity: 0.08))
+        XCTAssertEqual(p.fileBadgeFill, ThemeColor(0x2E2E33).color)
+        XCTAssertEqual(p.usageTrack, ThemeColor(0xFFFFFF).color(opacity: 0.10))
+        XCTAssertEqual(p.usageFill, p.text2)
+        XCTAssertEqual(p.prominentFill, p.accent)
+        XCTAssertEqual(store.activeTypography.readingSize, 13)
         XCTAssertEqual(p.linkColor.hex, 0xEDEDED)
         XCTAssertEqual(p.greenColor.hex, 0x4CB782)
         XCTAssertEqual(p.redColor.hex, 0xE5636A)
         XCTAssertEqual(p.amberColor.hex, 0xE9A23B)
-        XCTAssertEqual(p.diffAddBgColor.hex, 0x141D1A)
-        XCTAssertEqual(p.diffRemoveBgColor.hex, 0x211618)
+        XCTAssertEqual(p.diffAddTextColor.hex, 0x8FD4B0)
+        XCTAssertEqual(p.diffRemoveTextColor.hex, 0xEBA3A7)
+        XCTAssertEqual(p.diffAddBgColor.hex, 0x091610)
+        XCTAssertEqual(p.diffRemoveBgColor.hex, 0x1B0C0D)
         XCTAssertEqual(p.numericStops.last?.hex, 0xD8D8DC)
+    }
+
+    func testSavedDefaultReadingStepFollowsDefaultWithoutResettingCodeSize() throws {
+        let saved = Data(#"{"readingSize":13.5,"codeSize":14}"#.utf8)
+        let typography = try JSONDecoder().decode(TypographyPreferences.self, from: saved)
+        XCTAssertEqual(typography.readingSize, 13)
+        XCTAssertEqual(typography.codeSize, 14)
     }
 
     // MARK: - Curated Palette WCAG AA Contrast Matrix (All 12 Built-in Palettes + Increased Contrast)
@@ -386,7 +404,7 @@ final class MacAppearanceTests: XCTestCase {
         XCTAssertEqual(typo.readingSize, 16.5)
         XCTAssertEqual(atMaxCode, 14.0)
         for _ in 0..<2 { typo.stepSmaller() }
-        XCTAssertEqual(typo.readingSize, 13.5)
+        XCTAssertEqual(typo.readingSize, TypographyPreferences.defaultReadingSize)
         XCTAssertEqual(typo.codeSize, 12.0)
     }
 
