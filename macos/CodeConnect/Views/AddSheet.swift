@@ -101,8 +101,9 @@ struct SheetBar<Leading: View>: View {
                         .disabled(blocked)
                 }
             }
-            .padding(.horizontal, Theme.size(18))
-            .frame(height: Theme.size(50))
+            .padding(.leading, Theme.size(18))
+            .padding(.trailing, Theme.size(16))
+            .frame(height: Theme.size(52) - 1)
         }
     }
 }
