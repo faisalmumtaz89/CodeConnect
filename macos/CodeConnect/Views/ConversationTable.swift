@@ -70,7 +70,9 @@ final class ConversationColumn: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private static let earlier = "column.earlier", gap = "column.gap", end = "column.tail"
     /// A row's margins: the column's sides and half the gap between rows above and below it.
-    private static let insets = EdgeInsets(top: Theme.size(7), leading: Theme.size(28), bottom: Theme.size(7), trailing: Theme.size(28))
+    private static var insets: EdgeInsets {
+        EdgeInsets(top: Theme.size(7), leading: Theme.size(28), bottom: Theme.size(7), trailing: Theme.size(28))
+    }
 
     let scroll = NSScrollView()
     private let table = ColumnTableView()

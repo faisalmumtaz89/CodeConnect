@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 @testable import CodeConnect
 @testable import CodeConnectKit
 
@@ -6,6 +7,7 @@ import AppKit
 struct ConversationActions {
     @MainActor static func main() {
         NSApplication.shared.setActivationPolicy(.prohibited)
+        CTFontManagerRegisterFontsForURL(URL(fileURLWithPath: CommandLine.arguments[2]) as CFURL, .process, nil)
         AppearanceStore.shared.configure(defaults: nil, systemIsDark: true)
         let model = AppModel(
             pairing: PairingStore(ephemeral: true),
@@ -40,5 +42,24 @@ struct ConversationActions {
         print("Original row at \(screenY) after activity, expected 160")
         guard screenY == 160, !layout.following else { exit(EXIT_FAILURE) }
 
+        checkReplyWrapping()
+    }
+
+    @MainActor private static func checkReplyWrapping() {
+        let text = "Done. Each ring in the reply bar now says when its window resets (`resets in 2h 48m`) from the Kit’s `Format.resetsIn`, the same rule the iPhone uses. 14 tests pass; the iPhone strip only changed its import."
+        let storage = NSTextStorage(attributedString: Prose.flow(AgentProse.segments(text), fileLinks: false))
+        let container = NSTextContainer(size: CGSize(width: 640, height: 1000))
+        container.lineFragmentPadding = 0
+        let layout = NSLayoutManager()
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        var lines: [String] = []
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, _, _, range, _ in
+            let characters = layout.characterRange(forGlyphRange: range, actualGlyphRange: nil)
+            lines.append((storage.string as NSString).substring(with: characters))
+        }
+        print("Reply wraps into \(lines.count) lines in the 640 pt column")
+        guard lines.count == 3, lines.last == "import.", lines.joined() == text.replacingOccurrences(of: "`", with: "")
+        else { exit(EXIT_FAILURE) }
     }
 }

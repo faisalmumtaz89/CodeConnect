@@ -12,7 +12,7 @@ struct Prose: View {
 
     /// The longest a line of prose runs (about 85 characters), so a wide pane still reads as a column. Tables and code
     /// take the pane.
-    static var measure: CGFloat { Theme.size(680) }
+    static var measure: CGFloat { Theme.size(640) }
     static let size = CGFloat(TypographyPreferences.defaultReadingSize)
     static var leading: CGFloat { Theme.size(5) }
     /// Between blocks: paragraphs, a heading and what follows it, a list, a table, a code block.
@@ -135,12 +135,21 @@ struct Prose: View {
     ) -> NSAttributedString {
         let string = AgentProse.inline(words, fileLinks: fileLinks)
         let out = NSMutableAttributedString()
+        var previousWasCode = false
+        func padEnd() {
+            guard out.length > 0 else { return }
+            let last = (out.string as NSString).rangeOfComposedCharacterSequence(at: out.length - 1)
+            out.addAttribute(.kern, value: Theme.size(3), range: last)
+        }
         for run in string.runs {
             let intent = run.inlinePresentationIntent ?? []
             var face = font(size, intent.contains(.stronglyEmphasized) ? .semibold : weight)
             if intent.contains(.emphasized) { face = NSFontManager.shared.convert(face, toHaveTrait: .italicFontMask) }
             var attributes: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: NSColor(Theme.text)]
-            if intent.contains(.code) {
+            let isCode = intent.contains(.code)
+            if isCode != previousWasCode { padEnd() }
+            previousWasCode = isCode
+            if isCode {
                 attributes[.font] = Theme.monoFont(max(9, size - 1.5 + Theme.typography.codeDelta))
                 attributes[.backgroundColor] = NSColor(Theme.codeGround)
             }
@@ -148,6 +157,7 @@ struct Prose: View {
             if let link = run.link { attributes[.link] = link }
             out.append(NSAttributedString(string: String(string[run.range].characters), attributes: attributes))
         }
+        if previousWasCode { padEnd() }
         return out
     }
 
