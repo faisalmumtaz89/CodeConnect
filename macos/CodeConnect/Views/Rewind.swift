@@ -176,8 +176,11 @@ struct MessageEditPanel: View {
     var body: some View {
         let agent = model.shownSummary(for: key)?.agent ?? .claude
         VStack(alignment: .leading, spacing: 0) {
-            if edit.scope.expanded {
-                ScrollView { choices(agent: agent) }.frame(height: Theme.size(300))
+            if edit.scope.expanded && edit.scope.restore {
+                RewindFilesScroll { choices(agent: agent) }
+                    .frame(height: Theme.size(300))
+                    .background(Theme.window)
+                    .zIndex(1)
                     .padding(.bottom, Theme.size(14))
             } else {
                 choices(agent: agent).padding(.bottom, Theme.size(34))
@@ -214,6 +217,7 @@ struct MessageEditPanel: View {
                 ActionButton(
                     title: RewindWords.send, key: "⌘↩", prominent: true, id: "session.edit.send"
                 ) { edit.send(model: model, key: key) }
+                .fixedSize()
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(edit.sending || !edit.scope.ready || (edit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && edit.attachments.isEmpty))
             }
@@ -256,6 +260,7 @@ struct MessageEditPanel: View {
                             .padding(.bottom, Theme.size(6))
                     }
                     scopeRow(false, files: files)
+                        .padding(.top, Theme.size(2))
                 }
                 .padding(.top, Theme.size(4))
                 .disabled(edit.sending || edit.rewound)
@@ -276,11 +281,11 @@ struct MessageEditPanel: View {
                 Text(code ? files.scopeLabel : RewindWords.filesStay).font(Theme.ui(12)).foregroundStyle(Theme.text3)
                 if code { LineDelta(added: files.insertions, removed: files.deletions) }
             }
-            .frame(minHeight: Theme.size(28))
+            .frame(maxWidth: .infinity, minHeight: Theme.size(27), alignment: .leading)
             .padding(.horizontal, Theme.size(8))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.hover(radius: Theme.size(6), id: code ? "session.edit.code" : "session.edit.conversation"))
+        .buttonStyle(.hover(radius: Theme.size(6), choosable: !selected, id: code ? "session.edit.code" : "session.edit.conversation"))
         .accessibilityIdentifier(code ? "session.edit.code" : "session.edit.conversation")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
@@ -299,5 +304,60 @@ struct MessageEditPanel: View {
                     .padding(.leading, Theme.size(19)).frame(height: Theme.size(24))
             }
         }
+    }
+}
+
+/// The expanded preview keeps its scroll thumb visible while the person reads the files.
+private struct RewindFilesScroll<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var position = ScrollPosition(edge: .top)
+    @State private var geometry: ScrollGeometry?
+    @State private var grab: CGFloat?
+
+    var body: some View {
+        ScrollView { content }
+            .scrollIndicators(.never)
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, current in
+                geometry = current
+            }
+            .overlay(alignment: .topTrailing) {
+                if let geometry, geometry.contentSize.height > geometry.containerSize.height {
+                    indicator(geometry)
+                        .padding(.trailing, Theme.size(4))
+                }
+            }
+    }
+
+    private func indicator(_ geometry: ScrollGeometry) -> some View {
+        let height = geometry.containerSize.height
+        let extent = geometry.contentSize.height - height
+        let thumb = min(height, max(Theme.size(16), (height * height / geometry.contentSize.height).rounded(.down)))
+        let travel = height - thumb
+        let y = min(extent, max(0, geometry.visibleRect.minY))
+        let top = travel * y / extent
+        return Capsule()
+            .fill(Color(white: Theme.palette.isDark ? 1 : 0).opacity(0.28))
+            .frame(width: Theme.size(5), height: thumb)
+            .offset(y: top)
+            .frame(width: Theme.size(17), height: height, alignment: .top)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                if grab == nil {
+                    let start = value.startLocation.y - top
+                    grab = (0...thumb).contains(start) ? start : thumb / 2
+                }
+                if let grab, travel > 0 {
+                    let fraction = min(1, max(0, (value.location.y - grab) / travel))
+                    position.scrollTo(y: fraction * extent)
+                }
+            }.onEnded { _ in grab = nil })
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("File list position")
+            .accessibilityValue(Double(y / extent).formatted(.percent.precision(.fractionLength(0))))
+            .accessibilityAdjustableAction { direction in
+                position.scrollTo(y: min(extent, max(0, y + (direction == .increment ? height : -height))))
+            }
+            .accessibilityIdentifier("session.edit.fileScroll")
     }
 }
