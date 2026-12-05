@@ -10,6 +10,7 @@ import SwiftUI
         RenderWindow.isolateTestLaunch()
         defer { RenderWindow.removeThrowawayData() }
         NSApplication.shared.setActivationPolicy(.prohibited)
+        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
         let font = URL(fileURLWithPath: CommandLine.arguments[1])
         CTFontManagerRegisterFontsForURL(font as CFURL, .process, nil)
         AppearanceStore.shared.configure(defaults: nil, systemIsDark: true)
@@ -26,6 +27,20 @@ import SwiftUI
         host.layoutSubtreeIfNeeded()
         guard !window.isVisible, let bitmap = host.bitmapImageRepForCachingDisplay(in: rect) else { exit(1) }
         host.cacheDisplay(in: rect, to: bitmap)
+        func hasCopyButton(_ object: NSObject) -> Bool {
+            func attribute(_ name: String) -> AnyObject? {
+                let selector = NSSelectorFromString(name)
+                return object.responds(to: selector) ? object.perform(selector)?.takeUnretainedValue() : nil
+            }
+            if attribute("accessibilityIdentifier") as? String == "mail.copy" {
+                return attribute("accessibilityRole") as? String == "AXButton" && attribute("accessibilityLabel") as? String == "Copy"
+            }
+            return (attribute("accessibilityChildren") as? [NSObject] ?? []).contains(where: hasCopyButton)
+        }
+        guard hasCopyButton(host) else {
+            print("Missing Copy button on the message")
+            exit(1)
+        }
         let scale = CGFloat(bitmap.pixelsWide) / rect.width
         // Ignore the border and the gap between the header and the body.
         func ink(from top: CGFloat, to bottom: CGFloat) -> ClosedRange<Int>? {

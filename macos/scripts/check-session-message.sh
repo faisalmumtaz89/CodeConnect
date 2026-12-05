@@ -9,4 +9,4 @@ xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos26.0" \
     "$lib/CodeConnect.debug.dylib" "$(dirname "$0")/../tests/SessionMessageRender.swift" -o "$scratch/run"
 mkdir "$scratch/home"
 CFFIXED_USER_HOME="$scratch/home" PACKAGE_RESOURCE_BUNDLE_PATH="$products" "$scratch/run" \
-    "$products/CodeConnect.app/Contents/Resources/InterVariable.ttf"
+    "$products/CodeConnect.app/Contents/Resources/InterVariable.ttf" -CC_FIXTURE empty

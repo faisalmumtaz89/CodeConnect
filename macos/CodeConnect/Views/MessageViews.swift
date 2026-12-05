@@ -45,6 +45,7 @@ struct MessageBox: View {
                     .lineHeight(.exact(points: Theme.size(13 * 1.45)))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.trailing, CopyButton.slot - Theme.size(8))
                     .offset(y: Theme.size(1))
                     .padding(.leading, Theme.size(22))
                     .padding(.top, Theme.size(6))
@@ -64,10 +65,13 @@ struct MessageBox: View {
         .padding(.bottom, Theme.size(11))
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(RoundedRectangle(cornerRadius: Theme.size(8)).strokeBorder(Theme.menuBorder))
+        .overlay(alignment: .bottomTrailing) {
+            if !text.isEmpty { CopyButton(text: text, id: "\(id).copy").padding(Theme.size(4)) }
+        }
         .contextMenu {
             if !text.isEmpty {
                 Button("Copy") { copyToPasteboard(text) }
-                    .accessibilityIdentifier("\(id).copy")
+                    .accessibilityIdentifier("\(id).copyMenu")
             }
         }
         .accessibilityElement(children: .contain)
