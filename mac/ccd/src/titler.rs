@@ -352,65 +352,89 @@ async fn own_agent(
             )
             .await
         }
-        AcpProvider::OpenCode => {
-            let said = ask_kept(
-                environment,
-                account,
-                &run(vec!["run", "--format", "json"]),
-                folder,
-            )
-            .await;
-            // Its run is kept, ended well or not: deleted by the id each of its lines names.
-            if let Some(id) = said.lines().find_map(|line| {
-                serde_json::from_str::<serde_json::Value>(line).ok()?["sessionID"]
-                    .as_str()
-                    .map(str::to_string)
-            }) {
-                let delete = [
-                    path.as_os_str(),
-                    OsStr::new("session"),
-                    OsStr::new("delete"),
-                    OsStr::new(&id),
-                ];
-                ask(environment, account, &delete, folder, None).await;
-            }
-            Some(opencode_text(&said))
-        }
+        AcpProvider::OpenCode => opencode_title(environment, account, &path, folder, prompt).await,
         _ => None,
     }?;
     sanitize(&said)
 }
 
-/// What `args` printed within [`WAIT`], however it ended: what a run that keeps its session says of it.
-async fn ask_kept(
+/// OpenCode keeps a session. Keep its first reported id across the timeout so cleanup runs even on a partial answer.
+async fn opencode_title(
     environment: &std::collections::HashMap<OsString, OsString>,
     account: Option<&crate::accounts::AccountEnv>,
-    args: &[&OsStr],
+    path: &Path,
     folder: &Path,
-) -> String {
+    prompt: &str,
+) -> Option<String> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let args = [
+        path.as_os_str(),
+        OsStr::new("run"),
+        OsStr::new("--format"),
+        OsStr::new("json"),
+        OsStr::new(prompt),
+    ];
     let mut command =
-        crate::start_session::agent_command(environment, account, &after_startup(args));
+        crate::start_session::agent_command(environment, account, &after_startup(&args));
     command
         .current_dir(folder)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let Ok(child) = crate::spawn::spawn(&mut command) else {
-        return String::new();
+    let mut child = crate::spawn::spawn(&mut command).ok()?;
+    let mut lines = BufReader::new(child.stdout.take()?).split(b'\n');
+    let mut session = None;
+    let mut title = String::new();
+    let read = async {
+        let mut started = false;
+        while let Some(line) = lines.next_segment().await? {
+            if !started {
+                started = line.strip_suffix(b"\r").unwrap_or(&line) == ANSWER_FOLLOWS.as_bytes();
+                continue;
+            }
+            let Ok(event) = serde_json::from_slice::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if session.is_none() {
+                session = event["sessionID"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+            }
+            if event["type"] == "text" {
+                if let Some(text) = event["part"]["text"].as_str() {
+                    title.push_str(text);
+                }
+            }
+        }
+        child.wait().await
     };
-    crate::start_session::child_output(child, WAIT)
+    let success = match tokio::time::timeout(WAIT, read).await {
+        Ok(Ok(status)) => status.success(),
+        _ => {
+            crate::start_session::end_agent(&mut child).await;
+            false
+        }
+    };
+    let Some(id) = session else {
+        crate::log_error!("OpenCode reported no session id for its title");
+        return None;
+    };
+    let delete = [
+        path.as_os_str(),
+        OsStr::new("session"),
+        OsStr::new("delete"),
+        OsStr::new(&id),
+    ];
+    if ask(environment, account, &delete, folder, None)
         .await
-        .and_then(|output| answer(&output.stdout))
-        .unwrap_or_default()
-}
-
-/// The words of OpenCode's `run --format json` answer: each `text` part's, in order.
-fn opencode_text(said: &str) -> String {
-    said.lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|line| line["type"] == "text")
-        .filter_map(|line| line["part"]["text"].as_str().map(str::to_string))
-        .collect()
+        .is_none()
+    {
+        crate::log_error!("could not delete OpenCode title session {id}");
+        return None;
+    }
+    success.then_some(title)
 }
 
 #[cfg(test)]
@@ -768,18 +792,57 @@ mod tests {
         );
     }
 
-    /// **OpenCode's words are its text parts', in order; its other lines say none.**
-    #[test]
-    fn opencodes_words_are_its_text_parts() {
-        let said = concat!(
-            r#"{"type":"step_start","sessionID":"ses_1","part":{}}"#,
-            "\n",
-            r#"{"type":"text","sessionID":"ses_1","part":{"text":"Dark mode "}}"#,
-            "\n",
-            r#"{"type":"text","sessionID":"ses_1","part":{"text":"toggle"}}"#,
-            "\n",
-            "not json\n"
-        );
-        assert_eq!(opencode_text(said), "Dark mode toggle");
+    #[tokio::test]
+    async fn opencode_deletes_its_title_session_even_when_it_times_out() {
+        for outcome in ["timeout", "success", "failure", "delete-fails"] {
+            let agent = AgentKind::Acp(AcpProvider::OpenCode);
+            let mut rig = run_on(agent.clone());
+            rig.signed_out_of_claude();
+            let path = rig.bin.join("opencode");
+            std::fs::write(
+                &path,
+                r#"#!/bin/sh
+case "$1" in
+run)
+    touch "$0.session"
+    echo '{"type":"step_start","sessionID":"ses_title"}'
+    echo 'not json'
+    echo '{"type":"text","sessionID":"ses_title","part":{"text":"Settings "}}'
+    echo '{"type":"text","sessionID":"ses_title","part":{"text":"dark mode"}}'
+    case "$(cat "$0.ask")" in
+        timeout) sleep 60 ;;
+        failure) exit 1 ;;
+    esac ;;
+session)
+    [ "$2 $3" = "delete ses_title" ] || exit 1
+    touch "$0.deleted"
+    [ "$(cat "$0.ask")" != delete-fails ] || exit 1
+    rm "$0.session" ;;
+esac
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            rig.says("opencode", outcome);
+            let title = rig.title(agent).await;
+            assert!(
+                path.with_extension("deleted").exists(),
+                "no delete after {outcome}"
+            );
+            assert_eq!(
+                path.with_extension("session").exists(),
+                outcome == "delete-fails"
+            );
+            assert_eq!(
+                title,
+                if outcome == "success" {
+                    "Settings dark mode"
+                } else {
+                    FIRST.lines().next().unwrap()
+                },
+                "{outcome}"
+            );
+        }
     }
 }
