@@ -118,10 +118,10 @@ struct FleetList: View {
                 // The computer's name has the row's room before the spacer does.
                 ComputerFilter(filter: $filter, addComputer: addComputer).layoutPriority(1)
                 Spacer(minLength: Theme.size(4))
-                tool("magnifyingglass", id: "fleet.search", help: "\(RunListWords.search) (⌘F)", label: RunListWords.search,
+                tool(.sidebarSearch, id: "fleet.search", help: "\(RunListWords.search) (⌘F)", label: RunListWords.search,
                     on: layout.search != nil, action: openSearch)
                     .keyboardShortcut("f", modifiers: .command)
-                tool("square.and.pencil", id: "fleet.newRun", help: "New Session (⌘N)", label: "New Session", action: newRun)
+                tool(.sidebarCompose, id: "fleet.newRun", help: "New Session (⌘N)", label: "New Session", action: newRun)
             }
             .padding(.leading, Theme.size(14))
             .padding(.trailing, Theme.size(13.5))
@@ -517,7 +517,8 @@ struct FleetList: View {
                 Text(chevron && title.hasSuffix(" ›") ? String(title.dropLast(2)) : title).font(Theme.ui(12))
                     .foregroundStyle(Theme.text3)
                 if chevron {
-                    Image(systemName: "chevron.right").font(.system(size: Theme.size(7), weight: .semibold)).foregroundStyle(Theme.faint)
+                    Image(.sidebarChevron).resizable().frame(width: Theme.size(8), height: Theme.size(8))
+                        .foregroundStyle(Theme.faint)
                 }
             }
         }
@@ -530,10 +531,10 @@ struct FleetList: View {
     /// One of the tools row's buttons: an 11 pt glyph in a 13 pt box, in a 28 pt square, the selection's fill and the brightest ink
     /// while it is `on`.
     private func tool(
-        _ symbol: String, id: String, help: String, label: String, on: Bool = false, action: @escaping () -> Void
+        _ image: ImageResource, id: String, help: String, label: String, on: Bool = false, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: Theme.size(11)))
+            Image(image).resizable()
                 .foregroundStyle(on ? Theme.text : Theme.text2)
                 .frame(width: Theme.size(13), height: Theme.size(13))
                 .frame(width: Theme.size(28), height: Theme.size(28))
@@ -652,12 +653,7 @@ struct FleetList: View {
                 Button {
                     if parent.open { layout.opened.remove(parent.id) } else { layout.opened.insert(parent.id) }
                 } label: {
-                    Path { path in
-                        path.move(to: CGPoint(x: Theme.size(3), y: Theme.size(1.75)))
-                        path.addLine(to: CGPoint(x: Theme.size(5.25), y: Theme.size(4)))
-                        path.addLine(to: CGPoint(x: Theme.size(3), y: Theme.size(6.25)))
-                    }
-                        .stroke(style: StrokeStyle(lineWidth: Theme.size(1.3), lineCap: .round, lineJoin: .round))
+                    Image(.sidebarChevron).resizable()
                         .frame(width: Theme.size(8), height: Theme.size(8))
                         .foregroundStyle(Theme.text3)
                         .rotationEffect(.degrees(parent.open ? 90 : 0))
@@ -1111,15 +1107,21 @@ private struct ComputerFilter: View {
         Button { open.toggle() } label: {
             HStack(spacing: Theme.size(5)) {
                 // A mark only for the one computer the list is narrowed to (S14a).
-                if let chosen { ComputerMark(os: chosen.machineOS, size: 12).foregroundStyle(Theme.text2) }
+                if let chosen {
+                    Image(chosen.machineOS == "linux" ? .sidebarServer : .sidebarMac)
+                        .resizable().frame(width: Theme.size(12), height: Theme.size(12))
+                        .foregroundStyle(Theme.text2).accessibilityHidden(true)
+                }
                 // The name cut at its end.
-                Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13)).foregroundStyle(Theme.text2)
+                Text(chosen?.machineName ?? RunListWords.allTitle).font(Theme.ui(13))
+                    .foregroundStyle(chosen == nil ? Theme.text2 : Theme.text)
                     .fadingLine()
-                Image(systemName: "chevron.down").font(.system(size: Theme.size(8), weight: .semibold)).foregroundStyle(Theme.faint)
+                Image(.sidebarChevron).resizable().frame(width: Theme.size(8), height: Theme.size(8))
+                    .rotationEffect(.degrees(90)).foregroundStyle(Theme.faint)
             }
             .padding(.horizontal, Theme.size(6))
             .frame(height: Theme.size(28))
-            .background(open ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
+            .background(open || chosen != nil ? Theme.selected : .clear, in: RoundedRectangle(cornerRadius: Theme.size(7)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.hover(radius: Theme.size(7), id: "fleet.computers"))
@@ -1531,7 +1533,7 @@ struct FleetLine: View {
                     .frame(height: Theme.size(16))
                     if let subSessions {
                         HStack(spacing: Theme.size(3)) {
-                            Image(systemName: "arrow.turn.down.right").font(.system(size: Theme.size(9)))
+                            Image(.sidebarSubSessions).resizable().frame(width: Theme.size(10), height: Theme.size(10))
                             Text("\(subSessions)").monospacedDigit()
                         }
                         .padding(.leading, Theme.size(6))

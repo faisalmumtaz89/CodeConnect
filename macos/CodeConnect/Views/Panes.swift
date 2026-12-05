@@ -53,7 +53,7 @@ struct ListToggle: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "sidebar.left").font(.system(size: Theme.size(11))).foregroundStyle(Theme.text3)
+            Image(.sidebarToggle).resizable().foregroundStyle(Theme.text3)
                 .frame(width: Theme.size(13), height: Theme.size(13))
                 .frame(width: Theme.size(28), height: Theme.size(28))
                 .overlay(alignment: .topTrailing) {
