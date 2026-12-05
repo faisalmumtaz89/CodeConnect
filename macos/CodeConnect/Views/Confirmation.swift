@@ -162,8 +162,14 @@ private struct ConfirmationCard: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(confirmation.items, id: \.self) { item in
                         HStack(spacing: Theme.size(10)) {
-                            Image(systemName: item.mark).font(.system(size: Theme.size(12))).foregroundStyle(Theme.text3)
-                                .frame(width: Theme.size(14)).accessibilityHidden(true)
+                            Group {
+                                switch item.mark {
+                                case "server.rack": ComputerMark(os: "linux", size: 14)
+                                case "desktopcomputer": ComputerMark(os: "macos", size: 14)
+                                default: Image(systemName: item.mark).font(.system(size: Theme.size(12)))
+                                }
+                            }
+                            .foregroundStyle(Theme.text3).frame(width: Theme.size(14)).accessibilityHidden(true)
                             Text(item.words).font(Theme.ui(13)).foregroundStyle(Theme.text2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -203,7 +209,7 @@ private struct ConfirmationCard: View {
             }
             .padding(.top, Theme.size(18))
         }
-        .padding(Theme.size(20))
+        .padding(Theme.size(20) + 1)
         .frame(width: Theme.size(400), alignment: .leading)
         .background(Theme.sheet, in: RoundedRectangle(cornerRadius: Theme.size(12)))
         .overlay(RoundedRectangle(cornerRadius: Theme.size(12)).strokeBorder(Theme.cardBorder))

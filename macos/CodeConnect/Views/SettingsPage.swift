@@ -692,9 +692,8 @@ private struct SettingsComputerRow<Control: View>: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: Theme.size(14)) {
-            Image(os == "linux" ? "settings-server" : "settings-computers").resizable().scaledToFit()
-                .frame(width: Theme.size(14)).foregroundStyle(connected ? Theme.text2 : Theme.text3)
-                .accessibilityHidden(true)
+            ComputerMark(os: os, size: 14)
+                .foregroundStyle(connected ? Theme.text2 : Theme.text3)
                 .frame(width: Theme.size(16))
             VStack(alignment: .leading, spacing: Theme.size(3)) {
                 Text(name).font(Theme.ui(13)).foregroundStyle(connected ? Theme.text : Theme.text3)
