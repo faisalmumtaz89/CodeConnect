@@ -23,6 +23,7 @@ final class SampleModeUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        app.buttons["tab-settings"].tap()
         return app
     }
 
@@ -58,8 +59,8 @@ final class SampleModeUITests: XCTestCase {
         leave.tap()
 
         XCTAssertTrue(
-            enter.waitForExistence(timeout: 15),
-            "leaving must return to pairing, not to a blank screen")
+            app.buttons["Enter Code"].waitForExistence(timeout: 15),
+            "leaving returns to the first home")
     }
 
     /// The claim on the way in is that nothing is connected. This checks the app

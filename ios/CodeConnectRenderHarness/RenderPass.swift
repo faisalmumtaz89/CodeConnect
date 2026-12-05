@@ -144,42 +144,11 @@ final class RenderPass: XCTestCase {
     /// An Antigravity run's own commands: no Clear, and Compact in its words.
     func testRendersAntigravityCommandsAtLarge() throws { try render(at: .large, RenderCatalog.antigravityCommands) }
 
-    /// The first-run screens: what a computer needs, as onboarding says it.
-    private static let onboarding = RenderCatalog.all.filter { $0.name.hasPrefix("onboarding") } + [
-        RenderScenario(
-            name: "onboarding-agents", purpose: "the install step's last sentence, the agents a computer needs, on screen",
-            arguments: [],
-            reach: { app, driver in
-                try driver.require(app.buttons["pairing-sample-mode"], "the first screen")
-                try driver.scrollUntil(app, "the agents sentence whole on screen") {
-                    let sentence = driver.element(containing: "Antigravity", in: app)
-                    return sentence.exists && sentence.frame.maxY <= app.windows.firstMatch.frame.maxY
-                }
-            }),
-    ]
+    private static let onboarding = RenderCatalog.all.filter { $0.name == "onboarding" }
 
     func testRendersTheOnboardingAtLarge() throws { try render(at: .large, Self.onboarding) }
 
     func testRendersTheOnboardingAtAX5() throws { try render(at: .ax5, Self.onboarding) }
-
-    /// Each onboarding step's caps title, scrolled until the whole title is on screen: at AX5 a title wraps at its
-    /// words, never inside one.
-    private static let onboardingTitles = [
-        "Make sure your iPhone can reach your computer", "Install CodeConnect on your computer", "Pair this iPhone",
-        "Start an agent",
-    ].enumerated().map { step, title in
-        RenderScenario(
-            name: "onboarding-title-\(step + 1)", purpose: "step \(step + 1)'s title, whole", arguments: [],
-            reach: { app, driver in
-                try driver.require(app.buttons["pairing-sample-mode"], "the first screen")
-                try driver.scrollUntil(app, "step \(step + 1)'s title whole on screen") {
-                    let label = app.staticTexts.matching(NSPredicate(format: "label == %@", title)).firstMatch
-                    return label.exists && app.windows.firstMatch.frame.contains(label.frame)
-                }
-            })
-    }
-
-    func testRendersTheOnboardingTitlesAtAX5() throws { try render(at: .ax5, Self.onboardingTitles) }
 
     // MARK: - The pass
 

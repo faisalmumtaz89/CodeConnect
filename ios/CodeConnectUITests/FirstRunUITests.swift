@@ -1,0 +1,25 @@
+import XCTest
+
+final class FirstRunUITests: XCTestCase {
+    func testTheFirstHomeOffersScanningAndManualEntryAboveTheTabs() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Connect your computer"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Settings › Computers › Add")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["fleet-filter-menu"].exists)
+        XCTAssertFalse(app.buttons["tab-search"].isEnabled)
+        XCTAssertFalse(app.buttons["start-entry"].isEnabled)
+        let scan = app.buttons["Scan Code"]
+        let enter = app.buttons["Enter Code"]
+        XCTAssertTrue(scan.isHittable && enter.isHittable)
+        XCTAssertLessThan(scan.frame.maxY, enter.frame.midY)
+        XCTAssertLessThan(enter.frame.maxY, app.buttons["tab-sessions"].frame.midY)
+        scan.tap()
+        XCTAssertTrue(app.staticTexts["No scanner on this device"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        enter.tap()
+        XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Connect"].exists)
+    }
+}
