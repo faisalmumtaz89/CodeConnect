@@ -389,6 +389,9 @@ enum Fixtures {
                 ackJSON = ackJSON.replacingOccurrences(
                     of: #""browse_folders":true"#, with: #""browse_folders":true,"changes":true,"git_actions":["archive"]"#)
             }
+            if variant == .single, UserDefaults.standard.string(forKey: "CC_FIXTURE_ARCHIVE") == "live" {
+                ackJSON = ackJSON.replacingOccurrences(of: #""browse_folders":true"#, with: #""browse_folders":true,"stop_run":true"#)
+            }
             // `-CC_FIXTURE_REWIND YES|rewound|ended`: the computer rewinds (minor 77) and `fx-7` can be rewound; `rewound`
             // also files a rewind of its second turn (seq 12 through 15), as ccd notifies one; under `ended` `fx-7` has
             // exited and takes no reply, as a hosted Claude run ccd still rewinds.

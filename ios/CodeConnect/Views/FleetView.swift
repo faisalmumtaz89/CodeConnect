@@ -755,11 +755,10 @@ struct FleetView: View {
             CCPasteboard.copy(row.summary.cwd)
         }
         Button(RunListWords.newSession(in: SessionList.projectName(row))) { newSession(like: row) }
-        if owner(of: row).canEndRun(row.summary) {
-            Button(RunListWords.endSession, role: .destructive) { ending = row }
-        }
         if let target = archiveTarget(row) {
             Button("Archive", role: .destructive) { archive(row, target: target) }
+        } else if owner(of: row).canEndRun(row.summary) {
+            Button(RunListWords.endSession, role: .destructive) { ending = row }
         } else if removable {
             Button("Remove from CodeConnect", role: .destructive, action: remove)
         }
@@ -821,7 +820,7 @@ struct FleetView: View {
         let row = cell.row
         let summary = row.summary
         let owner = owner(of: row)
-        guard !HomeOfflineCard.shows(owner) else { return [] }
+        guard !HomeOfflineCard.shows(owner), row.status != .failed else { return [] }
         if row.status == .blocked {
             guard !cell.asksQuestion, let item = frontCard(row), StartAsk.verified(item.card) == nil else { return [] }
             guard !lineCut, cell.mark.id == row.id, HomeLine.showsWholeAsk(item.card, line: cell.line),
