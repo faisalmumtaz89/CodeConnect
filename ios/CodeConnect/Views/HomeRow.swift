@@ -10,6 +10,7 @@ import SwiftUI
 /// thin view alone, and the row under it is redrawn only when the computer goes offline or comes back.
 struct HomeRow: View {
     @Environment(Machines.self) private var machines
+    @Environment(AppModel.self) private var fleetModel
     let content: Content
     /// A parent's "↳ N" control: opens or folds its sub-sessions.
     var fold: (() -> Void)?
@@ -19,7 +20,8 @@ struct HomeRow: View {
         let owner = machines.model(for: content.row.machineID)
         let offline = owner.map { HomeOfflineCard.shows($0) } ?? false
         HomeRowFace(
-            content: content, offline: offline, observedAt: offline ? owner?.fleetCachedAt ?? owner?.connection.lastContactAt : nil,
+            content: content, offline: offline, labelsOffline: offline && !HomeOfflineCard.shows(fleetModel),
+            observedAt: offline ? owner?.fleetCachedAt ?? owner?.connection.lastContactAt : nil,
             fold: fold, action: action
         )
         .equatable()
@@ -63,19 +65,20 @@ private struct HomeRowFace: View, Equatable {
     let content: HomeRow.Content
     /// Its computer is not reached: nothing of it moves, and its times are the last known.
     let offline: Bool
+    let labelsOffline: Bool
     let observedAt: Date?
     let fold: (() -> Void)?
     let action: () -> Void
 
     nonisolated static func == (lhs: HomeRowFace, rhs: HomeRowFace) -> Bool {
-        lhs.content == rhs.content && lhs.offline == rhs.offline && lhs.observedAt == rhs.observedAt
+        lhs.content == rhs.content && lhs.offline == rhs.offline && lhs.labelsOffline == rhs.labelsOffline && lhs.observedAt == rhs.observedAt
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var lastTick = Date()
     @ScaledMetric(relativeTo: .body) private var height: CGFloat = 62
-    @ScaledMetric(relativeTo: .footnote) private var markSize: CGFloat = 13
+    @ScaledMetric(relativeTo: .footnote) private var markSize: CGFloat = 9
     /// A sub-session's guide: its line 20pt in, its tick into the title's middle, its text 40pt in.
     @ScaledMetric(relativeTo: .body) private var tickY: CGFloat = 22
 
@@ -93,25 +96,27 @@ private struct HomeRowFace: View, Equatable {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 10) {
                     title.ccFade().frame(maxWidth: .infinity, alignment: .leading)
-                    Text(Format.age(since: content.since, now: ageAt))
+                    Text(ageAt.timeIntervalSince(content.since) < 60 ? "now" : Format.age(since: content.since, now: ageAt))
                         .ccType(CC.type.reading)
                         .monospacedDigit()
                         .foregroundStyle(CC.text.tertiary)
                         .fixedSize()
                 }
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     second
                     Spacer(minLength: CC.space.xs)
                     AgentIcon(row.summary.agent, size: 14).foregroundStyle(CC.text.tertiary)
                     if let subSessions = content.subSessions { subSessionsControl(subSessions) }
-                    HomeStateMark(status: content.mark.status, limited: content.mark.summary.atLimit, question: content.asksQuestion)
-                        .frame(width: markSize, height: markSize)
+                    if needsYou {
+                        HomeStateMark(status: content.mark.status, limited: content.mark.summary.atLimit, question: content.asksQuestion)
+                            .frame(width: markSize, height: markSize)
+                    }
                 }
             }
             .padding(.leading, content.lastChild == nil ? CC.space.md : 40)
             .padding(.trailing, CC.space.md)
             // Inside the 62pt the board draws at reading sizes; rows that grow past it keep apart.
-            .padding(.vertical, CC.space.xs)
+            .padding(.vertical, 7)
             .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
             .overlay(alignment: .topLeading) { guide }
             .contentShape(Rectangle())
@@ -206,7 +211,7 @@ private struct HomeRowFace: View, Equatable {
         let dot = Text(verbatim: " · ").foregroundStyle(CC.text.disabled)
         let place = content.computer.map { name in
             (ComputerKindMark.symbol(content.os).map { Text(Image(systemName: $0)) + Text(verbatim: " ") }
-                ?? Text(verbatim: "")) + Text(name) + (offline ? Text(verbatim: " \(RunListWords.offline)") : Text(verbatim: ""))
+                ?? Text(verbatim: "")) + Text(name) + (labelsOffline ? Text(verbatim: " \(RunListWords.offline)") : Text(verbatim: ""))
         }
         if let line = content.line {
             let said = Text(line).foregroundStyle(lineColour)
@@ -217,7 +222,7 @@ private struct HomeRowFace: View, Equatable {
     }
 
     private var faded: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 7) {
             if let line = content.line {
                 computer
                 if content.computer != nil { separator }
@@ -237,7 +242,7 @@ private struct HomeRowFace: View, Equatable {
             HStack(spacing: 5) {
                 ComputerKindMark(os: content.os, size: 12)
                 Text(name).ccType(CC.type.reading)
-                if offline { Text(RunListWords.offline).ccType(CC.type.reading) }
+                if labelsOffline { Text(RunListWords.offline).ccType(CC.type.reading) }
             }
             .foregroundStyle(CC.text.tertiary)
             .lineLimit(1)
@@ -282,7 +287,7 @@ struct HomeStateMark: View {
 
     var body: some View {
         GeometryReader { box in
-            let side = box.size.width * 0.7
+            let side = box.size.width
             ZStack {
                 if limited {
                     Circle().strokeBorder(CC.color.danger, lineWidth: 1.6).frame(width: side, height: side)

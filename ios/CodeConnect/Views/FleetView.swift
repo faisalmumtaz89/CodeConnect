@@ -513,12 +513,17 @@ struct FleetView: View {
         let ask = mark.status == .blocked ? frontCard(mark) : nil
         let line = HomeLine.line(mark, ask: ask?.card)
         return HomeRow.Content(
-            row: row, mark: mark, line: line?.text, tone: line?.tone ?? .quiet,
+            row: row, mark: mark,
+            line: line.map { line in
+                guard mark.id != row.id else { return line.text }
+                let ask = line.text.hasPrefix("Asks ") ? "asks " + line.text.dropFirst(5) : line.text
+                return "↳ \(mark.title): \(ask)"
+            }, tone: line?.tone ?? .quiet,
             project: SessionList.projectName(row),
             computer: narrowed ? nil : SessionList.everydayName(row.machineName ?? ""),
             os: owner.machineOS,
             asksQuestion: ask.map { DecisionCard.questionCard(card: $0.card, agent: mark.summary.agent) != nil } ?? false,
-            since: mark.status == .blocked ? ask?.requestedAt ?? mark.lastActive : row.lastActive,
+            since: mark.id == row.id && mark.status == .blocked ? ask?.requestedAt ?? mark.lastActive : row.lastActive,
             subSessions: entry.children.isEmpty ? nil : HomeRow.SubSessions(count: entry.children.count, open: entry.open))
     }
 
