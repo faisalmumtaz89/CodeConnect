@@ -30,8 +30,8 @@ struct InputBox<Field: View, Leading: View, Trailing: View>: View {
         .environment(\.inputBoxMetrics, metrics)
         // Drawn behind the contents, rim and all: a menu opened from the bar may sit over the box's edge and covers it.
         .background {
-            surface
             rim
+            surface
         }
     }
 
@@ -287,11 +287,22 @@ struct BoxShadow: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius)
         let p = Theme.palette
-        ZStack {
-            shape.inset(by: Theme.size(p.isDark ? 16 : 12)).fill(p.boxShadowBacking)
-                .shadow(color: p.boxShadowDeepColor, radius: p.boxShadowDeepRadius, y: p.boxShadowDeepY)
-            shape.inset(by: Theme.size(p.isDark ? 4 : 2)).fill(p.boxShadowBacking)
-                .shadow(color: p.boxShadowCloseColor, radius: p.boxShadowCloseRadius, y: p.boxShadowCloseY)
+        if p.isDark {
+            ZStack {
+                shape.inset(by: Theme.size(10)).fill(p.boxShadowDeepColor)
+                    .blur(radius: p.boxShadowDeepRadius / 2)
+                    .offset(y: p.boxShadowDeepY)
+                shape.fill(p.boxShadowCloseColor)
+                    .blur(radius: p.boxShadowCloseRadius / 2)
+                    .offset(y: p.boxShadowCloseY)
+            }
+        } else {
+            ZStack {
+                shape.inset(by: Theme.size(12)).fill(p.boxShadowBacking)
+                    .shadow(color: p.boxShadowDeepColor, radius: p.boxShadowDeepRadius, y: p.boxShadowDeepY)
+                shape.inset(by: Theme.size(2)).fill(p.boxShadowBacking)
+                    .shadow(color: p.boxShadowCloseColor, radius: p.boxShadowCloseRadius, y: p.boxShadowCloseY)
+            }
         }
     }
 }
